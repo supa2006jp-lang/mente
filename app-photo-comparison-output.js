@@ -122,11 +122,19 @@
         const redo=button(bar,'やり直す',()=>step(true),'comparison-redo');
         const remove=button(bar,'取消',()=>{dropDrafts();enabled=armed=false;refresh();schedule();},'comparison-clear');
         remove.title='この画面で付けた未反映の印だけを取り消す';
-        const report=button(bar,'比較画像を保存',()=>{
-            settingsOut.hidden=!settingsOut.hidden;
-            report.setAttribute('aria-expanded',String(!settingsOut.hidden));
-        },'comparison-export');
-        report.setAttribute('aria-expanded','false');
+        let multiple=false;
+        const report=button(bar,'比較画像を保存',()=>options(false),'comparison-export');
+        const batch=button(bar,'3枚を一括出力',()=>options(true),'comparison-batch');
+        report.setAttribute('aria-expanded','false');batch.setAttribute('aria-expanded','false');
+        function options(triple){
+            settingsOut.hidden=multiple===triple&&!settingsOut.hidden;multiple=triple;
+            report.setAttribute('aria-expanded',String(!settingsOut.hidden&&!triple));
+            batch.setAttribute('aria-expanded',String(!settingsOut.hidden&&triple));
+            arrangement.parentElement.hidden=!triple;
+            batchInfo.hidden=!triple;preview.hidden=true;
+            previewBtn.hidden=!triple;
+            download.textContent=triple?'3枚を1枚のPNGに保存':'PNGを保存';
+        }
         const target=select(editor,'描画先',['変更前（基準）','変更後（補正側）','両方'],1);
         const tool=select(editor,'描画の種類',['丸','四角','矢印','直線','ペン','三角']);
         const detail=select(editor,'検出サイズ',['小さな変化も','標準','大きな変化だけ'],1);
@@ -137,11 +145,19 @@
         const caption=node(node(settingsOut,'label','説明','pa-field'),'input');
         caption.type='text';caption.placeholder='例　交換前と交換後';caption.maxLength=80;caption.setAttribute('aria-label','画像の説明');
         const include=check(settingsOut,'既存の注釈も出力',true);
-        const download=button(settingsOut,'PNGを保存',exportReport,'save-report','pa-primary');
+        const arrangement=select(settingsOut,'並べ方',['横に3枚','縦に3枚']);
+        const batchInfo=node(settingsOut,'span','変更前・変更後・変化強調を説明付きで1枚にします。','pa-hint');
+        const previewBtn=button(settingsOut,'仕上がりを確認',()=>exportReport(true),'preview-report');
+        const download=button(settingsOut,'PNGを保存',()=>exportReport(false),'save-report','pa-primary');
+        const preview=node(settingsOut,'canvas',null,'pa-sheet-preview');
+        preview.hidden=true;preview.setAttribute('aria-label','一括出力のプレビュー');
+        for(const el of [caption,include,arrangement])el.addEventListener('input',()=>{preview.hidden=true;});
         const apply=primary('注釈を反映',saveMarks,'comparison-apply');
         const tools=['circle','rect','arrow','line','pen','triangle'];
         let mode,enabled=false,armed=false,strokes=[],future=[],drag,regions=[],map,threshold,filter;
         let excluded=new Set(),history=[],saving=false,closed=false;
+        const inspection=app.installPhotoDetailControls(ui,{...api,group,bar,refresh});
+        for(const type of ['input','change'])settings.addEventListener(type,()=>{preview.hidden=true;});
         const width=()=>[.0035,.0065,.012][+weight.value];
         function dropDrafts() {
             strokes=[];future=[];regions=[];map=null;excluded=new Set();history=[];drag=null;
@@ -149,13 +165,14 @@
         }
         function clear(){
             dropDrafts();enabled=armed=false;
-            settingsOut.hidden=true;report.setAttribute('aria-expanded','false');
+            settingsOut.hidden=preview.hidden=true;report.setAttribute('aria-expanded','false');batch.setAttribute('aria-expanded','false');
             apply.hidden=editor.hidden=stamps.hidden=group.hidden=true;
             color.value='#ffdc35';target.value='1';tool.value='0';detail.value='1';
             caption.value='';
         }
         function modeChanged(key,blocked){
             if(mode!==key){clear();mode=key;}
+            inspection.show(mode);
             group.hidden=blocked||!['wipe','diff'].includes(mode);
             if(!group.hidden) {
                 main.textContent=mode==='wipe'?'比較に描画':'自動囲み';
@@ -184,7 +201,8 @@
             if(group.hidden)return;
             const s=state(),diff=mode==='diff',list=chosen();
             const pending=enabled&&(strokes.length>0||regions.length>0||!!drag);
-            hold(pending||saving);
+            const details=inspection.update({enabled,saving,busy:!!drag});
+            hold(pending||saving||details.drag);
             main.textContent=!enabled?(diff?'自動囲み':'比較に描画'):!pending?(diff?'自動囲みを終了':'描画を終了'):
                 diff?(armed?'番号を隠す':'番号を表示'):(armed?'境界を動かす':'描画を続ける');
             main.setAttribute('aria-pressed',String(armed&&enabled));
@@ -194,10 +212,14 @@
             undo.hidden=redo.hidden=!enabled;
             undo.disabled=!!drag||!(diff?history:strokes).length;
             redo.disabled=!!drag||!future.length;
-            remove.disabled=main.disabled=!!drag||saving;
+            remove.disabled=main.disabled=!!drag||saving||details.drag||details.active||!!details.marking;
+            batch.disabled=report.disabled=saving||details.drag||!!drag;
+            previewBtn.disabled=saving||details.drag||!!drag;
+            if(!saving)preview.hidden=true;
             viewer.classList.toggle('pa-marking',enabled&&armed);
             apply.hidden=!enabled||!pending;
-            apply.disabled=!list.length||!!drag||saving;
+            apply.disabled=!list.length||!!drag||saving||details.drag||!!details.marking;
+            download.disabled=saving||details.drag||!!drag;
             apply.textContent=s.solved?'補正と注釈を反映':'注釈を反映';
             const text=diff ? regions.length ? list.length+' / '+regions.length+'件を選択' : '該当なし ・ 感度か検出サイズを調整' :
                 strokes.length+'件 ・ '+(armed?'写真をドラッグ':'境界をドラッグ');
@@ -205,6 +227,8 @@
             if(enabled) say(diff?(armed?'印か番号を押して候補を選択・除外できます。確定後も図形ごとに編集できます。':'「番号を表示」で候補の選択に戻れます。'):
                 '描画先を選び、写真上をドラッグ。変更前は左側、変更後は右側だけに表示します。');
             if(!enabled&&!saving) say(s.solved?'補正案を確認中です。':'「比較画像を保存」で凡例付きの画像を作成できます。');
+            if(details.marking)say('範囲を囲んだら「範囲を確定」を押してください。');
+            if(details.active)say('左が変更前、右が変更後です。窓を含めてPNGに保存できます。');
             for(const b of stamps.querySelectorAll('button[data-region]')){
                 const active=!excluded.has(+b.dataset.region);
                 b.setAttribute('aria-pressed',String(active));b.textContent=(active?'✓ ':'')+(+b.dataset.region+1);
@@ -283,6 +307,7 @@
         }
         function down(e){
             if(saving||drag)return true;
+            if(inspection.down(e))return true;
             if(!enabled||!armed)return false;
             const p=point(e),s=state(),r=canvas.getBoundingClientRect();
             if(mode==='diff'){
@@ -306,6 +331,7 @@
             refresh();return true;
         }
         function move(e){
+            if(inspection.move(e))return true;
             if(!drag)return false;
             if(e.pointerId!==drag.id)return true;
             const {stroke,fit}=drag,xy=stroke.xy,p=point(e);
@@ -316,6 +342,7 @@
             schedule();return true;
         }
         function up(e) {
+            if(inspection.up(e))return true;
             if(e.pointerId!==drag?.id)return false;
             if(e.type==='pointerup'){
                 move(e);
@@ -327,6 +354,7 @@
             drag=null;refresh();schedule();return true;
         }
         function key(e){
+            if(inspection.key(e))return true;
             if(!enabled||e.target.matches('input,textarea,select'))return false;
             if(e.key==='Escape'&&drag){drag=null;refresh();schedule();return true;}
             if((e.ctrlKey||e.metaKey)&&/^[zy]$/i.test(e.key)){step(e.shiftKey||e.key.toLowerCase()==='y');return true;}
@@ -346,7 +374,7 @@
             }
             if(!entries.length)return say('もう少し大きく描いてください。');
             commit(()=>{
-                const states=s.solved?[api.updateRegistration(s.solved)]:[];
+                const states=s.solved?api.applyPosition():[];
                 for(const {w,data}of entries){
                     const m=app.newPhotoAnnotation(w,data);
                     if(!m)continue;
@@ -358,10 +386,48 @@
         }
 
 
-        async function exportReport() {
-            if(closed||drag||saving||hasMasks())return;
-            const s=state(),wipe=s.mode==='wipe',w=canvas.width,h=canvas.height;
-            if(!s.comparison||(!wipe&&!s.difference)||s.blocked)return;
+        async function sheet(s,list,withInk,notes,w,h,vertical){
+            const map=api.ensureDifference();
+            if(!map?.shared)throw Error('比較する共通範囲がありません。');
+            const panes=[];
+            for(let i=0;i<3;i++){
+                const pic=document.createElement('canvas');pic.width=w;pic.height=h;
+                const ctx=pic.getContext('2d');
+                ctx.fillStyle='#172033';ctx.fillRect(0,0,w,h);ctx.drawImage(s.comparison[i?1:0],0,0);
+                if(i===2){
+                    ctx.fillStyle='rgba(4,13,28,.32)';ctx.fillRect(0,0,w,h);ctx.drawImage(map.layer,0,0);
+                }
+                panes.push(pic);
+            }
+            for(const [i,wrap]of s.pair.entries()){
+                const destinations=i?[panes[1],panes[2]]:[panes[0]];
+                if(withInk){
+                    const scene=app.photoReviewScene(wrap);
+                    if(!scene||closed||hasMasks())throw Error('写真の状態が変わりました。');
+                    const r=i?frame:s.fit;
+                    const panel=await scene.render(scene.photo,new Map(),true,{inkOnly:true,image:i?s.comparison[1]:s.solvedBase?app.photoAlignedImage(s.images[0].img,s.solvedBase,1540):scene.image});
+                    for(const dest of destinations)dest.getContext('2d').drawImage(panel,r.x*w,r.y*h,r.w*w,r.h*h);
+                    panel.width=panel.height=1;
+                }
+                for(const stroke of list){
+                    if(stroke.side!==2&&stroke.side!==i)continue;
+                    for(const dest of destinations)drawPath(app,dest.getContext('2d'),stroke,w,h);
+                }
+            }
+            const changeText=(inspection.hasAreas?'指定範囲':'共通範囲')+'の約 '+(map.changed*100/map.shared).toFixed(1)+'% を強調　感度 '+s.sensitivity+'%'+
+                (s.brightness?'　明るさを調整':'')+'　※ 影や位置ずれを含む目安です';
+            return app.photoComparisonSheet(panes,{names:s.pair.map(photoName),caption:notes,vertical,tint:s.tint,
+                corrected:!!s.solved||s.images.some(i=>i.registration),changeText});
+        }
+        async function exportReport(previewOnly=false) {
+            if(closed||drag||saving||inspection.drawing||hasMasks())return;
+            const s=state(),wipe=s.mode==='wipe',w=canvas.width,h=canvas.height,triple=multiple;
+            if(!s.comparison||s.blocked)return;
+            if(!wipe){try{
+                s.difference=api.ensureDifference();
+                const {shared,changed}=s.difference;
+                s.stats=shared?(inspection.hasAreas?'指定範囲の約 ':'共通範囲の約 ')+(changed*100/shared).toFixed(1)+'% を強調':'重なる範囲がありません';
+            }catch{return say('写真を読み込んでからもう一度お試しください。');}}
             const title=(wipe?'左右比較':'変化を強調')+'　'+photoName(s.pair[0])+' → '+photoName(s.pair[1])+(s.solved?'　位置補正案':'');
             const split=Math.round(s.value*w/100);
             const detail=wipe?'左　変更前（基準）　｜　右　変更後　　境界 '+s.value+'%':
@@ -372,6 +438,9 @@
             const g=pic.getContext('2d');
             saving=true;download.disabled=true;refresh();say('比較画像を作成中…');
             try{
+                let result;
+                if(triple)result=await sheet(s,list,withInk,notes,w,h,arrangement.value==='1');
+                else{
                 g.fillStyle='#172033';g.fillRect(0,0,w,h);g.drawImage(s.comparison[1],0,0);
                 if(wipe){
                     g.save();g.beginPath();g.rect(0,0,split,h);g.clip();
@@ -385,7 +454,7 @@
                         if(!wipe&&!i)continue;
                         const scene=app.photoReviewScene(wrap);
                         if(!scene||closed||hasMasks())return;
-                        const overlay=await scene.render(scene.photo,new Map(),true,{inkOnly:true,image:i?s.comparison[1]:scene.image});
+                        const overlay=await scene.render(scene.photo,new Map(),true,{inkOnly:true,image:i?s.comparison[1]:s.solvedBase?app.photoAlignedImage(s.images[0].img,s.solvedBase,1540):scene.image});
                         const r=i?frame:s.fit;
                         g.save();g.beginPath();
                         g.rect(wipe&&i?split:0,0,wipe?i?w-split:split:w,h);g.clip();
@@ -397,24 +466,37 @@
                     g.fillStyle='#102033';g.fillRect(split-3,0,6,h);
                     g.fillStyle='#fff';g.fillRect(split-1,0,2,h);
                 }
-                const result=app.photoComparisonReport(pic,{title,detail,swatch,caption:notes});
+                if(wipe&&inspection.lens)inspection.drawLens(g,s,false);
+                result=app.photoComparisonReport(pic,{title,detail:detail+(wipe&&inspection.lens?' ・ 窓内 '+inspection.lens.zoom+'倍':''),swatch,caption:notes});
+                }
+                if(closed||hasMasks()||!ui.dialog.open||!group.isConnected)return;
+                if(previewOnly){
+                    saving=false;refresh();
+                    const factor=Math.min(1,1728/Math.max(result.width,result.height));
+                    preview.width=Math.max(1,Math.round(result.width*factor));preview.height=Math.max(1,Math.round(result.height*factor));
+                    preview.getContext('2d').drawImage(result,0,0,preview.width,preview.height);preview.hidden=false;
+                    preview.scrollIntoView({block:'nearest'});
+                    say('出力サイズ '+result.width+' × '+result.height+' px ・ PNG 1枚');
+                    return;
+                }
                 const blob=await new Promise(resolve=>result.toBlob(resolve,'image/png'));
                 if(closed||hasMasks()||!ui.dialog.open||!group.isConnected)return;
                 if(!blob)throw Error('PNG');
                 const url=URL.createObjectURL(blob),a=node(group,'a');
-                a.href=url;a.download='写真比較_'+(wipe?'左右比較':'変化を強調')+'_'+new Date().toISOString().slice(0,10)+'.png';
+                a.href=url;a.download='写真比較_'+(triple?'一括出力':wipe?'左右比較':'変化を強調')+'_'+new Date().toISOString().slice(0,10)+'.png';
                 a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
                 saving=false;refresh();
                 say('PNGの保存を開始しました。元写真は変わりません。');
             }catch(error) {
                 console.warn('Comparison PNG',error);
-                if(!closed){saving=false;refresh();say('画像を作成できませんでした。写真の読み込みをご確認ください。');}
+                if(!closed){saving=false;refresh();say(error.message==='比較する共通範囲がありません。'?error.message:'画像を作成できませんでした。写真の読み込みをご確認ください。');}
             }finally{
                 if(saving&&!closed){saving=false;refresh();}
                 download.disabled=false;
             }
         }
-        return {modeChanged,paint,down,move,up,key,clear,dispose(){closed=true;dropDrafts();}};
+        return {modeChanged,paint,down,move,up,key,mask:inspection.mask,get hasAreas(){return inspection.hasAreas;},overlay:inspection.paint,
+            clear(){inspection.reset();clear();},dispose(){closed=true;dropDrafts();}};
     };
 
 })();

@@ -2821,3 +2821,88 @@
 @media (max-width:700px) and (max-height:540px) {
     .image-draw-tools:has(.photo-shape-add) button[data-mark-mode] { flex-direction:column; gap:1px; }
 }
+
+/* Photo inspection controls. */
+.photo-annotations .pa-curve-range { flex:1 1 200px; min-width:0; }
+.photo-annotations .pa-curve-range input[type=range] { flex:1 1 120px; width:auto; min-width:60px; max-width:340px; padding:0; accent-color:#2dd4bf; }
+.photo-annotations .pa-curve-range output { font-variant-numeric:tabular-nums; min-width:3.4em; color:#99f6e4; text-align:right; }
+.photo-measure-readings { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:2; }
+
+.photo-annotations .pa-tabs { grid-template-columns:repeat(7,minmax(0,1fr)); }
+.photo-annotations .pa-tabs button { overflow-wrap:anywhere; line-height:1.2; }
+.photo-annotations .pa-fav-title { color:inherit; font-size:14px; font-weight:700; margin:5px 0; }
+.pa-fav-list,.pa-fav-pool { display:flex; gap:6px; flex-wrap:wrap; }
+.pa-fav-list { padding:8px; border:1px dashed var(--pa-line,#536881); border-radius:10px; }
+.pa-fav-list > div { display:flex; gap:3px; align-items:center; font-size:13px; font-weight:700; padding:4px 4px 4px 8px; border-radius:8px; background:var(--pa-control,#1e3349); }
+.pa-fav-list > div > span { margin-right:4px; }
+.photo-annotations .pa-fav-list button { min-width:32px; padding:3px; font-size:16px; }
+.photo-quick-options { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+.photo-quick-options small,.photo-quick-options select { grid-column:1/-1; }
+.photo-quick-options :is(button,select)[hidden],.image-draw-panel .photo-favorite-strip[hidden] { display:none!important; }
+.photo-quick-options .photo-fav-open { color:#fde68a; }
+.photo-precision-active .photo-assist-trigger { box-shadow:inset 0 -3px #fbbf24; }
+.image-draw-panel .photo-favorite-strip {
+    display:flex; align-items:center; gap:5px; grid-column:1/-1; min-width:0; max-width:100%; width:100%;
+    overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:thin; padding:2px 0; direction:ltr;
+}
+.image-draw-panel .photo-favorite-strip button {
+    flex:0 0 auto; height:32px; min-width:34px; font-size:13px; padding:0 10px;
+    border:1px solid #50687e; border-radius:8px; background:#25394e; color:#e2e8f0; white-space:nowrap;
+}
+.image-draw-panel .photo-favorite-strip .photo-favorite-edit { color:#fde68a; font-size:17px; padding:0 6px; }
+.photo-touch-cross {
+    position:fixed; z-index:2147483600; width:36px; height:36px; border-radius:50%; border:2px solid #fff;
+    transform:translate(-50%,-50%); pointer-events:none; box-sizing:border-box;
+    box-shadow:0 0 0 1.5px #031725, inset 0 0 0 1.5px #031725;
+    background:radial-gradient(circle,#ffcf44 0 2px,#0c2331 2px 3px,transparent 3px);
+}
+.photo-touch-cross::before,.photo-touch-cross::after {
+    content:''; position:absolute; top:50%; left:50%; width:44px; height:2px; transform:translate(-50%,-50%);
+    background:linear-gradient(to right,#ffdb54 37%,transparent 37% 63%,#ffdb54 63%);
+    filter:drop-shadow(0 1px 0 #031725) drop-shadow(0 -1px 0 #031725);
+}
+.photo-touch-cross::after { transform:translate(-50%,-50%) rotate(90deg); }
+.shift-photo-compare-panel .shift-photo-overlap-chooser {
+    max-height:min(56dvh,410px); max-width:calc(100% - 12px); overflow-y:auto; overscroll-behavior:contain;
+}
+.shift-photo-compare-panel .shift-photo-overlap-chooser button.shift-photo-overlap-choice {
+    display:grid; width:100%; grid-template-columns:52px minmax(0,1fr) auto; gap:8px; align-items:center;
+    min-height:54px; text-align:left; padding:5px 8px;
+}
+.shift-photo-overlap-choice span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.shift-photo-overlap-choice small { max-width:90px; white-space:normal; line-height:1.25; }
+.photo-stack-thumb { display:block; width:52px; height:42px; border:1px solid #536881; border-radius:6px; background:#3e526d; }
+@media (max-width:750px) {
+    .photo-annotations .pa-tabs { grid-template-columns:repeat(4,minmax(0,1fr)); }
+    .image-draw-panel .photo-favorite-strip button { padding-inline:7px; font-size:12px; }
+}
+@media (max-height:530px) and (min-width:540px) {
+    .photo-annotations .pa-tabs { grid-template-columns:repeat(7,minmax(0,1fr)); }
+    .image-draw-panel .photo-favorite-strip button { height:27px; padding-inline:7px; }
+}
+
+.photo-annotations .pa-viewer canvas.pa-detail-active { touch-action:none;cursor:crosshair; }
+.photo-annotations .pa-inspection-tools,.photo-annotations .pa-areas { padding:6px; background:#0d94881a; border-radius:8px; }
+.photo-annotations .pa-comparison-tools .pa-sheet-preview { display:block; width:100%; max-height:52dvh; object-fit:contain; background:#091528; }
+.photo-annotations .pa-comparison-tools [hidden],.photo-annotations .pa-row[hidden],.photo-annotations button[hidden] { display:none!important; }
+.photo-annotations .pa-comparison-tools [data-anno-action=comparison-batch] { color:#a7f3d0;background:#134e4a; }
+.photo-annotations .pa-comparison-tools [data-anno-action=comparison-batch][aria-expanded=true] { outline:2px solid #5eead4; }
+@media(max-width:750px){
+    .photo-annotations .pa-comparison-tools [data-anno-action=comparison-export] { margin-left:0; }
+    .photo-annotations .pa-comparison-tools .pa-row { gap:5px; }
+    .photo-annotations .pa-comparison-tools .pa-field { flex-wrap:wrap; }
+}
+
+/* Leave the active photo reachable above the layer list on short phones. */
+@media (max-width:480px) and (max-height:670px) {
+    .image-edit-categorized[data-editor-category="draw"]:has(.photo-favorite-strip:not([hidden])) .shift-photo-compare-image-wrap {
+        min-height:clamp(106px,calc(100dvh - 458px),180px);
+    }
+    .image-edit-categorized[data-editor-category="draw"]:has(.photo-favorite-strip:not([hidden])) .shift-photo-compare-item:has(> .shift-photo-compare-meta[data-collapsed="1"]) {
+        grid-template-rows:minmax(clamp(106px,calc(100dvh - 458px),180px),1fr) 34px;
+    }
+    .image-draw-panel .photo-favorite-strip { gap:3px; scrollbar-width:none; padding:0; }
+    .image-draw-panel .photo-favorite-strip button { height:30px; }
+}
+
+.photo-plain-view .photo-measure-readings { visibility:hidden; }

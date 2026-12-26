@@ -213,7 +213,8 @@
     // Geometry is in output pixels for exports and CSS pixels for the editor.
     function geometry(mark, { rect, sizeScale = 1 }) {
         const d = mark.dataset, size = num(d.size, 56) * sizeScale;
-        return { mode: d.mode, corners: P.photoVertices?.(d), x: rect.x + num(mark.style.left) * rect.width / 100,
+        const rings = P.photoOutlineRings?.(d);
+        return { mode: d.mode, corners: rings?.[0] || P.photoVertices?.(d), rings, x: rect.x + num(mark.style.left) * rect.width / 100,
             y: rect.y + num(mark.style.top) * rect.height / 100,
             w: size * num(d.stretch, 1), h: size * num(d.stretchY, 1),
             angle: num(d.angle) * Math.PI / 180, sizeScale, color: d.color || '#dc2626' };
@@ -245,7 +246,11 @@
             path.addPath(outline, new DOMMatrix().translate(box.x, box.y).rotate(box.angle * 180 / Math.PI));
             return path;
         } else {
-            vertices(box).forEach(({ x, y }, i) => i ? path.lineTo(x, y) : path.moveTo(x, y));
+            for (const corners of box.rings || [box.corners]) {
+                vertices({ ...box, corners }).forEach(({ x, y }, i) => i ? path.lineTo(x, y) : path.moveTo(x, y));
+                path.closePath();
+            }
+            return path;
         }
         path.closePath();
         return path;
@@ -298,7 +303,7 @@
         const x = photo.x + clamp(num(d.lensX, 75) * photo.width / 100, edgeX, photo.width - edgeX);
         const y = photo.y + clamp(num(d.lensY, 25) * photo.height / 100, edgeY, photo.height - edgeY);
         const style = lensStyle(d);
-        return { ...source, corners: null, mode: source.mode === 'circle' ? 'circle' : 'rect', x, y, zoom, w, h, edgeX, edgeY, margin,
+        return { ...source, corners: null, rings: null, mode: source.mode === 'circle' ? 'circle' : 'rect', x, y, zoom, w, h, edgeX, edgeY, margin,
             color: style.lensColor || source.color, stroke: style.lensStroke || 2.5,
             round: Math.min(w, h) * (style.lensRound || 0) / 100, shadow: !!style.lensShadow,
             leader: style.lensLeader || 'straight', caption: style.lensCaption, side: style.lensCaptionSide };
@@ -716,9 +721,10 @@
     });
     const linked = new WeakMap();
     const linkKey = (arrow, target, rect) => [rect.width, rect.height, arrow.dataset.arrowTarget, ...[arrow, target].flatMap(m =>
-        [m.style.left, m.style.top, m.dataset.mode, m.dataset.size, m.dataset.angle, m.dataset.stretch, m.dataset.stretchY, m.dataset.shapeVertices])].join('/');
+        [m.style.left, m.style.top, m.dataset.mode, m.dataset.size, m.dataset.angle, m.dataset.stretch, m.dataset.stretchY, m.dataset.shapeVertices, m.dataset.cornerRound, m.dataset.extraContours])].join('/');
     P.refreshPhotoArrows = function (wrap, removeOrphans = false) {
         const layer = layerOf(wrap);
+        this.refreshPhotoLeaders?.(layer, removeOrphans);
         if (!layer?.querySelector?.('[data-arrow-target]')) return;
         const rect = layer.getBoundingClientRect();
         if (!rect.width || !rect.height) return;
@@ -762,6 +768,11 @@
         for (const { dataset: d } of copies) {
             delete d.lensGroup;
             delete d.copyGroup;
+            if (d.leaderId) {
+                const id = store.generateId();
+                ids.set('leader/' + d.leaderId, id);
+                d.leaderId = id;
+            }
             if (d.shapeId) {
                 const id = store.generateId();
                 ids.set(d.shapeId, id);
@@ -769,6 +780,8 @@
             }
         }
         for (const { dataset: d } of copies) {
+            if (ids.has('leader/' + d.leaderFor)) d.leaderFor = ids.get('leader/' + d.leaderFor);
+            else delete d.leaderFor;
             if (ids.has(d.arrowTarget)) d.arrowTarget = ids.get(d.arrowTarget);
             else delete d.arrowTarget;
         }
@@ -901,6 +914,7 @@
         this.refreshPhotoArrows(layer);
         this.renderPhotoRegistration(layer);
         this.renderPhotoAnnotationMarks(layer);
+        this.renderPhotoReadings?.(layer);
         let canvas = layer.querySelector(':scope > .photo-drawing-effects');
         if (!canvas && !layer.querySelector('[data-lens-zoom],[data-spotlight],[data-highlighter]')) return;
         const marks = Array.from(layer.querySelectorAll(previewSelector)).filter(mark =>
@@ -952,7 +966,7 @@
         if (d.mode === mode || !isShape(mode)) return;
         if (d.mode === 'triangle') mark.querySelector('.shift-photo-triangle-main')?.closest('svg')?.remove();
         if (d.mode === 'rect') mark.querySelector('.shift-photo-rect-dashes')?.remove();
-        delete d.shapeVertices; delete d.polygon; delete d.arcSweep;
+        delete d.shapeVertices; delete d.polygon; delete d.arcSweep; delete d.extraContours; delete d.cornerRound; delete d.measureKind; delete d.measureText;
         mark.classList.replace(d.mode, mode);
         d.mode = mode;
         if (mode === 'triangle') {
@@ -995,7 +1009,7 @@
             size, angle: num(data.angle), stretch: source.w * factor / size, stretchY: source.h * factor / size
         });
         target.dataset.fitPhoto = '1';
-        for (const key of [...lensGeometry, 'shapeVertices', 'polygon']) {
+        for (const key of [...lensGeometry, 'shapeVertices', 'polygon', 'extraContours', 'cornerRound']) {
             if (data[key]) target.dataset[key] = data[key];
             else delete target.dataset[key];
         }
@@ -1498,6 +1512,7 @@
             stopLink();
             commit(() => {
                 target.dataset.shapeId ||= store.generateId();
+                delete arrow.dataset.leaderFor;
                 arrow.dataset.arrowTarget = target.dataset.shapeId;
             });
             app.showShiftPhotoCompareActionMessage('矢印を' + shapeNames[target.dataset.mode] + 'に連結しました。');
@@ -1933,10 +1948,13 @@
     P.initializePhotoDrawingEffects = function (overlay) {
         const context = this._shiftPhotoCompareContext;
         const listeners = new AbortController();
+        this.installPhotoTouchCursor(overlay, context, listeners.signal);
         const panel = bindPhotoDrawingPanel(this, overlay, context, listeners.signal);
         const plus = this.initializePhotoDrawingPlus(overlay, context, listeners.signal,
             (...args) => drawNewLens(this, context, ...args), (...args) => paintPrecision(this, ...args));
         this.initializePhotoAnnotationEditor(overlay, context, listeners.signal);
+        this.initializePhotoQuickControls(overlay, context, listeners.signal);
+        this.installPhotoStackPress(overlay, context, listeners.signal);
         const grid = overlay.querySelector('.shift-photo-compare-grid');
         let frame = 0;
         const pending = new Set();
@@ -1968,7 +1986,7 @@
                 if (!localLayer(layer) && (type === 'childList' || target.dataset.mode === 'mosaic')) {
                     grid.querySelectorAll('.shift-photo-compare-mark-layer:has([data-lens-zoom])').forEach(queue);
                 }
-                if (layer.querySelector('[data-lens-zoom],[data-spotlight],[data-highlighter],[data-arrow-target],.photo-drawing-effects,.photo-registration,[data-line-alpha],[data-fill-alpha],[data-curve],[data-shape-vertices],[data-arc-sweep],.photo-custom-ink,[data-mode="arrow"],[data-copy-group]') ||
+                if (layer.querySelector('[data-lens-zoom],[data-spotlight],[data-highlighter],[data-arrow-target],[data-leader-for],[data-corner-round],[data-measure-kind],.photo-measure-readings,.photo-drawing-effects,.photo-registration,[data-line-alpha],[data-fill-alpha],[data-curve],[data-shape-vertices],[data-arc-sweep],.photo-custom-ink,[data-mode="arrow"],[data-copy-group]') ||
                     layer.parentElement?.querySelector(':scope > .photo-aligned-base')) queue(layer);
             }
         });
@@ -1977,7 +1995,7 @@
                 'class', 'style', 'data-points', 'data-lens-zoom', 'data-lens-x', 'data-lens-y', 'data-lens-width', 'data-lens-height', 'data-spotlight',
                 'data-lens-color', 'data-lens-stroke', 'data-lens-round', 'data-lens-shadow', 'data-lens-leader',
                 'data-lens-caption', 'data-lens-caption-side', 'data-highlighter', 'data-arrow-target', 'data-mode', 'data-color', 'data-size', 'data-angle', 'data-stroke',
-                'data-stretch', 'data-stretch-y', 'data-shape-vertices', 'data-arc-sweep', 'data-lens-ink', 'data-line-alpha', 'data-fill-alpha', 'data-curve', 'data-dashed',
+                'data-stretch', 'data-stretch-y', 'data-shape-vertices', 'data-corner-round', 'data-extra-contours', 'data-leader-for', 'data-leader-id', 'data-measure-kind', 'data-measure-text', 'data-text', 'data-arc-sweep', 'data-lens-ink', 'data-line-alpha', 'data-fill-alpha', 'data-curve', 'data-dashed',
                 'data-inner-outline', 'data-outline', 'data-fill-pattern', 'data-fill-with-border', 'data-arrow-head-hidden', 'data-copy-group'
             ] });
             grid.addEventListener('load', e => {

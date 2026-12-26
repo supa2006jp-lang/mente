@@ -34389,7 +34389,7 @@
         this.clearShiftPhotoCompareFreehandConversionPreview();
         document.querySelectorAll('.shift-photo-compare-mark.overlap-choice-preview')
             .forEach(mark => mark.classList.remove('overlap-choice-preview'));
-        document.querySelectorAll('.shift-photo-compare-image-context-menu').forEach(menu => menu.remove());
+        document.querySelectorAll('.shift-photo-compare-image-context-menu').forEach(menu => { menu._stopPhotoThumbs?.(); menu.remove(); });
         document.querySelectorAll('.shift-photo-compare-table-menu').forEach(menu => menu.remove());
         document.querySelectorAll('.shift-photo-polyline-endpoint.connect-candidate')
             .forEach(edge => edge.classList.remove('connect-candidate'));
@@ -34579,7 +34579,7 @@
     getShiftPhotoCompareDirectMarkAtEvent(event, container) {
         const mark = event?.target?.closest?.('.shift-photo-compare-mark');
         if (!mark || !container?.contains?.(mark)) return null;
-        if ((mark.dataset.shapeVertices || mark.dataset.arcSweep) && !event.target.closest('button,[data-corner]')) {
+        if ((mark.dataset.shapeVertices || mark.dataset.arcSweep || mark.dataset.cornerRound) && !event.target.closest('button,[data-corner]')) {
             const hit = this.findPhotoDrawingAt(event, container, false);
             return hit === mark ? mark : null;
         }
@@ -38607,7 +38607,7 @@
         const forPointer = action => e => {
             if (e.pointerId !== event.pointerId) return;
             if (e.cancelable) e.preventDefault();
-            action(e);
+            action(this.photoCursorEvent?.(e) || e);
         };
         window.addEventListener('pointermove', forPointer(move), options);
         window.addEventListener('pointerup', forPointer(end), options);
@@ -39263,6 +39263,7 @@
             this.showShiftPhotoCompareActionMessage(`${this.getShiftPhotoCompareMarkLabel(mark, Number(button.dataset.overlapIndex))}を選択しました。`);
         });
         panel.appendChild(menu);
+        this.photoOverlapPreviews?.(menu, choices);
         const menuRect = menu.getBoundingClientRect();
         const requestedLeft = (Number(event?.clientX) || panelRect.left + 12) - panelRect.left + 8;
         const requestedTop = (Number(event?.clientY) || panelRect.top + 12) - panelRect.top + 8;
@@ -39675,6 +39676,7 @@
     }
 
     startShiftPhotoCompareMarkDrag(event, wrap) {
+        event = this.photoCursorEvent?.(event) || event;
         this.closeShiftPhotoCompareImageContextMenu();
         if (this._shiftPhotoCompareGlobalTarget) return;
         const mode = this._shiftPhotoCompareMarkMode;
@@ -39792,6 +39794,7 @@
     }
 
     startShiftPhotoCompareGlobalMarkDrag(event, layer) {
+        event = this.photoCursorEvent?.(event) || event;
         this.closeShiftPhotoCompareImageContextMenu();
         const mode = this._shiftPhotoCompareMarkMode;
         if (!layer || event.button !== 0 || this._shiftPhotoCompareContext?.cancelDrawing
@@ -43192,7 +43195,12 @@
         ctx.restore();
     }
 
-    async drawShiftPhotoCompareMark(ctx, mark, rect, sizeScale = 1, pass = '') {
+    async drawShiftPhotoCompareMark(ctx, mark, rect, sizeScale = 1, pass = '', skipReading = false) {
+        if (!pass && !skipReading && mark.dataset.measureKind) {
+            await this.drawShiftPhotoCompareMark(ctx, mark, rect, sizeScale, pass, true);
+            this.paintPhotoReading(ctx, mark, rect, sizeScale);
+            return;
+        }
         if (!pass && !mark.dataset.highlighter && (mark.dataset.lineAlpha != null || mark.dataset.fillAlpha != null)) {
             return this.paintPhotoAlpha(ctx, mark, rect, sizeScale);
         }
@@ -44163,7 +44171,7 @@
         const solidSymbol = !mark.dataset.arcSweep && mark.dataset.fillWithBorder === '1'
             && (!mark.dataset.fillPattern || mark.dataset.fillPattern === 'solid')
             && ['circle', 'triangle', 'rect'].includes(mode);
-        const shapeVertices = this.photoVertices?.(mark.dataset);
+        const shapeVertices = this.photoOutlineRings?.(mark.dataset);
         const drawOutlinedStroke = (drawPath, width = ctx.lineWidth, customDashPattern = null, customLineCap = '') => {
             if (pass === 'fill') return;
             const dashPattern = dashed
@@ -44232,8 +44240,10 @@
             const drawTriangle = () => {
                 ctx.beginPath();
                 if (shapeVertices) {
-                    shapeVertices.forEach(([x, y], i) => i ? ctx.lineTo(x * size, y * size) : ctx.moveTo(x * size, y * size));
-                    ctx.closePath();
+                    for (const ring of shapeVertices) {
+                        ring.forEach(([x, y], i) => i ? ctx.lineTo(x * size, y * size) : ctx.moveTo(x * size, y * size));
+                        ctx.closePath();
+                    }
                     return;
                 }
                 // Solid triangles use the same proportions as the SVG preview.

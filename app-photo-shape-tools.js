@@ -26,6 +26,7 @@
             get unit() { return scene.photo.width / Math.max(1,canvas.clientWidth); },
             get ready() { return !!base; },
             project(pt) {
+                pt=ui.app.photoCursorEvent?.(pt)||pt;
                 const bounds = canvas.getBoundingClientRect(), r = scene.photo;
                 return [r.x+r.width*limit((pt.clientX-bounds.left)/bounds.width,0,1),
                     r.y+r.height*limit((pt.clientY-bounds.top)/bounds.height,0,1)];
@@ -138,6 +139,8 @@
             items[key]=button(bar,text,()=>{ if(key!==mode) {mode=key;reset();} },'shape-'+key);
             items[key].hidden=!!editing && key!=='arc';
         }
+        if(!editing&&selected.length===1&&['rect','triangle'].includes(selected[0].dataset.mode))
+            button(bar,'選択中の輪郭・角丸を編集',()=>ui.render('contour'),'edit-contour');
         const options=row(body);
         const color=node(node(options,'label','色','pa-field'),'input');
         color.type='color';color.setAttribute('aria-label','図形の色');
@@ -306,6 +309,15 @@
         }
         return offsets;
     };
+    P.photoGridOffsets = function (columns,rows,dx,dy) {
+        const valid=n=>Number.isInteger(n)&&n>=1&&n<=48;
+        if(!valid(columns)||!valid(rows)||![dx,dy].every(v=>Number.isFinite(v)&&Math.abs(v)>=1&&Math.abs(v)<=5000)) return [];
+        const offsets=[];
+        for(let j=0;j<rows;j++)for(let i=0;i<columns;i++){
+            if(i||j)offsets.push([i*dx,j*dy]);
+        }
+        return offsets;
+    };
     P.photoRepeatEditor = function (ui) {
         const {app,body,selected,wrapOf,primary,commit,hint,say,select,row,check,button,stateOf}=ui;
         const bundle=app.photoDrawingBundle(selected);
@@ -314,10 +326,16 @@
             return;
         }
         const wrap=wrapOf(selected[0]), bar=row(body);
-        const mode=select(bar,'配置方向',['横方向','縦方向','円周上']);
+        const mode=select(bar,'配置方向',['横方向','縦方向','円周上','格子状']);
         const count=app.photoNumericField(ui,bar,'元を含む個数',4,2,48);
         const gap=app.photoNumericField(ui,bar,'中心間隔 px',50,1,5000,.5);
         const reverse=check(bar,'逆方向',false);
+        const gridFields=row(body);
+        const cols=app.photoNumericField(ui,gridFields,'横の個数',3,1,48);
+        const rows=app.photoNumericField(ui,gridFields,'縦の個数',3,1,48);
+        const dx=app.photoNumericField(ui,gridFields,'横間隔 px',50,1,5000,.5);
+        const dy=app.photoNumericField(ui,gridFields,'縦間隔 px',50,1,5000,.5);
+        const left=check(gridFields,'左へ',false),up=check(gridFields,'上へ',false);
         const opts=row(body);
         const rField=app.photoNumericField(ui,opts,'半径 px',60,1,5000,.5);
         const orient=select(opts,'円の中心',['元の左','元の右','元の上','元の下','写真を押して指定']);
@@ -350,7 +368,9 @@
         const redraw=()=>{if(view.ready)view.draw();};
         function paint({scene,ctx,unit}) {
             const {photo:r}=scene, ax=r.x+fraction[0]*r.width,ay=r.y+fraction[1]*r.height, anchor=[ax,ay];
-            const axis=['x','y','radial'][+mode.value], radial=axis==='radial';
+            const axis=['x','y','radial','grid'][+mode.value], radial=axis==='radial',grid=axis==='grid';
+            gridFields.hidden=!grid;
+            count.parentElement.hidden=reverse.parentElement.hidden=grid;
             const n=Math.round(value(count));
             const vec=[[-1,0],[1,0],[0,-1],[0,1]][+orient.value];
             if(vec)pivot=[ax+vec[0]*value(rField),ay+vec[1]*value(rField)];
@@ -358,14 +378,15 @@
                 pivot ||= [r.x+r.width/2,r.y+r.height/2];
                 rField.value=Math.round(dist(pivot,anchor)*10)/10;
             }
-            opts.hidden=!radial;rField.disabled=!vec;gap.parentElement.hidden=radial;
-            tip.textContent=radial?'写真上を押すとそこが円の中心になります。元の向きを保ったまま等間隔に並べます。':
+            opts.hidden=!radial;rField.disabled=!vec;gap.parentElement.hidden=radial||grid;
+            tip.textContent=grid?'元の図形を含めた縦横の個数と、中心から中心までの間隔を指定します。初期方向は右下です。':radial?'写真上を押すとそこが円の中心になります。元の向きを保ったまま等間隔に並べます。':
                 '元の図形の中心から次の中心までの間隔を指定します。「逆方向」で左や上へ並べます。';
-            const all=app.photoRepeatOffsets(axis,n,value(gap),anchor,pivot,reverse.checked);
+            const all=grid?app.photoGridOffsets(Math.round(value(cols)),Math.round(value(rows)),(left.checked?-1:1)*value(dx),(up.checked?-1:1)*value(dy)):
+                app.photoRepeatOffsets(axis,n,value(gap),anchor,pivot,reverse.checked);
             accepted=all.filter(([dx,dy])=>source.every(p=>p.x*r.width+dx>=-.001&&p.y*r.height+dy>=-.001&&
                 p.x*r.width+dx<=r.width+.001&&p.y*r.height+dy<=r.height+.001));
             if(radial&&dist(pivot,anchor)<2)accepted=[];
-            const limitExceeded=selected.length*all.length>160;
+            const limitExceeded=selected.length*accepted.length>160;
             if(limitExceeded)accepted=[];
             ctx.save();
             ctx.lineWidth=1.5*unit;ctx.strokeStyle='#2dd4bf';ctx.fillStyle='#2dd4bf';ctx.setLineDash([6*unit,4*unit]);
@@ -373,6 +394,12 @@
             if(radial){
                 ctx.arc(...pivot,dist(pivot,anchor),0,Math.PI*2);ctx.stroke();
                 ctx.beginPath();ctx.arc(...pivot,5*unit,0,Math.PI*2);ctx.fill();
+            }else if(grid&&accepted.length){
+                const xs=new Set([0]),ys=new Set([0]);
+                for(const [x,y] of accepted){xs.add(x);ys.add(y);}
+                for(const x of xs){ctx.moveTo(ax+x,ay+Math.min(...ys));ctx.lineTo(ax+x,ay+Math.max(...ys));}
+                for(const y of ys){ctx.moveTo(ax+Math.min(...xs),ay+y);ctx.lineTo(ax+Math.max(...xs),ay+y);}
+                ctx.stroke();
             }else if(accepted.length) {
                 ctx.moveTo(ax,ay);ctx.lineTo(ax+accepted.at(-1)[0],ay+accepted.at(-1)[1]);ctx.stroke();
             }
@@ -382,17 +409,17 @@
             }
             ctx.restore();
             apply.disabled=!accepted.length||limitExceeded;
-            say(limitExceeded?'追加は合計160件までです。個数を減らしてください。':!accepted.length?'間隔を縮めるか、方向や中心を変更してください。':
-                '追加 '+accepted.length+'組（'+selected.length*accepted.length+'件）'+(accepted.length<n-1?' ・ 写真外の '+(n-1-accepted.length)+'組は除外':''));
+            say(limitExceeded?'追加は合計160件までです。個数を減らしてください。':!all.length?'元を含めて2個以上にしてください。':!accepted.length?'間隔を縮めるか、方向や中心を変更してください。':
+                '追加 '+accepted.length+'組（'+selected.length*accepted.length+'件）'+(accepted.length<all.length?' ・ 写真外の '+(all.length-accepted.length)+'組は除外':''));
         }
-        for(const el of [mode,count,gap,reverse,rField,orient])el.oninput=el.onchange=redraw;
+        for(const el of [mode,count,gap,reverse,rField,orient,cols,rows,dx,dy,left,up])el.oninput=el.onchange=redraw;
         view.canvas.onpointerdown=e=>{
             if(e.button||!view.ready||mode.value!=='2')return;
             e.preventDefault();pivot=view.project(e);orient.value='4';redraw();
         };
-        apply.disabled=true;opts.hidden=true;
+        apply.disabled=true;gridFields.hidden=opts.hidden=true;
         const size=Math.min(120,Math.max(14,bundle.width/5));
-        gap.value=Math.round(size);rField.value=Math.round(size/2);
+        dx.value=dy.value=gap.value=Math.round(size);rField.value=Math.round(size/2);
         const seq=++sequence;
         view.load(wrap).then(async()=>{
             if(!view.ready)return;

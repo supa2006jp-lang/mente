@@ -20771,6 +20771,412 @@ test('photo drawing extensions: precision tools, measurement and comparison', { 
     await run(()=>app.closeShiftPhotoCompare());
 });
 
+test('photo inspection: favorites, reshaping, touch, dimensions and combined reports', { timeout: 320000 }, async t => {
+    const { run, page, downloadDir, press, click, drag, mouse, resize, screenshot, layer, bounds, reset, history, settle, near, base, rect, key } =
+        await startPhotoSelectionHarness(t);
+    const dialog = '.photo-annotations', act = name => dialog+' [data-anno-action="'+name+'"]';
+    const tab = name => '[data-anno-tab="'+name+'"]';
+    const input = name => dialog+' [aria-label="'+name+'"]';
+    const marks = () => run(() => drawing.marks());
+    const show = async name => {
+        await press('.photo-annotation-trigger'); await settle();
+        await press(tab(name)); await settle();
+        assert.equal(await run(() => document.querySelector('.photo-annotations').dataset.panel),name);
+    };
+    const set = async (s,v) => {
+        await run((s,v) => {
+            const el = document.querySelector(s);
+            if (el.type === 'checkbox') el.checked = v;
+            else el.value = v;
+            for (const type of ['input','change']) el.dispatchEvent(new Event(type,{bubbles:true}));
+        },s,v);
+        await settle();
+    };
+    const actOn = async name => hit(act(name));
+    const apply = async () => {
+        await actOn('apply');
+        assert.equal(await run(() => document.querySelector('.photo-annotations').open),false,
+            await run(() => document.querySelector('.photo-annotations footer').innerText));
+    };
+    const at = async (selector,x,y,dx=0,dy=0) => {
+        const b = await bounds(selector);
+        await drag(b.x + b.w*x, b.y + b.h*y, dx*b.w, dy*b.h); await settle();
+    };
+    const enabled = name => run(s => !document.querySelector(s).disabled,act(name));
+    const capture = photoOutputSampler(run);
+    const lens = { ...base,x:28,y:50,stretch:1.25,lensZoom:2,lensX:74,lensY:46,lensWidth:23,lensHeight:21,outline:false,lensLeader:'none' };
+    const line = { tool:'line',xy:[.2,.4,.8,.4],width:.019,color:'#ef2929',both:false };
+    const ink = { ...lens, lensInk:JSON.stringify([line,{...line,color:'#2463eb'}]) };
+    const pair = async (m=[]) => {
+        await run(async m => { await drawing.open(2,m); app.setShiftPhotoCompareMarkModeDirect('move'); await drawing.settle(); },m);
+    };
+    const close = () => actOn('close');
+    const undo = async () => { await key('z',2); await settle(); };
+    const screen = name => screenshot('inspection-'+name);
+    const a = '[data-anno-image="base"]', b = '[data-anno-image="target"]', view = '[data-anno-image="comparison"]';
+    const studio = '.pa-studio canvas';
+    const choose = async (i=0) => {
+        await run(i => app.selectShiftPhotoCompareMark(drawing.layer().querySelectorAll('.shift-photo-compare-mark')[i]),i); await settle();
+    };
+    const tick = async name => {
+        await run(name=>{
+            const input=Array.from(document.querySelectorAll('.photo-annotations .pa-check')).find(el=>el.textContent===name);
+            if(!input)throw Error('Missing '+name);
+            input.querySelector('input').click();
+        },name);await settle();
+    };
+    const trace = async (selector,pts) => {
+        const r=await bounds(selector);
+        for (const [i,[x,y]] of pts.entries()) await mouse(!i?'mousePressed':i===pts.length-1?'mouseReleased':'mouseMoved',r.x+x*r.w,r.y+y*r.h);
+        await settle();
+    };
+    const again=async()=>await run(async()=>{
+        const list=drawing.marks();await drawing.open(1,list);app.setShiftPhotoCompareMarkModeDirect('move');await drawing.settle();
+    });
+    const waitScene=async(selector=studio)=>page.waitFor("document.querySelector("+JSON.stringify(selector)+")?.width>1",'picture in the annotation tool');
+    const samplePair = async (marks=[])=>{
+        await pair(marks);
+        await run(async()=>{
+            const images=Array.from(document.querySelectorAll('.shift-photo-compare-image-wrap > img'));
+            for (const [i,img]of images.entries()){
+                const c=document.createElement('canvas');c.width=1200;c.height=800;
+                const g=c.getContext('2d');g.fillStyle='#cbd5e1';g.fillRect(0,0,c.width,c.height);
+                g.fillStyle='#31425a';g.fillRect(72,320,1056,160);
+                if(i){g.fillStyle='#ee6202';g.fillRect(220,345,145,110);g.fillRect(849,345,115,110);}
+                img.src=c.toDataURL();await img.decode();
+            }
+            await drawing.settle();
+        });
+    };
+    const bothMarks=()=>run(()=>app.captureImageEditSnapshot().wraps.map(w=>w.marks));
+    const openPanel=async name=>{
+        await press('.photo-annotation-trigger');await settle();
+        if(await run(()=>document.querySelector('.photo-annotations')?.dataset.panel)!==name)await hit(tab(name));
+        await settle();
+        assert.equal(await run(()=>document.querySelector('.photo-annotations').dataset.panel),name);
+    };
+    const hit=async selector=>{
+        await run(s=>document.querySelector(s)?.scrollIntoView({block:'nearest',inline:'nearest'}),selector);
+        await settle();await press(selector);await settle();
+    };
+    const visible=s=>run(s=>!!document.querySelector(s)?.getClientRects().length,s);
+    const data=s=>run(s=>document.querySelector(s)?.value,s);
+    const status=()=>run(()=>document.querySelector('.photo-annotations footer span').textContent);
+    const photo=()=>run(()=>{
+        const r=app.getShiftPhotoCompareDisplayImageRect(drawing.wrap());
+        return {x:r.left,y:r.top,w:r.width,h:r.height};
+    });
+    const measure=async kind=>{
+        await openPanel('measure');await waitScene();
+        await actOn('measure-'+kind);
+        assert.equal(await run(s=>document.querySelector(s).getAttribute('aria-pressed'),act('measure-'+kind)),'true');
+    };
+    const png=async name=>{
+        await actOn('save-report');
+        const f=await until(()=>fs.readdirSync(downloadDir).find(n=>n.includes(name)&&n.endsWith('.png')),'inspection '+name,14000);
+        const bytes=fs.readFileSync(path.join(downloadDir,f));
+        assert.equal(bytes.subarray(1,4).toString(),'PNG');
+        if(process.env.PHOTO_TOOLBAR_SCREENSHOTS)fs.copyFileSync(path.join(downloadDir,f),path.join(os.tmpdir(),'photo-drawing-inspection-output-'+name+'.png'));
+        return [bytes.readUInt32BE(16),bytes.readUInt32BE(20)];
+    };
+    await t.test('pin, reorder, run and remove favorites after reopening',async()=>{
+        await reset();await press('.photo-assist-trigger');await settle();await hit('.photo-fav-open');
+        assert.ok(await visible(act('favorite-arrow')));
+        for(const n of ['arrow','solidRect','palette','contour','measure','precision','wipe'])await actOn('favorite-'+n);
+        await actOn('favorite-order-solidRect--1');await apply();
+        const ids=()=>run(()=>Array.from(document.querySelectorAll('.photo-favorite-strip [data-favorite]'),b=>b.dataset.favorite));
+        assert.deepEqual(await ids(),['solidRect','arrow','palette','contour','measure','precision','wipe']);
+        await screen('favorites');await hit('[data-favorite=solidRect]');
+        assert.deepEqual(await run(()=>[app._shiftPhotoCompareMarkMode,app.isShiftPhotoCompareSolidTool('rect')]),['rect',true]);
+        await pair();assert.equal((await ids())[0],'solidRect');
+        await hit('[data-favorite=wipe]');
+        assert.equal(await run(()=>document.querySelector('[data-anno-action="view-wipe"]').getAttribute('aria-pressed')),'true');
+        await close();await hit('.photo-favorite-edit');await actOn('favorite-none');await apply();
+        assert.equal(await visible('.photo-favorite-strip'),false);
+    });
+    await t.test('long press opens a preview for each stacked mark and a drag cancels the hold',async()=>{
+        await reset([{...base,fillWithBorder:true},{...base,mode:'circle',fillWithBorder:true,size:60,color:'#3b82f6'}]);
+        const p=await bounds(rect);
+        await mouse('mousePressed',p.cx,p.cy);
+        await page.waitFor('document.querySelectorAll(".photo-stack-thumb").length===2','two stack thumbnails');
+        await mouse('mouseReleased',p.cx,p.cy);await settle();await screen('overlap');
+        await hit('[data-overlap-index="1"]');
+        assert.equal(await run(()=>app.getShiftPhotoCompareSelectedMarks()[0]?.dataset.mode),'rect');
+        await mouse('mousePressed',p.cx,p.cy);await mouse('mouseMoved',p.cx+28,p.cy+3);
+        await run(()=>new Promise(r=>setTimeout(r,580)));
+        assert.equal(await visible('.shift-photo-overlap-chooser'),false);
+        await mouse('mouseReleased',p.cx+28,p.cy+3);await settle();
+    });
+    await t.test('cut a hole, add a protrusion, change corner radius and retain unpainted pixels on export',async()=>{
+        const shape={...base,x:50,y:50,size:135,stretch:1.25,fillWithBorder:true,outline:false,stroke:.35,
+            polygon:'1',shapeVertices:'[[-0.5,-0.5],[0.5,-0.5],[0.5,0.5],[-0.5,0.5]]'};
+        await reset([shape]);await choose();
+        const b=await bounds(rect),r=await photo();
+        const relative=(x,y)=>[(b.cx-r.x+x)/r.w,(b.cy-r.y+y)/r.h];
+        await openPanel('contour');await waitScene();await actOn('contour-trim');
+        const ring=[[-28,-24],[28,-24],[28,24],[-28,24],[-28,-24]].map(p=>relative(...p));
+        await trace(studio,ring);
+        assert.ok(await enabled('apply'),await status());
+        await actOn('undo');assert.equal(await enabled('apply'),false);
+        await actOn('redo');await actOn('contour-add');
+        await trace(studio,[[57,-16],[122,-18],[122,19],[57,19],[57,-16]].map(p=>relative(...p)));
+        await set(input('角の丸み'),38);await screen('contour');await apply();
+        const [saved]=await marks();assert.equal(saved.cornerRound,38);
+        assert.equal(JSON.parse(saved.extraContours).length,1);assert.ok(JSON.parse(saved.shapeVertices).length>=6);
+        const testPixels=async()=>{
+            const m=await bounds(rect);
+            for(const mode of ['photo','saved','manager']){
+                const pix=await capture(mode,[[b.cx,b.cy],[b.cx-45,b.cy],[b.cx+103,b.cy]]);
+                const red=p=>p[0]>170&&p[1]<90&&p[2]<90;
+                assert.deepEqual(pix.map(red),[false,true,true],mode+' '+JSON.stringify(pix)+' '+m.w);
+            }
+        };
+        await testPixels();await undo();assert.equal((await marks())[0].extraContours,undefined);
+        await key('y',2);await settle();await again();await testPixels();
+        await openPanel('contour');await waitScene();await actOn('corners-clear');await apply();
+        assert.equal((await marks())[0].cornerRound,undefined);
+    });
+    await t.test('round an ordinary box without converting its vertices and honor the curved corners',async()=>{
+        await reset([{...base,stretch:3,fillWithBorder:true,outline:false,stroke:.35}]);await choose();
+        await openPanel('contour');await waitScene();await set(input('角の丸み'),100);await apply();
+        const [m]=await marks();assert.equal(m.cornerRound,100);assert.equal(m.shapeVertices,undefined);
+        await page.waitFor('drawing.layer().querySelector(".photo-custom-ink")','rounded live path');
+        const b=await bounds(rect);
+        const px=await capture('photo',[[b.cx,b.cy],[b.x+1,b.y+1],[b.x+22,b.y+8]]);
+        assert.ok(px[0][0]-px[0][1]>110&&px[1][0]-px[1][1]<80,JSON.stringify(px));
+        assert.ok(px[2][0]-px[2][1]>110,'rounding follows the shorter side '+JSON.stringify(px));
+        await again();assert.equal((await marks())[0].cornerRound,100);
+    });
+    await t.test('move a label and keep the tips of multiple independent leaders on the inspected points',async()=>{
+        await reset([{...base,mode:'text',size:32,stretch:1,text:'点検箇所'}]);await choose();
+        await openPanel('leaders');await waitScene();
+        for(const p of [[.17,.2],[.8,.31],[.63,.81]])await at(studio,...p);
+        await set(input('矢印の色'),'#1d4ed8');await screen('leaders');await apply();
+        const [label,...arrows]=await marks();
+        assert.equal(arrows.length,3);
+        assert.ok(arrows.every(m=>m.mode==='arrow'&&m.color==='#1d4ed8'&&m.leaderFor&&m.leaderFor===label.leaderId));
+        const ends=()=>run(()=>Array.from(drawing.layer().querySelectorAll('[data-leader-for]'),m=>app.getShiftPhotoCompareArrowEndpointPixels(m,drawing.wrap())));
+        const before=await ends();
+        await run(()=>{const m=drawing.layer().querySelector('.text');m.style.left='60%';app.syncShiftPhotoCompareMarks(drawing.wrap());});
+        await settle();
+        const after=await ends();
+        after.forEach(({start,end},i)=>{
+            near(end.x,before[i].end.x,'tip x',.3);near(end.y,before[i].end.y,'tip y',.3);
+            assert.ok(Math.hypot(start.x-before[i].start.x,start.y-before[i].start.y)>5);
+        });
+        await again();await openPanel('leaders');await waitScene();await actOn('leader-remove');await apply();
+        assert.equal((await marks()).filter(m=>m.leaderFor).length,2);
+        await undo();assert.equal((await marks()).filter(m=>m.leaderFor).length,3);
+    });
+    await t.test('grid preview sets row and column distances, skips out-of-frame cells and commits one undo step',async()=>{
+        await reset([{...base,x:43,y:48,size:24,stretch:1}]);await choose();
+        await openPanel('repeat');await waitScene();await set(input('配置方向'),3);
+        await set(input('横の個数'),4);await set(input('縦の個数'),3);
+        await set(input('横間隔 px'),39);await set(input('縦間隔 px'),41);
+        await tick('左へ');await screen('grid');await apply();
+        const rows=await run(()=>Array.from(drawing.layer().querySelectorAll('.rect'),m=>{
+            const r=m.getBoundingClientRect();return [Math.round(r.left),Math.round(r.top)];}));
+        assert.equal(rows.length,12);
+        near(rows[0][0]-rows[3][0],117,'3 spaces');near(rows[8][1]-rows[0][1],82,'2 spaces');
+        await undo();assert.equal((await marks()).length,1);
+        await choose();await openPanel('repeat');await waitScene();await set(input('配置方向'),3);await set(input('縦間隔 px'),4900);
+        assert.match(await status(),/写真外/);await close();
+    });
+    await t.test('use calibrated diameter and area and an uncalibrated three-point angle with editable results',async()=>{
+        await reset();await measure('angle');
+        for(const p of [[.2,.63],[.49,.63],[.49,.24]])await at(studio,...p);
+        assert.match(await status(),/角度 約 (89|90)/);
+        await screen('angle');await apply();
+        const [angle]=await marks();
+        assert.equal(angle.measureKind,'angle');assert.equal(angle.points.length,3);
+        assert.match(angle.measureText,/°/);
+        await again();
+        assert.equal(await run(()=>drawing.layer().querySelectorAll('.photo-measure-readings').length),1);
+        const guide={mode:'photoGuide',scale:{a:[.2,.15],b:[.7,.15],length:100,unit:'mm'}};
+        await reset([guide]);await measure('diameter');await at(studio,.34,.55,.25,0);
+        assert.match(await status(),/直径 約 (49|50)/);await screen('diameter');await apply();
+        const diameter=(await marks()).find(m=>m.measureKind==='diameter');
+        assert.equal(diameter.mode,'circle');near(+diameter.measureText.split(' ')[2],50,'diameter',1);
+        await measure('area');
+        for(const p of [[.15,.3],[.45,.3],[.45,.6],[.15,.6]])await at(studio,...p);
+        assert.match(await status(),/面積 約 .*mm²/);await screen('area');await apply();
+        const area=(await marks()).find(m=>m.measureKind==='area');
+        assert.equal(JSON.parse(area.shapeVertices).length,4);
+        const r=await photo();
+        near(+area.measureText.split(' ')[2],3600*r.h/r.w,'calibrated area',35);
+        await again();
+        assert.deepEqual((await marks()).filter(m=>m.measureKind).map(m=>m.measureKind),['diameter','area']);
+        const b=await bounds(rect);
+        for(const type of ['photo','saved','manager']){
+            const [[r,g,blue]]=await capture(type,[[b.cx,b.cy]]);
+            assert.ok(r<90&&g<100&&blue<120||r>160&&g>160,type+' reading badge '+[r,g,blue]);
+        }
+        await run(()=>{const wrap=drawing.wrap(),s=app.photoGuideState(wrap).scale;
+            app.savePhotoGuide(wrap,{scale:{...s,length:200}});app.syncShiftPhotoCompareMarks(wrap);});
+        near(+(await marks()).find(m=>m.measureKind==='area').measureText.split(' ')[2],4*+area.measureText.split(' ')[2],'updated area',2);
+    });
+    await t.test('precision crosshair shifts touch drawing but leaves mouse, cancel and preferences independent',async()=>{
+        await reset();await hit('.photo-assist-trigger');await hit('.photo-precision-toggle');
+        assert.equal(await visible('.photo-quick-options select'),true);
+        await hit('#photo-assist [data-close]');await hit('[data-mark-mode="rect"]:not([data-solid-shape])');
+        const touch=(type,x,y)=>page.send('Input.dispatchTouchEvent',{type,
+            touchPoints:x==null?[]:[{id:2,x,y,radiusX:4,radiusY:4,force:.88}]});
+        const r=await photo(),x=r.x+.28*r.w,y=r.y+.54*r.h;
+        await page.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:3});
+        try{
+            await touch('touchStart',x,y);await settle();
+            const pos=await bounds('.photo-touch-cross');
+            near(pos.cy,y-52,'crosshair',1.6);near(pos.cx,x,'x');
+            await touch('touchMove',x+82,y+62);await settle();
+            await screen('precision');await touch('touchEnd');await settle();
+            assert.equal(await visible('.photo-touch-cross'),false);
+            const b=await bounds(rect);
+            near(b.cx,x+41,'touch x',2);near(b.cy,y-52+31,'offset y',2);
+            await reset();assert.equal(await run(()=>app._shiftPhotoCompareContext.cursorOffset),-52);
+            await hit('[data-mark-mode="freehand"]:not([data-highlighter])');
+            await touch('touchStart',x,y);await touch('touchMove',x+44,y+35);
+            await touch('touchCancel');await settle();
+            assert.equal((await marks()).length,0);
+            assert.equal(await visible('.photo-touch-cross'),false);
+            await hit('[data-mark-mode="rect"]:not([data-solid-shape])');
+            await drag(x,y,82,62);await settle();
+            near((await bounds(rect)).cy,y+31,'mouse unchanged',2);
+        }finally{
+            await page.send('Emulation.setTouchEmulationEnabled',{enabled:false});
+            await run(()=>localStorage.removeItem('photo-drawing-touch-offset'));
+        }
+    });
+    await t.test('open a movable split magnifier, change zoom and divider, export and reuse an existing window',async()=>{
+        await samplePair();const before=await bothMarks();
+        await openPanel('align');await actOn('view-wipe');await actOn('split-lens');
+        await at(view,.237,.5);
+        await set(input('拡大倍率'),3);await set(input('窓サイズ %'),54);
+        await at(view,.69,.39,.074,0);
+        assert.ok(+(await data(input('窓の境界')))>60,await status());
+        const sample=(x,y)=>run((x,y)=>{const c=document.querySelector('[data-anno-image=comparison]');
+            return [...c.getContext('2d').getImageData(x*c.width,y*c.height,1,1).data];},x,y);
+        const left=await sample(.67,.42),right=await sample(.81,.42);
+        assert.ok(left[0]<90&&right[0]>185&&right[1]<150,JSON.stringify([left,right]));
+        await at(view,.57,.53,-.25,.14);
+        await screen('split');
+        await actOn('comparison-export');await set(input('画像の説明'),'左右の窓を見比べる');
+        assert.equal((await png('左右比較'))[0],1152);
+        await close();assert.deepEqual(await bothMarks(),before);
+        await samplePair([lens]);await choose();await openPanel('ink');await actOn('ink-split');
+        assert.equal(await visible(input('窓の境界')),true);
+        assert.equal(await data(input('拡大倍率')),'1');await close();
+    });
+    await t.test('include and exclude rectangles limit detection and the statistic before placing the remaining mark',async()=>{
+        await samplePair();await openPanel('align');await actOn('view-diff');
+        const count=()=>run(()=>document.querySelectorAll('.pa-comparison-tools [data-region]').length);
+        await actOn('comparison-tools');assert.equal(await count(),2);
+        await actOn('detection-area');await at(view,.08,.31,.32,.42);assert.equal(await count(),1);
+        assert.match(await run(()=>document.querySelector('.pa-diff-stats').textContent),/指定範囲/);
+        await at(view,.65,.29,.26,.46);assert.equal(await count(),2);
+        await actOn('area-exclude');await at(view,.68,.37,.16,.24);assert.equal(await count(),1);
+        await actOn('area-undo');assert.equal(await count(),2);
+        await at(view,.68,.37,.16,.24);await screen('scope');await actOn('area-done');
+        assert.equal(await count(),1);await actOn('comparison-apply');
+        const list=await bothMarks();assert.deepEqual(list.map(l=>l.length),[0,1]);
+        near(list[1][0].imageX??list[1][0].x,24.4,'left change',1.2);
+        await undo();assert.deepEqual(await bothMarks(),[[],[]]);
+    });
+    await t.test('reject degenerate corners and rectify both photos non-destructively through restore and undo',async()=>{
+        await samplePair();const before=await bothMarks();
+        await openPanel('align');await actOn('align-four');
+        const corners=[[.12,.25],[.88,.23],[.93,.76],[.07,.79]];
+        for(const p of corners)await at(a,...p);
+        for(const p of [[.1,.2],[.9,.2],[.12,.78],[.89,.72]])await at(b,...p);
+        assert.equal(await enabled('apply'),false);assert.match(await status(),/時計回り/);
+        await actOn('restart');
+        for(const p of corners)await at(a,...p);
+        for(const p of [[.18,.23],[.88,.3],[.83,.82],[.1,.71]])await at(b,...p);
+        assert.equal(await enabled('apply'),true,await status());
+        await screen('corners');await actOn('view-blend');await screen('aligned');await apply();
+        const after=await bothMarks();
+        assert.ok(after.every(m=>m.length===1&&m[0].mode==='registration'&&m[0].matrix.length===9));
+        const count=()=>run(()=>document.querySelectorAll('.photo-aligned-base').length);
+        assert.equal(await count(),2);
+        await undo();assert.deepEqual(await bothMarks(),before);
+        await key('y',2);await settle();assert.deepEqual(await bothMarks(),after);
+        const pixels=await run(async()=>{
+            const wrap=drawing.wrap(),c=await app.renderShiftPhotoCompareWrapToCanvas(wrap);
+            return Array.from(c.getContext('2d').getImageData(c.width*.5,c.height*.5,1,1).data);
+        });
+        assert.ok(pixels[0]>32&&pixels[0]<90,JSON.stringify(pixels));
+        await openPanel('align');await actOn('reset-pair');assert.deepEqual(await bothMarks(),before);
+        await openPanel('align');await actOn('align-four');await set(input('補正方法'),1);
+        for(const p of corners)await at(a,...p);
+        for(const p of [[.18,.23],[.88,.3],[.83,.82],[.1,.71]])await at(b,...p);
+        await apply();assert.deepEqual((await bothMarks()).map(ms=>ms.length),[0,1]);
+    });
+    await t.test('render a captioned three-panel PNG and inspect pixels in all panes without changing the photos',async()=>{
+        await samplePair();const before=await bothMarks();
+        await openPanel('align');await actOn('view-wipe');await actOn('comparison-batch');
+        await set(input('画像の説明'),'カバー交換と取付位置の確認');await actOn('preview-report');
+        const preview='.pa-sheet-preview';
+        assert.equal(await visible(preview),true,await status());
+        const samples=await run(()=>{
+            const c=document.querySelector('.pa-sheet-preview'),g=c.getContext('2d');
+            return [.091,.421,.752].map(x=>[...g.getImageData(x*c.width,c.height*.53,1,1).data]);
+        });
+        assert.ok(samples[0][0]<80&&samples[1][0]>170&&samples[1][1]>65&&samples[2][0]>175&&samples[2][1]<60,JSON.stringify(samples));
+        await screen('sheet');await set(input('並べ方'),1);await actOn('preview-report');
+        assert.ok(await run(()=>document.querySelector('.pa-sheet-preview').height>document.querySelector('.pa-sheet-preview').width));
+        await set(input('並べ方'),0);const [w,h]=await png('一括出力');assert.ok(w>3450&&h>970);
+        await close();assert.deepEqual(await bothMarks(),before);
+        await pair([{...base,mode:'mosaic'}]);await openPanel('align');
+        for(const name of ['comparison-batch','split-lens','align-four','detection-area'])assert.equal(await visible(act(name)),false,name);
+        await close();
+    });
+    await t.test('the release of a long touch on a short display does not choose the first item',async()=>{
+        const touch=(type,x,y)=>page.send('Input.dispatchTouchEvent',{type,
+            touchPoints:x==null?[]:[{id:3,x,y,radiusX:4,radiusY:4,force:.9}]});
+        const original=await run(()=>[innerWidth,innerHeight]);
+        await page.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:3});
+        await page.send('Emulation.setDeviceMetricsOverride',{width:320,height:568,mobile:true,deviceScaleFactor:2});
+        try{
+            await reset([{...base,fillWithBorder:true},{...base,mode:'circle',size:48,color:'#2563eb',fillWithBorder:true}]);
+            const p=await bounds(rect);
+            await touch('touchStart',p.cx,p.cy);
+            await page.waitFor('document.querySelectorAll(".photo-stack-thumb").length===2','mobile chooser');
+            await touch('touchEnd');await settle();await run(()=>new Promise(r=>setTimeout(r,380)));
+            const item='[data-overlap-index="1"]';
+            assert.ok(await visible(item));
+            const r=await bounds(item);
+            await touch('touchStart',r.cx,r.cy);await touch('touchEnd');await settle();
+            await page.waitFor('app.getShiftPhotoCompareSelectedMarks()[0]?.dataset.mode==="rect"','second mark selected');
+        }finally{
+            await page.send('Emulation.setTouchEmulationEnabled',{enabled:false});
+            await page.send('Emulation.setDeviceMetricsOverride',{width:original[0],height:original[1],mobile:false,deviceScaleFactor:1});
+            await settle();
+        }
+    });
+    await t.test('save, reopen and edit mixed geometry, leaders, a measured shape and perspective alignment',async()=>{
+        const shape={...base,cornerRound:23,polygon:'1',fillWithBorder:true,
+            shapeVertices:'[[-0.5,-0.5],[0.5,-0.5],[0.5,0.5],[-0.5,0.5]]',extraContours:'[[[-0.2,-0.2],[-0.2,0.2],[0.2,0.2],[0.2,-0.2]]]'};
+        const registration={mode:'registration',matrix:[1,.03,0,.02,1,.03,.02,0,1]};
+        await reset([shape,{...base,x:21,y:22,mode:'text',text:'点検',size:28,leaderId:'caption168'},
+            {...base,x:37,y:22,mode:'arrow',stretch:3,size:24,leaderFor:'caption168'},
+            {...base,x:75,y:62,mode:'circle',stretch:1,measureKind:'diameter',measureText:'直径 約 50 mm'},registration]);
+        const originals=await marks();assert.equal(originals.length,5);
+        await run(()=>app.updateShiftPhotoCompareCaption(0,'点検記録・輪郭と補正'));
+        assert.equal(await run(async()=>await app.saveShiftPhotoCompare()),true);
+        await reset();
+        await run(async()=>{
+            const v=app.getImageEditVersions().filter(v=>v.kind==='saved').at(-1);
+            app.applyImageEditSnapshot(v.snapshot,false,true);await drawing.settle();
+        });
+        const saved=await marks();assert.equal(saved.length,5);
+        assert.equal(saved[0].cornerRound,23);assert.deepEqual(JSON.parse(saved[0].extraContours),JSON.parse(shape.extraContours));
+        assert.equal(saved[1].leaderId,saved[2].leaderFor);assert.equal(saved[1].leaderId,'caption168');
+        assert.equal(saved[3].measureText,'直径 約 50 mm');assert.deepEqual(saved[4],registration);
+        await choose(0);await openPanel('contour');await waitScene();await set(input('角の丸み'),62);await apply();
+        assert.equal((await marks())[0].cornerRound,62);await undo();assert.equal((await marks())[0].cornerRound,23);
+    });
+    await run(()=>app.closeShiftPhotoCompare());
+});
+
 test('photo drawing effects: edit shapes, focus, link, hold and highlight', { timeout: 200000 }, async t => {
     const { run, page, key, press, drag, mouse, resize, screenshot, layer, action, bounds, center, reset, history, settle, near, base, rect } =
         await startPhotoSelectionHarness(t);

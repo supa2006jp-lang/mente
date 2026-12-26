@@ -81,6 +81,7 @@
             return;
         }
         const bar = row(body);
+        const adjust = button(bar,'描き足し・削り・角丸',()=>{ui.selected=[mark];ui.render('contour');},'edit-contour');
         const chooser = select(bar, '図形', marks.map((m,i) => photoName(wrapOf(m)) + ' ・ ' + (m.dataset.polygon ? '多角形' : names[m.dataset.mode]) +
             ' ' + (i + 1) + (app.isShiftPhotoCompareMarkLocked(m) ? '（ロック中）' : '')), Math.max(0, marks.findIndex(m => selected.includes(m))));
         const fit = button(bar, '全体を見る', () => { full = !full; background(); }, 'vertex-fit');
@@ -156,7 +157,10 @@
             ctx.fillStyle = '#334155'; ctx.fillRect(0,0,canvas.width,canvas.height);
             if (base) ctx.drawImage(base,0,0);
             const path = new Path2D();
-            coords.forEach(([x,y],i) => i ? path.lineTo(x,y) : path.moveTo(x,y)); path.closePath();
+            app.photoRoundCorners(coords,+mark.dataset.cornerRound).forEach(([x,y],i) => i ? path.lineTo(x,y) : path.moveTo(x,y)); path.closePath();
+            for (const r of app.photoExtraContours(mark.dataset)) {
+                app.photoRoundCorners(initial(r).map(display),+mark.dataset.cornerRound).forEach(([x,y],i)=>i?path.lineTo(x,y):path.moveTo(x,y));path.closePath();
+            }
             ctx.lineJoin = 'round'; ctx.strokeStyle = valid ? mark.dataset.color : '#f43f5e';
             if (mark.dataset.fillWithBorder === '1') {
                 ctx.save(); ctx.globalAlpha = .32; ctx.fillStyle = ctx.strokeStyle; ctx.fill(path); ctx.restore();
@@ -184,10 +188,10 @@
             grips.forEach((b,i) => { b.hidden = vertices.length > 4 || i >= vertices.length; b.disabled = !!drag; b.setAttribute('aria-pressed', String(active === i)); });
             position.textContent = 'X ' + Math.round(cx - scene.photo.x) + '　Y ' + Math.round(cy - scene.photo.y);
             apply.disabled = locked || !!drag || !dirty || !valid;
-            chooser.disabled = !!drag || dirty;
+            adjust.disabled = chooser.disabled = !!drag || dirty;
             undo.disabled = !!drag || !history.length; redo.disabled = !!drag || !future.length;
             fit.disabled = !!drag; reset.disabled = locked || !!drag || (!dirty && !mark.dataset.shapeVertices) || standard;
-            say(locked ? 'ロックを解除してから編集してください。' : !valid ? '辺を交差させず、頂点を離してください。' :
+            say(mark.dataset.extraContours ? '複数の輪郭があるため「描き足し・削り・角丸」から編集してください。' : locked ? 'ロックを解除してから編集してください。' : !valid ? '辺を交差させず、頂点を離してください。' :
                 (drag?.snap ? drag.snap + 'に吸着 ・ ' : '') + '頂点 ' + (active + 1) + ' を選択中' + (mark.dataset.copyGroup || mark.dataset.lensGroup ? ' ・ 連動先にも反映' : ''));
         }
         async function background() {
@@ -216,7 +220,7 @@
         function load() {
             mark = marks[+chooser.value]; scene = app.photoReviewScene(wrapOf(mark));
             if (!scene) { apply.disabled = true; return say('写真を読み込んでからもう一度開いてください。'); }
-            locked = app.isShiftPhotoCompareMarkLocked(mark);
+            locked = app.isShiftPhotoCompareMarkLocked(mark) || !!mark.dataset.extraContours;
             box = app.photoMaskGeometry(mark, scene.projection);
             vertices = initial(app.photoVertices(mark.dataset));
             original = JSON.stringify(vertices);
@@ -224,6 +228,7 @@
             background();
         }
         function point(e) {
+            e=app.photoCursorEvent?.(e)||e;
             const r = canvas.getBoundingClientRect();
             return [area.x + area.width * minmax((e.clientX - r.left) / r.width, 0, 1),
                 area.y + area.height * minmax((e.clientY - r.top) / r.height, 0, 1)];

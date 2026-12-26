@@ -372,6 +372,9 @@
         });
         pop.addEventListener('toggle', position);
         window.addEventListener('resize', position, {signal});
+        const observer=new ResizeObserver(position);
+        observer.observe(pop);
+        signal.addEventListener('abort',()=>observer.disconnect());
         const prefer = (el, key, options) => {
             try {
                 const saved = localStorage.getItem('photo-assist-' + key);
@@ -414,6 +417,7 @@
         const findWrap = p => p.target.closest?.(wrapSelector) || app.findShiftPhotoCompareImageWrapAtPoint(p.clientX, p.clientY);
         const options = {capture:true, signal};
         window.addEventListener('pointerdown',e => {
+            e=app.photoCursorEvent?.(e)||e;
             const mode = app._shiftPhotoCompareMarkMode;
             if (!Object.hasOwn(modes, mode) || context.toolbarCategory !== 'draw' || !grid.contains(e.target)
                 || e.button !== 0 || !e.isPrimary || !eligible(app,context) || e.target.closest('button,input,textarea,select,[contenteditable=true]')) return;
@@ -454,6 +458,7 @@
             });
         };
         window.addEventListener('pointermove', e => {
+            e=app.photoCursorEvent?.(e)||e;
             if ((!context.handLoupe && app._shiftPhotoCompareMarkMode !== 'inkCut') || !e.isPrimary || !grid.contains(e.target)
                 || context.toolbarCategory !== 'draw' || !eligible(app,context) || overlay.classList.contains('photo-plain-view')) return clear();
             if (app._shiftPhotoCompareMarkMode === 'inkCut') cursor(e);

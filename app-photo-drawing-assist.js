@@ -109,6 +109,7 @@
         return el;
     };
     P.setPhotoGeometrySnap = function (enabled) {
+        queueMicrotask(()=>this._shiftPhotoCompareContext?.refreshFavorites?.());
         this._photoGeometrySnap=!!enabled;
         this.clearShiftPhotoCompareSnapGuides();
         for (const el of document.querySelectorAll('[data-photo-geometry]')) el.checked=!!enabled;
@@ -150,7 +151,7 @@
         function open(e,m){
             if(!m||!m.isConnected||app.isShiftPhotoCompareMarkLocked(m))return;
             const d=m.dataset;
-            const key=d.lensZoom?'ink':d.arcSweep?'shape':d.mode==='dimension'?'measure':['rect','triangle'].includes(d.mode)?'vertices':'';
+            const key=d.lensZoom?'ink':d.arcSweep?'shape':d.leaderId||d.leaderFor?'leaders':d.mode==='dimension'||d.measureKind?'measure':d.extraContours||d.cornerRound?'contour':['rect','triangle'].includes(d.mode)?'vertices':'';
             if(!key||d.fillPattern==='svg'&&!d.lensZoom)return;
             e.stopImmediatePropagation();e.preventDefault();
             app.selectShiftPhotoCompareMark(m);
@@ -226,6 +227,7 @@
     }
     P.updatePhotoMeasurements=function (wrap) {
         const scale=this.photoGuideState(wrap)?.scale;
+        this.updatePhotoReadings?.(wrap,scale);
         if(!scale)return;
         const photo=this.getShiftPhotoCompareDisplayImageRect(wrap);
         if(!photo?.width)return;
@@ -251,6 +253,8 @@
         const controls=row(body);
         const calibrate=button(controls,'① 基準を指定',()=>setMode('ref'),'calibrate');
         const measure=button(controls,'② 長さを測る',()=>setMode('test'),'measure');
+        const kinds={area:'面積',angle:'角度',diameter:'直径'},buttons={};
+        for(const [k,name] of Object.entries(kinds)) buttons[k]=button(controls,name,()=>setMode(k),'measure-'+k);
         const back=button(controls,'点を戻す',()=>{if(!drag){sets[mode].pop();active=0;view.draw();}},'measure-back');
         const clear=button(controls,'基準を解除',()=>{
             if(!saved)return;
@@ -267,15 +271,24 @@
         const convert=check(row(body),'選択中の寸法線も自動計算に変更',false);
         hint(body,'基準と同じ平面上での推定値です。遠近・傾きで誤差が出ます。精密な寸法は実測してください。');
         const apply=primary('基準を保存',()=>{
-            if(!ref||!view.ready||drag||apply.disabled)return;
-            const result=reading;
+            if((!ref&&mode!=='angle')||!view.ready||drag||apply.disabled)return;
+            const custom=kinds[mode], result=reading;
+            const text=custom?app.photoMeasureLabel(mode,reading,ref?.unit):'';
+            const data=custom&&app.photoMeasureMark(mode,sets[mode].map(world),view.scene,text);
+            if(custom&&!data)return;
             commit(()=>{
-                app.savePhotoGuide(wrap,{scale:ref});
+                if(ref)app.savePhotoGuide(wrap,{scale:ref});
                 const states=[{wrap}];
-                if(convert.checked)for(const m of eligible) {
+                if(ref&&convert.checked)for(const m of eligible) {
                     if(!app.isShiftPhotoCompareMarkLocked(m)){m.dataset.autoMeasure='1';m.dataset.fitPhoto='1';states.push(stateOf(m));}
                 }
-                if(result) {
+                if(data){
+                    const m=app.newPhotoAnnotation(wrap,data);
+                    if(m){
+                        if(data.mode==='polyline')app.updateShiftPhotoCompareFreehandMark(m,data.points);
+                        states.push(stateOf(m));
+                    }
+                }else if(result) {
                     const [a,b]=sets.test.map(world),geo=app.getShiftPhotoCompareDragGeometry('dimension',
                         {x:a[0],y:a[1]},{x:b[0],y:b[1]},50);
                     const dims=view.scene.bounds;
@@ -288,11 +301,11 @@
                 }
                 app.updatePhotoMeasurements(wrap);
                 return states;
-            },result?'寸法線を追加しました　'+label(result,ref.unit):'基準を保存しました。次の寸法線から自動計算します',!!result);
+            },custom?text+' を追加しました':result?'寸法線を追加しました　'+label(result,ref.unit):'基準を保存しました。次の寸法線から自動計算します',!!custom||!!result);
         });
         // A fast tap after dragging the scale may deliver touchend without a click.
         // Keep scrolling native and only accept a short tap on the original control.
-        for (const control of [calibrate,measure,back,clear,apply]) {
+        for (const control of [calibrate,measure,...Object.values(buttons),back,clear,apply]) {
             let start=null;
             control.addEventListener('touchstart',e=>{
                 start=!control.disabled && e.touches.length===1 ? e.touches[0] : null;
@@ -326,6 +339,10 @@
             reading=ref&&pixels>=16.8?app.photoEstimateLength(ref,r.width,r.height,pixels):null;
             calibrate.setAttribute('aria-pressed',String(mode==='ref'));
             measure.setAttribute('aria-pressed',String(mode==='test'));
+            for(const [k,b]of Object.entries(buttons)){
+                b.setAttribute('aria-pressed',String(mode===k));b.disabled=!!drag||(k!=='angle'&&!ref);
+                b.title=k!=='angle'&&!ref?'先に①で基準の長さを指定してください':'';
+            }
             measure.disabled=!ref||!!drag;calibrate.disabled=!!drag;
             back.disabled=!sets[mode].length||!!drag;
             clear.disabled=!saved||!!drag;target.disabled=!!drag;
@@ -333,13 +350,37 @@
                 '測る区間をドラッグ、または両端を順に押します。点はドラッグか矢印キーで調整できます。';
             apply.textContent=reading?'寸法線を追加':'基準を保存';
             apply.disabled=!ref||!!drag||(!reading&&sets.test.length>0);
-            const text=reading?label(reading,ref.unit):'';
-            for(const key of ['ref','test']){
+            const custom=kinds[mode];
+            if(custom){
+                const points=sets[mode].map(world);
+                reading=app.photoMeasureValue(mode,points,ref,r.width,r.height);
+                if(reading!==null&&!app.photoMeasureMark(mode,points,scene,''))reading=null;
+                guide.textContent=mode==='angle'?'始点、角の頂点、終点の順に3点を押します。基準の長さは不要です。':
+                    mode==='area'?'外周に沿って3点以上を押します。最後の点と最初の点は自動で閉じます。':
+                    '円の中心を通るよう、円周の端から反対側の端までドラッグします。';
+                apply.textContent=custom+'を追加';apply.disabled=!!drag||reading===null;
+            }
+            const text=custom?app.photoMeasureLabel(mode,reading,ref?.unit):reading?label(reading,ref.unit):'';
+            for(const key of ['ref',custom?mode:'test']){
+                if(key==='ref'&&mode==='angle')continue;
                 const pts=sets[key].map(world), shade=key==='ref'?'#2dd4bf':'#fbbf24';
                 if(!pts.length)continue;
                 ctx.strokeStyle='#0f172a';ctx.lineWidth=5*u;
-                if(pts.length===2){
-                    ctx.beginPath();ctx.moveTo(...pts[0]);ctx.lineTo(...pts[1]);ctx.stroke();
+                if(pts.length>=2){
+                    ctx.beginPath();ctx.moveTo(...pts[0]);
+                    for(const p of pts.slice(1))ctx.lineTo(...p);
+                    if(key==='area'&&pts.length>=3){
+                        ctx.closePath();ctx.fillStyle='rgba(251,191,36,.22)';ctx.fill();
+                    }else if(key==='diameter'){
+                        const x=(pts[0][0]+pts[1][0])/2,y=(pts[0][1]+pts[1][1])/2,radius=dist(...pts)/2;
+                        ctx.moveTo(x+radius,y);ctx.arc(x,y,radius,0,2*Math.PI);
+                    }else if(key==='angle'&&pts.length===3){
+                        const [a,b,c]=pts,t=Math.atan2(a[1]-b[1],a[0]-b[0]),end=Math.atan2(c[1]-b[1],c[0]-b[0]);
+                        const radius=Math.min(25*u,dist(a,b)*.44,dist(b,c)*.44);
+                        ctx.moveTo(b[0]+radius*Math.cos(t),b[1]+radius*Math.sin(t));
+                        ctx.arc(...b,radius,t,end,Math.sin(end-t)<0);
+                    }
+                    ctx.stroke();
                     ctx.lineWidth=2.5*u;ctx.strokeStyle=shade;ctx.stroke();
                     const caption=key==='ref'&&ref?ref.length+' '+ref.unit:text;
                     if(caption){
@@ -355,13 +396,21 @@
                 });
             }
             if(drag?.snap)app.drawPhotoSnapAim(ctx,drag.snap,u);
+            if(custom){
+                say(reading!==null?text+' ・ '+sets[mode].length+'点'+(mode==='angle'?'':' ・ 基準 '+ref.length+' '+ref.unit):
+                    !ref&&mode!=='angle'?'基準の両端と長さを確認してください。':
+                    mode==='area'&&sets.area.length>=3?'辺を交差させずに囲んでください。':
+                    mode==='diameter'&&sets.diameter.length===2?'両端をもう少し離してください。':
+                    (mode==='area'?'3点以上':mode==='angle'?'3点':'2点')+'を指定 ・ 現在 '+sets[mode].length+'点');
+                return;
+            }
             say(!ref?'基準の両端を離して指定し、正の長さを入力してください。':reading?'推定 '+text+' ・ 基準 '+ref.length+' '+ref.unit:
                 sets.test.length===2?'短い区間です。両端をもう少し離してください。':'基準 '+ref.length+' '+ref.unit+' ・ メインの寸法線にも適用');
         }
         function load(){
             wrap=wraps[+target.value];saved=app.photoGuideState(wrap)?.scale;
             size.value=saved?.length||100;unit.value=String(Math.max(0,unitNames.indexOf(saved?.unit)));
-            sets={ref:saved?[saved.a,saved.b]:[],test:[]};mode=saved?'test':'ref';active=0;drag=null;
+            sets={ref:saved?[saved.a,saved.b]:[],test:[],area:[],angle:[],diameter:[]};mode=saved?'test':'ref';active=0;drag=null;
             eligible=selected.filter(m=>m.dataset.mode==='dimension'&&wrapOf(m)===wrap&&!app.isShiftPhotoCompareMarkLocked(m));
             convert.parentElement.hidden=!eligible.length;convert.checked=!!eligible.length;
             apply.disabled=true;view.load(wrap);
@@ -378,7 +427,9 @@
             const before=sets[mode].slice(),p=point(e);
             const dists=before.map(v=>dist(world(v),world(p))/view.unit), nearest=dists.indexOf(Math.min(...dists));
             const near=nearest>=0&&dists[nearest]<(e.pointerType==='touch'?15:9);
-            active=near?nearest:before.length===1?1:0;
+            const max=mode==='area'?120:mode==='angle'?3:2;
+            if(!near&&mode==='area'&&before.length>=max)return say('面積は120点までです。点を戻すか反映してください。');
+            active=near?nearest:before.length<max?before.length:0;
             if(!near&&active===0)sets[mode]=[];
             drag={id:e.pointerId,before,p,first:!near&&!active};
             sets[mode][active]=p;view.draw();
@@ -386,7 +437,7 @@
         c.onpointermove=e=>{
             if(drag?.id!==e.pointerId)return;
             const p=point(e);
-            if(drag.first&&dist(world(drag.p),world(p))>4*view.unit)active=1;
+            if(drag.first&&!['angle','area'].includes(mode)&&dist(world(drag.p),world(p))>4*view.unit)active=1;
             sets[mode][active]=p;view.draw();
         };
         c.onpointerup=e=>{if(e.pointerId===drag?.id){c.onpointermove(e);drag=null;view.draw();}};

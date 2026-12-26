@@ -24,6 +24,11 @@
         ctx.translate(rect.x * width, rect.y * height);
         const w = rect.w * width, h = rect.h * height;
         ctx.beginPath(); ctx.rect(0, 0, w, h); ctx.clip();
+        if (record?.matrix.length === 9) {
+            const plane = P.photoPerspectiveImage(img,record.matrix,w,h,true);
+            ctx.drawImage(plane,0,0,w,h);
+            return c;
+        }
         if (record) {
             const [a, b, x, y] = record.matrix;
             ctx.transform(a, b * h / (w * ratio), -b * w * ratio / h, a, x * w, y * h / ratio);
@@ -34,14 +39,14 @@
 
     // Measure once per pair/transform. Three-pixel averaging suppresses sensor
     // noise. An optional common brightness offset is estimated on shared pixels.
-    P.photoDifferenceMap = function (first, second, width, height, correct) {
+    P.photoDifferenceMap = function (first, second, width, height, correct, area = null) {
         const n = width * height, diff = new Uint8Array(n), valid = new Uint8Array(n);
         let shift = 0;
         if (correct) {
             const counts = new Uint32Array(511);
             let total = 0;
             for (let i = 0; i < n * 4; i += 4) {
-                if (first[i + 3] < 254 || second[i + 3] < 254) continue;
+                if ((area && !area[i/4]) || first[i + 3] < 254 || second[i + 3] < 254) continue;
                 const d = first[i] - second[i] + 2 * (first[i + 1] - second[i + 1]) + first[i + 2] - second[i + 2];
                 counts[255 + Math.round(d / 4)]++;
                 total++;
@@ -56,10 +61,12 @@
         for (let y = 0; y < height; y++) {
             for (let x = 0; x < width; x++) {
                 const k = y * width + x;
+                if (area && !area[k]) continue;
                 let r = 0, g = 0, b = 0, samples = 0, complete = true;
                 for (let j = Math.max(0, y - 1); j <= Math.min(height - 1, y + 1); j++) {
                     for (let h = Math.max(0, x - 1); h <= Math.min(width - 1, x + 1); h++) {
                         const i = 4 * (j * width + h);
+                        if (area && !area[i/4]) continue;
                         if (first[i + 3] < 254 || second[i + 3] < 254) { complete = false; break; }
                         r += first[i] - second[i]; g += first[i + 1] - second[i + 1]; b += first[i + 2] - second[i + 2];
                         samples++;
@@ -83,14 +90,34 @@
             return;
         }
         const bar = row(body), list = wraps.map(photoName);
-        const initial = wraps.indexOf(selected[0] && wrapOf(selected[0]));
+        const selectedIndex=wraps.indexOf(selected[0] && wrapOf(selected[0]));
+        const initial=ui.context._compareLens&&selectedIndex===0?1:selectedIndex;
         const base = select(bar, '基準', list, initial === 0 ? 1 : 0);
         const target = select(bar, '補正する写真', list, initial >= 0 ? initial : 1);
         const menu = node(bar, 'div', null, 'pa-view-modes'), tabs = {};
-        let mode = 'points', points = [], focus = -1, pair, images, blocked, solved, drag;
+        let mode = ['wipe','diff'].includes(ui.context._comparisonView) ? ui.context._comparisonView : 'points';
+        let points = [], focus = -1, pair, images, blocked, solved, solvedBase, drag, count = 2;
+        const order=['左上','右上','右下','左下'];
         let frame = 0, hideTimer = 0, comparison, difference;
         for (const [key, label] of Object.entries({ points: '目印を指定', blend: '重ねる', wipe: '左右比較', diff: '変化を強調' })) {
             tabs[key] = button(menu, label, () => { if (!drag) { mode = key; draw(); } }, 'view-' + key);
+        }
+        const methods=row(body);
+        const flat=button(methods,'2点で合わせる',()=>changeKind(2),'align-two');
+        const perspective=button(methods,'台形補正（四隅）',()=>changeKind(4),'align-four');
+        const rectify=select(methods,'補正方法',['両方を正面に整える','基準の四隅に合わせる']);
+        rectify.onchange=()=>{comparison=difference=null;draw();};
+        function changeKind(n) {
+            if(n===count||drag||blocked)return;
+            if(n===4){
+                try{
+                    for(const im of images){
+                        const test=document.createElement('canvas').getContext('2d');
+                        test.drawImage(im.img,0,0,1,1);test.getImageData(0,0,1,1);
+                    }
+                }catch{return say('台形補正には端末から読み込んだ写真を使ってください。');}
+            }
+            count=n;points=[];focus=-1;comparison=difference=null;output.clear();draw();
         }
         const guide = hint(body, '');
         guide.classList.add('pa-instruction');
@@ -106,7 +133,7 @@
         loupe.width = loupe.height = 240; loupe.hidden = true;
         loupe.setAttribute('aria-hidden', 'true');
         const tools = row(body);
-        const pins = Array.from({ length: 4 }, (_, i) => button(tools, (i < 2 ? '基準 ' : '補正 ') + (1 + i % 2),
+        const pins = Array.from({ length: 8 }, (_, i) => button(tools, (i < 2 ? '基準 ' : '補正 ') + (1 + i % 2),
             () => { focus = i; draw(); showPin(); }, 'pin-' + i));
         const back = button(tools, '1点戻す', () => {
             points.pop(); focus = points.length - 1; comparison = difference = null; draw();
@@ -132,49 +159,63 @@
         light.onchange = () => { difference = null; schedule(); };
         const stats = node(settings, 'span', '', 'pa-diff-stats');
         const help = hint(body, '');
-        const updateRegistration = record => {
-            const wrap = pair[1], layer = wrap.querySelector('.shift-photo-compare-mark-layer');
+        const updateRegistration = (record,index=1) => {
+            const wrap = pair[index], layer = wrap.querySelector('.shift-photo-compare-mark-layer');
             layer.querySelector('.photo-registration')?.remove();
             if (record) layer.insertAdjacentHTML('beforeend', app.photoRegistrationHTML(record));
             app.renderPhotoRegistration(layer);
             // A calibration made before a different scale is unsafe to reuse.
-            const before=images[1].registration?.matrix||[1,0];
+            const before=images[index].registration?.matrix||[1,0];
             const after=record?.matrix||[1,0];
-            if(app.photoGuideState(wrap)?.scale && Math.abs(Math.hypot(...before.slice(0,2))-Math.hypot(...after.slice(0,2)))>.00001) {
+            if(app.photoGuideState(wrap)?.scale && (before.length===9||after.length===9||Math.abs(Math.hypot(...before.slice(0,2))-Math.hypot(...after.slice(0,2)))>.00001)) {
                 app.savePhotoGuide(wrap,{scale:null});
                 for(const m of layer.querySelectorAll('[data-auto-measure]'))delete m.dataset.autoMeasure;
             }
             return {wrap};
         };
+        const applyPosition = () => solvedBase ? [updateRegistration(solvedBase,0),updateRegistration(solved)] : [updateRegistration(solved)];
         const save = record => {
             if (blocked || drag || hasMasks()) return;
-            commit(() => [updateRegistration(record)], record ? photoName(pair[1]) + 'の位置を合わせました' : '写真の位置を元に戻しました');
+            commit(() => record?applyPosition():[updateRegistration(null)],record?(solvedBase?'2枚の台形補正を反映しました':photoName(pair[1])+'の位置を合わせました'):photoName(pair[1])+'の位置を元に戻しました');
         };
         const reset = button(actions, '補正を解除', () => save(null), 'reset');
+        reset.title='補正する写真だけ元に戻します';
+        const both=button(actions,'両方の補正を解除',()=>{
+            if(!blocked&&!drag&&!hasMasks())commit(()=>[updateRegistration(null,0),updateRegistration(null)],'2枚の補正を元に戻しました');
+        },'reset-pair');
         const apply = primary('この位置で適用', () => { if (solved) save(solved); });
         const hasMasks = () => [...pair, global].some(w => w?.querySelector(markSelector + '[data-mode="mosaic"]'));
         const output = app.installPhotoComparisonOutput(ui,{
-            viewer,canvas,settings,schedule,updateRegistration,hasMasks,
-            state:()=>({pair,images,solved,mode,blocked,comparison,difference,value:+ranges[mode]?.el.value,
-                tint:+tint.value,brightness:light.checked,stats:stats.textContent,
+            viewer,canvas,settings,schedule,updateRegistration,applyPosition,hasMasks,
+            invalidate(){difference=null;},ensureDifference,guide,
+            state:()=>({pair,images,solved,solvedBase,mode,blocked,comparison,difference,value:+ranges[mode]?.el.value,
+                tint:+tint.value,brightness:light.checked,stats:stats.textContent,sensitivity:+ranges.diff.el.value,
                 fit:images&&images[0].img&&images[1].img?fitted(images[0].img.naturalHeight/images[0].img.naturalWidth,
                     images[1].img.naturalHeight/images[1].img.naturalWidth):null}),
             hold(active){
                 base.disabled=target.disabled=active;
                 for(const [id,tab]of Object.entries(tabs))tab.disabled=blocked||(active&&id!==mode);
-                apply.disabled=!solved||active;reset.disabled=blocked||active;
+                apply.disabled=!solved||active;reset.disabled=both.disabled=blocked||active;
                 apply.hidden=active;
             }
         });
         function schedule() {
             if (!frame) frame = requestAnimationFrame(() => { frame = 0; showComparison(); });
         }
+        function ensureDifference(){
+            const w=canvas.width,h=canvas.height;
+            if(!difference){
+                const pixels=comparison.map(c=>c.getContext('2d').getImageData(0,0,w,h).data);
+                difference=app.photoDifferenceMap(...pixels,w,h,light.checked,output.mask(w,h));
+            }
+            return app.photoDifferenceLayer(difference,w,h,+ranges.diff.el.value,+tint.value);
+        }
         function showComparison() {
             if (mode === 'points' || blocked) return;
             const { img } = images[1], limit = 1152 / Math.max(img.naturalWidth, img.naturalHeight);
             const w = Math.max(1, Math.round(img.naturalWidth * limit)), h = Math.max(1, Math.round(img.naturalHeight * limit));
             if (!comparison) {
-                comparison = images.map((s, i) => raster(s.img, i && solved || s.registration, w, h, img.naturalHeight / img.naturalWidth));
+                comparison = images.map((s, i) => raster(s.img, (i?solved:solvedBase) || s.registration, w, h, img.naturalHeight / img.naturalWidth));
                 canvas.width = w; canvas.height = h;
                 canvas.style.setProperty('--pad-ratio', String(w / h));
             }
@@ -206,48 +247,38 @@
             } else if (mode === 'blend') {
                 ctx.globalAlpha = v / 100; ctx.drawImage(left, 0, 0); ctx.globalAlpha = 1;
             } else {
-                if (!difference) {
-                    try {
-                        const pixels = comparison.map(c => c.getContext('2d').getImageData(0, 0, w, h).data);
-                        difference = app.photoDifferenceMap(...pixels, w, h, light.checked);
-                        difference.layer = document.createElement('canvas');
-                        difference.layer.width = w; difference.layer.height = h;
-                        difference.map = ctx.createImageData(w, h);
-                    } catch {
-                        stats.textContent = '写真の画素を読み取れません。端末内の画像をお試しください。';
-                        return;
-                    }
+                try { ensureDifference(); }
+                catch {
+                    stats.textContent='写真の画素を読み取れません。端末内の画像をお試しください。';
+                    return;
                 }
-                const { diff, valid, shared, layer, map } = difference;
-                const threshold = 3 + Math.round(140 * ((100 - v) / 100) ** 1.5);
-                const [r, g, b] = [[255,36,61],[22,237,255],[255,221,10]][+tint.value];
-                const data = map.data;
-                let changed = 0;
-                for (let i = 0; i < diff.length; i++) {
-                    const k = i * 4;
-                    if (!valid[i] || diff[i] < threshold) { data[k + 3] = 0; continue; }
-                    data[k] = r; data[k + 1] = g; data[k + 2] = b;
-                    data[k + 3] = Math.min(228, 125 + 2 * (diff[i] - threshold));
-                    changed++;
-                }
-                layer.getContext('2d').putImageData(map, 0, 0);
+                const { layer,changed,shared }=difference;
                 ctx.fillStyle = 'rgba(4,13,28,.32)'; ctx.fillRect(0, 0, w, h);
                 ctx.drawImage(layer, 0, 0);
-                stats.textContent = shared ? '共通範囲の約 ' + (changed * 100 / shared).toFixed(1) + '% を強調' : '重なる範囲がありません';
+                stats.textContent = shared ? (output.hasAreas?'指定範囲の約 ':'共通範囲の約 ') + (changed * 100 / shared).toFixed(1) + '% を強調' : '重なる範囲がありません';
                 output.paint();
             }
+            output.overlay();
         }
         function paintPins() {
             panes.forEach(({ canvas: c, title, holder }, j) => {
                 const { image } = images[j], g = c.getContext('2d');
-                g.drawImage(image, 0, 0, c.width, c.height);
+                g.clearRect(0,0,c.width,c.height);g.drawImage(image, 0, 0, c.width, c.height);
                 title.textContent = photoName(pair[j]) + (j ? '　補正前' : '　基準');
                 c.setAttribute('aria-label', title.textContent + 'の目印');
-                holder.classList.toggle('pa-active', j === Math.floor((points.length < 4 ? points.length : focus) / 2));
+                holder.classList.toggle('pa-active', j === Math.floor((points.length < count*2 ? points.length : focus) / count));
                 const f = c.width / (c.clientWidth || 360);
-                for (let i = j * 2; i < Math.min(j * 2 + 2, points.length); i++) {
+                if(count===4&&points.length>j*4+1){
+                    const frame=points.slice(j*4,j*4+4);
+                    g.save();g.beginPath();
+                    frame.forEach((p,i)=>i?g.lineTo(p.x*c.width,p.y*c.height):g.moveTo(p.x*c.width,p.y*c.height));
+                    if(frame.length===4){g.closePath();g.fillStyle='rgba(45,212,191,.14)';g.fill();}
+                    g.strokeStyle='#0f172a';g.lineWidth=4*f;g.stroke();
+                    g.strokeStyle='#99f6e4';g.lineWidth=2*f;g.setLineDash([6*f,3*f]);g.stroke();g.restore();
+                }
+                for (let i = j * count; i < Math.min((j+1)*count, points.length); i++) {
                     const p = points[i], x = p.x * c.width, y = p.y * c.height;
-                    const color = i % 2 ? '#fbbf24' : '#2dd4bf';
+                    const color = ['#2dd4bf','#fbbf24','#7dd3fc','#fda4af'][i%count];
                     g.beginPath();
                     g.moveTo(x - f * 11, y); g.lineTo(x + f * 11, y);
                     g.moveTo(x, y - f * 11); g.lineTo(x, y + f * 11);
@@ -257,7 +288,7 @@
                     g.beginPath(); g.arc(cx, cy, f * 10, 0, 2 * Math.PI);
                     g.fillStyle = color; g.fill();
                     g.font = 'bold ' + f * 13 + 'px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-                    g.fillStyle = '#0f172a'; g.fillText(String(i % 2 + 1), cx, cy);
+                    g.fillStyle = '#0f172a'; g.fillText(String(i % count + 1), cx, cy);
                 }
             });
         }
@@ -269,33 +300,54 @@
                 tab.disabled = blocked;
                 tab.setAttribute('aria-pressed', String(key === mode));
             }
-            stage.hidden = tools.hidden = blocked || !picking;
+            methods.hidden = stage.hidden = tools.hidden = blocked || !picking;
+            rectify.parentElement.hidden=count!==4;
+            flat.setAttribute('aria-pressed',String(count===2));
+            perspective.setAttribute('aria-pressed',String(count===4));
+            both.hidden=blocked||!app.photoRegistration(pair[0])||!app.photoRegistration(pair[1]);
             viewer.hidden = settings.hidden = blocked || picking;
+            delete guide.dataset.standard;
             help.hidden = blocked;
             apply.disabled = true;
             reset.hidden = !app.photoRegistration(pair[1]);
             reset.disabled = blocked;
             back.disabled = restart.disabled = !points.length;
-            solved = null; say('');
+            solved = solvedBase = null; say('');
             if (blocked) return;
             const { img, registration } = images[1];
-            if (points.length === 4) {
+            if(count===4&&points.length===8){
+                const ref=images[0].img;
+                const match=app.photoPerspectivePair(points,ref.naturalHeight/ref.naturalWidth,img.naturalHeight/img.naturalWidth,
+                    images.map(s=>s.registration),rectify.value==='0');
+                if(match){solvedBase=match.base;solved=match.target;}
+            }else if (count===2 && points.length === 4) {
                 const ref = images[0].img, ratio = img.naturalHeight / img.naturalWidth;
                 const reference = app.photoReferencePoints(points.slice(0, 2), ref.naturalHeight / ref.naturalWidth, ratio);
                 solved = app.solvePhotoRegistration(reference, points.slice(2), ratio, registration);
             }
             apply.disabled = !solved;
-            if (solved) {
+            if(count===4&&points.length===8){
+                say(solved?'台形補正案 ・ 左右比較で仕上がりを確認できます。':'四隅を左上から時計回りに指定し、点の間隔を広げてください。');
+            }else if (solved) {
                 const [a, b] = solved.matrix;
                 say('補正案　' + Math.round(100 * Math.hypot(a, b)) + '% ・ ' + (Math.atan2(b, a) * 180 / Math.PI).toFixed(1) + '°');
-            } else if (points.length === 4) say('2点が近すぎるか倍率が範囲外です。目印を調整してください。');
+            } else if (count===2&&points.length === 4) say('2点が近すぎるか倍率が範囲外です。目印を調整してください。');
             else if (!picking) say('現在の写真で比較中。位置合わせは「目印を指定」から。');
             if (picking) {
                 const j = Math.floor(points.length / 2), step = points.length % 2 + 1;
                 guide.textContent = j < 2 ? photoName(pair[j]) + 'で ' + step + '点目' + (j ? '（基準の' + step + 'と同じ場所）' : '') + 'を押してください' :
                     '4点を調整できます。「重ねる」「左右比較」「変化を強調」で補正案を確認できます。';
                 help.textContent = '離れた目印を同じ順で2点ずつ指定。目印はドラッグか矢印キーで1画素ずつ移動できます（Shiftで10画素）。適用後も図形は今の位置に残ります。';
-                pins.forEach((b, i) => { b.disabled = !points[i]; b.setAttribute('aria-pressed', String(i === focus)); });
+                if(count===4){
+                    const side=Math.floor(points.length/4),k=points.length%4;
+                    guide.textContent=side<2?photoName(pair[side])+' の '+(k+1)+'点目（'+order[k]+'）を押してください':
+                        '四隅をドラッグで調整し、重ねる・左右比較・変化を強調で確認できます。';
+                    help.textContent='同じ平面の左上 → 右上 → 右下 → 左下を2枚とも指定します。図形は元の位置に残ります。補正する写真の寸法基準は解除されます。';
+                }
+                pins.forEach((b,i)=>{
+                    b.hidden=i>=count*2;b.disabled=!points[i];b.setAttribute('aria-pressed',String(i===focus));
+                    b.textContent=(i<count?'基準 ':'補正 ')+(count===4?order[i%4]:1+i%2);
+                });
                 paintPins();
             } else {
                 for (const [key, r] of Object.entries(ranges)) r.field.hidden = key !== mode;
@@ -304,6 +356,7 @@
                 const l = photoName(pair[0]), r = photoName(pair[1]) + (solved ? '（補正案）' : '');
                 guide.textContent = mode === 'wipe' ? '左　' + l + '　｜　右　' + r + '　境界を左右にドラッグ' :
                     mode === 'blend' ? r + ' に ' + l + ' を重ねて確認' : l + ' との色の差を ' + r + ' に表示';
+                guide.dataset.standard=guide.textContent;
                 canvas.setAttribute('aria-label', guide.textContent);
                 help.textContent = mode === 'diff' ? '影や照明、位置のずれも含む目安です。自動囲みの候補は押して除外できます。' :
                     mode==='wipe'?'「比較に描画」で注釈を追加できます。描画中も中央のつまみで境界を移動できます。':
@@ -357,18 +410,20 @@
         }
         function showPin() {
             if (focus < 0) return;
-            magnify(focus >> 1, points[focus]);
+            magnify(Math.floor(focus/count), points[focus]);
             hideTimer = setTimeout(() => { loupe.hidden = true; }, 1400);
         }
         panes.forEach(({ canvas: c }, j) => {
+            c.dataset.touchAim='1';
             const at = e => {
+                e=app.photoCursorEvent(e);
                 const r = c.getBoundingClientRect();
                 return { x: clamp((e.clientX - r.left) / r.width), y: clamp((e.clientY - r.top) / r.height) };
             };
             const nearest = (e, p) => {
                 const r = c.getBoundingClientRect();
                 let best = e.pointerType === 'touch' ? 23 : 15, index = -1;
-                for (let i = j * 2; i < Math.min(j * 2 + 2, points.length); i++) {
+                for (let i = j * count; i < Math.min((j+1)*count, points.length); i++) {
                     const d = Math.hypot((points[i].x - p.x) * r.width, (points[i].y - p.y) * r.height);
                     if (d < best) { best = d; index = i; }
                 }
@@ -378,7 +433,7 @@
                 if (blocked || drag || e.button !== 0) return;
                 e.preventDefault();
                 const p = at(e), i = nearest(e, p);
-                if (i < 0 && j !== Math.floor(points.length / 2)) return say(points.length === 4 ?
+                if (i < 0 && j !== Math.floor(points.length / count)) return say(points.length === count*2 ?
                     '目印の十字をドラッグして動かしてください。' : '明るい枠の写真に印を付けてください。');
                 c.focus({ preventScroll: true });
                 c.setPointerCapture(e.pointerId);
@@ -393,7 +448,7 @@
                 if (!drag) {
                     const p = at(e), picked = nearest(e, p) >= 0;
                     c.style.cursor = picked ? 'grab' : 'crosshair';
-                    if (e.pointerType === 'mouse' && (picked || j === Math.floor(points.length / 2))) magnify(j,p);
+                    if (e.pointerType === 'mouse' && (picked || j === Math.floor(points.length / count))) magnify(j,p);
                     else loupe.hidden = true;
                     return;
                 }
@@ -419,7 +474,7 @@
             if (drag && e.key === 'Escape') { cancel(); return true; }
             if (drag || blocked || mode !== 'points' || focus < 0 || e.ctrlKey || e.metaKey || e.altKey ||
                 !/^Arrow(Left|Right|Up|Down)$/.test(e.key) || !e.target.matches('canvas,[data-anno-action^="pin-"]')) return false;
-            const p = points[focus], { img } = images[focus >> 1], step = e.shiftKey ? 10 : 1;
+            const p = points[focus], { img } = images[Math.floor(focus/count)], step = e.shiftKey ? 10 : 1;
             p.x = clamp(p.x + ((e.key === 'ArrowRight') - (e.key === 'ArrowLeft')) * step / img.naturalWidth);
             p.y = clamp(p.y + ((e.key === 'ArrowDown') - (e.key === 'ArrowUp')) * step / img.naturalHeight);
             comparison = difference = null;

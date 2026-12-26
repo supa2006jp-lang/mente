@@ -47,6 +47,12 @@
         const bar = row(body);
         const chooser = select(bar, '拡大窓', lenses.map((m, i) => photoName(wrapOf(m)) + ' ・ ' + (m.dataset.lensCaption || '窓 ' + (i + 1))),
             Math.max(0, lenses.findIndex(m => selected.includes(m))));
+        const compare=button(bar,'窓で左右比較',()=>{
+            if(drag||!mark||original!==JSON.stringify(strokes))return;
+            ui.selected=[mark];ui.context._comparisonView='wipe';ui.context._compareLens=mark;
+            try{ui.render('align');}finally{delete ui.context._comparisonView;delete ui.context._compareLens;}
+        },'ink-split');
+        compare.hidden=wraps.length<2;compare.disabled=true;
         const objects = select(bar, '線を選択', ['未選択']);
         const both = check(bar, '元写真にも表示', false);
         const controls = row(body), buttons = {};
@@ -197,6 +203,7 @@
             clear.disabled = locked || !!drag || !strokes.length;
             const dirty = original !== JSON.stringify(strokes);
             chooser.disabled = !!drag || (dirty && lenses.length > 1);
+            compare.disabled=!!drag||dirty;compare.title=dirty?'先に窓の描画を反映してください':'この拡大範囲で変更前と変更後を比較します';
             apply.disabled = locked || !!drag || !dirty;
             canvas.style.cursor = picking ? 'default' : 'crosshair';
             description.textContent = tool==='eraser'?'なぞった部分だけを消します。元写真は変わりません。消し幅は窓の短辺に対する割合です。':
@@ -228,7 +235,9 @@
             history = []; future = []; cycle = []; index = -1; drag = hover = null;
             refresh();
         }
+        canvas.dataset.touchAim='1';
         function coords(e) {
+            e=app.photoCursorEvent(e);
             const b = canvas.getBoundingClientRect();
             return [minmax((e.clientX - b.left) / b.width, 0, 1), minmax((e.clientY - b.top) / b.height, 0, 1)];
         }

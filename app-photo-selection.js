@@ -525,7 +525,7 @@
 
     // Drawing modes ignore the DOM hit boxes so another shape can be drawn across them.
     // A tap on ink is still a shortcut to editing, including near thin strokes on touch screens.
-    P.findPhotoDrawingAt = function (event, wrap, edgeOnly = true) {
+    P.findPhotoDrawingAt = function (event, wrap, edgeOnly = true, only = null) {
         const layer = this.getShiftPhotoCompareMarkLayerRect(wrap);
         if (!layer?.width || !layer.height) return null;
         const radius = event.pointerType === 'touch' ? 12 : edgeOnly ? 4 : 7;
@@ -536,7 +536,7 @@
             return Math.hypot(x - x1 - vx * t, y - y1 - vy * t);
         };
         let best = null, nearest = Infinity;
-        for (const mark of Array.from(wrap.querySelectorAll('.shift-photo-compare-mark')).reverse()) {
+        for (const mark of only ? [only] : Array.from(wrap.querySelectorAll('.shift-photo-compare-mark')).reverse()) {
             const { mode, drawingPreview, animationGhost } = mark.dataset;
             if (!modes.has(mode) || drawingPreview || animationGhost === '1' || mark.hidden ||
                 mark.classList.contains('shift-photo-compare-animation-hidden')) continue;
@@ -546,7 +546,7 @@
             const size = Number(mark.dataset.size) || 56;
             const stroke = Math.max(1, size * (mark.dataset.highlighter ? .16 : .04) * (Number(mark.dataset.stroke) || 1));
             let d = Infinity;
-            const corners = this.photoVertices?.(mark.dataset);
+            const corners = this.photoOutlineRings?.(mark.dataset);
             if (mark.dataset.arcSweep) {
                 const theta=(Number(mark.dataset.angle)||0)*Math.PI/180;
                 const dx=px-box.left-box.width/2,dy=py-box.top-box.height/2;
@@ -555,7 +555,7 @@
             } else if (corners) {
                 const theta = (Number(mark.dataset.angle) || 0) * Math.PI / 180;
                 const dx = px - box.left - box.width / 2, dy = py - box.top - box.height / 2;
-                const hit = this.photoPolygonHit(corners, dx * Math.cos(theta) + dy * Math.sin(theta),
+                const hit = this.photoOutlineHit(corners, dx * Math.cos(theta) + dy * Math.sin(theta),
                     dy * Math.cos(theta) - dx * Math.sin(theta), size * (Number(mark.dataset.stretch) || 1), size * (Number(mark.dataset.stretchY) || 1));
                 if (hit.inside && mark.dataset.fillWithBorder === '1' && mark.dataset.fillAlpha !== '0') return mark;
                 d = hit.distance;

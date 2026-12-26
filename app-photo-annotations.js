@@ -61,13 +61,23 @@
             if (vertices) {
                 out.shapeVertices = JSON.stringify(vertices);
                 if (d.polygon === '1') out.polygon = '1';
+                const extra = this.photoExtraContours?.(d);
+                if (extra?.length) out.extraContours = JSON.stringify(extra);
             }
+            if (d.mode !== 'circle' && num(d.cornerRound) >= 1) out.cornerRound = clamp(Math.round(+d.cornerRound),1,100);
             if (d.mode === 'circle' && Math.abs(num(d.arcSweep)) >= 10) out.arcSweep = clamp(num(d.arcSweep), -355, 355);
             if (num(d.fillAlpha, 100) < 100) out.fillAlpha = clamp(Math.round(num(d.fillAlpha)), 0, 100);
             if (num(d.lensZoom) && d.lensInk) {
                 const strokes = strokesOf(d.lensInk);
                 if (strokes.length) out.lensInk = JSON.stringify(strokes);
             }
+        }
+        if (['text','boxedText','callout'].includes(d.mode) && id(d.leaderId)) out.leaderId = d.leaderId;
+        if (d.mode === 'arrow' && id(d.leaderFor) && !id(d.arrowTarget)) out.leaderFor = d.leaderFor;
+        if (['area','angle','diameter'].includes(d.measureKind) &&
+            ({ area:'rect', angle:'polyline', diameter:'circle' })[d.measureKind] === d.mode) {
+            out.measureKind = d.measureKind;
+            if (typeof d.measureText === 'string' && d.measureText.length <= 60) out.measureText = d.measureText;
         }
         if (d.mode === 'dimension' && d.autoMeasure === '1') out.autoMeasure = '1';
         if (d.mode === 'arrow' && num(d.curve)) out.curve = round(clamp(num(d.curve), -1.5, 1.5));
@@ -77,12 +87,13 @@
         return out;
     };
 
-    // Store only a similarity transform. In image-width units both axes have the
+    // Similarity and four-corner transforms use image-width units. Both axes have the
     // same scale. The original src stays intact for comparisons and history.
     function registration(value) {
-        if (typeof value === 'string' && value.length <= 220) {
+        if (typeof value === 'string' && value.length <= 460) {
             try { value = JSON.parse(value); } catch { return null; }
         }
+        if (Array.isArray(value) && value.length === 9) return P.photoProjectiveRecord?.(value) || null;
         if (!Array.isArray(value) || value.length !== 4 || !value.every(Number.isFinite)) return null;
         const [a, b, tx, ty] = value, scale = Math.hypot(a, b);
         if (scale < .05 || scale > 20 || Math.max(Math.abs(tx), Math.abs(ty)) > 100) return null;
@@ -109,6 +120,9 @@
         const den = x * x + y * y;
         if (Math.min(den, w * w + h * h) < .0004 * Math.min(1, aspect * aspect)) return null;
         const a = (w * x + h * y) / den, b = (h * x - w * y) / den;
+        if (previous?.matrix?.length === 9) {
+            return this.composePhotoTransform([a, b, p.x-u.x*a+u.y*b, p.y-u.x*b-u.y*a], previous.matrix);
+        }
         const [aa, bb, tx, ty] = registration(previous?.matrix)?.matrix || [1, 0, 0, 0];
         return registration([a * aa - b * bb, b * aa + a * bb,
             p.x + (tx - u.x) * a - (ty - u.y) * b, p.y + (tx - u.x) * b + (ty - u.y) * a]);
@@ -121,6 +135,11 @@
         const hit = cache.get(img);
         if (hit?.key === key && hit.src === img.src) return hit.canvas;
         const f = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+        if (record.matrix.length === 9) {
+            const canvas = this.photoPerspectiveImage(img, record.matrix, img.naturalWidth*f, img.naturalHeight*f);
+            cache.set(img, {key, src:img.src, canvas});
+            return canvas;
+        }
         const canvas = canvasOf(img.naturalWidth * f, img.naturalHeight * f);
         const ctx = canvas.getContext('2d'), [a, b, tx, ty] = record.matrix;
         ctx.imageSmoothingQuality = 'high';
@@ -273,7 +292,7 @@
         const alpha = d.lineAlpha != null || d.fillAlpha != null;
         const simple = !arrow && !solid.includes(d.mode);
         let old = mark.querySelector(':scope > .photo-custom-ink');
-        if (simple || (!alpha && !curve && !d.arcSweep && !app.photoVertices?.(d))) {
+        if (simple || (!alpha && !curve && !d.arcSweep && !d.cornerRound && !app.photoVertices?.(d))) {
             old?.remove();
             paints.delete(mark);
             if (simple && d.lineAlpha != null && !d.highlighter) {
@@ -286,7 +305,7 @@
             'innerOutlineWidth','outerOutlineColor','innerOutlineColor','fillWithBorder','fillPattern','fillPatternScale',
             'fillPatternLineWidth','fillPatternOpacity','fillPatternBackground','fillSvgSrc','fillSvgZoom','fillSvgOffsetX',
             'fillSvgOffsetY','fillSvgRotation','fillSvgOpacity','fillSvgFlipX','fillSvgFlipY','fillSvgFit','fillSvgMaskMode',
-            'fillSvgInverted','dashed','arrowHeadHidden','lineAlpha','fillAlpha','curve','shapeVertices','arcSweep'].map(k => d[k]).join('|');
+            'fillSvgInverted','dashed','arrowHeadHidden','lineAlpha','fillAlpha','curve','shapeVertices','extraContours','cornerRound','arcSweep'].map(k => d[k]).join('|');
         if (old && paints.get(mark) === key) return;
         paints.set(mark, key);
         const size = num(d.size, 56), sx = num(d.stretch, 1), sy = num(d.stretchY, 1);
@@ -303,6 +322,7 @@
         ctx.scale(ink.width / w, ink.height / h);
         const local = mark.cloneNode(false);
         local.dataset.angle = '0';
+        delete local.dataset.measureKind;
         local.style.left = local.style.top = '50%';
         app.drawShiftPhotoCompareMark(ctx, local, { x: 0, y: 0, width: w, height: h }, 1).then(() => {
             if (!mark.isConnected || paints.get(mark) !== key) return;
@@ -330,7 +350,7 @@
         grip.style.transform = 'translate(-50%,-50%) scaleY(' + (1 / sy) + ') rotate(' + (-num(d.angle)) + 'deg)';
     }
     P.renderPhotoAnnotationMarks = function (layer) {
-        for (const m of layer.querySelectorAll('.shift-photo-compare-mark:is([data-line-alpha],[data-fill-alpha],[data-shape-vertices],[data-arc-sweep],[data-curve],[data-mode="arrow"],[data-copy-group]),.shift-photo-compare-mark:has(> .photo-custom-ink),.photo-appearance-ghost')) {
+        for (const m of layer.querySelectorAll('.shift-photo-compare-mark:is([data-line-alpha],[data-fill-alpha],[data-corner-round],[data-shape-vertices],[data-arc-sweep],[data-curve],[data-mode="arrow"],[data-copy-group]),.shift-photo-compare-mark:has(> .photo-custom-ink),.photo-appearance-ghost')) {
             paintCustom(this, m);
             curveHandle(this, m);
             if (m.dataset.copyGroup && !poses.has(m)) remember(m);
@@ -341,7 +361,7 @@
         !d.numberLegend && d.regionComment !== '1';
     P.canLinkPhotoShape = function (d) { return canCopy(d) && !num(d.lensZoom); };
     const poses = new WeakMap();
-    const pose = m => [m.style.left, m.style.top, ...['size', 'angle', 'stretch', 'stretchY', 'curve', 'points', 'shapeVertices','arcSweep','polygon'].map(k => m.dataset[k])].join('/');
+    const pose = m => [m.style.left, m.style.top, ...['size', 'angle', 'stretch', 'stretchY', 'curve', 'points', 'shapeVertices','extraContours','cornerRound','arcSweep','polygon'].map(k => m.dataset[k])].join('/');
     const remember = m => poses.set(m, pose(m));
     function space(app, wrap) {
         const b = app.getShiftPhotoCompareMarkLayerRect(wrap);
@@ -369,7 +389,7 @@
             target.style.left = p.x + '%';
             target.style.top = p.y + '%';
             if (d.mode === target.dataset.mode && solid.includes(d.mode)) {
-                for (const key of ['arcSweep','polygon']) {
+                for (const key of ['arcSweep','polygon','extraContours','cornerRound']) {
                     if (d[key]) target.dataset[key] = d[key];
                     else delete target.dataset[key];
                 }
@@ -423,7 +443,7 @@
         if (!to || !(bundle?.unit > 0) || !Array.isArray(bundle.marks) || !bundle.marks.length) return [];
         const normalized = this.parseShiftPhotoCompareMarks(JSON.stringify(bundle.marks));
         if (normalized.length !== bundle.marks.length || !normalized.every(canCopy)) return [];
-        const shape = new Map(), pair = new Map(), group = new Map();
+        const shape = new Map(), pair = new Map(), group = new Map(), leaders = new Map();
         const groupId = set && normalized.length > 1 ? store.generateId() : '';
         let factor = to.unit / bundle.unit;
         let cx = .5, cy = .5;
@@ -441,11 +461,15 @@
             x: clamp(cx, .05, .95) + (p.x - cx) * (bundle.width / to.width) * factor,
             y: clamp(cy, .05, .95) + (p.y - cy) * (bundle.height / to.height) * factor
         } : p);
-        for (const d of normalized) if (d.shapeId) rebasedId(shape, d.shapeId);
+        for (const d of normalized) {
+            if (d.shapeId) rebasedId(shape, d.shapeId);
+            if (d.leaderId) rebasedId(leaders, d.leaderId);
+        }
         return normalized.map((d, i) => {
             const raw = bundle.marks[i];
             const item = { ...d, ...convert(raw), ...scaled(this, d, factor),
                 shapeId: shape.get(d.shapeId) || '', arrowTarget: shape.get(d.arrowTarget) || '',
+                leaderId: leaders.get(d.leaderId) || '', leaderFor: leaders.get(d.leaderFor) || '',
                 pairId: rebasedId(pair, d.pairId), groupId: groupId || rebasedId(group, d.groupId), fitPhoto: true,
                 copyGroup: '', lensGroup: '', locked: false, animationId: '', animationOrder: 0, animationMotion: false };
             if (this.isShiftPhotoComparePointPathMode(d.mode)) {
