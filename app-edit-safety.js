@@ -57,6 +57,7 @@
                 priceMode: row.dataset.priceMode
             })),
             photos: c.type === 'todo' ? [] : clone(window.app?._tempPhotos || []),
+            ...(c.tipsSource ? { tipsSource: c.tipsSource } : {}),
             ...(c.shiftSource ? { shiftSource: c.shiftSource } : {})
         };
     }
@@ -96,6 +97,7 @@
         const host = root.querySelector('.kt-todo-modal,#modal-content') || root; host.prepend(note);
         const status = el('span', '入力途中の内容をこのブラウザーに下書き保存します。', note);
         const c = { root, type, entity, department, departmentName: store.data.departments?.find(d => String(d.id) === department)?.name || department, baseSavedAt: store.lastSuccessfulSaveAt, status };
+        if (type === 'todo' && !entity && root._tipsSource) c.tipsSource = root._tipsSource;
         if (type === 'sudden' && this._pendingShiftSuddenRegistration) {
             const { departmentId, dateStr, bucket, rowId } = this._pendingShiftSuddenRegistration;
             c.shiftSource = { departmentId, dateStr, bucket, rowId };
@@ -106,6 +108,7 @@
         const planned = root.querySelector('#c-scheduled-date');
         const requested = this._draftToRestore;
         const matches = draft => draft && draft.type === type && draft.entity === entity && draft.department === department
+            && (type !== 'todo' || JSON.stringify(draft.state.tipsSource) === JSON.stringify(c.tipsSource))
             && (type !== 'sudden' || sameShiftSource(draft.state.shiftSource, c.shiftSource))
             && (type !== 'complete' || String(this.findScheduledTask(entity, draftField(draft, 'c-machine-id'))?.machineId ?? '') === root.querySelector('#c-machine-id')?.value)
             && (type !== 'complete' || (planned?.value && draftScheduledDate(draft) === planned.value)
@@ -258,7 +261,8 @@
                     return;
                 }
                 this._draftToRestore = requested;
-                if (draft.type === 'todo') this.openKanbanTodoModal('todo', draft.entity);
+                if (draft.type === 'todo') this.openKanbanTodoModal('todo', draft.entity, false, false,
+                    draft.state.tipsSource ? { source: draft.state.tipsSource } : null);
                 else if (draft.type === 'edit-history') this.openHistoryEditForm(draft.entity);
                 else if (draft.type === 'complete') {
                     this.openCompletionForm(draft.entity, draftScheduledDate(draft), draftField(draft, 'c-date'), draftField(draft, 'c-machine-id'));

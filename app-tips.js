@@ -263,10 +263,10 @@
                 const raw = localStorage.getItem(key);
                 let entry;
                 try { entry = JSON.parse(raw); } catch { continue; }
-                if (entry?.scope !== draftScope() || !['form', 'add', 'edit'].includes(entry.kind)
+                if (entry?.scope !== draftScope() || !['form', 'add', 'edit', 'linked'].includes(entry.kind)
                     || !['owner','group','branch','child','body','at'].every(k => typeof entry[k] === 'string')
                     || (entry.source && !Array.isArray(entry.source))
-                    || !visibleOwner(app, entry.owner)) continue;
+                    || !visibleOwner(app, entry.owner, lookupOwner(app))) continue;
                 drafts.push({ key, raw, entry });
             }
         } catch { return []; }
@@ -448,6 +448,7 @@
             });
         }
         const drafts = readTipsDrafts(app).filter(d => d.key !== panel._tipsDraft?.key
+            && d.key !== document.querySelector('#tips-related-new[open]')?._tipsDraft?.key
             && d.key !== document.getElementById('tips-child-dialog')?._tipsDraft?.key
             && d.key !== document.getElementById('tips-last-edit')?._tipsDraft?.key);
         area.hidden = !drafts.length;
@@ -464,6 +465,7 @@
             row.className = 'tips-local-draft';
             resume.type = discard.type = 'button';
             info.textContent = (entry.owner || '共通') + '　' + draftPath(entry) + '　' + app.formatTipsDateTime(entry.at)
+                + (entry.kind === 'linked' ? '　関連先　' + (cleanLinks(entry.links)[0]?.label || '名称なし') : '')
                 + (entry.source ? '　編集中' : '') + draftAttachmentLabel(draft);
             excerpt.textContent = entry.body.trim().slice(0, 90) || '本文未入力';
             resume.append(info, excerpt);
@@ -860,22 +862,94 @@
         return String(query || '').normalize('NFKC').split(/\s+/).filter(Boolean).map(term => this.normalizeTipsLabel(term));
     };
 
+    // Legacy date-only and unzoned values use the ledger's Japanese wall time.
+    // Use the same calendar day for the reader, keyword searches and period filters.
+    const tipsClock = new Intl.DateTimeFormat('ja-JP', {
+        timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+    });
+    function tipTime(value) {
+        if (value == null || value === '') return '';
+        if (typeof value === 'string' && /^\d{4}-\d\d-\d\d(?:[T ][\d:.]+)?$/.test(value)) {
+            value = value.replace(' ', 'T') + (value.length === 10 ? 'T00:00:00+09:00' : '+09:00');
+        }
+        const date = new Date(value);
+        return Number.isFinite(date.getTime()) ? tipsClock.format(date) : '';
+    }
+
+    function tipDateKeywords(value) {
+        const time = tipTime(value);
+        if (!time) return '';
+        const [day, clock] = time.split(' '), [y, m, d] = day.split('/');
+        const dates = [clock];
+        for (const month of new Set([m, String(Number(m))])) {
+            for (const date of new Set([d, String(Number(d))])) {
+                dates.push([y, month, date].join('/'), [y, month, date].join('-'), y + '年' + month + '月' + date + '日');
+            }
+        }
+        // normalizeTipsLabel removes whitespace. Keep numeric fields separated.
+        return dates.join('・');
+    }
+
+    function includesTipTerm(text, term) {
+        let at = text.indexOf(term);
+        if (at < 0) return false;
+        // A query like 2027/1/1 must not find January 10 to 19.
+        if (!/^\d{4}[/-]\d{1,2}[/-]\d$/.test(term)) return true;
+        while (at >= 0) {
+            if (!/\d/.test(text.charAt(at + term.length))) return true;
+            at = text.indexOf(term, at + term.length);
+        }
+        return false;
+    }
+
+    // A short part number like "01" should not match every card saved on
+    // the first of the month. Only explicitly date-like terms use metadata.
+    const tipDateTerm = term => /^\d{4}$|^\d{1,4}[-/:年月日時]/.test(term);
+    function matchesTipTerms(note, text, terms) {
+        let dates;
+        return terms.every(term => {
+            if (includesTipTerm(text, term)) return true;
+            if (!note || !tipDateTerm(term)) return false;
+            dates ??= [tipDateKeywords(note.createdAt), tipDateKeywords(note.updatedAt)].join(' ');
+            return includesTipTerm(dates, term);
+        });
+    }
+
+    // Resolve photo-library names once per synchronous render or search.
+    // Never retain a library snapshot across events, title changes or departments.
+    const photoIndexes = new WeakMap();
+    function withTipPhotoIndex(render) {
+        return function (...args) {
+            const previous = photoIndexes.get(this);
+            if (previous && previous.data === store.activeData) return render.apply(this, args);
+            photoIndexes.set(this, { data: store.activeData });
+            try { return render.apply(this, args); }
+            finally {
+                if (previous) photoIndexes.set(this, previous);
+                else photoIndexes.delete(this);
+            }
+        };
+    }
+
     const photoCaption = file => typeof file?.tipsCaption === 'string' ? file.tipsCaption.trim() : '';
     function captionHtml(app, file, terms = []) {
         const caption = photoCaption(file);
         return caption ? `<strong class="tips-photo-caption">${app.highlightTipsText(caption, terms)}</strong>` : '';
     }
-    function tipsTextFields(app, note, targets = new Map()) {
+    function tipsTextFields(app, note, targets = new Map(), includeDates = true) {
         const fields = [
             ['保存先', tipOwner(note) || '共通'], ['グループ', tipGroup(note)], ['分岐', tipBranch(note)],
-            ['分岐', tipChild(note)], ['本文', note.body], ['作成日', note.createdAt], ['更新日', note.updatedAt]
+            ['分岐', tipChild(note)], ['本文', note.body]
         ];
+        if (includeDates) fields.push(['作成日', tipDateKeywords(note.createdAt)], ['更新日', tipDateKeywords(note.updatedAt)]);
         for (const ref of cleanLinks(note.tipsLinks)) {
             // Resolve once per search, never cache across edits or departments.
-            const current = resolveTipLink(app, ref, targets)?.ref.label;
-            for (const label of new Set([linkKinds[ref.type], current, ref.label])) {
+            const current = resolveTipLink(app, ref, targets);
+            for (const label of new Set([linkKinds[ref.type], current?.ref.label, ref.label])) {
                 if (label) fields.push(['関連先', label]);
             }
+            if (current?.details) fields.push(...current.details);
         }
         for (const [i, file] of tipFiles(note).entries()) {
             const type = app.getTipsFileType(file);
@@ -886,9 +960,9 @@
         }
         return fields.filter(([, value]) => value);
     }
-    proto.getTipsSearchText = function (note, targets) {
-        return tipsTextFields(this, note, targets).map(([, value]) => this.normalizeTipsLabel(value)).join(' ');
-    };
+    proto.getTipsSearchText = withTipPhotoIndex(function (note, targets, includeDates = true) {
+        return tipsTextFields(this, note, targets, includeDates).map(([, value]) => this.normalizeTipsLabel(value)).join(' ');
+    });
 
     // Lookups can run before the TIPS page has ever rendered. Never carry an
     // employee selection from the last department into the current one.
@@ -916,21 +990,24 @@
             resultKey: 'tips:' + JSON.stringify([note.id, createdAt, owner])
         };
     }
-    proto.collectTipsSearchResults = function (query) {
+    proto.collectTipsSearchResults = withTipPhotoIndex(function (query) {
         const terms = this.getTipsSearchTerms(query);
         if (!terms.length) return [];
         const results = [];
         const targets = new Map();
+        const includeDates = terms.some(tipDateTerm);
         for (const note of lookupCards(this)) {
             const pending = new Set(terms), labels = new Set();
             let matchingLink;
-            for (const [label, value] of tipsTextFields(this, note, targets)) {
+            for (const [label, value] of tipsTextFields(this, note, targets, includeDates)) {
+                const date = label === '作成日' || label === '更新日';
                 const text = this.normalizeTipsLabel(value);
                 for (const term of terms) {
-                    if (!text.includes(term)) continue;
+                    if (date && !tipDateTerm(term)) continue;
+                    if (!includesTipTerm(text, term)) continue;
                     pending.delete(term);
                     labels.add(label);
-                    if (label === '関連先' && !matchingLink) matchingLink = value;
+                    if (['関連先', '棚番', '仕入先', '設備ID'].includes(label) && !matchingLink) matchingLink = value;
                 }
             }
             if (pending.size) continue;
@@ -940,7 +1017,7 @@
             results.push({ ...lookupItem(note), snippet, matchLabels: [...labels] });
         }
         return results;
-    };
+    });
 
     // Search ignores width, case and spaces. Locate matches on that same string, then
     // map their offsets to the original text (including combined kana and surrogate pairs).
@@ -1062,16 +1139,7 @@
     };
 
     proto.formatTipsDateTime = function (value) {
-        if (!value) return '';
-        const date = new Date(value);
-        if (Number.isNaN(date.getTime())) return this.escapeHtml(value);
-        return date.toLocaleString('ja-JP', {
-            year: 'numeric',
-            month: '2-digit',
-            day: '2-digit',
-            hour: '2-digit',
-            minute: '2-digit'
-        });
+        return tipTime(value) || this.escapeHtml(value || '');
     };
 
     proto.getTipsComposeBackground = function () {
@@ -1133,7 +1201,7 @@
         document.getElementById('tips-compose-color-btn')?.setAttribute('aria-expanded', 'false');
     };
 
-    proto.renderTips = function () {
+    proto.renderTips = withTipPhotoIndex(function () {
         if (this._tipsNoteDrag) this.endTipsNoteDrag();
         this._tipsCircleObserver?.disconnect();
         this._tipsCircleObserver = null;
@@ -1197,8 +1265,8 @@
                 if (filters.branch && this.normalizeTipsLabel(tipBranch(note)) !== filters.branch) return false;
                 if (!this.matchesTipsAttachmentFilter(note, filters.attachment)) return false;
                 if (!terms.length) return true;
-                const text = this.getTipsSearchText(note, searchTargets);
-                return terms.every(term => text.includes(term));
+                const text = this.getTipsSearchText(note, searchTargets, false);
+                return matchesTipTerms(note, text, terms);
             });
         if (filters.sort !== 'manual') filtered.sort((a, b) => this.compareTipsNotes(a, b, filters.sort));
 
@@ -1255,7 +1323,7 @@
                 </div>
             </section>
         `).join('');
-    };
+    });
 
     // A selection belongs to one board and contains only cards still visible on it.
     proto.setTipsSelectionMode = function (active) {
@@ -1510,7 +1578,10 @@
         } catch { recentCache.set(key, rows); }
     }
     function rememberTipsRead(app, note) {
-        if (!note?.id || app._tipsSelection || app._tipsOwnerDepartment !== store.data.currentDepartmentId) return;
+        if (!note?.id || app._tipsSelection) return;
+        // Search and related-card readers also run before the board has initialized its owner filter.
+        if (app._tipsOwnerDepartment !== store.data.currentDepartmentId
+            && (!app._tipsLookup || currentLookupNote(app, app._tipsLookup, note.id) !== note)) return;
         const item = { id: note.id, owner: tipOwner(note), created: note.createdAt || '', at: Date.now() };
         writeRecent([item, ...readRecent().filter(r => r.id !== note.id)].slice(0, 100));
     }
@@ -1554,12 +1625,12 @@
 
     function linkTargets(app, type) {
         const list = new Map();
-        const add = (id, name, extra, open) => {
+        const add = (id, name, extra, open, details = []) => {
             if (id == null || String(id) === '') return;
             const key = String(id);
             const label = String(name || linkKinds[type]).slice(0, 180);
             const ref = { type, id: key, label };
-            list.set(key, list.has(key) ? null : { ref, search: app.normalizeTipsLabel([label, ...extra].join(' ')), open });
+            list.set(key, list.has(key) ? null : { ref, details, search: app.normalizeTipsLabel([label, ...extra].join(' ')), open });
         };
         if (type === 'part') {
             const retired = store.getRetiredPartFilter();
@@ -1567,12 +1638,13 @@
                 if (!item?.name || retired(item.name, item.model)) continue;
                 const id = store.constructor.partIdentityKey(item.name, item.model);
                 add(id, [item.name, item.model].filter(Boolean).join('　'), [item.shelf, item.shelfNo, item.supplier],
-                    () => app.openPartMasterModal(item.name, item.model || ''));
+                    () => app.openPartMasterModal(item.name, item.model || ''),
+                    [['棚番', item.shelf], ['棚番', item.shelfNo], ['仕入先', item.supplier]]);
             }
         } else if (type === 'machine') {
             for (const item of store.getMachines()) {
                 add(item.id, [item.lineNo, item.name, item.model].filter(Boolean).join('　'), [item.id],
-                    () => app.openMachineModal(item.id));
+                    () => app.openMachineModal(item.id), [['設備ID', String(item.id)]]);
             }
         } else if (type === 'guide') {
             const machines = new Map(store.getMachines(true).map(m => [String(m.id), m]));
@@ -1684,11 +1756,16 @@
         box.innerHTML = `<form>
             <div class="tips-linked-source"><small><i class="fa-solid fa-link" aria-hidden="true"></i> 関連付ける${linkKinds[ref.type]}</small><strong></strong></div>
             <label>保存先<select name="owner"><option value="">共通</option></select></label>
+            <button type="button" data-resume-linked hidden></button>
             <div class="tips-linked-path"><label>グループ<input type="text" name="group" maxlength="100" list="tips-link-groups" required></label>
                 <label>分岐（任意）<input type="text" name="branch" maxlength="100" list="tips-link-branches" placeholder="例　交換方法"></label></div>
             <datalist id="tips-link-groups"></datalist><datalist id="tips-link-branches"></datalist>
             <label>本文<textarea name="body" rows="4" placeholder="注意点や作業のコツを入力。写真だけでも登録できます"></textarea></label>
             ${quickPhotoFields}
+            <div class="tips-linked-draft">
+                <small class="tips-autosave" role="status"></small>
+                <button type="button" data-discard-linked hidden>下書きを破棄</button>
+            </div>
             <p>元の画面の入力内容はそのまま残り、TIPSだけを保存します。</p>
             <button type="submit" data-commit>TIPSを保存</button>
         </form>`;
@@ -1707,13 +1784,76 @@
                 app.normalizeTipsLabel(tipGroup(n)) === app.normalizeTipsLabel(group.value)), 'branch'));
         };
         group.value = linkKinds[ref.type];
-        owner.onchange = group.oninput = suggest;
-        suggest();
-        const photos = quickPhotos(app, dialog, () => { error.textContent = ''; });
-        dialog.querySelector('[data-back]').onclick = () => {
-            if (dialog.hasAttribute('aria-busy')) return;
-            if ((!body.value.trim() && !photos.count) || confirm('入力中のTIPSを破棄して戻りますか？')) dialog.close();
+        const back = dialog.querySelector('[data-back]');
+        const resume = form.querySelector('[data-resume-linked]');
+        const discard = form.querySelector('[data-discard-linked]');
+        const startScope = draftScope();
+        const data = store.data;
+        const active = () => dialog.open && data === store.data && draftScope() === startScope;
+        const photos = quickPhotos(app, dialog, saveDraft);
+        const changed = () => !!(body.value.trim() || photos.count || branch.value.trim() || group.value !== linkKinds[ref.type]);
+        dialog._tipsChanged = changed;
+        const lookup = () => {
+            // A text draft in the main editor, even for this same part, is independent.
+            const previous = readTipsDrafts(app).find(({ entry }) => entry.kind === 'linked'
+                && entry.owner === owner.value && cleanLinks(entry.links).some(link => linkKey(link) === linkKey(ref)));
+            resume.hidden = !previous;
+            if (!previous) return;
+            resume.textContent = '下書きから再開　' + app.formatTipsDateTime(previous.entry.at)
+                + '　' + (previous.entry.body.trim().slice(0, 36) || draftPath(previous.entry)) + draftAttachmentLabel(previous);
+            resume.onclick = () => resumeWithPhotos(app, previous, () => {
+                if (!active() || !valid() || changed() || previous.entry.owner !== owner.value || app._tipsSaveInProgress
+                    || !readTipsDrafts(app).some(row => row.key === previous.key && row.raw === previous.raw)) {
+                    return app.showToast('下書きか関連先が変わりました。画面を開き直してください。', 'warning');
+                }
+                group.value = previous.entry.group;
+                branch.value = previous.entry.branch;
+                body.value = previous.entry.body;
+                dialog._tipsDraft = previous.textOnly ? null : previous;
+                photos.reset(pendingDraftFiles(previous)?._tipsLocalFiles, previous.entry);
+                suggest();
+                saveDraft();
+                body.focus();
+            });
         };
+        function saveDraft() {
+            if (!active() || dialog.hasAttribute('aria-busy')) return;
+            error.textContent = '';
+            const dirty = changed();
+            saveTextDraft(app, dialog, dirty ? {
+                kind: 'linked', owner: owner.value, group: group.value, branch: branch.value, child: '',
+                body: body.value, links: [ref], files: !!photos.count, ...photos.layout
+            } : null, photos.count ? { _tipsLocalFiles: photos.files } : null);
+            back.textContent = dirty ? '下書きを残して閉じる' : '閉じる';
+            discard.hidden = !dirty;
+            if (dirty) resume.hidden = true;
+            else lookup();
+        }
+        owner.onchange = group.oninput = () => { suggest(); saveDraft(); };
+        branch.oninput = body.oninput = saveDraft;
+        suggest();
+        lookup();
+        back.onclick = () => {
+            if (dialog.hasAttribute('aria-busy')) return;
+            if (changed()) {
+                saveDraft();
+                if (dialog._tipsDraftError || !dialog._tipsDraft) return;
+                const media = draftFiles.get(dialog._tipsDraft.key)?.media;
+                if (media && media.state !== 'saved') return;
+                app.showToast('下書きを残しました。同じ関連先かTIPSの「下書きから再開」で開けます。', 'info');
+            }
+            dialog.close();
+        };
+        discard.onclick = () => {
+            if (!active() || dialog.hasAttribute('aria-busy') || !confirm('入力中のTIPSの下書きと写真を破棄しますか？')) return;
+            finishTipsDraft(app, dialog);
+            dialog.close();
+        };
+        // A parent modal can close independently. Its child draft must survive that close.
+        dialog.addEventListener('close', () => {
+            finishTipsDraft(app, dialog, true);
+            if (app.currentView === 'tips') renderTipsDrafts(app);
+        }, { once: true });
         form.onsubmit = async event => {
             event.preventDefault();
             if (!dialog.open || app._tipsSaveInProgress || app._tipsDeleteInProgress) return;
@@ -1747,6 +1887,7 @@
                 dialog.removeAttribute('aria-busy');
                 form.inert = false;
             }
+            finishTipsDraft(app, dialog);
             dialog.close();
             onSaved(saved);
         };
@@ -1754,11 +1895,67 @@
         body.focus();
     }
 
+    function todoTipSource(note) {
+        return { id: note.id, createdAt: note.createdAt || '' };
+    }
+
+    proto.resolveTodoTip = function (source) {
+        if (!source?.id) return;
+        return lookupCards(this).find(note => note.id === source.id && (note.createdAt || '') === source.createdAt);
+    };
+
+    function relatedTodo(id) {
+        const matches = (store.activeData.localTodos || []).filter(todo => String(todo.id) === String(id));
+        return matches.length === 1 ? matches[0] : null;
+    }
+
+    proto.openTipsFromTodo = function (trigger) {
+        if (!trigger?.isConnected || this._tipsLookup) return;
+        const id = trigger.dataset.todoTip;
+        const source = relatedTodo(id)?.tipsSource;
+        const note = this.resolveTodoTip(source);
+        if (!note) {
+            return this.showToast('元のカードが見つからないか、表示対象外です。TIPSの「カード表示」を確認してください。', 'warning');
+        }
+        this.openTipsLookup(trigger, [lookupItem(note)], 0, { fromTodo: id });
+    };
+
+    function prepareTipsTodo(app, preview, note) {
+        const button = preview.querySelector('[data-tips-todo]');
+        if (!button) return;
+        const data = store.data, department = data.currentDepartmentId;
+        const source = todoTipSource(note), snapshot = draftSource(note);
+        button.onclick = () => {
+            if (app._tipsSaveInProgress || app._tipsDeleteInProgress || app._safeEditBusy
+                || document.getElementById('kt-todo-modal-overlay')) return;
+            if (!preview.isConnected || data !== store.data || department !== data.currentDepartmentId
+                || app.resolveTodoTip(source) !== note || app.getTipsActionNote(note.id) !== note
+                || !sameDraftSource({ source: snapshot }, note)) {
+                return app.showToast('カードが変わりました。開き直してください。', 'warning');
+            }
+            const body = String(note.body || '').trim();
+            const first = body.split(/\r?\n/)[0] || app.getTipsMapExcerpt(note, [], 52);
+            const title = Array.from(first).slice(0, 60).join('') || tipGroup(note);
+            app.openKanbanTodoModal('todo', '', false, false, {
+                source, title, description: body, owner: tipOwner(note),
+                label: [tipOwner(note) || '共通', tipGroup(note), note.branch, tipChild(note)].filter(Boolean).join(' › '),
+                onSaved() {
+                    if (!preview.isConnected) return;
+                    const status = preview.querySelector('[data-tips-todo-status]');
+                    status.hidden = false;
+                    status.textContent = 'ToDoに登録しました';
+                    button.focus({ preventScroll: true });
+                }
+            });
+        };
+    }
+
     function currentLookupNote(app, lookup, id) {
         const item = lookup.items.find(row => row.id === id);
         if (!item || !lookup.trigger.isConnected || item.departmentId !== store.data.currentDepartmentId) return;
         const note = lookupCards(app).find(row => row.id === id);
         if (!note || tipOwner(note) !== item.owner || (note.createdAt || '') !== item.createdAt) return;
+        if (lookup.fromTodo && app.resolveTodoTip(relatedTodo(lookup.fromTodo)?.tipsSource) !== note) return;
         if (lookup.target && !refersTo(app, note, lookup.target, new Map())) return;
         return note;
     }
@@ -1810,10 +2007,10 @@
 
     // Keep the underlying search results or unsaved form intact. The native
     // dialog restricts focus to the reader and any attachment opened over it.
-    proto.openTipsLookup = function (trigger, items, index, { query = '', period = 'all', target = null }) {
+    proto.openTipsLookup = function (trigger, items, index, { query = '', period = 'all', target = null, fromTodo = null }) {
         const item = items[index];
         if (!item || this._tipsLookup || document.getElementById('tips-note-preview')) return;
-        const lookup = { trigger, items, query, period, target };
+        const lookup = { trigger, items, query, period, target, fromTodo };
         if (!currentLookupNote(this, lookup, item.id)) {
             return this.showToast('カードまたは関連先が変わっています。元の画面を開き直してください。', 'warning');
         }
@@ -2466,7 +2663,15 @@
 
     proto.getTipsPhotoManagerItemName = function (photoManagerId = '') {
         if (!photoManagerId || typeof this.collectPhotoManagerItems !== 'function') return '';
-        const item = this.collectPhotoManagerItems().find(entry => entry.id === photoManagerId);
+        const cache = photoIndexes.get(this);
+        if (cache && !cache.items) {
+            cache.items = new Map();
+            for (const item of this.collectPhotoManagerItems()) {
+                if (!cache.items.has(item.id)) cache.items.set(item.id, item);
+            }
+        }
+        const item = cache ? cache.items.get(photoManagerId)
+            : this.collectPhotoManagerItems().find(entry => entry.id === photoManagerId);
         if (!item) return '';
         return this.getPhotoManagerName?.(item) || item.defaultName || item.title || item.displayName || '';
     };
@@ -5124,7 +5329,7 @@
                     if (!dialog.open || !parent.open || !isCurrentBranch(app, context) || app._editingTipsId === note.id) throw new Error(conflict);
                     const card = currentCard();
                     if (!card) throw new Error(conflict);
-                    for (const index of photos.removed) retainDeletedPhoto(app, card, index, card.attachments[index]);
+                    for (const index of photos.removed) retainDeletedAttachment(app, card, index, card.attachments[index]);
                 commitTipsBody(card, body);
                     card.attachments = attachments;
                     card.updatedAt = new Date().toISOString();
@@ -5459,7 +5664,7 @@
         return this.getTipsMapLayout() === 'circle' || this.getTipsFilters().sort === 'manual' ? notes : notes.sort((a, b) => this.compareTipsNotes(a, b, 'updatedDesc'));
     };
 
-    proto.openTipsMapNodeNotes = function (key = 'branch', normalized = '', label = '', groupKey = '', remainingOnly = false, trigger = null, child = '') {
+    proto.openTipsMapNodeNotes = withTipPhotoIndex(function (key = 'branch', normalized = '', label = '', groupKey = '', remainingOnly = false, trigger = null, child = '') {
         if (key !== 'group' && key !== 'branch') return;
         const parentNotes = this.getTipsVisibleMapNotes().filter(note => {
             const group = this.normalizeTipsLabel(tipGroup(note));
@@ -5509,7 +5714,7 @@
                                 draggable="true" ondragstart="app.startTipsNoteDrag(event, '${this.escapeTipsAction(note.id)}')" ondragend="app.endTipsNoteDrag()" ondragover="app.overTipsOrder(event)" ondragleave="app.leaveTipsOrder(event)" ondrop="app.dropTipsOrder(event)"
                                 data-tips-node-id="${this.escapeHtml(String(note.id))}"
                                 data-tips-node-note-kind="${String(note.body || '').trim() ? (note.attachments?.length ? 'both' : 'body') : (note.attachments?.length ? 'attachment' : 'empty')}"
-                                data-tips-node-note-search="${this.escapeHtml(this.getTipsSearchText(note, searchTargets))}">
+                                data-tips-node-note-search="${this.escapeHtml(this.getTipsSearchText(note, searchTargets, false))}">
                                 <button type="button" class="tips-map-node-note-open" onclick="app.openTipsNotePreview('${this.escapeTipsAction(note.id)}', { trigger: this })">
                                     <span>
                                         <b>${this.getTipsMapItemHeading(note, terms)}</b>
@@ -5617,7 +5822,7 @@
                 || modal.querySelector('[data-child-action="compose"]');
             focus?.focus({ preventScroll: true });
         }
-    };
+    });
 
     proto.filterTipsMapNodeNotes = function (value = '') {
         const terms = this.getTipsSearchTerms(value);
@@ -5631,7 +5836,8 @@
         items.forEach((button, index) => {
             const haystack = button.getAttribute('data-tips-node-note-search') || '';
             const kind = button.getAttribute('data-tips-node-note-kind') || 'empty';
-            const matchesText = terms.every(term => haystack.includes(term));
+            const note = notes.get(button.dataset.tipsNodeId);
+            const matchesText = matchesTipTerms(note, haystack, terms);
             const matchesFilter = activeFilter === 'all'
                 || (activeFilter === 'remaining' && index >= circleCardLimit)
                 || (activeFilter === 'body' && (kind === 'body' || kind === 'both'))
@@ -5639,7 +5845,6 @@
             button.hidden = !(matchesText && matchesFilter);
             if (button.hidden) return;
             visible++;
-            const note = notes.get(button.dataset.tipsNodeId);
             if (note) {
                 button.querySelector('.tips-map-node-note-open b').innerHTML = this.getTipsMapItemHeading(note, highlight);
                 button.querySelector('.tips-map-node-note-open p').innerHTML = this.getTipsMapItemBody(note, highlight);
@@ -5666,8 +5871,109 @@
     // have different orientations. Never crop the originals or change the card.
     const comparablePhoto = (app, file) => photoFile(app, file) && /^data:image\/[a-z0-9.+-]+[;,]/i.test(file.dataUrl);
 
-    function compareTipsPhotos(app, photos) {
-        const { dialog, box } = tipsDialog('tips-compare', '写真を比較');
+    function photoSourceLabel(app, note) {
+        const group = [tipOwner(note) || '共通', tipGroup(note), note.branch, tipChild(note)].filter(Boolean).join(' › ');
+        const time = tipTime(note.createdAt || note.updatedAt);
+        return [time, group, app.getTipsMapExcerpt(note, [], 52)].filter(Boolean).join('　');
+    }
+
+    // Capture references only. Validate both cards again before showing their data.
+    function comparisonSource(app, note, files) {
+        const key = JSON.stringify(draftSource(note));
+        const sources = files.map(file => file.dataUrl);
+        return {
+            note, files, label: photoSourceLabel(app, note),
+            current: available => {
+                if (!available.includes(note) || key !== JSON.stringify(draftSource(note))) return false;
+                const latest = tipFiles(note).filter(file => comparablePhoto(app, file));
+                return files.length === latest.length && files.every((file, i) =>
+                    latest[i] === file && sources[i] === file.dataUrl);
+            }
+        };
+    }
+
+    function pickComparisonCard(app, left, preview, initialQuery = '') {
+        const scope = lookupOwner(app), data = store.data, department = data.currentDepartmentId, shared = withShared(app);
+        const stale = 'カードか写真が変わりました。元のカードを開き直してください。';
+        const current = () => preview.isConnected && store.data === data && data.currentDepartmentId === department
+            && lookupOwner(app) === scope && withShared(app) === shared && app.getTipsActionNote(left.note.id) === left.note;
+        const available = lookupCards(app);
+        if (!current() || !left.current(available)) return app.showToast(stale, 'warning');
+        const { dialog, box, error } = tipsDialog('tips-compare-picker', '比較するカードを選択');
+        box.innerHTML = `<div class="tips-compare-origin"><b>比較元</b><span></span></div>
+            <label>写真のある別のカードを検索
+                <input type="search" placeholder="本文・グループ・設備名・写真の説明など">
+            </label>
+            <output role="status"></output><div class="tips-compare-options"></div>
+            <button type="button" data-show-more hidden>さらに表示</button>`;
+        box.querySelector('.tips-compare-origin span').textContent = left.label;
+        const input = box.querySelector('input'), list = box.querySelector('.tips-compare-options');
+        const more = box.querySelector('[data-show-more]');
+        input.value = initialQuery;
+        const priority = note => app.normalizeTipsLabel(tipGroup(note)) === app.normalizeTipsLabel(tipGroup(left.note));
+        const cards = available.filter(note => note !== left.note && tipFiles(note).some(file => comparablePhoto(app, file)))
+            .sort((a, b) => Number(priority(b)) - Number(priority(a)) || app.compareTipsNotes(a, b, 'updatedDesc'));
+        let matches, shown;
+        const targets = new Map(), index = new Map();
+        const append = () => {
+            const first = shown;
+            const live = new Set(current() ? lookupCards(app) : []);
+            for (const note of matches.slice(shown, shown + 20)) {
+                const photos = tipFiles(note).filter(file => comparablePhoto(app, file));
+                if (!live.has(note) || !photos.length) {
+                    list.replaceChildren();
+                    more.hidden = true;
+                    box.querySelector('output').textContent = '';
+                    error.textContent = stale;
+                    return;
+                }
+                const right = comparisonSource(app, note, photos);
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.innerHTML = '<img alt="" loading="lazy"><span><strong></strong><small></small></span><i class="fa-solid fa-chevron-right" aria-hidden="true"></i>';
+                const img = button.querySelector('img');
+                img.onerror = () => { img.hidden = true; };
+                img.src = (photos.find(file => file.tipsCover) || photos[0]).dataUrl;
+                button.querySelector('strong').textContent = app.getTipsMapExcerpt(note, app.getTipsSearchTerms(input.value), 70);
+                button.querySelector('small').textContent = [tipOwner(note) || '共通', tipGroup(note), note.branch,
+                    tipChild(note), tipTime(note.createdAt || note.updatedAt), photos.length + '枚'].filter(Boolean).join('　');
+                button.onclick = () => {
+                    const live = lookupCards(app);
+                    if (!dialog.open || !button.isConnected || !current() || !left.current(live) || !right.current(live)) {
+                        error.textContent = stale;
+                        return;
+                    }
+                    dialog.close();
+                    compareTipsPhotos(app, left, right, () => pickComparisonCard(app, left, preview, input.value));
+                };
+                list.append(button);
+                shown++;
+            }
+            more.hidden = shown >= matches.length;
+            if (first) list.children[first]?.focus();
+            box.querySelector('output').textContent = !cards.length ? '表示中の社員・共通の範囲に、写真のある別のカードがありません。'
+                : !shown ? '条件に合うカードがありません。' : shown + ' / ' + matches.length + '件　同じグループを先に表示';
+        };
+        const draw = withTipPhotoIndex(() => {
+            if (!current()) { dialog.close(); return; }
+            const terms = app.getTipsSearchTerms(input.value);
+            matches = !terms.length ? cards : cards.filter(note => {
+                if (!index.has(note)) index.set(note, app.getTipsSearchText(note, targets, false));
+                return matchesTipTerms(note, index.get(note), terms);
+            });
+            list.replaceChildren();
+            shown = 0;
+            append();
+        }).bind(app);
+        more.onclick = withTipPhotoIndex(append).bind(app);
+        input.oninput = draw;
+        dialog.showModal();
+        draw();
+        input.focus();
+    }
+
+    function compareTipsPhotos(app, left, right = null, chooseAgain = null) {
+        const { dialog, box } = tipsDialog('tips-compare', right ? '別のカードと写真を比較' : '写真を比較');
         box.innerHTML = `<div class="tips-compare-toolbar">
             <button type="button" data-less aria-label="写真を縮小">−</button>
             <input type="range" aria-label="左右の拡大率" min="100" max="400" step="10" value="100">
@@ -5675,9 +5981,11 @@
             <output aria-live="polite"></output>
             <button type="button" data-reset>全体表示</button>
             <button type="button" data-swap><i class="fa-solid fa-right-left" aria-hidden="true"></i> 左右入替</button>
+            ${right ? '<button type="button" data-choose-again>比較先を変更</button>' : ''}
         </div>
         <div class="tips-compare-pair">
             ${['左', '右'].map(side => `<section>
+                ${right ? '<strong class="tips-compare-source"><span></span></strong>' : ''}
                 <label>${side}の写真<select></select></label>
                 <div class="tips-compare-frame" tabindex="0" role="group" aria-label="${side}の写真。拡大中は矢印キーで移動">
                     <img draggable="false" alt=""><span role="status" hidden>写真を読み込めません</span>
@@ -5713,9 +6021,19 @@
             }
         };
         const zoom = delta => { range.value = String(range.valueAsNumber + delta); paint(); };
-        const show = (side, index) => {
+        const show = withTipPhotoIndex((side, index, source = side.source) => {
             const { image, caption, select, error } = side;
-            const file = photos[index];
+            if (side.source !== source) {
+                side.source = source;
+                select.replaceChildren(...source.files.map((item, i) =>
+                    new Option((i + 1) + '　' + (photoCaption(item) || app.getTipsAttachmentDisplayName(item, i)), String(i))));
+                select.disabled = source.files.length < 2;
+                if (right) {
+                    const heading = select.closest('section').querySelector('.tips-compare-source span');
+                    heading.textContent = heading.title = source.label;
+                }
+            }
+            const file = source.files[index];
             const name = app.getTipsAttachmentDisplayName(file, index);
             select.selectedIndex = index;
             select.title = name;
@@ -5728,22 +6046,25 @@
             image.onerror = () => { error.hidden = false; image.hidden = true; };
             image.src = file.dataUrl;
             side.index = index;
-        };
+        }).bind(app);
         const swap = () => {
-            const [left, right] = sides.map(side => side.index);
-            show(sides[0], right);
-            show(sides[1], left);
+            const { source, index } = sides[0];
+            show(sides[0], sides[1].index, sides[1].source);
+            show(sides[1], index, source);
         };
         range.oninput = paint;
         less.onclick = () => zoom(-20);
         more.onclick = () => zoom(20);
         box.querySelector('[data-swap]').onclick = swap;
+        if (right) box.querySelector('[data-choose-again]').onclick = () => {
+            dialog.close();
+            chooseAgain();
+        };
         box.querySelector('[data-reset]').onclick = () => { range.value = '100'; paint(); };
         for (const [i, side] of sides.entries()) {
             const { frame, select } = side;
-            photos.forEach((file, index) => select.add(new Option((index + 1) + '　' + app.getTipsAttachmentDisplayName(file, index), String(index))));
             select.onchange = () => {
-                if (select.selectedIndex === sides[1 - i].index) swap();
+                if (!right && select.selectedIndex === sides[1 - i].index) swap();
                 else show(side, select.selectedIndex);
             };
             frame.onpointerdown = event => {
@@ -5773,7 +6094,8 @@
                 y = clamp(y + direction[1] / 5);
                 paint();
             };
-            show(side, i);
+            const source = i && right ? right : left;
+            show(side, right ? Math.max(0, source.files.findIndex(file => file.tipsCover)) : i, source);
         }
         dialog.showModal();
         paint();
@@ -5782,7 +6104,7 @@
         dialog.addEventListener('close', () => observer.disconnect(), { once: true });
     }
 
-    proto.openTipsNotePreview = function (noteId = '', options = {}) {
+    proto.openTipsNotePreview = withTipPhotoIndex(function (noteId = '', options = {}) {
         const lookup = this._tipsLookup;
         const note = lookup ? currentLookupNote(this, lookup, noteId) : this.getOwnerTips().find(item => item.id === noteId);
         if (!note) {
@@ -5792,6 +6114,7 @@
             }
             return;
         }
+        document.getElementById('tips-compare-picker')?.close();
         document.getElementById('tips-compare')?.close();
         const previous = document.getElementById('tips-note-preview');
         if (!options.refresh) rememberTipsRead(this, note);
@@ -5831,9 +6154,10 @@
                         <button type="button" ${nextId ? '' : 'disabled'} title="次へ（→）" onclick="app.openTipsNotePreview('${this.escapeTipsAction(nextId)}', { direction: 'last' })">次へ <i class="fa-solid fa-chevron-right"></i></button>
                     </div>
                     <div class="tips-preview-scroll" tabindex="0" role="region" aria-label="本文と添付">
-                    ${lookup ? '' : `<div class="tips-preview-tools">
-                        ${this._tipsSelection ? '' : `<button type="button" data-edit-extras onclick="app.editTipsNoteFromPreview('${this.escapeTipsAction(note.id)}', true)"><i class="fa-solid fa-paperclip" aria-hidden="true"></i> 写真・関連先を編集</button>`}
-                        ${tipRevisions(note).length && !this._tipsSelection ? `<button type="button" data-history onclick="app.openTipsRevisions('${this.escapeTipsAction(note.id)}')"><i class="fa-solid fa-clock-rotate-left"></i> 本文の履歴（${tipRevisions(note).length}）</button>` : ''}
+                    ${lookup?.fromTodo ? '' : `<div class="tips-preview-tools">
+                        ${lookup || this._tipsSelection ? '' : `<button type="button" data-edit-extras onclick="app.editTipsNoteFromPreview('${this.escapeTipsAction(note.id)}', true)"><i class="fa-solid fa-paperclip" aria-hidden="true"></i> 写真・関連先を編集</button>`}
+                        ${!lookup && tipRevisions(note).length && !this._tipsSelection ? `<button type="button" data-history onclick="app.openTipsRevisions('${this.escapeTipsAction(note.id)}')"><i class="fa-solid fa-clock-rotate-left"></i> 本文の履歴（${tipRevisions(note).length}）</button>` : ''}
+                        ${this._tipsSelection ? '' : '<button type="button" data-tips-todo><i class="fa-solid fa-list-check" aria-hidden="true"></i> ToDoに登録</button><span data-tips-todo-status role="status" hidden></span>'}
                     </div>`}
                     <div class="tips-link-chips" data-preview-links></div>
                     <div class="tips-note-preview-body ${longBody && !expandBody ? 'collapsed' : ''}" id="tips-note-preview-body">${this.renderTipsBodyHtml(note.body || '本文なし', terms)}</div>
@@ -5845,6 +6169,7 @@
                                     <b><i class="fa-solid fa-images"></i> 添付画像プレビュー</b>
                                     <span>画像を押すとさらに拡大</span>
                                     ${photos.length >= 2 ? `<button type="button" data-compare-photos><i class="fa-solid fa-images" aria-hidden="true"></i> 写真を比較</button>` : ''}
+                                    ${photos.length ? '<button type="button" data-compare-cards><i class="fa-solid fa-columns" aria-hidden="true"></i> 別のカードと比較</button>' : ''}
                                 </div>
                                 <div class="tips-note-preview-image-grid">
                                     ${attachments.map((file, index) => hasImagePreview(file) ? `
@@ -5873,27 +6198,33 @@
                         ${lookup || this._tipsSelection ? '' : this.getTipsOwnerMoveButton(note)}
                         <button type="button" onclick="app.copyTipsNotePreview('${this.escapeTipsAction(note.id)}', 'body', this)"><i class="fa-regular fa-copy"></i> 本文コピー</button>
                         <button type="button" onclick="app.copyTipsNotePreview('${this.escapeTipsAction(note.id)}', 'full', this)"><i class="fa-solid fa-copy"></i> 階層ごとコピー</button>
-                        ${lookup && !lookup.target ? `<button type="button" data-lookup-edit><i class="fa-solid fa-pen"></i> 編集</button>
+                        ${lookup && !lookup.target && !lookup.fromTodo ? `<button type="button" data-lookup-edit><i class="fa-solid fa-pen"></i> 編集</button>
                             <button type="button" data-lookup-circle><i class="fa-solid fa-location-crosshairs"></i> サークルで表示</button>` : ''}
-                        ${lookup ? `<button type="button" data-lookup-back onclick="app.closeTipsNotePreview()"><i class="fa-solid fa-arrow-left"></i> ${lookup.target ? '元の画面へ戻る' : '検索結果へ戻る'}</button>`
+                        ${lookup ? `<button type="button" data-lookup-back onclick="app.closeTipsNotePreview()"><i class="fa-solid fa-arrow-left"></i> ${lookup.fromTodo ? 'ToDoへ戻る' : lookup.target ? '元の画面へ戻る' : '検索結果へ戻る'}</button>`
                         : this._tipsSelection ? '' : `<button type="button" onclick="app.editTipsNoteFromPreview('${this.escapeTipsAction(note.id)}')"><i class="fa-solid fa-pen"></i> 編集</button>`}
                     </footer>
                 </div>
             </div>
         `);
         const overlay = document.getElementById('tips-note-preview');
-        const compare = overlay.querySelector('[data-compare-photos]');
-        if (compare) compare.onclick = () => {
-            const current = this.getTipsActionNote(noteId);
-            const latest = tipFiles(current).filter(file => comparablePhoto(this, file));
-            if (!overlay.isConnected || current !== note || latest.length !== photos.length || latest.some((file, i) => file !== photos[i])) {
-                return this.showToast('写真が変更されました。カードを開き直してください。', 'warning');
+        if (photos.length) {
+            const source = comparisonSource(this, note, photos);
+            const department = store.data.currentDepartmentId;
+            for (const button of overlay.querySelectorAll('[data-compare-photos], [data-compare-cards]')) {
+                button.onclick = () => {
+                    if (!overlay.isConnected || department !== store.data.currentDepartmentId
+                        || this.getTipsActionNote(noteId) !== note || !source.current(lookupCards(this))) {
+                        return this.showToast('写真が変更されました。カードを開き直してください。', 'warning');
+                    }
+                    if (button.hasAttribute('data-compare-cards')) pickComparisonCard(this, source, overlay);
+                    else compareTipsPhotos(this, source);
+                };
             }
-            compareTipsPhotos(this, photos);
-        };
+        }
+        prepareTipsTodo(this, overlay, note);
         if (lookup) {
             overlay.querySelector('[data-preview-links]').remove();
-            if (!lookup.target) {
+            if (!lookup.target && !lookup.fromTodo) {
                 const item = lookup.items[currentIndex];
                 this.markUnifiedSearchResultOpened(item.resultKey);
                 for (const button of overlay.querySelectorAll('[data-lookup-edit],[data-lookup-circle]')) {
@@ -5930,7 +6261,7 @@
             const top = match.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
             if (top > viewport.clientHeight * .75) viewport.scrollTop = top - header - (viewport.clientHeight - header) * .3;
         }
-    };
+    });
 
     proto.getTipsPreviewContextIds = function (note = {}) {
         const recent = this._tipsPreviewTrigger?.closest?.('.tips-recent-list');
@@ -6034,6 +6365,7 @@
 
     proto.closeTipsNotePreview = function (event) {
         if (event && event.target?.id !== 'tips-note-preview') return;
+        document.getElementById('tips-compare-picker')?.close();
         document.getElementById('tips-compare')?.close();
         const panel = document.getElementById('tips-note-preview');
         if (!panel && !this._tipsLookup) return;
@@ -6092,7 +6424,7 @@
         }
     };
 
-    proto.renderTipsSelectedFiles = function () {
+    proto.renderTipsSelectedFiles = withTipPhotoIndex(function () {
         const box = document.getElementById('tips-selected-files');
         if (!box) return;
         renderFormPhotos(this);
@@ -6128,7 +6460,7 @@
             ${photos.map((f, i) => chip(f, i, `app.removeTipsPhotoManagerAttachment('${this.escapeTipsAction(f.id)}')`)).join('')}
             ${audio.map((f, i) => chip(f, i, `app.removeTipsAudioDatabaseAttachment('${this.escapeTipsAction(f.id)}')`, 'tips-audio-database-chip', '・DB参照')).join('')}
             ${clones.map((f, i) => chip(f, i, `app.removeTipsClonedAttachment('${this.escapeTipsAction(f._cloneId)}')`, 'tips-cloned-attachment-chip', '・複製')).join('')}`;
-    };
+    });
 
     proto.removeTipsLocalFile = function (index) {
         if (this._tipsSaveInProgress || !this._tipsLocalFiles?.[index]) return;
@@ -6202,7 +6534,7 @@
             ?.querySelector('.tips-existing-file-open')?.focus({ preventScroll: true });
     };
 
-    proto.renderTipsExistingFiles = function (note = null) {
+    proto.renderTipsExistingFiles = withTipPhotoIndex(function (note = null) {
         const box = document.getElementById('tips-existing-files');
         if (!box) return;
         const editingNote = note || (this._editingTipsId ? this.ensureTipsState().find(item => item.id === this._editingTipsId) : null);
@@ -6245,7 +6577,7 @@
             `; }).join('') : '<span class="tips-existing-file-empty">登録済み添付はありません</span>'}
             ${attachments.length ? this.getTipsAttachmentTotalWarningHtml(attachments) : ''}
         `;
-    };
+    });
 
     proto.getTipsLargeAttachmentBytes = function () {
         return 5 * 1024 * 1024;
@@ -7234,7 +7566,7 @@
                         if (detached) keepEmptyChildren(this, detached, [[detached.owner, detached.name]]);
                         commitTipsBody(existing, body);
                         existing.updatedAt = new Date().toISOString();
-                        for (const edit of edits) retainDeletedPhoto(this, existing, edit.index, edit.before);
+                        for (const edit of edits) retainDeletedAttachment(this, existing, edit.index, edit.before);
                         existing.attachments = arrangePhotos(this, rawFiles, [...editedAttachments(existing, edits), ...attachments], layout.plan);
                     } else {
                         const existingAttachments = saveAsNew && existing
@@ -7566,7 +7898,8 @@
     };
 
     proto.hasUnsavedTipsDraft = function () {
-        if (document.getElementById('tips-last-edit')?._tipsChanged?.()
+        if (document.querySelector('#tips-related-new[open]')?._tipsChanged?.()
+            || document.getElementById('tips-last-edit')?._tipsChanged?.()
             || document.querySelector('#tips-child-dialog[open]')?._tipsChanged?.()) return true;
         const quick = document.querySelector('#tips-child-dialog[open] #tips-card-body');
         if (quick && quick.value !== quick.defaultValue) return true;
@@ -7635,14 +7968,12 @@
     proto.focusTipsBodyInput = function () {
         const bodyInput = document.getElementById('tips-body-input');
         if (!bodyInput) return;
+        // Focus once. A delayed second focus used to steal the cursor from
+        // the next field after a draft was resumed or a search result opened.
+        bodyInput.focus({ preventScroll: true });
+        const end = bodyInput.value.length;
+        bodyInput.setSelectionRange?.(end, end);
         bodyInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        window.setTimeout(() => {
-            bodyInput.focus();
-            const length = bodyInput.value.length;
-            if (typeof bodyInput.setSelectionRange === 'function') {
-                bodyInput.setSelectionRange(length, length);
-            }
-        }, 180);
     };
 
     proto.editTipsNote = function (id, jumpToBody = false, preventScroll = false) {
@@ -7770,7 +8101,7 @@
                     || this.getTipsActionNote(noteId) !== note || current?.attachments?.[index] !== file) {
                     throw new Error('削除する添付が変更されました。');
                 }
-                trashId = retainDeletedPhoto(this, current, index, file);
+                trashId = retainDeletedAttachment(this, current, index, file);
                 current.attachments.splice(index, 1);
                 current.updatedAt = new Date().toISOString();
             });
@@ -7791,29 +8122,11 @@
                 this.openTipsAttachment(noteId, Math.min(index, savedNote.attachments.length - 1));
             }
         }
-        if (trashId) {
-            const notice = this.showTipsDeleteUndoNotice('写真をごみ箱に移動しました（7日間）',
-                () => restoreDeletedTip(this, trashId, dataRef, departmentId));
-            if (notice) notice._tipsTrashId = trashId;
-            return true;
-        }
-        this.showTipsDeleteUndoNotice('添付ファイルを削除しました', async () => {
-            if (store.data !== dataRef || store.data.currentDepartmentId !== departmentId) {
-                throw new Error('作業中のデータが切り替わりました。元の部署で操作してください。');
-            }
-            await store.runAtomicSaveBatch(() => {
-                const current = this.ensureTipsState().find(item => item.id === noteId);
-                if (store.data !== dataRef || dataRef.currentDepartmentId !== departmentId || !current
-                    || current.createdAt !== note.createdAt) throw new Error('元のTIPSが見つかりません。');
-                if (!Array.isArray(current.attachments)) current.attachments = [];
-                if (current.attachments.includes(file)) throw new Error('添付はすでに復元されています。');
-                current.attachments.splice(Math.min(index, current.attachments.length), 0, file);
-                current.updatedAt = new Date().toISOString();
-            });
-            const restored = this.ensureTipsState().find(item => item.id === noteId);
-            this.renderTipsExistingFiles(this._editingTipsId === noteId ? restored : null);
-            this.renderTips();
-        });
+        const label = photoFile(this, file) ? '写真' : '添付ファイル';
+        const notice = this.showTipsDeleteUndoNotice(label + 'をごみ箱に移動しました（7日間）',
+            () => restoreDeletedTip(this, trashId, dataRef, departmentId,
+                row => row.note.id === noteId && sameAttachment(row.photo, file)));
+        if (notice) notice._tipsTrashId = trashId;
         return true;
     };
 
@@ -8410,12 +8723,16 @@
     // the same transaction. The ten-second undo and this dialog consume one entry.
     // Photos use the same seven-day clock, department and backup rules as
     // cards. Store the removed file once, without copying other attachments.
-    function retainDeletedPhoto(app, note, index, file) {
-        if (!photoFile(app, file)) return '';
+    // The original "photo" slot distinguishes a deleted file from a complete card,
+    // including in older backups and in the store's card-order cleanup. Keep one
+    // payload there, and derive the label and preview from its actual file type.
+    const trashType = (app, entry) => entry.photo ? app.getTipsFileType(entry.photo) : 'card';
+    function retainDeletedAttachment(app, note, index, file) {
+        if (!file || typeof file !== 'object') throw new Error('添付ファイルを確認できません。');
         const dept = store.activeData;
         if (dept.tipsTrash == null) dept.tipsTrash = [];
         store.constructor.pruneTipsTrash?.(dept);
-        const id = 'photo_' + Date.now() + '_' + Math.random().toString(36).slice(2);
+        const id = (photoFile(app, file) ? 'photo_' : 'file_') + Date.now() + '_' + Math.random().toString(36).slice(2);
         dept.tipsTrash.unshift({
             id, index, deletedAt: Date.now(), photo: file,
             note: { id: note.id, createdAt: note.createdAt, owner: tipOwner(note),
@@ -8425,7 +8742,7 @@
         return id;
     }
 
-    function photoDestination(app, entry) {
+    function attachmentDestination(app, entry) {
         const origin = entry.note;
         const sameId = item => item?.id === origin.id && item.createdAt === origin.createdAt;
         const matches = app.ensureTipsState().filter(note => String(note.id) === String(origin.id));
@@ -8456,23 +8773,25 @@
                 const entry = found[0], note = entry.note;
                 const notes = app.ensureTipsState();
                 if (entry.photo) {
-                    const target = photoDestination(app, entry);
-                    if (!photoFile(app, entry.photo)) throw new Error('写真を確認できません。');
+                    const target = attachmentDestination(app, entry);
+                    const file = entry.photo;
+                    if (typeof file !== 'object' || Array.isArray(file)) throw new Error('添付ファイルを確認できません。');
                     if (target === 'trash') throw new Error('先に元のカードをごみ箱から復元してください。');
                     if (asNew && !target) {
                         const added = insertTipsCard(notes, { owner: tipOwner(note), group: tipGroup(note),
-                            branch: note.branch, child: tipChild(note), body: '', attachments: [entry.photo] });
+                            branch: note.branch, child: tipChild(note), attachments: [file],
+                            body: photoFile(app, file) ? '' : app.getTipsAttachmentDisplayName(file, entry.index) });
                         consumeEmptyBranch(app, added);
                     } else {
                         if (!target || asNew) throw new Error('元のカードが変わりました。ごみ箱を開き直してください。');
                         if (target.id === app._editingTipsId && (app._tipsAttachmentEdits?.length || app._tipsPhotoLayout?.plan)) {
                             throw new Error('添付の編集中です。更新か編集取消のあとに復元してください。');
                         }
-                        // Inserting alongside a replacement must never overwrite the new photo.
+                        // Insert beside any replacement, retaining the existing cover and other files.
                         const files = tipFiles(target).slice();
-                        const restored = { ...entry.photo };
-                    if (files.some(file => file.tipsCover === true)) delete restored.tipsCover;
-                    files.splice(Number.isSafeInteger(entry.index) ? Math.max(0, entry.index) : files.length, 0, restored);
+                        const restored = { ...file };
+                        if (files.some(item => item.tipsCover === true)) delete restored.tipsCover;
+                        files.splice(Number.isSafeInteger(entry.index) ? Math.max(0, entry.index) : files.length, 0, restored);
                         target.attachments = files;
                         target.updatedAt = new Date().toISOString();
                     }
@@ -8506,31 +8825,37 @@
             <p><strong>${this.escapeHtml(displayOwner(this))}</strong>　削除から7日間、元の保存先に戻せます。</p>
             <div class="tips-recycle-filters">
                 <input type="search" aria-label="ごみ箱を検索" placeholder="本文・保存先・ファイル名で検索">
-                <select aria-label="削除した種類"><option value="all">すべて</option><option value="card">カード</option><option value="photo">写真</option></select>
+                <select aria-label="削除した種類"><option value="all">すべて</option><option value="card">カード</option><option value="photo">写真</option>
+                    <option value="files">写真以外の添付</option><option value="pdf">PDF</option>
+                    <option value="office">Office</option><option value="video">動画</option>
+                    <option value="audio">音声</option><option value="other">その他の添付</option></select>
                 <output></output>
             </div>
             <div class="tips-recycle-list"></div><div role="status"></div>`;
         const list = dialog.querySelector('.tips-recycle-list'), status = dialog.querySelector('[role=status]');
         const close = dialog.querySelector('[data-close]');
         const current = () => dialog.open && data === store.data && department === data.currentDepartmentId && scope === this._tipsOwnerScope;
-        const draw = () => {
+        const draw = withTipPhotoIndex(() => {
             const terms = this.getTipsSearchTerms(search.value);
             const all = visibleTipsTrash(this);
             const searchTargets = new Map();
             const entries = all.filter(entry => {
-                if (kind.value !== 'all' && kind.value !== (entry.photo ? 'photo' : 'card')) return false;
+                const type = trashType(this, entry);
+                if (kind.value === 'files') {
+                    if (type === 'card' || type === 'image') return false;
+                } else if (kind.value !== 'all' && kind.value !== (type === 'image' ? 'photo' : type)) return false;
                 if (!terms.length) return true;
-                const fields = this.getTipsSearchText(entry.photo ? { ...entry.note, attachments: [entry.photo] } : entry.note, searchTargets);
-                return terms.every(term => fields.includes(term));
+                const note = entry.photo ? { ...entry.note, attachments: [entry.photo] } : entry.note;
+                return matchesTipTerms(note, this.getTipsSearchText(note, searchTargets, false), terms);
             });
             dialog.querySelector('output').textContent = entries.length + ' / ' + all.length + '件';
             list.replaceChildren();
-            if (!entries.length) list.textContent = all.length ? '条件に合う項目はありません。' : '復元できるカードはありません。';
+            if (!entries.length) list.textContent = all.length ? '条件に合う項目はありません。' : '復元できるカードや添付はありません。';
             for (const entry of entries) {
                 const note = entry.note;
                 const item = document.createElement('article');
                 const description = [tipOwner(note) || '共通', tipGroup(note), tipBranch(note), tipChild(note)].filter(Boolean).join(' › ');
-                const destination = entry.photo && photoDestination(this, entry);
+                const destination = entry.photo && attachmentDestination(this, entry);
                 const asNew = !!entry.photo && !destination;
                 const files = tipFiles(note).length;
                 item.innerHTML = `<div><small>${this.escapeHtml(description)}${files ? '　添付 ' + files + '件' : ''}</small>
@@ -8544,16 +8869,19 @@
                     limit.append('（残り' + (left < 3600000 ? Math.max(1, Math.ceil(left / 60000)) + '分' : Math.ceil(left / 3600000) + '時間') + '）');
                 }
                 if (entry.photo) {
-                    item.classList.add('tips-photo-trash');
+                    const type = trashType(this, entry);
+                    const label = type === 'image' ? '写真' : '添付';
+                    item.classList.add(type === 'image' ? 'tips-photo-trash' : 'tips-file-trash');
                     const heading = item.querySelector('b');
-                    heading.textContent = '写真　' + this.getTipsAttachmentDisplayName(entry.photo, entry.index);
+                    heading.textContent = (type === 'image' ? label : attachmentLabels[type]) + '　'
+                        + this.getTipsAttachmentDisplayName(entry.photo, entry.index);
                     const detail = document.createElement('small');
                     detail.textContent = destination === 'trash' ? '先に元のカードを復元してください。'
                         : asNew ? '元のカードがないか、保存先が変わったため別カードに復元します。'
-                        : '元のカードに写真を戻します。現在の写真は残ります。';
+                        : '元のカードに' + label + 'を戻します。現在の' + label + 'は残ります。';
                     heading.after(detail);
                     item.querySelector('button').textContent = asNew ? '別カードで復元' : '復元';
-                    addTipThumbnail(this, item, [entry.photo]);
+                    if (type === 'image') addTipThumbnail(this, item, [entry.photo]);
                 }
                 const button = item.querySelector('button');
                 button.onclick = async () => {
@@ -8571,7 +8899,8 @@
                         });
                         if (!current()) return;
                         draw();
-                        status.textContent = description + (entry.photo ? ' に写真を復元しました。' : ' に復元しました。');
+                        status.textContent = description + (asNew ? ' に別カードで復元しました。'
+                            : entry.photo ? ' に' + (photoFile(this, entry.photo) ? '写真' : '添付') + 'を復元しました。' : ' に復元しました。');
                         (list.children[Math.min(next, list.children.length - 1)]?.querySelector('button') || close).focus();
                     } catch (error) {
                         status.classList.add('error');
@@ -8581,7 +8910,7 @@
                 };
                 list.append(item);
             }
-        };
+        }).bind(this);
         const search = dialog.querySelector('input'), kind = dialog.querySelector('select');
         search.oninput = kind.onchange = () => {
             status.textContent = '';

@@ -397,7 +397,7 @@
         const pendingEditorMessage = () => {
             try {
                 const app = window.app;
-                if (app?._safeEditBusy || app?._modalSaveInProgress) return '保存中です。完了してから更新してください。';
+                if (app?._safeEditBusy || app?._modalSaveInProgress || app?._tipsSaveInProgress || app?._tipsDeleteInProgress) return '保存中です。完了してから更新してください。';
                 if (document.getElementById('kt-todo-modal-overlay')) return 'ToDoの入力画面が開いています。保存または下書き保存を確認し、画面を閉じてから更新してください。';
                 if (app?._calendarMemoEditor) return '日別メモの入力画面が開いています。保存して画面を閉じてから更新してください。';
                 if (app?.hasUnsavedDashboardMemos?.()) return '未保存のダッシュボードメモがあります。メモの保存が完了してから更新してください。';

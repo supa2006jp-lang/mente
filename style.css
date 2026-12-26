@@ -53516,3 +53516,77 @@ dialog#tips-compare { width: min(78rem, calc(100vw - 1rem)); }
     #tips-compare .tips-tool-content { padding: .5rem; }
     .tips-compare-toolbar { gap: .3rem; }
 }
+
+/* Drafts from equipment, parts and guides share the TIPS draft list. */
+#tips-related-new [data-resume-linked] { background: #ddf4ee; border-color: #70aea0; color: #095848; }
+#tips-related-new [data-discard-linked] { color: #982e23; border-color: #dfa397; background: #fff4f0; }
+#tips-related-new [data-back] { white-space: normal; max-width: 55%; text-align: center; }
+.tips-linked-draft { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+.tips-linked-draft .tips-autosave { flex: 1 1 10rem; margin: 0; }
+.tips-linked-draft:not(:has(.tips-autosave:not(:empty))) { display: none; }
+#tips-recycle article.tips-file-trash { background: #f2f9fb; border-left-color: #087668; }
+#tips-recycle .tips-recycle-filters { grid-template-columns: minmax(0,1fr) 10.3rem auto; }
+
+/* Match the two photo sources by date and group, even for duplicate camera file names. */
+#tips-note-preview [data-compare-cards], #tips-note-preview [data-tips-todo] {
+    display: inline-flex; align-items: center; justify-content: center; gap: .35rem; min-height: 2.45rem;
+    color: #fff; background: #096861; border: 1px solid #08524d; border-radius: .65rem; padding: .54rem .8rem;
+    font: inherit; font-size: .86rem; font-weight: 750; cursor: pointer;
+}
+#tips-note-preview :is([data-compare-cards],[data-tips-todo]):hover { background: #084a46; }
+#tips-note-preview [data-tips-todo-status] { align-self: center; font-size: .88rem; color: #095848; font-weight: bold; }
+#tips-compare-picker { width: min(40rem, calc(100vw - 1rem)); }
+.tips-compare-origin, .tips-compare-source {
+    display: grid; gap: .15rem; min-width: 0; font-size: .86rem; line-height: 1.5; color: #16406b;
+    background: #e0edff; border-left: .24rem solid #2865ac; border-radius: .48rem; padding: .55rem .68rem;
+}
+#tips-compare-picker label { display: grid; gap: .35rem; font-weight: 750; }
+.tips-compare-options { display: grid; gap: .48rem; }
+#tips-compare-picker .tips-compare-options button {
+    display: grid; align-items: center; gap: .7rem; grid-template-columns: 4.6rem minmax(0,1fr) auto;
+    min-width: 0; padding: .45rem .75rem .45rem .5rem; border-color: #b2c7dc; color: #173652;
+}
+.tips-compare-options img { width: 100%; height: 3.6rem; object-fit: contain; background: #edf3fa; border-radius: .35rem; }
+.tips-compare-options span { grid-column: 2; display: grid; gap: .22rem; }
+.tips-compare-options small { color: #405a78; font-weight: 550; font-size: .81rem; }
+.tips-compare-options strong, .tips-compare-origin span, .tips-compare-source span {
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.tips-compare-source span { align-self: start; overflow-wrap: anywhere; }
+.tips-compare-pair section:has(.tips-compare-source) { grid-row: span 4; grid-template-rows: subgrid; }
+.tips-compare-pair section:last-child .tips-compare-source {
+    background: #dbf4ed; border-left-color: #098374; color: #09554c;
+}
+#tips-compare [data-choose-again] { background: #e3f6f1; border-color: #5fa399; color: #07594f; }
+#tips-compare select:disabled { opacity: 1; background: #edf3fb; color: #233e58; }
+
+/* Keep the current TIPS preview mounted when adding a task. */
+dialog#kt-todo-modal-overlay {
+    width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: .5rem;
+    border: 0; background: transparent; overflow: hidden;
+}
+dialog#kt-todo-modal-overlay::backdrop { background: rgba(11,28,49,.54); }
+dialog#kt-todo-modal-overlay .kt-modal { width: min(46rem,100%); max-width: 100%; height: auto; max-height: 100%; overscroll-behavior: contain; }
+dialog#kt-todo-modal-overlay #kt-task-desc {
+    min-height: 5rem; height: clamp(6rem, 17dvh, 12rem); resize: vertical;
+}
+.kt-tips-origin {
+    display: grid; gap: .26rem; margin: .7rem 0; padding: .65rem .8rem; border-radius: .65rem;
+    border: 1px solid #a39bd6; color: #443271; background: #f0ecff; line-height: 1.45; overflow-wrap: anywhere;
+}
+.kt-tips-origin span { font-size: .87rem; }
+button.kt-mini-badge.kt-tips-link {
+    display: inline-flex; align-items: center; gap: .32rem; padding: .38rem .6rem;
+    border: 1px solid #9b86c7; border-radius: .52rem; color: #482782; background: #f0eaff;
+    font-size: .85rem; font-weight: 750; cursor: pointer; line-height: 1.3;
+}
+button.kt-mini-badge.kt-tips-link:hover { background: #e0d5fb; }
+@media (max-width: 600px) {
+    #tips-recycle .tips-recycle-filters { grid-template-columns: minmax(0,1fr) minmax(7rem,42%); }
+    #tips-recycle .tips-recycle-filters output { grid-column: 1/-1; }
+    #tips-compare-picker .tips-compare-options button { grid-template-columns: 3.4rem minmax(0,1fr) auto; gap: .4rem; }
+    .tips-compare-source { padding: .4rem; font-size: .78rem; }
+    dialog#kt-todo-modal-overlay .kt-modal { padding: .65rem; }
+    dialog#kt-todo-modal-overlay .kt-modal-header { flex-wrap: wrap; gap: .45rem; }
+    dialog#kt-todo-modal-overlay .kt-modal-actions { flex-wrap: wrap; }
+}

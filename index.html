@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261221-maintenance161">
+    <meta name="maintenance-build" content="20261226-maintenance162">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -14,7 +14,7 @@
     <link rel="stylesheet" href="assets/vendor/fontsource/noto-sans-jp/5.2.6/index.css">
     <!-- FontAwesome -->
     <link rel="stylesheet" href="all.min.css?v=6.5.1-embedded3">
-    <link rel="stylesheet" href="style.css?v=20261221-maintenance161">
+    <link rel="stylesheet" href="style.css?v=20261226-maintenance162">
     <link rel="stylesheet" href="workspace-improvements.css?v=20261217-maintenance147">
     <link rel="stylesheet" href="part-orders.css?v=20261217-maintenance140">
     <link rel="stylesheet" href="part-inventory.css?v=20261217-maintenance142">
@@ -769,7 +769,7 @@
                                 <div class="tips-toolbar-query">
                                 <div class="tips-search-inline">
                                     <i class="fa-solid fa-magnifying-glass"></i>
-                                    <input type="search" id="tips-search-input" placeholder="空白で複数語を検索" aria-label="TIPSを検索（空白で複数語を指定）" oninput="app.renderTips()">
+                                    <input type="search" id="tips-search-input" placeholder="空白で複数語を検索" title="本文・添付名・日本時間の日付・関連部品の棚番や仕入先・設備IDなどで検索" aria-label="TIPSを検索（空白で複数語を指定）" oninput="app.renderTips()">
                                 </div>
                                 <select id="tips-filter-group" class="tips-filter-select" onchange="app.renderTips()" aria-label="グループで絞り込み" title="グループで絞り込み">
                                     <option value="">全グループ</option>
@@ -808,7 +808,7 @@
                         <button type="button" data-tips-search-back hidden onclick="app.returnToTipsSearch()"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> 検索結果へ戻る</button>
                         <button type="button" id="tips-recent-open" aria-controls="tips-recent-panel" aria-expanded="false" onclick="app.toggleTipsRecent()"><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i> 最近見たカード</button>
                         <button type="button" id="tips-link-review-open" onclick="app.openTipsLinkReview()" hidden><i class="fa-solid fa-link-slash" aria-hidden="true"></i> リンク切れ <span></span></button>
-                        <button type="button" id="tips-trash-open" onclick="app.openTipsTrash()" ondragover="app.onTipsTrashDragOver(event)" ondragleave="app.onTipsTrashDragLeave(event)" ondrop="app.dropTipsNoteToTrash(event)" aria-haspopup="dialog" title="7日以内に削除したカードを復元"><i class="fa-solid fa-trash-arrow-up" aria-hidden="true"></i> ごみ箱 <span>0</span></button>
+                        <button type="button" id="tips-trash-open" onclick="app.openTipsTrash()" ondragover="app.onTipsTrashDragOver(event)" ondragleave="app.onTipsTrashDragLeave(event)" ondrop="app.dropTipsNoteToTrash(event)" aria-haspopup="dialog" title="削除したカード・写真・添付ファイルを7日間復元できます"><i class="fa-solid fa-trash-arrow-up" aria-hidden="true"></i> ごみ箱 <span>0</span></button>
                                 <button type="button" id="tips-reset-filters" onclick="app.resetTipsFilters()" hidden><i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i> 絞り込み解除</button>
                                 <button type="button" id="tips-select-start" onclick="app.setTipsSelectionMode(true)" hidden><i class="fa-solid fa-list-check" aria-hidden="true"></i> 選んで移動</button>
                             </div>
@@ -1236,11 +1236,11 @@
     <script src="assets/vendor/kuromoji/0.1.2/kuromoji.js"></script>
     <script src="assets/vendor/kuroshiro/1.2.0/kuroshiro.min.js"></script>
     <script src="assets/vendor/kuroshiro-analyzer-kuromoji/1.1.0/kuroshiro-analyzer-kuromoji.min.js"></script>
-    <script src="store.js?v=20261221-maintenance161"></script>
+    <script src="store.js?v=20261226-maintenance162"></script>
     <script src="app.js?v=20261219-maintenance151"></script>
     <script src="app-storage-protection.js?v=20261214-maintenance104"></script>
     <script src="app-settings.js?v=20261213-maintenance89"></script>
-    <script src="app-todos.js?v=20261206-maintenance65"></script>
+    <script src="app-todos.js?v=20261226-maintenance162"></script>
     <script src="app-shift-notebook-settings.js"></script>
     <script src="app-calendar.js?v=20261216-maintenance126"></script>
     <script src="app-calendar-details.js?v=20261216-maintenance133"></script>
@@ -1252,7 +1252,7 @@
     <script src="app-history.js?v=20261216-maintenance126"></script>
     <script src="app-analysis-dashboard.js?v=20261217-maintenance140"></script>
     <script src="app-ranking-guides.js?v=20261206-maintenance67"></script>
-    <script src="app-tips.js?v=20261221-maintenance161"></script>
+    <script src="app-tips.js?v=20261226-maintenance162"></script>
     <script src="app-skills.js?v=20261211-maintenance72"></script>
     <script src="app-outlook-assist.js?v=20261114-fix123"></script>
     <script src="app-worktime.js?v=20261206-maintenance66"></script>
@@ -1271,7 +1271,7 @@
     <script src="app-misc-analysis.js?v=20261216-maintenance129"></script>
     <script src="assets/vendor/ffmpeg/0.11.6/ffmpeg.min.js"></script>
     <script src="app-dom-actions.js"></script>
-    <script src="app-edit-safety.js?v=20261213-maintenance89"></script>
+    <script src="app-edit-safety.js?v=20261226-maintenance162"></script>
     <script src="app-equipment-workspace.js?v=20261213-maintenance89"></script>
     <script src="app-record-assist.js?v=20261213-maintenance89"></script>
     <script src="app-worktime-evidence.js?v=20261206-maintenance66"></script>
@@ -1284,7 +1284,7 @@
     <script src="app-photo-drawing-plus.js?v=20261217-maintenance143"></script>
     <script src="app-photo-annotations.js?v=20261217-maintenance145"></script>
     <script src="app-photo-annotation-editor.js?v=20261217-maintenance145"></script>
-    <script src="app-boot.js?v=20261221-maintenance161"></script>
+    <script src="app-boot.js?v=20261226-maintenance162"></script>
 </body>
 </html>
 

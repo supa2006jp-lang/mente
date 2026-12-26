@@ -36750,3 +36750,631 @@ test('TIPS field: group move retry from the checked list cannot overwrite an int
             q('#tips-batch-branch [role=alert]').textContent.includes('変わりました')];
     }),[true,true,'他の編集で保存',true]);
 });
+
+test('TIPS workflow: Japanese day boundaries match board dates and unified period search outside Japan', async t => {
+    const { page, run } = await openTipsEight(t);
+    await page.send('Emulation.setTimezoneOverride', { timezoneId: 'America/Los_Angeles' });
+    assert.deepEqual(await run(() => {
+        const { data, input } = eight;
+        data().tipsNotes = ['2026-12-19T14:59:59Z','2026-12-19T15:00:00Z','2026-12-20T00:25:00+09:00',
+            '2026-12-20','2026-12-20T23:45:00','2026-12-20T15:00:00Z'].map((createdAt,i) =>
+            ({id:'d'+i,group:'日付検証',body:'確認',createdAt}));
+        const before = JSON.stringify(data().tipsNotes);
+        const board = word => { input('#tips-search-input', word); return [...app._tipsVisibleIds].sort(); };
+        app.customStartDate = app.customEndDate = '2026-12-20';
+        const global = word => app.collectUnifiedSearchResults(word,'CUSTOM').filter(r=>r.type==='tips').map(r=>r.id).sort();
+        return [board('２０２６／１２／２０'), board('2026-12-20'), board('2026年12月20日'), global('確認'),
+            global('2026/12/20'),board('2026-12-19'),app.formatTipsDateTime(data().tipsNotes[1].createdAt),
+            JSON.stringify(data().tipsNotes)===before];
+    }), [...Array(5).fill(['d1','d2','d3','d4']),['d0'],'2026/12/20 00:00',true]);
+});
+
+test('TIPS workflow: updated day and legacy wall time stay searchable after a year change', async t => {
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(()=>{
+        const {first,data}=eight;
+        data().tipsNotes=[{...first(),createdAt:'2026-01-17T19:40:00',updatedAt:'2026-12-31T15:02:00Z'}];
+        return ['2027/1/1','2027-01-01 00:02','2026-12-31','2026/01/17','2026-01','2027年1月1日'].map(s=>
+            app.collectTipsSearchResults(s).map(r=>r.matchLabels));
+    }), [[['更新日']],[['更新日']],[],[['作成日']],[['作成日']],[['更新日']]]);
+});
+
+test('TIPS workflow: previews opened from global search before the first board visit survive reload in recents', async t=>{
+    const f=await openMaintenanceLedgerFixture(t);
+    await f.seed({tipsNotes:[{id:'a',body:'工具確認',group:'工具',owner:'甲'},{id:'b',body:'工具確認',group:'部品'}]});
+    assert.deepEqual(await f.run(()=>{
+        const q=s=>document.querySelector(s);
+        const before=JSON.stringify(store.activeData.tipsNotes);
+        app.openShiftNotebookSearchResults('工具確認','all');
+        q('[data-tips-result]').click();
+        const viewed=[app._tipsLookup.items[0].id,app._tipsLookup.items[1].id];
+        q('#tips-note-preview .tips-note-preview-nav > button:last-child').click();
+        app.closeTipsNotePreview();app.closeModal();
+        return [viewed.sort(),JSON.stringify(store.activeData.tipsNotes)===before];
+    }),[['a','b'],true]);
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(()=>{
+        const ids=()=>[...document.querySelectorAll('[data-recent-id]')].map(b=>b.dataset.recentId).sort();
+        app.toggleTipsRecent(true);
+        const all=ids();app.switchTipsOwner({value:'owner:'});app.toggleTipsRecent(true);
+        return [all,ids()];
+    }),[['a','b'],['b']]);
+});
+
+test('TIPS workflow: reverse-link reads before the board record only a real preview and keep the parent intact', async t=>{
+    const {run,seed}=await openMaintenanceLedgerFixture(t);
+    await seed({tipsNotes:[{id:'machine-tip',group:'保全',body:'回転方向',tipsLinks:[{type:'machine',id:'m'}]}]});
+    assert.deepEqual(await run(async()=>{
+        const q=s=>document.querySelector(s);
+        app.openMachineModal('m');q('#f-machine-name').value='作業中';
+        q('.tips-related summary').click();await new Promise(resolve=>setTimeout(resolve,50));
+        const keys=()=>Object.keys(localStorage).filter(k=>k.startsWith('maintenance_tips_recent_v1:')).length;
+        const before=keys();
+        q('.tips-related button').click();app.closeTipsNotePreview();
+        const after=q('#f-machine-name').value;
+        app.closeModal();app.switchView('tips');app.toggleTipsRecent(true);
+        return [before,after,q('[data-recent-id]').dataset.recentId];
+    }),[0,'作業中','machine-tip']);
+});
+
+test('TIPS workflow: live shelf numbers, suppliers and equipment IDs follow only the linked targets',async t=>{
+    const {run}=await openLinkedTips(t);
+    assert.deepEqual(await run(()=>{
+        const {first,data,input}=eight;
+        const part=data().partsMaster[0], before=JSON.stringify(first());
+        Object.assign(part,{shelf:'Ａ－１３',supplier:'中央 産業'});
+        const hits=term=>app.collectTipsSearchResults(term).filter(row=>row.id===first().id);
+        const labels=['a-13','中央産業','pump-8'].map(s=>hits(s)[0].matchLabels);
+        input('#tips-search-input','中央　Ａ-13 PUMP-8');
+        const visible=[...app._tipsVisibleIds];
+        part.shelf='北棟';part.supplier='北工業';part.shelfNo='B2';
+        const moved=['a-13','中央産業','B2 北工業 北棟'].map(s=>hits(s).length);
+        data().machines[0].deleted=true;
+        return [labels,visible,moved,hits('pump-8').length,before===JSON.stringify(first())];
+    }),[[['棚番'],['仕入先'],['設備ID']],['c0-0'],[0,0,1],0,true]);
+});
+
+test('TIPS workflow: current aliases search across a merged part and never follow an ambiguous origin',async t=>{
+    const {run}=await openLinkedTips(t);
+    assert.deepEqual(await run(()=>{
+        const {data}=eight;
+        const part=data().partsMaster[0];
+        part.seeds=[{name:part.name,model:part.model}];
+        Object.assign(part,{name:'合併済',shelf:'合併先A',supplier:'昼夜商事'});
+        const hit=()=>app.collectTipsSearchResults('昼夜商事 合併先A').length;
+        const first=hit();
+        data().partsMaster.push({...part,name:'別の合併先'});
+        return [first,hit()];
+    }),[1,0]);
+});
+
+test('TIPS workflow: eighty managed photos share one library lookup per search or render without stale names',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(()=>{
+        const {first,data,input}=eight;
+        const original=app.collectPhotoManagerItems;
+        let calls=0, label='変更前の写真';
+        app.collectPhotoManagerItems=()=>{calls++;return [{id:'lib',defaultName:label}];};
+        try {
+            data().tipsNotes=Array.from({length:80},(_,i)=>({id:'n'+i,group:'写真',body:'説明',
+                attachments:[{type:'image/png',source:'photoManager',photoManagerId:'lib',name:'camera.png'}]}));
+            const search=()=>app.collectTipsSearchResults('変更前の写真').length;
+            const values=[search(),calls];
+            app.setTipsDisplayMode('time');calls=0;
+            input('#tips-search-input','変更前の写真');
+            values.push(app._tipsVisibleIds.size,calls);
+            label='変更後の写真';calls=0;
+            values.push(search(),calls);
+            data().tipsNotes=[{id:'empty',body:'写真なし'}];calls=0;search();values.push(calls);
+            return values;
+        } finally {app.collectPhotoManagerItems=original;}
+    }),[80,1,80,1,0,1,0]);
+});
+
+test('TIPS workflow: related editor drafts survive closing, reopening and reload without overwriting main input',async t=>{
+    const f=await openTipsEight(t);
+    assert.deepEqual(await f.run(async()=>{
+        const {q,input,seedLinks,data}=eight;
+        await seedLinks();input('#tips-body-input','独立した下書き');
+        const names=[];
+        for (const [open,label] of [
+            [()=>app.openPartMasterModal('攪拌軸受','AB-32'),'部品'],
+            [()=>app.openMachineModal('pump-8'),'設備'],[()=>app.openGuideModal('work-8'),'手順書']]) {
+            open();q('.tips-related-add').click();
+            input('#tips-related-new [name=group]','交換');
+            input('#tips-related-new [name=branch]','基準');
+            input('#tips-related-new textarea',label+'の入力');
+            q('#tips-related-new [data-back]').click();app.closeModal();
+            open();q('.tips-related-add').click();
+            const resume=q('#tips-related-new [data-resume-linked]');
+            if(!resume.hidden)resume.click();
+            names.push(q('#tips-related-new textarea').value);
+            q('#tips-related-new [data-back]').click();app.closeModal();
+        }
+        return [names,q('#tips-body-input').value,data().tipsNotes.length];
+    }),[['部品の入力','設備の入力','手順書の入力'],'独立した下書き',3]);
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(async()=>{
+        const q=s=>document.querySelector(s);
+        const drafts=()=>[...document.querySelectorAll('.tips-local-draft')];
+        const count=drafts().length;
+        await drafts().find(row=>row.textContent.includes('手順書の入力')).querySelector('button').onclick();
+        await app.saveTipsNote();
+        const card=store.activeData.tipsNotes[0];
+        return [count,card.group,card.branch,card.body,card.tipsLinks[0].id,drafts().length];
+    }),[4,'交換','基準','手順書の入力','work-8',3]);
+});
+
+test('TIPS workflow: photo-only linked draft retains caption and group and commits only once after a restart',async t=>{
+    const f=await openTipsEight(t);
+    await f.run(async()=>{
+        const {seedLinks,photo,input,q}=eight;
+        await seedLinks();app.openMachineModal('pump-8');q('.tips-related-add').click();
+        input('#tips-related-new [name=group]','保管');
+        const file=q('#tips-related-new [type=file]'),dt=new DataTransfer();
+        dt.items.add(photo('作業.png'));file.files=dt.files;file.onchange();
+        input('#tips-related-new [data-photo-caption]','調整前');
+    });
+    await f.page.waitFor("document.querySelector('#tips-related-new .tips-autosave')?.textContent.includes('写真を含む下書き')",'linked draft committed to local storage');
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(async()=>{
+        const q=s=>document.querySelector(s);
+        app.openMachineModal('pump-8');q('.tips-related-add').click();
+        await q('#tips-related-new [data-resume-linked]').onclick();
+        const photo=q('#tips-related-new [data-photo-caption]').value;
+        const submit=()=>q('#tips-related-new form').onsubmit(new Event('submit'));
+        await Promise.all([submit(),submit()]);
+        const card=store.activeData.tipsNotes[0];app.closeModal();app.renderTips();
+        return [photo,card.group,card.tipsLinks[0].type,card.attachments[0].tipsCaption,
+            store.activeData.tipsNotes.length,q('#tips-local-drafts').hidden];
+    }),['調整前','保管','machine','調整前',4,true]);
+});
+
+test('TIPS workflow: separate owner and parent drafts stay isolated, explicit discard deletes only the open one',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {seedLinks,input,q}=eight;
+        await seedLinks();app.openMachineModal('pump-8');
+        const open=()=>q('.tips-related-add').click(), close=()=>q('#tips-related-new [data-back]').click();
+        const visible=()=>!q('#tips-related-new [data-resume-linked]').hidden;
+        open();input('#tips-related-new [name=owner]','甲');input('#tips-related-new textarea','甲だけ');
+        close();open();const common=visible();
+        input('#tips-related-new [name=owner]','乙');const other=visible();
+        input('#tips-related-new [name=owner]','甲');const mine=visible();
+        q('#tips-related-new [data-resume-linked]').click();
+        const restored=q('#tips-related-new textarea').value;
+        q('#tips-related-new [data-discard-linked]').click();
+        open();input('#tips-related-new [name=owner]','甲');
+        return [common,other,mine,restored,visible()];
+    }),[false,false,true,'甲だけ',false]);
+});
+
+test('TIPS workflow: blocked draft storage keeps the linked editor open and manual saving still works',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {seedLinks,input,q,data}=eight;
+        await seedLinks();app.openMachineModal('pump-8');q('.tips-related-add').click();
+        const original=Storage.prototype.setItem;
+        let result;
+        try {
+            Storage.prototype.setItem=function(k,v){
+                if(String(k).startsWith('maintenance_tips_draft_v1:'))throw new Error('local quota');
+                return original.call(this,k,v);
+            };
+            input('#tips-related-new textarea','残すべきメモ');
+            q('#tips-related-new [data-back]').click();
+            result=[app.hasUnsavedTipsDraft(),!!q('#tips-related-new[open] .tips-autosave.error'),q('#tips-related-new textarea')?.value];
+        } finally {Storage.prototype.setItem=original;}
+        await q('#tips-related-new form').onsubmit(new Event('submit'));
+        return [...result,data().tipsNotes[0].body];
+    }),[true,true,'残すべきメモ','残すべきメモ']);
+});
+
+test('TIPS workflow: file trash survives reload and restores mixed formats without reviving expired items',async t=>{
+    const f=await openTipsEight(t);
+    await f.run(async()=>{
+        const {first,data}=eight;
+        const files=await Promise.all([['手順.pdf','application/pdf'],['音声.mp3','audio/mpeg'],
+            ['試運転.mp4','video/mp4'],['部品表.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+            ['説明.txt','text/plain']].map(([name,type])=>app.readTipsFile(new File(['test'+name],name,{type}))));
+        await store.runAtomicSaveBatch(()=>{first().attachments=files;});
+        for(let i=files.length-1;i>=0;i--)await app.deleteTipsAttachment(first().id,i);
+        return data().tipsTrash.length;
+    });
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(async()=>{
+        const q=s=>document.querySelector(s), counts=[],d=store.activeData;
+        app.openTipsTrash();
+        const select=kind=>{q('#tips-recycle select').value=kind;q('#tips-recycle select').onchange();};
+        for(const kind of ['card','photo','files','pdf','video','audio','office','other']){
+            select(kind);counts.push(document.querySelectorAll('#tips-recycle article').length);
+        }
+        d.tipsTrash.find(row=>row.photo.name==='説明.txt').deletedAt=Date.now()-7*86400000;
+        await q('#tips-recycle article button').onclick();
+        const expired=q('#tips-recycle [role=status]').textContent.includes('期限');
+        select('files');
+        for(let i=0;i<4;i++)await q('#tips-recycle article button').onclick();
+        const note=store.activeData.tipsNotes.find(item=>item.id==='c0-0');
+        return [counts,expired,note.attachments.map(x=>x.name),note.attachments.every(x=>x.dataUrl.startsWith('data:')),
+            document.querySelectorAll('#tips-recycle article').length];
+    }),[[0,0,5,1,1,1,1,1],true,['手順.pdf','音声.mp3','試運転.mp4','部品表.xlsx'],true,0]);
+});
+
+test('TIPS workflow: replacing or deleting a PDF in the editor commits trash only on a successful update',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {first,data,edit,q,replace,failWrite}=eight;
+        const pdf=name=>new File(['PDF'],name,{type:'application/pdf'});
+        first().attachments=[await app.readTipsFile(pdf('旧.pdf'))];
+        const count=()=>(data().tipsTrash||[]).length;
+        await edit();await replace(pdf('新版.pdf'));
+        const staged=count();
+        await failWrite(()=>app.saveTipsNote());
+        const rejected=[count(),first().attachments[0].name];
+        await app.saveTipsNote();
+        const saved=[count(),first().attachments[0].name];
+        app.openTipsTrash();
+        const restore=()=>q('#tips-recycle article button').onclick();
+        await failWrite(restore);const retry=count();
+        await restore();
+        return [staged,rejected,saved,retry,count(),first().attachments.map(f=>f.name)];
+    }),[0,[0,'旧.pdf'],[1,'新版.pdf'],1,0,['旧.pdf','新版.pdf']]);
+});
+
+test('TIPS workflow: direct file undo and the recycle bin cannot restore the same item twice',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {first,data,q}=eight;
+        first().attachments=[await app.readTipsFile(new File(['hello'],'メモ.txt',{type:'text/plain'}))];
+        await app.deleteTipsAttachment(first().id,0);
+        const notice=q('.tips-delete-undo-toast');
+        app.openTipsTrash();
+        await q('#tips-recycle article button').onclick();
+        return [notice.isConnected,first().attachments.length,data().tipsTrash.length,q('#tips-trash-open span').textContent];
+    }),[false,1,0,'0']);
+});
+
+async function openTipsTwoCards(t) {
+    const f=await openTipsComparison(t);
+    await f.run(()=>{
+        const {first,data,q}=eight;
+        const before=first();
+        before.body='交換前の点検';
+        const after={id:'after',group:before.group,body:'交換後 <img>',branch:'組立',
+            createdAt:'2026-12-20T15:00:00Z',attachments:[{...before.attachments[2],tipsCaption:'動作試験'}]};
+        data().tipsNotes=[before,after];
+        eight.after=()=>data().tipsNotes.find(n=>n.id==='after');
+        eight.pair=()=>{
+            app.openTipsNotePreview(before.id);
+            q('[data-compare-cards]').click();
+        };
+        app.renderTips();
+    });
+    return f;
+}
+
+test('TIPS workflow: compare two cards with one photo each, zoom and swap without edits',async t=>{
+    const {run}=await openTipsTwoCards(t);
+    assert.deepEqual(await run(async()=>{
+        const {first,data,images,all,q,pair}=eight;
+        first().attachments=first().attachments.slice(0,2);
+        const original=JSON.stringify(data().tipsNotes);
+        pair();
+        const available=[!!q('[data-compare-photos]'),all('.tips-compare-options button').length];
+        q('.tips-compare-options button').click();
+        const imgs=await images();
+        const sources=imgs.map(el=>el.src);
+        const old=imgs.map(el=>el.getBoundingClientRect().width);
+        q('#tips-compare [data-more]').click();
+        const zoom=imgs.every((el,i)=>Math.abs(el.getBoundingClientRect().width/old[i]-1.2)<.01);
+        q('#tips-compare [data-swap]').click();
+        await images();
+        return [available,zoom,all('#tips-compare select').every(s=>s.disabled),
+            imgs.every((el,i)=>el.src===sources[1-i]),q('.tips-compare-source').textContent.includes('交換後 <img>'),
+            !!q('.tips-compare-source img'),all('.tips-compare-pair p').map(el=>el.textContent),JSON.stringify(data().tipsNotes)===original];
+    }),[[false,1],true,true,true,true,false,['動作試験','分解前 <img>'],true]);
+});
+
+test('TIPS workflow: comparison starts at each cover and remembers the picker search when changing cards',async t=>{
+    const {run}=await openTipsTwoCards(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,first,after,input,pair,images,all}=eight;
+        first().attachments[3].tipsCover=true;
+        after().attachments.push({...first().attachments[0],tipsCover:true});
+        pair();
+        input('#tips-compare-picker input','組立 動作試験');
+        q('.tips-compare-options button').click();
+        await images();
+        const selected=()=>all('#tips-compare select').map(s=>s.selectedIndex);
+        const covers=selected();
+        input('#tips-compare select','1');
+        const both=selected();
+        q('#tips-compare [data-swap]').click();
+        const lengths=all('#tips-compare select').map(s=>s.options.length);
+        q('#tips-compare [data-choose-again]').click();
+        return [covers,both,lengths,q('#tips-compare-picker input').value,all('.tips-compare-options button').length];
+    }),[[2,1],[1,1],[2,3],'組立 動作試験',1]);
+});
+
+test('TIPS workflow: comparison respects personal and shared scopes, excludes non-photos and pages photo matches',async t=>{
+    const {run}=await openTipsTwoCards(t);
+    assert.deepEqual(await run(()=>{
+        const {q,data,first,after,pair,all,input}=eight;
+        first().owner='甲';
+        data().tipsNotes.push({...after(),owner:'乙',id:'b',body:'別の担当者'},
+            {...after(),owner:'甲',id:'pdf',attachments:[first().attachments[1]]});
+        app.switchTipsOwner({value:'owner:甲'});pair();
+        const count=()=>all('.tips-compare-options button').length;
+        const empty=[count(),q('#tips-compare-picker output').textContent.includes('ありません')];
+        q('#tips-compare-picker [data-back]').click();app.closeTipsNotePreview();
+        for(let i=0;i<21;i++)data().tipsNotes.push({...after(),owner:'甲',id:'m'+i,body:'社員写真'+i,group:'別グループ'});
+        app.toggleTipsShared({checked:true});pair();
+        const initial=[count(),q('.tips-compare-options button').textContent.includes('交換後')];
+        q('#tips-compare-picker [data-show-more]').click();
+        const more=count();
+        input('#tips-compare-picker input','別の担当者');const other=count();
+        input('#tips-compare-picker input','社員写真18');
+        return [empty,initial,more,other,count()];
+    }),[[0,true],[20,true],22,0,1]);
+});
+
+test('TIPS workflow: replaced and removed photos cannot be compared from stale candidates',async t=>{
+    const {run}=await openTipsTwoCards(t);
+    assert.deepEqual(await run(()=>{
+        const {after,q,input,pair}=eight;
+        pair();
+        after().attachments[0].dataUrl='data:image/png;base64,QQ==';
+        q('.tips-compare-options button').click();
+        const error=()=>q('#tips-compare-picker [role=alert]').textContent.includes('変わりました');
+        const blocked=error();
+        after().attachments=[];
+        input('#tips-compare-picker input','交換後');
+        return [blocked,!!q('#tips-compare[open]'),error(),!!q('.tips-compare-options button')];
+    }),[true,false,true,false]);
+});
+
+test('TIPS workflow: narrow global preview keeps the photo frames aligned and returns to the same card',async t=>{
+    const {run,page}=await openTipsTwoCards(t);
+    await page.send('Emulation.setDeviceMetricsOverride',{width:360,height:640,deviceScaleFactor:1,mobile:true});
+    assert.deepEqual(await run(async()=>{
+        const {q,all,after,images}=eight;
+        after().body='交換後'+'型番A'.repeat(70);
+        app.openShiftNotebookSearchResults('交換前','all');q('[data-tips-result]').click();
+        q('[data-compare-cards]').click();
+        const fits=el=>el.scrollWidth<=el.clientWidth+1;
+        const picker=fits(q('#tips-compare-picker .tips-tool-content'));
+        q('.tips-compare-options button').click();
+        await images();
+        const [l,r]=all('.tips-compare-frame').map(el=>el.getBoundingClientRect());
+        const pair=fits(q('#tips-compare .tips-tool-content'));
+        q('#tips-compare [data-back]').click();
+        return [picker,pair,l.right<=r.left,Math.abs(l.top-r.top)<1,!!q('#tips-note-preview [data-lookup-back]'),
+            q('#tips-note-preview-body').textContent.includes('交換前')];
+    }),[true,true,true,true,true,true]);
+});
+
+test('TIPS workflow: register a dated task from a personal card and reopen its source after reload',async t=>{
+    const f=await openTipsEight(t);
+    assert.deepEqual(await f.run(async()=>{
+        const {q,first,data,seed}=eight;
+        first().owner='甲';
+        await seed('パッキン交換\n使用工具を確認');
+        const before=JSON.stringify(first());
+        app.openTipsNotePreview(first().id);q('[data-tips-todo]').click();
+        const init=[q('#kt-task-title').value,q('#kt-task-desc').value];
+        q('#kt-task-deadline-date').value='2027-02-20';
+        q('#kt-task-deadline-time').value='13:15';
+        await app.saveKanbanTodoFromModal();
+        const todo=data().localTodos[0];
+        return [init,app.getKanbanTodoRequestTargetLabel(todo),todo.deadlineDate,todo.deadlineTime,
+            todo.tipsSource,JSON.stringify(first())===before,!!q('#tips-note-preview'),q('[data-tips-todo-status]').hidden];
+    }),[['パッキン交換','パッキン交換\n使用工具を確認'],'甲','2027-02-20','13:15',
+        {id:'c0-0',createdAt:'2026-11-05T02:00:00.000Z'},true,true,false]);
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(()=>{
+        const q=s=>document.querySelector(s);
+        app.switchView('todos');app.changeKanbanTodoWorker('__all__');
+        const link=q('[data-todo-tip]');
+        link.click();
+        const back=q('#tips-note-preview [data-lookup-back]');
+        const viewed=[back.textContent.trim(),q('#tips-note-preview-body').textContent.includes('使用工具を確認'),
+            !!q('[data-lookup-edit]'),!!q('[data-tips-todo]'),!!q('#kt-todo-modal-overlay')];
+        back.click();
+        return [viewed,app.currentView,!!q('#tips-note-preview'),document.activeElement===link];
+    }),[['ToDoへ戻る',true,false,false,false],'todos',false,true]);
+});
+
+test('TIPS workflow: saved todo source survives normal edits and opens without losing unsaved board or history fields',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,data,first,input}=eight;
+        app.openTipsNotePreview(first().id);q('[data-tips-todo]').click();await app.saveKanbanTodoFromModal();
+        app.closeTipsNotePreview();app.switchView('todos');app.changeKanbanTodoWorker('__all__');
+        const id=data().localTodos[0].id;
+        app.openKanbanTodoModal('todo',id);
+        input('#kt-task-title','作業内容の確認');
+        q('#kt-todo-modal-overlay [data-todo-tip]').click();q('[data-lookup-back]').click();
+        const title=q('#kt-task-title').value;
+        await app.saveKanbanTodoFromModal();
+        const todo=data().localTodos.find(x=>x.id===id);
+        app.openKanbanTodoHistoryDetail(id);
+        q('#kt-history-detail-desc-input').value='引継ぎ事項';
+        q('.kt-history-detail [data-todo-tip]').click();q('[data-lookup-back]').click();
+        return [title,todo.title,todo.tipsSource.id,q('#kt-history-detail-desc-input').value,first().body];
+    }),['作業内容の確認','作業内容の確認','c0-0','引継ぎ事項','ABCDE']);
+});
+
+test('TIPS workflow: task drafts from search reopen only for their source and remain separate from ordinary tasks',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,data,input,first}=eight;
+        app.openShiftNotebookSearchResults('ABCDE','all');q('[data-tips-result]').click();q('[data-tips-todo]').click();
+        const nested=!!q('#kt-todo-modal-overlay[open]');
+        input('#kt-task-title','締付確認');app.closeKanbanTodoModal();
+        const kept=q('#tips-note-preview-body').textContent.includes('ABCDE');
+        app.closeTipsNotePreview();app.closeModal();
+        const restore=()=>[...document.querySelectorAll('#kt-todo-modal-overlay .edit-safety-note button')]
+            .find(b=>b.textContent==='下書きを復元');
+        app.openKanbanTodoModal();const unrelated=!!restore();app.closeKanbanTodoModal();
+        app.openTipsNotePreview('c0-1');q('[data-tips-todo]').click();
+        const another=!!restore();app.closeKanbanTodoModal();app.closeTipsNotePreview();
+        app.openEditDrafts();await q('.edit-safety-dialog .edit-safety-note button').onclick();
+        restore().click();
+        const title=q('#kt-task-title').value;
+        await app.saveKanbanTodoFromModal();
+        return [nested,kept,unrelated,another,title,data().localTodos[0].tipsSource.id===first().id,
+            Object.keys(localStorage).filter(k=>k.startsWith('maintenance-edit-draft-v1:')).length];
+    }),[true,true,false,false,'締付確認',true,0]);
+});
+
+test('TIPS workflow: saving a task via a linked equipment preview leaves the surrounding editor unchanged',async t=>{
+    const {run,seed}=await openMaintenanceLedgerFixture(t);
+    await seed({tipsNotes:[{id:'t',group:'設備',body:'清掃を実施',tipsLinks:[{type:'machine',id:'m'}]}]});
+    assert.deepEqual(await run(async()=>{
+        const q=s=>document.querySelector(s);
+        app.openMachineModal('m');q('#f-machine-name').value='編集途中';
+        q('.tips-related summary').click();await new Promise(resolve=>setTimeout(resolve,60));
+        q('.tips-related button').click();q('[data-tips-todo]').click();
+        await app.saveKanbanTodoFromModal();
+        q('[data-lookup-back]').click();
+        return [q('#f-machine-name').value,store.activeData.localTodos[0].tipsSource.id,!!q('#kt-todo-modal-overlay')];
+    }),['編集途中','t',false]);
+});
+
+test('TIPS workflow: a failed task write can be retried without duplicates or a lost return link',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,first,input,data,failWrite}=eight;
+        app.openTipsNotePreview(first().id);q('[data-tips-todo]').click();
+        input('#kt-task-title','再試行テスト');
+        const before=data().localTodos.length;
+        await failWrite(()=>app.saveKanbanTodoFromModal());
+        const failed=[!!q('#kt-todo-modal-overlay[open]'),q('#kt-task-title').value,data().localTodos.length-before];
+        await Promise.all([app.saveKanbanTodoFromModal(),app.saveKanbanTodoFromModal()]);
+        return [failed,data().localTodos.length-before,data().localTodos[0].tipsSource.id,!!q('#kt-todo-modal-overlay')];
+    }),[[true,'再試行テスト',0],1,'c0-0',false]);
+});
+
+test('TIPS workflow: invalidated and ambiguous original cards cannot receive a task or expose a different owner',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,data,first,seed}=eight;
+        await seed('照合');
+        app.openTipsNotePreview(first().id);q('[data-tips-todo]').click();
+        const old=first().createdAt, before=data().localTodos.length;
+        first().createdAt='2027-01-02T01:00:00.000Z';
+        await app.saveKanbanTodoFromModal();
+        const refused=[data().localTodos.length===before,!!q('#kt-todo-modal-overlay[open]')];
+        first().createdAt=old;
+        await app.saveKanbanTodoFromModal();app.closeTipsNotePreview();
+        app.switchTipsOwner({value:'owner:'});
+        app.switchView('todos');app.changeKanbanTodoWorker('__all__');
+        const blocked=()=>{q('[data-todo-tip]').click();return !q('#tips-note-preview');};
+        first().owner='乙';const other=blocked();
+        first().owner='';data().tipsNotes.push({...first()});const duplicate=blocked();
+        data().tipsNotes.pop();first().createdAt='2027-02-01';const reused=blocked();
+        return [refused,other,duplicate,reused];
+    }),[[true,true],true,true,true]);
+});
+
+test('TIPS workflow: photo-only and long Unicode cards have editable, escaped task defaults and a usable small screen',async t=>{
+    const {run,page}=await openTipsEight(t);
+    await page.send('Emulation.setDeviceMetricsOverride',{width:360,height:640,deviceScaleFactor:1,mobile:true});
+    assert.deepEqual(await run(async()=>{
+        const {q,first,seed}=eight;
+        await seed('');
+        const open=()=>{app.openTipsNotePreview(first().id);q('[data-tips-todo]').click();};
+        open();
+        const photo=!!q('#kt-task-title').value.trim()&&!q('#kt-task-desc').value;
+        app.closeKanbanTodoModal();app.closeTipsNotePreview();
+        first().body='🧰'.repeat(80)+'\n</textarea><svg id="invalid"></svg>';
+        open();
+        const modal=q('.kt-todo-modal');
+        const save=q('.kt-modal-actions .primary-btn');
+        save.scrollIntoView({block:'center'});
+        const b=save.getBoundingClientRect();
+        return [photo,q('#kt-task-title').value==='🧰'.repeat(60),q('#kt-task-desc').value===first().body,
+            !q('#invalid'),modal.scrollWidth<=modal.clientWidth+1,b.bottom<=innerHeight+1,b.right<=innerWidth+1];
+    }),[true,true,true,true,true,true,true]);
+});
+
+test('TIPS workflow: typing a single-digit local day never matches another day with the same prefix',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(()=>{
+        const {data,input}=eight;
+        data().tipsNotes=['01','10','11','19'].map(d=>({id:'a'+d,body:'点検',createdAt:'2027-01-'+d+'T00:12:00+09:00'}));
+        const matches=term=>{
+            input('#tips-search-input',term);
+            return [[...app._tipsVisibleIds],app.collectTipsSearchResults(term).map(e=>e.id)];
+        };
+        const dates=['2027/1/1','2027/01/1','2027-1-01','2027年01月01日','2027-01-01 00:12'].map(matches);
+        data().tipsNotes[2].body='点検 01';
+        return [dates,matches('点検 ０１'),matches('2027-01 01')];
+    }),[Array(5).fill([['a01'],['a01']]),[['a11'],['a11']],[['a11'],['a11']]]);
+});
+
+test('TIPS workflow: a removed attachment never follows its original card into another employee’s storage',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {first,q,input,data}=eight;
+        first().owner='甲';
+        first().attachments=[await app.readTipsFile(new File(['original'],'作業要領.pdf',{type:'application/pdf'}))];
+        await app.deleteTipsAttachment(first().id,0);
+        first().owner='乙';
+        app.switchTipsOwner({value:'owner:乙'});app.openTipsTrash();
+        const hidden=!q('#tips-recycle article');
+        q('#tips-recycle [data-close]').click();
+        app.switchTipsOwner({value:'owner:甲'});app.openTipsTrash();input('#tips-recycle input','作業要領');
+        const restore=q('#tips-recycle article button');
+        await restore.onclick();
+        const note=data().tipsNotes.find(n=>n.owner==='甲');
+        return [hidden,restore.textContent,first().attachments.length,note.body,note.attachments[0].name,data().tipsTrash.length];
+    }),[true,'別カードで復元',0,'作業要領.pdf','作業要領.pdf',0]);
+});
+
+test('TIPS workflow: a newly changed preview cannot send another person’s card to the task editor',async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(()=>{
+        const {q,first}=eight;
+        app.openTipsNotePreview(first().id);
+        first().owner='乙';
+        q('[data-tips-todo]').click();
+        return [!!q('#kt-todo-modal-overlay'),!!q('#tips-note-preview')];
+    }),[false,true]);
+});
+
+test('TIPS workflow: Escape closes the task dialog first and leaves its search reader and search results intact',async t=>{
+    const {run,page}=await openTipsEight(t);
+    await run(()=>{
+        const {q}=eight;
+        app.openShiftNotebookSearchResults('ABCDE','all');q('[data-tips-result]').click();q('[data-tips-todo]').click();
+    });
+    await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    await page.waitFor("!document.querySelector('#kt-todo-modal-overlay')",'close the task editor');
+    assert.deepEqual(await run(()=>{
+        const {q}=eight;
+        return [!!q('#tips-note-preview'),!!q('[data-lookup-back]'),!!q('[data-tips-result]')];
+    }),[true,true,true]);
+});
+
+test('TIPS workflow: quickly tabbing to the group after a search or draft resume keeps the selected field', async t=>{
+    const {run}=await openTipsEight(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,input}=eight;
+        input('#tips-body-input','入力中の注意点');
+        app.openShiftNotebookSearchResults('ABCDE','all');
+        q('[data-tips-edit]').click();
+        const check=async()=>{
+            const focused=q('#tips-body-input')===document.activeElement;
+            q('#tips-group-input').focus();
+            await new Promise(resolve=>setTimeout(resolve,250));
+            return [focused,q('#tips-group-input')===document.activeElement];
+        };
+        const search=await check();
+        await store.waitForSaveQueueIdle();
+        app.clearTipsForm();app.renderTips();
+        q('#tips-local-drafts').open=true;
+        await q('.tips-local-draft button').onclick();
+        return [search,await check(),q('#tips-body-input').value];
+    }),[[true,true],[true,true],'入力中の注意点']);
+});

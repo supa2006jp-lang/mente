@@ -53,6 +53,12 @@
         return hasTodoId(a) && hasTodoId(b) && String(a) === String(b);
     }
 
+    function todoTipButton(app, todo) {
+        if (!todo?.tipsSource?.id) return '';
+        return `<button type="button" class="kt-mini-badge kt-tips-link" data-todo-tip="${app.escapeHtml(String(todo.id))}"
+            onclick="event.stopPropagation(); app.openTipsFromTodo(this)"><i class="fa-regular fa-note-sticky" aria-hidden="true"></i> 元のTIPS</button>`;
+    }
+
     const moveRetriesKey = 'maintenance-kanban-move-retries-v1';
 
     function occurrenceMonth(todo) {
@@ -645,6 +651,7 @@
         const move = this.getKanbanMove(todo);
         const showMove = move && move.actor === this.kanbanTodoWorkerId;
         const navigationStamps = [
+            todoTipButton(this, todo),
             hasShiftSource ? `<button type="button" class="kt-mini-badge notebook" onclick="event.stopPropagation(); app.openShiftNotebookFromTodoCard('${this.escapeJs(todo.id)}')" title="該当の連絡帳へ移動"><i class="fa-solid fa-book-open"></i> 連絡帳</button>` : '',
             hasFiveSSource ? `<button type="button" class="kt-mini-badge five-s" onclick="event.stopPropagation(); app.openFiveSManagementFromTodoCard('${this.escapeJs(todo.id)}')" title="該当の5S管理へ移動"><i class="fa-solid fa-broom"></i> 5S管理</button>` : ''
         ].join('');
@@ -1231,23 +1238,24 @@
         return value === null ? null : String(value).trim();
     }
 
-    openKanbanTodoModal(status = 'todo', id = '', isRecurring = false, isRequest = false) {
+    openKanbanTodoModal(status = 'todo', id = '', isRecurring = false, isRequest = false, tip = null) {
         const d = this.ensureKanbanTodoState();
         const todo = id != null && id !== '' ? d.localTodos.find(item => String(item.id) === String(id)) : null;
+        const originWorker = tip?.owner && d.localTodoWorkers.find(worker => worker.name === tip.owner);
         const defaultAssignedTo = this.kanbanTodoWorkerId && this.kanbanTodoWorkerId !== '__all__'
             ? [this.kanbanTodoWorkerId]
             : [];
         const current = todo || {
             id: '',
-            title: '',
-            description: '',
+            title: tip?.title || '',
+            description: tip?.description || '',
             priority: 'medium',
             status,
             deadlineDate: '',
             deadlineTime: '',
             isRecurring,
             isRequest,
-            assignedTo: defaultAssignedTo,
+            assignedTo: originWorker ? [originWorker.id] : defaultAssignedTo,
             requestedBy: this.kanbanTodoWorkerId,
             rejectedBy: []
         };
@@ -1258,11 +1266,14 @@
             && [current.requestedBy, '__all__'].includes(this.kanbanTodoWorkerId);
         const fontScale = this.getKanbanTodoModalFontScale();
         if (this.closeKanbanTodoModal() === false) return;
+        // A linked task may start inside a native search reader. Keep its original
+        // editor and focus intact behind this modal, including while saving.
+        const tag = tip ? 'dialog' : 'div';
         document.body.insertAdjacentHTML('beforeend', `
-            <div id="kt-todo-modal-overlay" class="kt-modal-overlay active" onclick="if(event.target === this) app.closeKanbanTodoModal()">
+            <${tag} id="kt-todo-modal-overlay" class="kt-modal-overlay active" onclick="if(event.target === this) app.closeKanbanTodoModal()">
                 <div class="kt-modal kt-todo-modal kt-font-${fontScale}">
                     <div class="kt-modal-header">
-                        <h2>${todo ? 'タスク編集' : (isRequest ? '依頼を追加' : 'タスク追加')}</h2>
+                        <h2>${todo ? 'タスク編集' : tip ? 'TIPSからToDoに登録' : (isRequest ? '依頼を追加' : 'タスク追加')}</h2>
                         <div class="kt-modal-header-actions">
                             <div class="kt-font-size-controls" aria-label="文字サイズ">
                                 <button type="button" class="${fontScale === 'small' ? 'active' : ''}" onclick="app.setKanbanTodoModalFontScale('small')" title="文字を小さく">A-</button>
@@ -1272,6 +1283,8 @@
                             <button type="button" class="kt-modal-close-btn" onclick="app.closeKanbanTodoModal()"><i class="fa-solid fa-xmark"></i></button>
                         </div>
                     </div>
+                    ${tip ? `<div class="kt-tips-origin"><b><i class="fa-solid fa-link" aria-hidden="true"></i> ${this.escapeHtml(tip.label || '元のTIPSと関連付けます')}</b>
+                        <span>タイトルと詳細は変更できます。写真は登録後に「元のTIPS」から確認できます。</span></div>` : todoTipButton(this, todo)}
                     <input type="hidden" id="kt-task-id" value="${this.escapeHtml(current.id)}">
                     <input type="hidden" id="kt-task-status" value="${this.escapeHtml(current.status || status)}">
                     <label class="kt-field">タイトル
@@ -1312,7 +1325,7 @@
                         <label><input type="checkbox" id="kt-task-request" ${current.isRequest ? 'checked' : ''} ${receivedRequest ? 'disabled' : ''}> 依頼タスク</label>
                     </div>
                     <div class="kt-request-box">
-                        <div class="kt-request-title">依頼先</div>
+                        <div class="kt-request-title">${tip ? '担当者・依頼先' : '依頼先'}</div>
                         ${this.renderKanbanWorkerCheckboxes(current.assignedTo || [])}
                         ${recipients.rejected.length ? `<p>${this.escapeHtml(this.getKanbanTodoRequestProgress(current).label)}</p>` : ''}
                         ${canReissue && recipients.rejected.length ? `<div class="kt-check-row">${recipients.rejected.map(id => `<label><input type="checkbox" name="kt-reissue" value="${this.escapeHtml(id)}"> ${this.escapeHtml(this.getKanbanTodoWorkerName(id))}に再依頼</label>`).join('')}</div>` : ''}
@@ -1325,9 +1338,26 @@
                         <button type="button" class="primary-btn" onclick="app.saveKanbanTodoFromModal()">保存</button>
                     </div>
                 </div>
-            </div>
+            </${tag}>
         `);
-        this.startEditDraft?.(document.getElementById('kt-todo-modal-overlay'), 'todo');
+        const modal = document.getElementById('kt-todo-modal-overlay');
+        if (tip) {
+            modal._tipsSource = tip.source;
+            modal._tipsCreated = tip.onSaved;
+            modal._tipsDepartment = store.data.currentDepartmentId;
+            modal.setAttribute('aria-label', 'TIPSからToDoに登録');
+            // Keep Escape inside the top dialog; a native close request can
+            // otherwise close both this task and the underlying TIPS reader.
+            modal.addEventListener('keydown', event => {
+                if (event.key !== 'Escape' || event.isComposing) return;
+                event.preventDefault();
+                event.stopPropagation();
+                if (!event.repeat) this.closeKanbanTodoModal();
+            });
+            modal.oncancel = event => { event.preventDefault(); this.closeKanbanTodoModal(); };
+            modal.showModal();
+        }
+        this.startEditDraft?.(modal, 'todo');
         document.getElementById('kt-task-title')?.focus();
     }
 
@@ -1387,6 +1417,11 @@
         return this.commitFormEdit(modal, () => {
         const d = this.ensureKanbanTodoState();
         const overlay = document.getElementById('kt-todo-modal-overlay');
+        const source = modal?._tipsSource;
+        if (source && (overlay !== modal || id || modal._tipsDepartment !== store.data.currentDepartmentId
+            || !this.resolveTodoTip(source))) {
+            throw new Error('元のTIPSが削除されたか、表示対象外です。部署とTIPSの表示対象を確認してください。');
+        }
         const checked = Array.from(overlay.querySelectorAll('.kt-worker-check input:checked'), el => el.value);
         const now = new Date().toISOString();
         let todo = id ? d.localTodos.find(item => String(item.id) === id) : null;
@@ -1409,6 +1444,7 @@
         } : null;
         if (!todo) {
             todo = { id: `kt-${Date.now()}-${Math.random().toString(36).slice(2)}`, createdAt: now, requestedBy: this.kanbanTodoWorkerId, rejectedBy: [] };
+            if (source) todo.tipsSource = { id: source.id, createdAt: source.createdAt };
             d.localTodos.unshift(todo);
         }
         todo.title = title;
@@ -1459,8 +1495,14 @@
         }
         }, () => {
         this.copySavedKanbanFeedbackToEditor(feedbackTodo);
-        this.finishEditDraft?.(document.getElementById('kt-todo-modal-overlay'));
+        this.finishEditDraft?.(modal);
         this.closeKanbanTodoModal();
+        if (modal?._tipsSource) {
+            modal._tipsCreated?.();
+            this.showToast?.('ToDoに登録しました。', 'success');
+            this.updateTodoRequestCountBadge();
+            if (this.currentView !== 'todos') return;
+        }
         this.renderKanbanLocalTodos();
         if (document.getElementById('fiveS-list')) this.renderFiveSManagement();
         });
@@ -1469,8 +1511,10 @@
     closeKanbanTodoModal() {
         if (this._safeEditBusy && !this._safeEditCommitted) return false;
         if (this.canCloseEditDraft?.(document.getElementById('kt-todo-modal-overlay')) === false) return false;
-        this.endEditDraft?.(document.getElementById('kt-todo-modal-overlay'));
-        document.getElementById('kt-todo-modal-overlay')?.remove();
+        const todoModal = document.getElementById('kt-todo-modal-overlay');
+        this.endEditDraft?.(todoModal);
+        if (todoModal?.open) todoModal.close();
+        todoModal?.remove();
         document.getElementById('kt-panel-overlay')?.remove();
     }
 
@@ -1789,7 +1833,7 @@
                     <span>依頼者</span><b>${this.escapeHtml(requestedBy)}</b>
                     <span>完了日時</span><b>${this.escapeHtml(this.formatKanbanTodoTime(todo.completedAt) || '-')}</b>
                     <span>履歴移動</span><b>${this.escapeHtml(this.formatKanbanTodoTime(todo.archivedAt) || '-')}</b>
-                    <span>依頼元</span><b>${this.escapeHtml(sourceLabel)}</b>
+                    <span>依頼元</span><b>${todo.tipsSource?.id ? todoTipButton(this, todo) : this.escapeHtml(sourceLabel)}</b>
                     <span>完了コメント</span><b>${this.escapeHtml(todo.completionComment || '-')}</b>
                 </div>
                 <div class="kt-history-detail-desc-edit">
