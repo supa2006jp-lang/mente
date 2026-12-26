@@ -42818,7 +42818,7 @@ mark.tips-search-hit {
     height: min(94dvh, calc(100dvh - 20px));
     grid-template-columns: minmax(0, 1fr);
     display: grid;
-    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
     background: #fff;
     border-radius: 8px;
     box-shadow: 0 24px 70px rgba(15, 23, 42, .28);
@@ -42826,7 +42826,44 @@ mark.tips-search-hit {
 }
 
 .tips-attachment-viewer-card.has-tabs {
-    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto minmax(0, 1fr) auto auto;
+}
+
+.tips-viewer-undo {
+    min-width: 0;
+    max-height: min(26dvh, 10rem);
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+.tips-viewer-undo:not(:empty) { padding: .25rem; background: #e2e8f0; }
+.tips-viewer-undo .tips-delete-undo-toast {
+    position: static;
+    transform: none;
+    opacity: 1;
+    margin-inline: auto;
+    max-width: min(100%, 45rem);
+    box-shadow: none;
+}
+.tips-viewer-undo .tips-delete-undo-toast + .tips-delete-undo-toast { margin-top: .25rem; }
+.tips-viewer-undo button:focus-visible { outline: .15rem solid white; outline-offset: 2px; }
+.tips-csv-encoding {
+    position: sticky;
+    left: 0;
+    width: fit-content;
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    font-size: .82rem;
+    font-weight: 800;
+    color: #284862;
+}
+.tips-csv-encoding select {
+    width: auto;
+    padding: .45rem .6rem;
+    border: 1px solid #7599b7;
+    border-radius: .45rem;
+    color: #124274;
+    background: #fff;
 }
 
 .tips-attachment-viewer-card header,
@@ -53590,3 +53627,62 @@ button.kt-mini-badge.kt-tips-link:hover { background: #e0d5fb; }
     dialog#kt-todo-modal-overlay .kt-modal-header { flex-wrap: wrap; gap: .45rem; }
     dialog#kt-todo-modal-overlay .kt-modal-actions { flex-wrap: wrap; }
 }
+
+/* TIPS — show linked work without changing the card's own colour or layout. */
+.tips-task-badge[hidden], .tips-task-details[hidden], #kt-tip-task-warning[hidden],
+.tips-duplicate-status:empty { display: none !important; }
+.tips-duplicate-status:not(:empty) { flex-basis: 100%; min-width: 0; color: #38546f; }
+.tips-task-badge {
+    display: inline-block; vertical-align: middle; max-width: 100%; box-sizing: border-box;
+    padding: .13rem .42rem; border-radius: .42rem; border: 1px solid;
+    font-size: .78rem; font-weight: 800; line-height: 1.4; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+}
+.tips-task-badge.todo { background: #fff0cf; border-color: #d59a34; color: #794104; }
+.tips-task-badge.progress { background: #e0efff; border-color: #6897d7; color: #14498a; }
+.tips-task-badge.done { background: #ddf6eb; border-color: #62b999; color: #065d4e; }
+/* Use the actual card width, including when the desktop sidebar is open.
+   Keep the status out of the two-line body excerpt. */
+.tips-circle-node-wrap.note:has(.tips-task-badge:not([hidden])) {
+    container: tipstask / inline-size;
+    width: min(100%, 17.5rem);
+    box-sizing: border-box;
+}
+.tips-circle-node.note:has(.tips-task-badge:not([hidden])) {
+    display: grid; grid-template-columns: minmax(0,1fr); gap: .18rem .4rem;
+    justify-items: start; text-align: left; padding-block: .35rem;
+}
+.tips-circle-node.note:has(.tips-task-badge:not([hidden])) > i { display: none; }
+.tips-circle-node.note .tips-task-badge {
+    margin: 0; font-size: .76rem; padding: .03em .32em;
+    white-space: normal; overflow-wrap: anywhere; word-break: keep-all;
+}
+.tips-circle-node.note:has(.tips-task-badge:not([hidden])):has(.tips-photo-thumb) {
+    grid-template-columns: auto minmax(0,1fr);
+}
+.tips-circle-node.note:has(.tips-task-badge:not([hidden])) .tips-photo-thumb { grid-row: 1 / span 3; }
+.tips-circle-node.note:has(.tips-task-badge:not([hidden])) > span { grid-row: auto; }
+@container tipstask (max-width: 12.5rem) {
+    .tips-circle-node.note:has(.tips-photo-thumb) > :is(.tips-task-badge,span) { grid-column: 1 / -1; }
+    .tips-circle-node.note:has(.tips-task-badge:not([hidden])) .tips-photo-thumb {
+        grid-row: 1; width: 1.8rem; height: 1.8rem;
+    }
+    .tips-circle-node.note:has(.tips-task-badge:not([hidden])) {
+        padding-inline: .25rem; gap: .18rem .22rem;
+    }
+    .tips-circle-node.note .tips-task-badge { font-size: .72rem; }
+}
+@container tipstask (max-width: 8.75rem) {
+    .tips-circle-node.note .tips-circle-owner { grid-column: 1 / -1; }
+    .tips-circle-node.note .tips-circle-owner i { display: none; }
+}
+.tips-task-details {
+    display: grid; gap: .28rem; max-height: min(24vh, 10rem); overflow: auto;
+    margin: .35rem 0 .6rem; padding: .46rem .55rem; background: #f2f6fb;
+    border-radius: .6rem; border: 1px solid #bfcee0;
+}
+.tips-task-details > div { display: flex; align-items: center; gap: .3rem .6rem; flex-wrap: wrap; }
+.tips-task-details span { flex: 1 1 9rem; min-width: 0; overflow-wrap: anywhere; font-weight: 700; color: #173959; }
+.tips-task-details small { color: #395573; }
+#kt-tip-task-warning { color: #813906; background: #fff1d6; border-left: 3px solid #d68121; padding: .5em .7em; line-height: 1.5; }
+#kt-task-title[aria-invalid="true"] { border-color: #b6510d; }

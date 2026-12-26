@@ -32498,7 +32498,8 @@ test('TIPS board: file picker, drop and recording additions can be removed indiv
             saved.attachments.at(-1).duration, names(), app.hasUnsavedTipsDraft()];
     });
     const names = ['メモ.txt', '図面<1>.txt', '仕様.txt', '録音.mp3'];
-    assert.deepEqual(result, [true, ['メモ.txt', ...names], [names, '追加予定の添付　4件（5B）', false, true],
+    // 同名・同サイズでも中身が A と B なら重複ではない。
+    assert.deepEqual(result, [false, ['メモ.txt', ...names], [names, '追加予定の添付　4件（5B）', false, true],
         names.map((name, i) => [name, ['B', 'CD', 'E', 'F'][i]]), 9, [], false]);
     await reloadApp(page, 'local files persist');
     assert.deepEqual(await run(() => store.activeData.tipsNotes[0].attachments.map(f => f.name)), names);
@@ -34135,6 +34136,7 @@ test('TIPS five: reload offers separate quick and main drafts, with no partial c
             /登録フォームの続き|一時保存|未登録ファイル/.test(backup),store.activeData.tipsNotes.length];
     });
     assert.deepEqual(result,[true,true,false,2]);
+    await fixture.page.waitFor("Object.keys(localStorage).filter(k=>k.startsWith('maintenance_tips_draft_v1:')).some(k=>{const d=JSON.parse(localStorage.getItem(k));return d.media && !d.photoPending && d.hasFiles;})",'form attachment persisted');
     await tipsViewAfterReload(fixture);
     const recovered = await fixture.run(async () => {
         const q = s => document.querySelector(s);
@@ -34145,15 +34147,15 @@ test('TIPS five: reload offers separate quick and main drafts, with no partial c
         const field = q('#tips-card-body');
         const restored = field.value;
         await field.form.onsubmit(new Event('submit'));
-        const after = [count(),q('.tips-local-draft').textContent.includes('添付は対象外')];
-        q('.tips-local-draft button').click();
+        const after = [count(),q('.tips-local-draft').textContent.includes('添付あり')];
+        await q('.tips-local-draft button').onclick();
         const main = [q('#tips-group-input').value,q('#tips-branch-input').value,q('#tips-body-input').value,
-            q('#tips-selected-files').childElementCount, q('#tips-local-drafts').hidden];
+            app._tipsLocalFiles.length,app._tipsLocalFiles[0]?.name,await app._tipsLocalFiles[0]?.text(),q('#tips-local-drafts').hidden];
         await app.saveTipsNote();
         return [before,restored,after,main,store.activeData.tipsNotes.slice(0,2).map(n=>n.body)];
     });
     assert.deepEqual(recovered, [[2,'',2],'一時保存\n<タグ> & 連絡先',[1,true],
-        ['新規作成グループ','コード','登録フォームの続き',0,true],['登録フォームの続き','一時保存\n<タグ> & 連絡先']]);
+        ['新規作成グループ','コード','登録フォームの続き',1,'未登録ファイル.txt','new',true],['登録フォームの続き','一時保存\n<タグ> & 連絡先']]);
     await tipsViewAfterReload(fixture);
     assert.deepEqual(await fixture.run(() => [document.querySelector('#tips-local-drafts').hidden,
         store.activeData.tipsNotes.length]),[true,4]);
@@ -34813,14 +34815,16 @@ test('TIPS six: switching employees keeps independent body and file drafts, incl
         type('乙の下書き');view('甲');
         return [kept,clean,first,second,q('#tips-local-drafts').hidden,store.activeData.tipsNotes.find(n=>n.id==='c0-0').attachments[0].name];
     }),[['甲','甲の訂正',['甲.txt']],['',[],true],['c0-0','甲の訂正',['甲.txt']],['',['乙.txt'],'乙'],true,'甲.txt']);
+    await fixture.page.waitFor("Object.keys(localStorage).filter(k=>k.startsWith('maintenance_tips_draft_v1:')).some(k=>{const d=JSON.parse(localStorage.getItem(k));return d.owner==='乙' && d.media && !d.photoPending;})",'employee file persisted');
     await tipsViewAfterReload(fixture);
-    assert.deepEqual(await fixture.run(()=>{
+    assert.deepEqual(await fixture.run(async()=>{
         const q=s=>document.querySelector(s);
         app.switchTipsOwner({value:'owner:乙'});
-        const hint=q('.tips-local-draft small').textContent.includes('添付は対象外');
-        q('.tips-local-draft button').click();
-        return [hint,q('#tips-body-input').value,app._tipsLocalFiles.length,q('#tips-owner').value];
-    }),[true,'乙の下書き',0,'乙']);
+        const hint=q('.tips-local-draft small').textContent.includes('添付あり');
+        await q('.tips-local-draft button').onclick();
+        const files=await Promise.all(app._tipsLocalFiles.map(async file=>[file.name,await file.text()]));
+        return [hint,q('#tips-body-input').value,files,q('#tips-owner').value];
+    }),[true,'乙の下書き',[['乙.txt','b']],'乙']);
 });
 
 test('TIPS six: blocked local storage cannot clear an employee draft or change either filter', async t=>{
@@ -37943,4 +37947,665 @@ test('TIPS workflow: quickly tabbing to the group after a search or draft resume
         await q('.tips-local-draft button').onclick();
         return [search,await check(),q('#tips-body-input').value];
     }),[[true,true],[true,true],'入力中の注意点']);
+});
+
+// These tests use a fresh ledger and browser profile, including for reloads.
+async function openTipsTen(t) {
+    const f = await openTipsEight(t, [1, 1]);
+    await f.run(async () => {
+        const { q, all, first, data, photo, input, branch } = eight;
+        const other = () => data().tipsNotes.find(n => n.id === 'c1-0');
+        await store.runAtomicSaveBatch(() => {
+            first().createdAt = '2026-01-01T00:00:00+09:00';
+            first().body = '始業点検';
+            other().group = '保全';
+            other().createdAt = '2026-11-01T04:00:00+09:00';
+        });
+        app.renderTips();
+        const drag = async () => {
+            const transfer = new DataTransfer();
+            const fire = (el, name) => el.dispatchEvent(new DragEvent(name, {bubbles:true, cancelable:true, dataTransfer:transfer}));
+            const target = q('.tips-circle-group[aria-label="保全"]');
+            fire(q('[data-thumb-note="c0-0"]'), 'dragstart');
+            fire(target, 'dragover'); fire(target, 'drop');
+            await store.waitForSaveQueueIdle();
+            while (app._tipsSaveInProgress) await new Promise(r=>setTimeout(r,5));
+        };
+        const startMove = () => { branch(); q('#tips-map-node-notes [data-batch-group]').click(); };
+        const move = () => q('#tips-batch-branch [data-commit]').onclick();
+        const choose = (sel,name) => input(sel, all(sel + ' option').find(option => option.text === name).value);
+        const chooseExisting = () => { choose('[data-to-group]','保全'); choose('[data-to-branch]','仕入先'); };
+        const showPhotos = async () => {
+            first().attachments = await Promise.all(['作業前','作業中','作業後'].map((name,i)=>
+                app.readTipsFile(photo(name + '.png', ['#b53','#777','#366'][i]))));
+            app.renderTips();
+            await app.openTipsAttachment(first().id, 0);
+        };
+        const file = (text='sample',name='要領.pdf') => new File([text], name, {type:'application/pdf'});
+        const checkDuplicate = async files => {
+            app.addTipsFilesToInput(files);
+            const status = q('#tips-selected-files .tips-duplicate-status');
+            while (status.textContent.includes('確認中')) await new Promise(r=>setTimeout(r,5));
+            return status.textContent.trim();
+        };
+        const newTask = () => q('#tips-note-preview [data-tips-todo]').click();
+        window.ten = {...eight, other, drag, startMove, move, chooseExisting, showPhotos, file, checkDuplicate, newTask};
+    });
+    return f;
+}
+
+const tipsTenDraftSaved = "document.querySelector('#tips-compose-panel .tips-autosave:not(.error)')?.textContent.includes('添付を含む')";
+const tipsTenUndone = "!document.getElementById('tips-move-undo')";
+
+test('TIPS ten: a dragged edit resumes on the same card after restart without a new-card prompt', async t => {
+    const f = await openTipsTen(t);
+    assert.deepEqual(await f.run(async () => {
+        const {first,input,draft,drag,q} = ten;
+        app.editTipsNote(first().id);
+        input('#tips-body-input','作業の途中');
+        await drag();
+        return [first().group,q('#tips-group-input').value,draft().group,draft().source[3],!!q('#tips-move-undo')];
+    }), ['保全','保全','保全','保全',true]);
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(async () => {
+        const q=s=>document.querySelector(s);
+        let asks=0;
+        window.confirm=()=>{asks++;return true;};
+        await q('.tips-local-draft button').onclick();
+        const state=[asks,app._editingTipsId,q('#tips-group-input').value,q('#tips-body-input').value];
+        await app.saveTipsNote();
+        return [...state,store.activeData.tipsNotes.length,store.activeData.tipsNotes.find(n=>n.id==='c0-0').body];
+    }), [0,'c0-0','保全','作業の途中',2,'作業の途中']);
+});
+
+test('TIPS ten: undo drag follows the original card and leaves a different typed destination alone', async t => {
+    const {run,page} = await openTipsTen(t);
+    assert.deepEqual(await run(async () => {
+        const {q,input,first,draft,drag} = ten;
+        app.editTipsNote(first().id);
+        input('#tips-group-input','入力中の別名');
+        input('#tips-body-input','変更中');
+        await drag();
+        const before = [draft().source[3],draft().group,first().group];
+        q('#tips-move-undo button').click();
+        return before;
+    }), ['保全','入力中の別名','保全']);
+    await page.waitFor(tipsTenUndone,'undo drag');
+    assert.deepEqual(await run(()=>{
+        const {first,draft,q}=ten;
+        return [first().group,draft().source[3],draft().group,q('#tips-group-input').value,draft().body];
+    }),['連絡帳','連絡帳','入力中の別名','入力中の別名','変更中']);
+});
+
+test('TIPS ten: a failed group move leaves draft and ledger unchanged, retry follows the card',async t=>{
+    const {run}=await openTipsTen(t);
+    assert.deepEqual(await run(async()=>{
+        const {first,draft,input,failWrite,q}=ten;
+        app.editTipsNote(first().id);
+        input('#tips-body-input','下書き');
+        const change=()=>app.moveTipsNoteToCircleGroup(first().id,'保全');
+        const previous=JSON.stringify(draft());
+        await failWrite(change);
+        const failed=[first().group,previous===JSON.stringify(draft()),!!q('#tips-move-undo')];
+        await change();
+        return [failed,first().group,draft().source[3],draft().body];
+    }),[['連絡帳',true,false],'保全','保全','下書き']);
+});
+
+test('TIPS ten: one visible circle card can be moved by button and restored with its exact branch and owner', async t=>{
+    const {run,page}=await openTipsTen(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,first,startMove,chooseExisting,move}=ten;
+        first().owner='甲';
+        app.renderTips();
+        startMove();
+        const one=[q('.tips-batch-list input').checked,q('.tips-batch-list input').disabled,
+            !q('.tips-batch-all').getClientRects().length,document.activeElement.matches('[data-to-group]')];
+        chooseExisting();
+        await move();
+        const path=[first().group,first().branch,first().owner];
+        q('#tips-move-undo button').click();
+        return [one,path];
+    }),[[true,true,true,true],['保全','仕入先','甲']]);
+    await page.waitFor(tipsTenUndone,'undo transfer');
+    assert.deepEqual(await run(()=>[ten.first().group,ten.first().branch,ten.first().owner]),['連絡帳','メンバー','甲']);
+});
+
+test('TIPS ten: single-card transfer offers new destinations and rejects duplicates and identical paths',async t=>{
+    const {run}=await openTipsTen(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,first,startMove,input,move}=ten;
+        startMove();
+        const commit=q('#tips-batch-branch [data-commit]');
+        ten.choose('連絡帳','[data-to-group]');ten.choose('メンバー','[data-to-branch]');
+        const same=commit.disabled;
+        input('[data-to-group]','new');input('[data-new-group]','保全');
+        const exists=commit.disabled;
+        input('[data-new-group]','充填機');input('[data-to-branch]','new');input('[data-new-branch]','工具');
+        await move();
+        return [same,exists,first().group,first().branch,!!q('#tips-move-undo')];
+    }),[true,true,'充填機','工具',true]);
+});
+
+test('TIPS ten: month and day tokens match exactly in the board and unified search',async t=>{
+    const {run}=await openTipsTen(t);
+    assert.deepEqual(await run(()=>{
+        const {data,input}=ten;
+        data().tipsNotes=['01-01','01-10','01-11','02-01','11-01','12-01','12-10','12-11'].map(id=>({
+            id,group:'点検',branch:'記録',body:'始業確認',createdAt:'2026-'+id,attachments:[]
+        }));
+        return ['1/1','12/1','2-1','１月１日','１２／１ 始業','2026/1','2026年1月','1/11','12-10','01'].map(query=>{
+            input('#tips-search-input',query);
+            const here=[...app._tipsVisibleIds].sort();
+            const both=app.collectTipsSearchResults(query).map(row=>row.id).sort();
+            return here.join()===both.join() ? here.join() : 'search mismatch';
+        });
+    }), ['01-01','12-01','02-01','01-01','12-01','01-01,01-10,01-11','01-01,01-10,01-11','01-11','12-10','']);
+});
+
+test('TIPS ten: short dates search body and update dates in Japan without losing a later valid occurrence',async t=>{
+    const {run}=await openTipsTen(t);
+    assert.deepEqual(await run(()=>{
+        ten.data().tipsNotes=[
+            {id:'a',body:'確認 12/10、再確認 12/1',attachments:[]},
+            {id:'b',body:'確認 12/11',attachments:[]},
+            {id:'c',body:'確認',updatedAt:'2026-11-30T15:01:00Z',attachments:[]},
+            {id:'d',body:'部品 B012',attachments:[]}
+        ];
+        return ['12/1','2/1','12月1日','01'].map(q=>app.collectTipsSearchResults(q).map(row=>row.id).sort());
+    }),[['a','c'],[],['c'],['d']]);
+});
+
+test('TIPS ten: trash searches the moved target, shows both locations and confirms the actual PDF restore path',async t=>{
+    const {run}=await openTipsTen(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,first,file,input,drag}=ten;
+        first().attachments=[await app.readTipsFile(file())];
+        app.renderTips();
+        await app.deleteTipsAttachment(first().id,0);
+        await drag();
+        app.openTipsTrash();
+        input('#tips-recycle input[type=search]','保全');
+        const row=q('#tips-recycle article');
+        const labels=[row.querySelector('small').textContent,row.textContent.includes('削除時　共通 › 連絡帳 › メンバー')];
+        await row.querySelector('button').onclick();
+        return [...labels,q('#tips-recycle [role=status]').textContent,first().attachments.map(f=>f.name)];
+    }),['復元先　共通 › 保全 › メンバー',true,'共通 › 保全 › メンバー に添付を復元しました。',['要領.pdf']]);
+});
+
+test('TIPS ten: trash does not attach to an unrelated card that reused the id',async t=>{
+    const {run}=await openTipsTen(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,first,data,photo}=ten;
+        first().attachments=[await app.readTipsFile(photo())];
+        await app.deleteTipsAttachment(first().id,0);
+        first().createdAt='2027-01-01';first().group='別の設備';
+        app.openTipsTrash();
+        const restore=q('#tips-recycle article button');
+        const label=restore.textContent;
+        await restore.onclick();
+        return [label,first().attachments.length,data().tipsNotes.length,
+            q('#tips-recycle [role=status]').textContent.includes('連絡帳'),q('#tips-recycle [role=status]').textContent.includes('別の設備')];
+    }),['別カードで復元',0,3,true,false]);
+});
+
+test('TIPS ten: viewer undo stays clickable at phone and desktop sizes, retaining the displayed photo and correct tab index',async t=>{
+    const {page,run}=await openTipsTen(t);
+    await run(async()=>{
+        await ten.showPhotos();
+        await app.deleteTipsAttachmentFromViewer(ten.first().id,0);
+    });
+    await page.waitFor("!!document.querySelector('.tips-viewer-undo button')",'viewer undo');
+    for (const [width,height] of [[390,844],[1024,640],[1366,768]]) {
+        await page.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:width<500});
+        assert.deepEqual(await run(async()=>{
+            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+            const button=ten.q('.tips-viewer-undo button');
+            const b=button.getBoundingClientRect();
+            return [document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)===button,
+                ten.q('.tips-viewer-undo').textContent.includes('作業前.png'),ten.q('.tips-preview-tabs .active').title];
+        }),[true,true,'作業中.png']);
+    }
+    await run(()=>ten.q('.tips-viewer-undo button').click());
+    await page.waitFor("document.querySelectorAll('.tips-preview-tabs button').length===3 && !document.querySelector('.tips-delete-undo-toast')",'restore and refresh');
+    assert.deepEqual(await run(async()=>{
+        const {q,all,first}=ten;
+        const index=all('.tips-preview-tabs button').findIndex(b=>b.classList.contains('active'));
+        q('.tips-attachment-delete').click();
+        await store.waitForSaveQueueIdle();
+        return [index,first().attachments.map(f=>f.name)];
+    }),[1,['作業前.png','作業後.png']]);
+});
+
+test('TIPS ten: live undo follows attachment tab switches then returns to the page on viewer close',async t=>{
+    const {run,page}=await openTipsTen(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,first,showPhotos}=ten;
+        await showPhotos();
+        await app.deleteTipsAttachmentFromViewer(first().id,0);
+        const original=q('.tips-viewer-undo button');
+        await app.openTipsAttachment(first().id,1);
+        const same=original===q('.tips-viewer-undo button');
+        app.closeTipsAttachmentViewer();
+        const outside=original===q('body > .tips-delete-undo-toast button');
+        original.click();
+        return [same,outside];
+    }),[true,true]);
+    await page.waitFor('ten.first().attachments.length===3','undo outside viewer');
+    assert.equal(await run(()=>!!ten.q('#tips-attachment-viewer')),false);
+});
+
+test('TIPS ten: attachment warning uses actual bytes even for renamed files or equal name and size',async t=>{
+    const {run}=await openTipsTen(t);
+    assert.deepEqual(await run(async()=>{
+        const {first,file,checkDuplicate,all}=ten;
+        first().attachments=[await app.readTipsFile(file('abcd'))];
+        app.renderTips();
+        const different=await checkDuplicate([file('wxyz')]);
+        const same=await checkDuplicate([file('abcd','図面.pdf')]);
+        const twice=await checkDuplicate([new File(['wxyz'],'別名.txt',{type:'text/plain'})]);
+        return [different,same,twice,all('#tips-selected-files .tips-local-file').length];
+    }),['','同じ添付がすでにあります（1件）','同じ添付がすでにあります（2件）',3]);
+});
+
+test('TIPS ten: pending checks respect the employee filter and the file to be removed from the current edit',async t=>{
+    const {run}=await openTipsTen(t);
+    assert.deepEqual(await run(async()=>{
+        const {first,other,file,checkDuplicate,select,edit}=ten;
+        first().owner='甲'; other().owner='乙';
+        other().attachments=[await app.readTipsFile(file('other'))];
+        first().attachments=[await app.readTipsFile(file('first'))];
+        select('甲');
+        const hidden=await checkDuplicate([file('other')]);
+        app.clearTipsForm();
+        await edit();
+        await app.deleteTipsAttachment(first().id,0);
+        const removed=await checkDuplicate([file('first')]);
+        return [hidden,removed,first().attachments.length,app._tipsAttachmentEdits.length];
+    }),['','',1,1]);
+});
+
+test('TIPS ten: pending duplicates within the same selection are counted once and late reads cannot repaint a cleared list',async t=>{
+    const {run}=await openTipsTen(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,file,checkDuplicate}=ten;
+        const warning=await checkDuplicate([file('aa'),file('ab'),file('ab')]);
+        const read=FileReader.prototype.readAsDataURL;
+        const pending=[];
+        try {
+            FileReader.prototype.readAsDataURL=function(blob){pending.push(()=>read.call(this,blob));};
+            app.addTipsFilesToInput([file('aaa'),file('aaa')]);
+            const detached=q('.tips-duplicate-status');
+            app.clearTipsForm();
+            app.addTipsFilesToInput([file('single')]);
+            pending.forEach(f=>f());
+            await new Promise(r=>setTimeout(r,80));
+            return [warning,pending.length>0,!detached.isConnected,q('.tips-duplicate-status').textContent,app._tipsLocalFiles.length];
+        } finally {FileReader.prototype.readAsDataURL=read;}
+    }),['同じ添付がすでにあります（1件）',true,true,'',1]);
+});
+
+test('TIPS ten: Shift_JIS from Excel opens in Japanese and encoding can be changed without altering the attachment',async t=>{
+    const {run}=await openTipsTen(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,first,input}=ten;
+        const bytes=Uint8Array.of(0x95,0x94,0x95,0x69,0x96,0xbc,44,0x90,0x94,0x97,0xca,13,10,0x83,0x6e,0x83,0x62,0x83,0x67,44,49);
+        first().attachments=[await app.readTipsFile(new File([bytes],'部品.csv',{type:'text/csv'}))];
+        const snapshot=JSON.stringify(first());
+        app.renderTips();app.openTipsNotePreview(first().id);
+        await app.openTipsAttachment(first().id,0);
+        const get=()=>q('[data-csv-table] th').textContent;
+        const control='.tips-csv-encoding select';
+        const initial=[get(),q(control).value];
+        input(control,'utf-8');
+        const changed=get()!=='部品名';
+        input(control,'shift_jis');
+        return [initial,changed,get(),q('[data-csv-table]').textContent.includes('ハット'),snapshot===JSON.stringify(first())];
+    }),[['部品名','shift_jis'],true,'部品名',true,true]);
+});
+
+test('TIPS ten: UTF-8 with and without BOM keeps commas, Japanese text and literal markup in CSV',async t=>{
+    const {run}=await openTipsTen(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,all,first}=ten;
+        first().attachments=await Promise.all(['','\ufeff'].map((bom,i)=>app.readTipsFile(new File([
+            bom+'名称,値\r\n"工具,交換","<b>確認</b>"'],i+'.csv',{type:'text/csv'}))));
+        const state=[];
+        for (const i of [0,1]) {
+            await app.openTipsAttachment(first().id,i);
+            state.push([q('.tips-csv-encoding select').value,all('[data-csv-table] th,[data-csv-table] td').map(e=>e.textContent),
+                !!q('[data-csv-table] td b')]);
+        }
+        return state;
+    }),Array(2).fill(['utf-8',['名称','値','工具,交換','<b>確認</b>'],false]));
+});
+
+test('TIPS ten: PDF, workbook, video, voice duration and photo contents survive a draft reload and final save',async t=>{
+    const f=await openTipsTen(t);
+    assert.deepEqual(await f.run(async()=>{
+        const {input,photo,file,data}=ten;
+        const voice=new File(['voice'],'作業録音.webm',{type:'audio/webm'});
+        Object.defineProperty(voice,'tipsDuration',{value:17.2});
+        input('#tips-body-input','作業メモ');
+        app.addTipsFilesToInput([file('manual'),new File(['sheet'],'記録.xlsx',{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}),
+            voice,new File(['movie'],'検査.mp4',{type:'video/mp4'}),photo('写真.png')]);
+        input('#tips-body-input','作業メモ追記');
+        return [data().tipsNotes.length,store.exportCurrentDeptAsJSON().includes('作業録音.webm')];
+    }),[2,false]);
+    await f.page.waitFor(tipsTenDraftSaved,'mixed draft stored');
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(async()=>{
+        const q=s=>document.querySelector(s);
+        window.confirm=()=>true;
+        const label=q('.tips-local-draft').textContent.includes('添付あり');
+        await q('.tips-local-draft button').onclick();
+        const files=app._tipsLocalFiles;
+        const payload=await Promise.all(files.slice(0,4).map(f=>f.text()));
+        const body=q('#tips-body-input').value;
+        const time=files[2].tipsDuration;
+        await app.saveTipsNote();
+        const saved=store.activeData.tipsNotes.find(n=>n.body===body);
+        return [label,body,payload,time,saved.attachments.map(f=>f.name),saved.attachments[2].duration,!!q('.tips-local-draft')];
+    }),[true,'作業メモ追記',['manual','sheet','voice','movie'],17.2,['要領.pdf','記録.xlsx','作業録音.webm','検査.mp4','写真.png'],17.2,false]);
+});
+
+test('TIPS ten: interrupted second write restores the last durable attachment and the latest text, never an empty draft',async t=>{
+    const f=await openTipsTen(t);
+    await f.run(()=>{
+        ten.input('#tips-body-input','最初');
+        app.addTipsFilesToInput([ten.file('first')]);
+    });
+    await f.page.waitFor(tipsTenDraftSaved,'first PDF');
+    await f.run(()=>{
+        const put=IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put=function(...args){
+            if(this.transaction.db.name==='maintenance_tips_draft_photos_v1')throw Error('test disk full');
+            return put.apply(this,args);
+        };
+        app.addTipsFilesToInput([ten.file('second','追加.pdf')]);
+        ten.input('#tips-body-input','追記した内容');
+    });
+    await f.page.waitFor("document.querySelector('.tips-autosave.error')?.textContent.includes('前回保存した添付')",'failed write warning');
+    assert.equal(await f.run(()=>app._tipsLocalFiles.length),2);
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(async()=>{
+        await document.querySelector('.tips-local-draft button').onclick();
+        return [document.querySelector('#tips-body-input').value,app._tipsLocalFiles.length,await app._tipsLocalFiles[0].text()];
+    }),['追記した内容',1,'first']);
+});
+
+test('TIPS ten: move a parked draft with attachments by button, undo and restore it on the original card',async t=>{
+    const f=await openTipsTen(t);
+    await f.run(async()=>{
+        const {edit,file,input}=ten;
+        await edit();input('#tips-body-input','再開テスト');
+        app.addTipsFilesToInput([file()]);
+    });
+    await f.page.waitFor(tipsTenDraftSaved,'draft with PDF');
+    await tipsViewAfterReload(f);
+    assert.deepEqual(await f.run(async()=>{
+        const q=s=>document.querySelector(s);
+        window.getSavedDraft=()=>JSON.parse(localStorage[Object.keys(localStorage).find(k=>k.startsWith('maintenance_tips_draft_v1:'))]);
+        const key=getSavedDraft().media;
+        q('.tips-circle-group[aria-label="連絡帳"] .tips-circle-node.branch').click();
+        q('[data-batch-group]').click();
+        for(const [sel,label] of [['[data-to-group]','保全'],['[data-to-branch]','仕入先']]){
+            const s=q(sel);s.value=[...s.options].find(o=>o.text===label).value;s.onchange();
+        }
+        await q('#tips-batch-branch [data-commit]').onclick();
+        const d=getSavedDraft();
+        q('#tips-move-undo button').click();
+        return [d.group,d.branch,d.source.slice(3,5),d.media===key];
+    }),['保全','仕入先',['保全','仕入先'],true]);
+    await f.page.waitFor(tipsTenUndone,'undo moved draft');
+    assert.deepEqual(await f.run(async()=>{
+        const d=getSavedDraft();
+        await document.querySelector('.tips-local-draft button').onclick();
+        return [d.group,d.branch,app._editingTipsId,app._tipsLocalFiles[0].name];
+    }),['連絡帳','メンバー','c0-0','要領.pdf']);
+});
+
+test('TIPS ten: creating a linked todo refreshes the card and preview without discarding the draft or waiting for reload',async t=>{
+    const f=await openTipsTen(t);
+    assert.deepEqual(await f.run(async()=>{
+        const {first,input,q,newTask}=ten;
+        const before=JSON.stringify(first());
+        input('#tips-body-input','書きかけの別のメモ');
+        app.openTipsNotePreview(first().id);newTask();
+        input('#kt-task-deadline-date','2027-04-15');
+        await app.saveKanbanTodoFromModal();
+        const badge=q('[data-thumb-note="c0-0"] [data-tip-tasks]');
+        return [badge.textContent,badge.getBoundingClientRect().width>0,
+            q('.tips-task-details').textContent.includes('始業点検'),q('.tips-task-details').textContent.includes('2027-04-15'),
+            q('#tips-body-input').value,JSON.stringify(first())===before];
+    }),['ToDo 未着手',true,true,true,'書きかけの別のメモ',true]);
+    await tipsViewAfterReload(f);
+    assert.equal(await f.run(()=>document.querySelector('[data-thumb-note="c0-0"] [data-tip-tasks]').textContent),'ToDo 未着手');
+});
+
+test('TIPS ten: todo status follows the actual source in circle, branch, tree, group and date views',async t=>{
+    const {run}=await openTipsTen(t);
+    assert.deepEqual(await run(()=>{
+        const {q,first,data,branch}=ten;
+        const todo={id:'work',title:'工具確認',status:'todo',tipsSource:{id:first().id,createdAt:first().createdAt}};
+        data().localTodos=[todo];
+        const get=()=>q('[data-tip-tasks="c0-0"]:not([hidden])')?.textContent;
+        app.renderTips();const start=get();
+        todo.status='progress';app.renderTips();branch();
+        const list=q('#tips-map-node-notes [data-tip-tasks="c0-0"]').textContent;app.closeTipsMapNodeNotes();
+        app.setTipsMapLayout('tree');const tree=get();
+        todo.status='done';app.setTipsDisplayMode('group');const group=get();
+        app.setTipsDisplayMode('time');const time=get();
+        todo.archived=true;app.renderTips();
+        return [start,list,tree,group,time,!!get()];
+    }),['ToDo 未着手','ToDo 進行中','ToDo 進行中','ToDo 完了','ToDo 完了',false]);
+});
+
+test('TIPS ten: multiple tasks, legacy completed flags and ambiguous or replaced sources are handled independently',async t=>{
+    const {run}=await openTipsTen(t);
+    assert.deepEqual(await run(()=>{
+        const {q,all,first,data}=ten;
+        const a=first(), source={id:a.id,createdAt:a.createdAt};
+        data().localTodos=[{id:'1',title:'確認 <img>',status:'progress',tipsSource:source},
+            {id:'2',title:'終了',done:true,tipsSource:source},
+            {id:'3',title:'旧カード',status:'todo',tipsSource:{...source,createdAt:'old'}},
+            {id:'4',title:'履歴',status:'done',archived:true,tipsSource:source}];
+        app.renderTips();app.openTipsNotePreview(a.id);
+        const status=all('.tips-task-details b').map(b=>b.textContent);
+        const html=!!q('.tips-task-details img');
+        const count=q('[data-tip-tasks="c0-0"]').title;
+        app.closeTipsNotePreview();
+        data().tipsNotes.push({...a,owner:'乙'});app.renderTips();
+        return [status,html,count,all('[data-tip-tasks]:not([hidden])').length];
+    }),[['ToDo 進行中','ToDo 完了'],false,'ToDo　進行中1件、完了1件',0]);
+});
+
+test('TIPS ten: normalized duplicate work is blocked before and during save, distinct work remains allowed',async t=>{
+    const {run}=await openTipsTen(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,input,data,first,newTask}=ten;
+        const source={id:first().id,createdAt:first().createdAt};
+        data().localTodos=[{id:'1',title:'ＡＢＣ　確認',status:'progress',tipsSource:source}];
+        first().body='abc  確認';
+        app.renderTips();app.openTipsNotePreview(first().id);newTask();
+        const button=q('#kt-todo-modal-overlay button[onclick*="saveKanbanTodoFromModal"]');
+        const before=[button.disabled,!q('#kt-tip-task-warning').hidden];
+        await app.saveKanbanTodoFromModal();
+        const saved=data().localTodos.length;
+        input('#kt-task-title','別の点検');
+        const enabled=!button.disabled && q('#kt-tip-task-warning').hidden;
+        await Promise.all([app.saveKanbanTodoFromModal(),app.saveKanbanTodoFromModal()]);
+        return [before,saved,enabled,data().localTodos.map(t=>t.title),q('.tips-task-details').children.length];
+    }),[[true,true],1,true,['別の点検','ＡＢＣ　確認'],2]);
+});
+
+test('TIPS ten: completed, archived and unrelated work do not prevent a fresh task on the card',async t=>{
+    const {run}=await openTipsTen(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,data,first,other,newTask}=ten;
+        const title=first().body, tipsSource={id:first().id,createdAt:first().createdAt};
+        data().localTodos=[{id:'a',title,tipsSource,done:true},{id:'b',title,tipsSource,status:'progress',archived:true},
+            {id:'c',title,tipsSource:{id:other().id,createdAt:other().createdAt},status:'progress'},{id:'d',title,status:'todo'}];
+        app.renderTips();app.openTipsNotePreview(first().id);newTask();
+        const allowed=q('#kt-tip-task-warning').hidden;
+        await app.saveKanbanTodoFromModal();
+        return [allowed,data().localTodos.length,data().localTodos[0].tipsSource.id,q('.tips-task-details').children.length];
+    }),[true,5,'c0-0',2]);
+});
+
+test('TIPS ten: recheck stale todo form on save and follow restored title drafts',async t=>{
+    const {run}=await openTipsTen(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,input,data,first,newTask,all}=ten;
+        const title=first().body,tipsSource={id:first().id,createdAt:first().createdAt};
+        app.openTipsNotePreview(first().id);newTask();
+        data().localTodos=[{id:'a',title,tipsSource,status:'todo'}];
+        await app.saveKanbanTodoFromModal();
+        const blocked=[data().localTodos.length,!q('#kt-tip-task-warning').hidden];
+        input('#kt-task-title','復元する別の作業');
+        app.closeKanbanTodoModal();newTask();
+        const button=q('#kt-todo-modal-overlay button[onclick*="saveKanbanTodoFromModal"]');
+        const wasBlocked=button.disabled;
+        all('#kt-todo-modal-overlay .edit-safety-note button').find(b=>b.textContent==='下書きを復元').click();
+        const form=[q('#kt-task-title').value,button.disabled,q('#kt-tip-task-warning').hidden];
+        button.click();
+        while (app._safeEditBusy) await new Promise(r=>setTimeout(r,10));
+        await store.waitForSaveQueueIdle();
+        if(q('#kt-todo-modal-overlay')) throw Error(q('#kt-todo-modal-overlay').innerText.slice(0,280));
+        return [blocked,wasBlocked,form,data().localTodos.length];
+    }),[[1,true],true,['復元する別の作業',false,true],2]);
+});
+
+test('TIPS ten: a task retry after failed persistence updates the badges on the rebound card only',async t=>{
+    const {run}=await openTipsTen(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,first,newTask,failWrite}=ten;
+        app.openTipsNotePreview(first().id);newTask();
+        await failWrite(()=>app.saveKanbanTodoFromModal());
+        const failed=q('[data-tip-tasks="c0-0"]').hidden;
+        await app.saveKanbanTodoFromModal();
+        return [failed,q('[data-tip-tasks="c0-0"]').textContent,q('[data-tip-tasks="c1-0"]').hidden,
+            q('.tips-task-details').textContent.includes('始業点検')];
+    }),[true,'ToDo 未着手',true,true]);
+});
+
+test('TIPS ten: changing comparison target preserves reference photo, magnification and pan, using the new target cover',async t=>{
+    const {run}=await openTipsTwoCards(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,first,after,data,pair,input,images,all}=eight;
+        data().tipsNotes.push({...after(),id:'alternate',body:'試運転',attachments:[after().attachments[0],
+            {...first().attachments[0],tipsCaption:'良品',tipsCover:true}]});
+        const original=JSON.stringify(data().tipsNotes);
+        pair();input('#tips-compare-picker input','交換後');q('.tips-compare-options button').click();
+        input('#tips-compare select','1');
+        const [photo]=await images();
+        input('#tips-compare input[type=range]',280);
+        for(const key of ['ArrowDown','ArrowRight'])q('.tips-compare-frame').dispatchEvent(new KeyboardEvent('keydown',{key}));
+        const initial=photo.style.transform;
+        q('[data-choose-again]').click();
+        const current=q('.tips-compare-origin').textContent;
+        input('#tips-compare-picker input','試運転');q('.tips-compare-options button').click();
+        const [next]=await images();
+        return [current.includes('分解後'),current.includes('280%'),all('#tips-compare select').map(s=>s.selectedIndex),
+            initial===next.style.transform,initial.includes('px'),photo.src===next.src,q('#tips-compare output').textContent,
+            all('.tips-compare-pair p').map(p=>p.textContent),JSON.stringify(data().tipsNotes)===original];
+    }),[true,true,[1,1],true,true,true,'280%',['分解後','良品'],true]);
+});
+
+test('TIPS ten: swapping sides before choosing another target keeps the original on the right and reset still works',async t=>{
+    const {run}=await openTipsTwoCards(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,after,data,pair,input,images,all}=eight;
+        data().tipsNotes.push({...after(),id:'third',body:'三枚目'});
+        pair();input('#tips-compare-picker input','交換後');q('.tips-compare-options button').click();
+        input('#tips-compare select','2');input('#tips-compare input[type=range]',310);
+        q('[data-swap]').click();await images();
+        q('[data-choose-again]').click();
+        input('#tips-compare-picker input','三枚目');q('.tips-compare-options button').click();await images();
+        const state=[all('#tips-compare select').map(s=>s.selectedIndex),q('.tips-compare-source').textContent.includes('三枚目'),
+            q('#tips-compare output').textContent,all('.tips-compare-pair p')[1].textContent];
+        q('#tips-compare [data-reset]').click();
+        return [state,q('#tips-compare output').textContent];
+    }),[[[0,2],true,'310%','側面'],'100%']);
+});
+
+test('TIPS ten: changing the reference while the replacement picker is open refuses stale photos',async t=>{
+    const {run}=await openTipsTwoCards(t);
+    assert.deepEqual(await run(async()=>{
+        const {first,q,pair,images}=eight;
+        pair();q('.tips-compare-options button').click();await images();
+        q('[data-choose-again]').click();
+        first().attachments.splice(0,1);
+        q('.tips-compare-options button').click();
+        return [!!q('#tips-compare[open]'),q('#tips-compare-picker').textContent.includes('変わりました')];
+    }),[false,true]);
+});
+
+test('TIPS ten: editing the target after a drag prevents stale undo from moving the revised card',async t=>{
+    const {run,page}=await openTipsTen(t);
+    await run(async()=>{
+        const {first,drag,q}=ten;
+        await drag();
+        await store.runAtomicSaveBatch(()=>{first().body='移動後に更新';});
+        q('#tips-move-undo button').click();
+    });
+    await page.waitFor("document.querySelector('#tips-move-undo button')?.textContent==='再試行'",'guard stale reversal');
+    assert.deepEqual(await run(()=>[ten.first().group,ten.first().body]),['保全','移動後に更新']);
+});
+
+test('TIPS ten: a parked draft with an old body or a different department is not rebound by a group change',async t=>{
+    const {run}=await openTipsTen(t);
+    assert.deepEqual(await run(async()=>{
+        const {input,edit,first,drag,draft}=ten;
+        await edit();input('#tips-body-input','入力中の変更');
+        const key=Object.keys(localStorage).find(k=>k.startsWith('maintenance_tips_draft_v1:'));
+        const old=draft(), other={...old,scope:'another department'}, stale={...old,source:old.source.slice()};
+        stale.source[6]='変更前の本文';
+        localStorage.setItem(key+'other',JSON.stringify(other));
+        localStorage.setItem(key+'stale',JSON.stringify(stale));
+        await drag();
+        return [first().group,JSON.parse(localStorage[key]).group,
+            localStorage[key+'other']===JSON.stringify(other),localStorage[key+'stale']===JSON.stringify(stale)];
+    }),['保全','保全',true,true]);
+});
+
+test('TIPS ten: a pending attachment warning remains advisory and the card can still be saved',async t=>{
+    const {run}=await openTipsTen(t);
+    assert.deepEqual(await run(async()=>{
+        const {q,input,file,checkDuplicate,first,data}=ten;
+        first().attachments=[await app.readTipsFile(file())];
+        app.renderTips();input('#tips-body-input','別のカードでも必要');
+        const warning=await checkDuplicate([file()]);
+        await app.saveTipsNote();
+        const second=data().tipsNotes.find(note=>note.body==='別のカードでも必要');
+        return [warning.includes('1件'),second.attachments.length,second.attachments[0].dataUrl===first().attachments[0].dataUrl,
+            !!q('#tips-selected-files .duplicate')];
+    }),[true,1,true,false]);
+});
+
+test('TIPS ten: the complete status is readable beside a photo with narrow desktop and phone columns',async t=>{
+    const {run,page}=await openTipsTen(t);
+    await run(async()=>{
+        const {data,photo,first}=ten;
+        const task=first();
+        task.owner='甲';task.attachments=[await app.readTipsFile(photo())];
+        const second={...task,id:'extra',body:'次の工程'};
+        data().tipsNotes.push(second,{...second,id:'third',branch:'作業後'});
+        data().localTodos=[task,second].map((card,i)=>({id:'task-'+i,title:'点検記録',
+            status:i?'progress':'todo',tipsSource:{id:card.id,createdAt:card.createdAt}}));
+        app.renderTips();
+    });
+    for(const [width,height] of [[360,640],[390,844],[1024,615],[1430,900]]){
+        await page.send('Emulation.setDeviceMetricsOverride',{width,height,mobile:width<500,deviceScaleFactor:1});
+        assert.deepEqual(await run(async()=>{
+            await document.fonts.ready;
+            await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+            return ten.all('.tips-circle-node.note .tips-task-badge:not([hidden])').map(b=>{
+                const outer=b.closest('button').getBoundingClientRect(),box=b.getBoundingClientRect();
+                return box.width>10 && box.left>=outer.left-1 && box.right<=outer.right+1 &&
+                    box.top>=outer.top-1 && box.bottom<=outer.bottom+1 &&
+                    b.scrollHeight<=b.clientHeight+1 && b.scrollWidth<=b.clientWidth+1 ? b.textContent : 'clipped';
+            }).sort();
+        }),['ToDo 未着手','ToDo 進行中'].sort());
+    }
 });

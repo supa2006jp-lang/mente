@@ -53,6 +53,20 @@
         return hasTodoId(a) && hasTodoId(b) && String(a) === String(b);
     }
 
+    // A different task or a new run of a completed task can use this card.
+    // Compare the source identity too, so the same title on another card is fine.
+    function duplicateTipTask(modal, title) {
+        const source = modal?._tipsSource;
+        if (!source || modal._tipsDepartment !== store.data.currentDepartmentId) return false;
+        const normalize = value => String(value || '').normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+        const key = normalize(title);
+        return !!key && (store.activeData?.localTodos || []).some(task => task?.tipsSource?.id === source.id
+            && task.tipsSource.createdAt === source.createdAt && !task.archived
+            && (task.status || (task.done ? 'done' : 'todo')) !== 'done' && normalize(task.title) === key);
+    }
+
+    const tipTaskWarning = 'このカードに同じタイトルの未完了ToDoがあります。別の作業はタイトルを変えて登録してください。';
+
     function todoTipButton(app, todo) {
         if (!todo?.tipsSource?.id) return '';
         return `<button type="button" class="kt-mini-badge kt-tips-link" data-todo-tip="${app.escapeHtml(String(todo.id))}"
@@ -1289,6 +1303,7 @@
                     <input type="hidden" id="kt-task-status" value="${this.escapeHtml(current.status || status)}">
                     <label class="kt-field">タイトル
                         <input type="text" id="kt-task-title" value="${this.escapeHtml(current.title || '')}" placeholder="タスク名">
+                        ${tip ? '<span id="kt-tip-task-warning" role="alert" hidden></span>' : ''}
                     </label>
                     <label class="kt-field">詳細
                         <textarea id="kt-task-desc" rows="8" placeholder="作業メモ・チェック内容">${this.escapeHtml(current.description || '')}</textarea>
@@ -1345,6 +1360,24 @@
             modal._tipsSource = tip.source;
             modal._tipsCreated = tip.onSaved;
             modal._tipsDepartment = store.data.currentDepartmentId;
+            const title = modal.querySelector('#kt-task-title');
+            const warning = modal.querySelector('#kt-tip-task-warning');
+            const save = modal.querySelector('button[onclick*="saveKanbanTodoFromModal"]');
+            title.setAttribute('aria-describedby', warning.id);
+            modal._checkTipTask = () => {
+                const duplicate = duplicateTipTask(modal, title.value);
+                warning.hidden = !duplicate;
+                warning.textContent = duplicate ? tipTaskWarning : '';
+                title.setAttribute('aria-invalid', String(duplicate));
+                save.disabled = duplicate;
+                return duplicate;
+            };
+            title.addEventListener('input', modal._checkTipTask);
+            // A restored draft sets input values directly without firing input.
+            modal.addEventListener('click', event => {
+                if (event.composedPath().some(el => el.classList?.contains('edit-safety-note'))) modal._checkTipTask();
+            });
+            modal._checkTipTask();
             modal.setAttribute('aria-label', 'TIPSからToDoに登録');
             // Keep Escape inside the top dialog; a native close request can
             // otherwise close both this task and the underlying TIPS reader.
@@ -1403,6 +1436,10 @@
         const original = id ? store.activeData.localTodos.find(item => String(item.id) === id) : null;
         const initialStatus = original?.status || (original?.done ? 'done' : 'todo');
         const modal = document.getElementById('kt-todo-modal-overlay');
+        if (modal?._checkTipTask?.()) {
+            modal.querySelector('#kt-task-title').focus();
+            return false;
+        }
         let completionComment;
         if (nextStatus === 'done' && initialStatus !== 'done') {
             completionComment = this.askKanbanCompletionComment(original, modal.dataset.completionComment ?? original?.completionComment);
@@ -1422,6 +1459,7 @@
             || !this.resolveTodoTip(source))) {
             throw new Error('元のTIPSが削除されたか、表示対象外です。部署とTIPSの表示対象を確認してください。');
         }
+        if (source && duplicateTipTask(modal, title)) throw new Error(tipTaskWarning);
         const checked = Array.from(overlay.querySelectorAll('.kt-worker-check input:checked'), el => el.value);
         const now = new Date().toISOString();
         let todo = id ? d.localTodos.find(item => String(item.id) === id) : null;
