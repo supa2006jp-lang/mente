@@ -1,4 +1,4 @@
-import {syncChildren,connectTreeRows} from './tree-rows.js';
+import {syncChildren,connectTreeRows,decorateTreeRow} from './tree-rows.js';
 import {getPartSettings,exportIncluded,selectionLocked} from './workflow-state.js';
 import {updatePartSettings} from './part-settings.js';
 import {featureEnabled} from './feature-switches.js';
@@ -12,7 +12,24 @@ export function installPartTree(api){
  function move(keys,id){settings(keys,'move',id);}
  function folderKeys(id){const all=api.visibilityEntries().map(e=>e.key),parts=getPartSettings();return id?all.filter(k=>parts.folders.find(f=>f.id===id)?.entries.includes(k)):all.filter(k=>!parts.folders.some(f=>f.entries.includes(k)));}
  const controls=new WeakMap(),folders=new Map();
- const requested=new Map();let toolbar;
+ const requested=new Map(),visibility=new Map();let toolbar;
+ function visibilityButton(id,name,shown){
+  return button(shown?'隠す':'表示',name+'全体を'+(shown?'非表示':'表示'),()=>guard(()=>api.setVisibility(folderKeys(id),shown)));
+ }
+ function updateVisibility({id,hidden}){
+  const key='body:'+id,group=visibility.get(key);
+  if(!group)return;
+  const before=!!group.shown.size;
+  if(hidden)group.shown.delete(key);else group.shown.add(key);
+  const after=!!group.shown.size;
+  if(before===after)return;
+  for(const kind of ['body','sketch']){
+   const folder=folders.get(kind+':'+group.id);
+   if(!folder)continue;
+   folder.summary.querySelector('button').replaceWith(visibilityButton(group.id,group.name,after));
+   folder.state=null;
+  }
+ }
  function draw(){
   queued=false;observer.disconnect();
   try{
@@ -25,22 +42,27 @@ export function installPartTree(api){
     if(!members.has(fid))members.set(fid,[]);
     members.get(fid).push(key);
    }
+   visibility.clear();
+   for(const f of [...parts.folders,{id:'',name:'未分類'}]){
+    const keys=members.get(f.id)||[],group={id:f.id,name:f.name,shown:new Set(keys.filter(key=>!entries.get(key).hidden))};
+    for(const key of keys)visibility.set(key,group);
+   }
    const live=new Set();
    for(const [root,kind]of [[bodies,'body'],[sketches,'sketch']]){
     const all=requested.get(root)||[...root.querySelectorAll(kind==='body'?'[data-body-id]':'[data-sketch-group],[data-sketch-member-of],[data-surface-projection]')];
-    const curves=[],members=new Map(),rows=[];
+    const curves=[],sketchChildren=new Map(),rows=[];
     for(const item of all){
      const id=item.dataset.sketchMemberOf;
      if(id){
-      if(!members.has(id))members.set(id,[]);
-      members.get(id).push(item);
+      if(!sketchChildren.has(id))sketchChildren.set(id,[]);
+      sketchChildren.get(id).push(item);
      }else if(item.dataset.surfaceProjection)curves.push(item);
      else if(item.classList.contains('tree-row'))rows.push(item);
     }
     if(!featureEnabled('partFolders')){
      for(const row of rows)if(controls.delete(row)){
       row.removeAttribute('data-part-key');row.draggable=false;row.ondragstart=row.ondragend=null;
-      for(const el of row.querySelectorAll('.part-tree-control'))el.remove();
+      decorateTreeRow(row,null);
      }
      syncChildren(root,all);continue;
     }
@@ -68,7 +90,7 @@ export function installPartTree(api){
      const state=JSON.stringify([f.name,!!keys.length,hasVisible,locked,included]);
      if(state!==folder.state){
     const summary=document.createElement('summary'),title=document.createElement('span');title.textContent=f.name;summary.append(title);
-    for(const b of [button(hasVisible?'隠す':'表示',f.name+'全体を'+(hasVisible?'非表示':'表示'),()=>guard(()=>api.setVisibility(folderKeys(f.id),hasVisible))),button(locked?'解除':'鍵',f.name+'全体の選択ロックを'+(locked?'解除':'設定'),()=>settings(folderKeys(f.id),'lock',!locked)),button(included?'出力✓':'出力−',f.name+'全体の出力を'+(included?'除外':'含める'),()=>settings(folderKeys(f.id),'export',!included))]){b.disabled=!keys.length;summary.append(b);}
+    for(const b of [visibilityButton(f.id,f.name,hasVisible),button(locked?'解除':'鍵',f.name+'全体の選択ロックを'+(locked?'解除':'設定'),()=>settings(folderKeys(f.id),'lock',!locked)),button(included?'出力✓':'出力−',f.name+'全体の出力を'+(included?'除外':'含める'),()=>settings(folderKeys(f.id),'export',!included))]){b.disabled=!keys.length;summary.append(b);}
       folder.summary=summary;folder.state=state;
      }
      desired.push(d);containers.set(f.id,{d,items:[folder.summary]});
@@ -76,17 +98,17 @@ export function installPartTree(api){
     for(const row of rows){
      const key=kind+':'+(kind==='body'?row.dataset.bodyId:row.dataset.sketchGroup);
      const items=containers.get(owners.get(key)||'').items;items.push(row);
-     if(kind==='sketch'&&members.has(row.dataset.sketchGroup))items.push(...members.get(row.dataset.sketchGroup));
+     if(kind==='sketch'&&sketchChildren.has(row.dataset.sketchGroup))items.push(...sketchChildren.get(row.dataset.sketchGroup));
      const state=JSON.stringify([key,entries.get(key)?.name,selectionLocked(key),kind==='body'&&exportIncluded(key.slice(5)),
       featureEnabled('independentExport'),featureEnabled('selectionLocks'),row.dataset.pendingSketch]);
      if(controls.get(row)===state)continue;
      controls.set(row,state);
     row.dataset.partKey=key;row.draggable=!row.dataset.pendingSketch;row.ondragstart=e=>{const chosen=api.selectedVisibilityKeys();dragKeys=chosen.includes(key)?chosen:[key];e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',key);};row.ondragend=()=>{dragKeys=[];for(const el of document.querySelectorAll('.part-tree-folder[data-drop]'))delete el.dataset.drop;};
-    for(const el of row.querySelectorAll('.part-tree-control'))el.remove();
-    if(entries.has(key)){
-     if(featureEnabled('selectionLocks')){const locked=selectionLocked(key),b=button(locked?'鍵✓':'鍵',entries.get(key).name+'の選択ロック',()=>settings([key],'lock',!locked));b.className='part-tree-control';b.setAttribute('aria-pressed',String(locked));row.append(b);}
-     if(kind==='body'&&featureEnabled('independentExport')){const included=exportIncluded(key.slice(5)),b=button(included?'出力✓':'出力−',entries.get(key).name+'の出力対象',()=>settings([key],'export',!included));b.className='part-tree-control';b.setAttribute('aria-pressed',String(included));row.append(b);}
-    }
+    const name=entries.get(key)?.name;
+    decorateTreeRow(row,name===undefined?null:()=>{
+     if(featureEnabled('selectionLocks')){const locked=selectionLocked(key),b=button(locked?'鍵✓':'鍵',name+'の選択ロック',()=>settings([key],'lock',!locked));b.className='part-tree-control';b.setAttribute('aria-pressed',String(locked));row.append(b);}
+     if(kind==='body'&&featureEnabled('independentExport')){const included=exportIncluded(key.slice(5)),b=button(included?'出力✓':'出力−',name+'の出力対象',()=>settings([key],'export',!included));b.className='part-tree-control';b.setAttribute('aria-pressed',String(included));row.append(b);}
+    });
     }
     for(const {d,items} of containers.values())syncChildren(d,items);
     syncChildren(root,desired);
@@ -96,5 +118,8 @@ export function installPartTree(api){
  }
  const schedule=()=>{if(!queued){queued=true;queueMicrotask(draw);}},observer=new MutationObserver(schedule);
  for(const root of [bodies,sketches])connectTreeRows(root,rows=>{requested.set(root,rows);draw();});
- window.addEventListener('forma-workflow-settings',schedule);window.addEventListener('forma-workflow-restored',()=>{expanded.clear();folders.clear();schedule();});draw();
+ window.addEventListener('forma-workflow-settings',event=>{
+  if(event.detail?.visibility)updateVisibility(event.detail.visibility);
+  else schedule();
+ });window.addEventListener('forma-workflow-restored',()=>{expanded.clear();folders.clear();schedule();});draw();
 }

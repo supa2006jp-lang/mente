@@ -42,7 +42,8 @@ export function sectionView({renderer,scene,meshes,raycaster,host,camera,getCont
  }
  function updateTargets(preferred){
   const target=input('section-target'),value=preferred||target.value,items=[...meshes].filter(([,mesh])=>mesh.visible).map(([id])=>[id,getBodyName(id)]);
-  if(JSON.stringify(items)!==target.dataset.items){target.replaceChildren(...items.map(([id,name])=>new Option(name,id)));target.dataset.items=JSON.stringify(items);}
+  const key=JSON.stringify(items);
+  if(key!==target.dataset.items){target.replaceChildren(...items.map(([id,name])=>new Option(name,id)));target.dataset.items=key;}
   if(items.some(([id])=>id===value))target.value=value;
  }
  function splitSpec(){const target=input('section-target').value;return sectionSplitSpec({target,plane:input('section-plane').value,frame:customFrame,offset:input('section-offset').value,keep:input('section-keep').value},meshes.get(target));}
@@ -76,6 +77,7 @@ export function sectionView({renderer,scene,meshes,raycaster,host,camera,getCont
    const face=sectionSketchPlane({plane:input('section-plane').value,frame:customFrame,offset:input('section-offset').value,reverse,anchor:getControls().target.toArray()});
    input('section-preview').checked=false;input('section-reverse').checked=reverse;usingSketch=true;splitError='';refresh();
    if(onSketch(face)===false)throw Error('断面でのスケッチを開始できませんでした');
+   update();
   }catch(error){usingSketch=false;input('section-preview').checked=previous.preview;input('section-reverse').checked=previous.reverse;splitError=error.message;refresh();}
  };
 
@@ -118,11 +120,23 @@ export function sectionView({renderer,scene,meshes,raycaster,host,camera,getCont
   const half=new THREE.Mesh(mesh.geometry,material);half.userData.sharedGeometry=true;half.matrixAutoUpdate=false;half.matrix.copy(mesh.matrixWorld);group.add(half);
   for(const child of mesh.children)if(child.isLineSegments){const edges=new THREE.LineSegments(child.geometry,new THREE.LineBasicMaterial({color:discarded?0xa63a3a:0x33332f,clippingPlanes:[cutPlane],transparent:true,opacity:discarded ? .4 : .85}));edges.userData.sharedGeometry=true;edges.visible=child.visible;edges.matrixAutoUpdate=false;edges.matrix.copy(child.matrixWorld);group.add(edges);}
  }
+ // A closing section still needs one pass to restore materials, caps and
+ // overlays. Ordinary model updates after that must not touch other meshes.
+ let applied=false;
+ Object.assign(host.dataset,{sectionActive:'false',sectionPreview:'false',sectionSegments:'0'});
  function refresh(){
+  if(!active&&!applied)return;
+  applied=active;
   if(centerSection&&(!active||centerSection.frame!==customFrame||input('section-plane').value!=='CUSTOM'||
    centerSection.target!==input('section-target').value||centerSection.geometry!==meshes.get(centerSection.target)?.geometry||
    Math.abs(Number(input('section-offset').value)-centerSection.offset)>1e-6||input('section-preview').checked))dropInspection();
-  updateTargets();const axis={XY:'Z',XZ:'Y',YZ:'X'}[input('section-plane').value]||'法線';
+  if(active&&!automaticSketch)updateTargets();
+  if(!active){
+   // Remember the selected body across open/close without keeping the full list.
+   const choices=input('section-target'),keep=choices.selectedOptions[0];
+   if(choices.length>1){choices.replaceChildren(...(keep?[keep]:[]));delete choices.dataset.items;}
+  }
+  const axis={XY:'Z',XZ:'Y',YZ:'X'}[input('section-plane').value]||'法線';
   input('section-keep').options[1].textContent='＋'+axis+'側を残す';input('section-keep').options[2].textContent='−'+axis+'側を残す';
   const colorPreview=active&&input('section-preview').checked,target=meshes.get(input('section-target').value),keep=input('section-keep').value,identify=active&&input('section-body-identify').checked;
   input('section-color-legend').hidden=identify;
@@ -187,7 +201,9 @@ export function sectionView({renderer,scene,meshes,raycaster,host,camera,getCont
   // automatic-sketch section from the document it replaces.
   automaticSketch=null;dismissedSketch=getSketchPlane();active=false;editing=false;usingSketch=false;splitError='';customFrame=null;
   faceOption.hidden=true;input('section-plane').value='XY';input('section-offset').value='0';input('section-preview').checked=false;input('section-keep').value='negative';input('section-reverse').checked=true;
-  panel.hidden=true;button.setAttribute('aria-pressed','false');setBusy(false);refresh();
+  panel.hidden=true;button.setAttribute('aria-pressed','false');
+  const target=input('section-target');target.replaceChildren();delete target.dataset.items;
+  setBusy(false);refresh();
  }
  return {refresh,update,reset,
  inspectHole(mouth,data){
@@ -202,5 +218,5 @@ export function sectionView({renderer,scene,meshes,raycaster,host,camera,getCont
  },
  captureView(){return {active,plane:input('section-plane').value,offset:Number(input('section-offset').value),frame:customFrame?structuredClone(customFrame):null,target:input('section-target').value,keep:input('section-keep').value,preview:input('section-preview').checked,reverse:input('section-reverse').checked,identify:input('section-body-identify').checked};},
  restoreView(state){if(splitBusy||editing||usingSketch)throw Error('断面の編集を終了してください。');reset();if(!state?.active)return;customFrame=state.plane==='CUSTOM'?structuredClone(state.frame):null;faceOption.hidden=!customFrame;input('section-plane').value=state.plane;input('section-offset').value=state.offset;updateTargets(state.target);input('section-keep').value=state.keep;input('section-preview').checked=state.preview;input('section-reverse').checked=state.reverse;input('section-body-identify').checked=state.identify;setActive(true);},
- get sketching(){return active&&usingSketch;},beforeModelChange(){for(const [material,visible] of suppressedMaterials)material.visible=visible;suppressedMaterials.clear();colorBodies(meshes,false);selectionVisibility([],false);bodyLabels.set([]);},edit(spec){automaticSketch=null;dismissedSketch=getSketchPlane();editing=true;usingSketch=false;splitError='';customFrame=spec.plane==='CUSTOM'?structuredClone(spec.splitFrame):null;faceOption.hidden=!customFrame;input('section-plane').value=spec.plane;input('section-offset').value=spec.offset;input('section-keep').value=spec.keep||'both';input('section-reverse').checked=spec.keep==='negative';updateTargets(spec.target);setActive(true);input('section-offset').focus();input('section-offset').select();},cancel(){if(drag)endDrag({pointerId:drag.id});if(active)setActive(false);}};
+ get sketching(){return active&&usingSketch;},beforeModelChange(){if(!applied)return;for(const [material,visible] of suppressedMaterials)material.visible=visible;suppressedMaterials.clear();colorBodies(meshes,false);selectionVisibility([],false);bodyLabels.set([]);},edit(spec){automaticSketch=null;dismissedSketch=getSketchPlane();editing=true;usingSketch=false;splitError='';customFrame=spec.plane==='CUSTOM'?structuredClone(spec.splitFrame):null;faceOption.hidden=!customFrame;input('section-plane').value=spec.plane;input('section-offset').value=spec.offset;input('section-keep').value=spec.keep||'both';input('section-reverse').checked=spec.keep==='negative';updateTargets(spec.target);setActive(true);input('section-offset').focus();input('section-offset').select();},cancel(){if(drag)endDrag({pointerId:drag.id});if(active)setActive(false);}};
 }

@@ -28,10 +28,10 @@ export function restoreWorkflowState(value){
  let requirements;try{requirements=readCompletionRequirements(value?.requirements);}catch{requirements=readCompletionRequirements();}
  data={version:1,views,hiddenBodies:ids(value?.hiddenBodies),parts:readPartSettings(value?.parts,value?.hiddenBodies),requirements};refreshParts();revision++;globalThis.dispatchEvent?.(new CustomEvent('forma-workflow-restored'));
 }
-function changed(){revision++;globalThis.dispatchEvent?.(new CustomEvent('forma-workflow-settings'));}
+function changed(detail){revision++;globalThis.dispatchEvent?.(new CustomEvent('forma-workflow-settings',{detail}));}
 export function saveViewBookmark(value){const clean=readViewBookmark(value),existing=data.views.findIndex(v=>v.id===clean.id);if(existing<0&&data.views.length>=30)throw Error('保存できる視点は30件までです。');if(existing<0)data.views.push(clean);else data.views[existing]=clean;changed();return clean;}
 export function deleteViewBookmark(id){data.views=data.views.filter(v=>v.id!==id);changed();}
-export function setWorkflowHiddenBodies(value,{silent=false}={}){const next=ids(value);if(JSON.stringify(next)===JSON.stringify(data.hiddenBodies))return;data.hiddenBodies=next;if(silent)revision++;else changed();}
+export function setWorkflowHiddenBodies(value,{silent=false,change}={}){const next=ids(value);if(JSON.stringify(next)===JSON.stringify(data.hiddenBodies))return;data.hiddenBodies=next;if(silent)revision++;else changed(change?{visibility:change}:undefined);}
 export function setCompletionRequirements(value){data.requirements=readCompletionRequirements(value);changed();}
 function refreshParts(){locked=new Set(data.parts.locked);excluded=new Set(data.parts.excludedExportBodies);}
 export const getPartSettings=()=>structuredClone(data.parts);

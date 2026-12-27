@@ -5,13 +5,14 @@ import {syncBodyPaintRender} from './body-paint-render.js';
 
 // Use committed geometry and a separate render target: tool previews, hidden bodies,
 // selection colors and display clipping must not change the saved model's image.
-export function captureProjectPreview({renderer,camera,meshes,sketches,width=640,height=480,asyncRead=false}){
+export function captureProjectPreview({renderer,camera,meshes,sketches,width=640,height=480,asyncRead=false},prepared){
  const scene=new THREE.Scene(),group=new THREE.Group(),materials=[];
  scene.background=new THREE.Color('#ffffff');scene.add(group);
  const solids=new Map(),edge=new THREE.LineBasicMaterial({color:0x33332f});materials.push(edge);
- for(const mesh of meshes){const options=bodyMeshMaterialOptions(mesh.geometry,mesh.userData.bodyAppearance),key=[options.color,options.opacity,options.vertexColors,options.transparent].join('|');let solid=solids.get(key);if(!solid){solid=new THREE.MeshStandardMaterial(options);solids.set(key,solid);materials.push(solid);}const copy=new THREE.Mesh(mesh.geometry,solid),parts=volumeDisplayMeshes(mesh);if(parts.length){copy.material=solid.clone();copy.material.visible=false;materials.push(copy.material);for(const part of parts){const style=part.material.clone();style.clippingPlanes=null;style.visible=true;style.side=THREE.FrontSide;materials.push(style);const display=new THREE.Mesh(part.geometry,style);copy.add(display);const opaquePart=syncBodyPaintRender(display);if(opaquePart)materials.push(opaquePart);}}else{const opaquePass=syncBodyPaintRender(copy);if(opaquePass)materials.push(opaquePass);}copy.matrixAutoUpdate=false;mesh.updateMatrixWorld(true);copy.matrix.copy(mesh.matrixWorld);group.add(copy);for(const child of mesh.children.filter(c=>c.isLineSegments)){const line=new THREE.LineSegments(child.geometry,edge);line.matrixAutoUpdate=false;child.updateMatrixWorld(true);line.matrix.copy(child.matrixWorld);group.add(line);}}
+ let i=0;
+ for(const mesh of meshes){const options=prepared?.[i++]??bodyMeshMaterialOptions(mesh.geometry,mesh.userData.bodyAppearance),key=[options.color,options.opacity,options.vertexColors,options.transparent].join('|');let solid=solids.get(key);if(!solid){solid=new THREE.MeshStandardMaterial(options);solids.set(key,solid);materials.push(solid);}const copy=new THREE.Mesh(mesh.geometry,solid),parts=volumeDisplayMeshes(mesh);if(parts.length){copy.material=solid.clone();copy.material.visible=false;materials.push(copy.material);for(const part of parts){const style=part.material.clone();style.clippingPlanes=null;style.visible=true;style.side=THREE.FrontSide;materials.push(style);const display=new THREE.Mesh(part.geometry,style);copy.add(display);const opaquePart=syncBodyPaintRender(display);if(opaquePart)materials.push(opaquePart);}}else{const opaquePass=syncBodyPaintRender(copy);if(opaquePass)materials.push(opaquePass);}copy.matrixAutoUpdate=false;if(!prepared)mesh.updateMatrixWorld(true);copy.matrix.copy(mesh.matrixWorld);group.add(copy);for(const child of mesh.children.filter(c=>c.isLineSegments)){const line=new THREE.LineSegments(child.geometry,edge);line.matrixAutoUpdate=false;line.matrix.copy(child.matrixWorld);group.add(line);}}
  // Sketches are useful when no solid has been made; keep finished solids unobscured.
- if(!group.children.length)for(const item of sketches){const material=item.material.clone();material.color?.set(0x416b9c);material.clippingPlanes=null;materials.push(material);const copy=item.clone(false);copy.material=material;copy.visible=true;copy.matrixAutoUpdate=false;item.updateMatrixWorld(true);copy.matrix.copy(item.matrixWorld);group.add(copy);}
+ if(!group.children.length)for(const item of sketches){const material=item.material.clone();material.color?.set(0x416b9c);material.clippingPlanes=null;materials.push(material);const copy=item.clone(false);copy.material=material;copy.visible=true;copy.matrixAutoUpdate=false;if(!prepared)item.updateMatrixWorld(true);copy.matrix.copy(item.matrixWorld);group.add(copy);}
  group.updateMatrixWorld(true);const box=new THREE.Box3().setFromObject(group);
  if(box.isEmpty()){for(const m of materials)m.dispose();return null;}
  const center=box.getCenter(new THREE.Vector3()),size=box.getSize(new THREE.Vector3()),radius=Math.max(size.length()/2,1),view=camera.clone(),direction=new THREE.Vector3(0,0,1).applyQuaternion(camera.quaternion).normalize();
@@ -34,6 +35,76 @@ export function captureProjectPreview({renderer,camera,meshes,sketches,width=640
   return previewFromPixels(pixels,width,height);
  }
  finally{renderer.setRenderTarget(previous);renderer.setViewport(viewport);renderer.setScissor(scissor);renderer.setScissorTest(scissorTest);target.dispose();for(const m of materials)m.dispose();}
+}
+
+// The save worker gets a JPEG, never a renderer object. Keep just the most
+// recent shot and weak identities, so replacing a document releases its meshes.
+export function createProjectPreviewCache(capture=captureProjectPreview){
+ const ids=new WeakMap();let next=1,last;
+ const id=o=>{if(!o)return 0;if(!ids.has(o))ids.set(o,next++);return ids.get(o);};
+ function signature({renderer,camera,meshes,sketches=[],width=640,height=480},surfaces){
+  // Orbit controls round-trip the same view through spherical coordinates
+  // every frame. Ignore only floating point noise in these camera values.
+  const view=[...camera.quaternion.toArray(),...camera.up.toArray(),...camera.position.toArray(),camera.zoom];
+  const values=[width,height,renderer.outputColorSpace,renderer.toneMapping,renderer.toneMappingExposure,
+   camera.type,camera.fov,camera.aspect];
+  function attr(a){
+   if(!a){values.push(null);return;}
+   const source=a.isInterleavedBufferAttribute?a.data:a;
+   values.push(id(a),id(source.array),source.version,a.itemSize,a.count,a.normalized);
+  }
+  function geometry(g){
+   values.push(g.uuid,g.drawRange.start,g.drawRange.count);
+   attr(g.index);
+   for(const name in g.attributes){values.push(name);attr(g.attributes[name]);}
+   values.push(null);
+  }
+  function location(item){
+   item.updateMatrixWorld(true);
+   values.push(...item.matrixWorld.elements);
+  }
+  function style(m){
+   values.push(id(m),m.version,m.color?.r,m.color?.g,m.color?.b,m.opacity,m.transparent,m.vertexColors,m.linewidth,
+    m.size,m.sizeAttenuation,m.roughness,m.metalness,m.depthTest,m.depthWrite);
+  }
+  for(const mesh of meshes){
+   values.push('body');location(mesh);geometry(mesh.geometry);
+   // Same source as captureProjectPreview. Temporary highlights, clipping
+   // and isolation are intentionally absent from a saved preview.
+   const surface=bodyMeshMaterialOptions(mesh.geometry,mesh.userData.bodyAppearance);
+   surfaces.push(surface);
+   values.push(surface.color,surface.vertexColors,surface.roughness,surface.opacity,surface.transparent,surface.depthWrite);
+   for(const part of volumeDisplayMeshes(mesh)){values.push('volume');geometry(part.geometry);style(part.material);}
+   for(const child of mesh.children)if(child.isLineSegments){values.push('edge');geometry(child.geometry);values.push(...child.matrixWorld.elements);}
+  }
+  if(!meshes.length)for(const sketch of sketches){
+   values.push('sketch');location(sketch);geometry(sketch.geometry);style(sketch.material);
+  }
+  return {view,values};
+ }
+ function same(a,b){
+  if(!a||a.values.length!==b.values.length)return false;
+  if(!a.view.every((v,i)=>Math.abs(v-b.view[i])<=1e-11*Math.max(1,Math.abs(v))))return false;
+  for(let i=0;i<a.values.length;i++)if(a.values[i]!==b.values[i])return false;
+  return true;
+ }
+ return {
+  clear(){last=undefined;},
+  async get(options){
+   const input={...options,meshes:Array.from(options.meshes)};
+   // Computing the key also prepares the matrices and appearance used by
+   // the renderer. No second scene walk or material lookup on the first save.
+   const surfaces=[],key=signature(input,surfaces);
+   if(same(last?.key,key))return last.image;
+   const entry={key,image:Promise.resolve(capture(input,surfaces))};
+   last=entry;
+   try{
+    const image=await entry.image;
+    if(!image&&last===entry)last=undefined;
+    return image;
+   }catch(error){if(last===entry)last=undefined;throw error;}
+  }
+ };
 }
 
 function previewFromPixels(pixels,width,height){

@@ -24,7 +24,14 @@ export function applyProjectDisplayRepairs(features,records){
  return next;
 }
 
-export function needsProgressiveProjectDisplay(features){
+// A mesh-only model still needs normal validation and its display data.
+// BREP comparison has no work to do when none of the live outputs is native.
+export function projectDisplayPlan(features){
  const live=liveCadOutputs(features,{nativeOnly:false});
- return live.length>=30||live.reduce((sum,{output})=>sum+output.triangles.length/3,0)>=100000;
+ const progressive=live.length>=30||live.reduce((sum,{output})=>sum+output.triangles.length/3,0)>=100000;
+ return {progressive,hasNative:live.some(({output})=>!!output.brep)};
+}
+
+export function needsProgressiveProjectDisplay(features){
+ return projectDisplayPlan(features).progressive;
 }

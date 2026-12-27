@@ -27,12 +27,12 @@ function describe(mesh){
  }
  normal.normalize();x.normalize();y.crossVectors(normal,x);
  const frame=new THREE.Matrix4().makeBasis(x,y,normal).setPosition(start);
- return {key:key.join(','),frame,mesh,g,p,ix:g.index,n:g.attributes.normal,
+ return {key:key.join(','),frame,mesh,g,p,display:g.attributes.position,ix:g.index,n:g.attributes.normal,
   pv:p.version,gv:g.attributes.position.version,iv:g.index?.version,nv:g.attributes.normal.version};
 }
 function unchanged(s){
  const {mesh,g,p,ix,n}=s;
- return mesh.geometry===g&&g.index===ix&&ix?.version===s.iv&&p===cadPosition(g)&&
+ return mesh.geometry===g&&s.display===g.attributes.position&&g.index===ix&&ix?.version===s.iv&&p===cadPosition(g)&&
   p.version===s.pv&&g.attributes.position.version===s.gv&&g.attributes.normal===n&&n.version===s.nv&&supported(mesh);
 }
 function placement(first,other){
@@ -148,28 +148,66 @@ function createBatch(batch){
   }
   return drawn;
  }
- return {enter,dispose(){instance.dispose();edges?.object.geometry.dispose();}};
+ function valid(live){
+  if(!batch.every(member=>live.has(member.mesh)&&unchanged(member)))return false;
+  return !edges||edges.lines.every(({mesh,line,g,p,version})=>mesh.children[0]===line&&line.geometry===g&&
+   p===g.attributes.position&&p.version===version);
+ }
+ return {enter,valid,members:batch,dispose(){instance.dispose();edges?.object.geometry.dispose();}};
 }
 
 export function createBodyBatches(parent,{request=()=>{},schedule=afterPaint}={}){
- let batches=[],cancel,drawn=0;
- function reset(){
+ let batches=[],cancel,drawn=0,revision=0,preserved=0;
+ function stop(){
+  revision++;
   cancel?.();cancel=null;
+  drawn=0;
+ }
+ function reset(){
+  stop();
   for(const b of batches)b.dispose();
-  batches=[];drawn=0;
+  batches=[];preserved=0;
+ }
+ // Keep complete groups live while other parts are rebuilt. Invalidate a
+ // group before any mesh or line it references is removed or disposed.
+ function retain(live){
+  stop();
+  batches=batches.filter(b=>{
+   if(b.valid(live))return true;
+   b.dispose();return false;
+  });
+  preserved=batches.length;
  }
  function prepare(meshes){
-  reset();
-  const pending=Array.from(meshes);
-  if(pending.length<2)return;
-  const groups=new Map();
+  const live=new Set(meshes);
+  retain(live);
+  if(live.size<2)return;
+  const groups=new Map(),owners=new Map(),token=revision;
+  for(const b of batches){
+   const group=b.members.slice(),key=group[0].key;
+   if(!groups.has(key))groups.set(key,[]);
+   groups.get(key).push(group);
+   owners.set(group,b);
+   for(const member of group)live.delete(member.mesh);
+  }
+  if(!live.size)return;
+  const pending=Array.from(live);
   let i=0;
   function consume(){
+   if(token!==revision)return;
    const start=performance.now();
    do{candidate(groups,pending[i++]);}while(i<pending.length&&performance.now()-start<5);
    if(i<pending.length){cancel=schedule(consume);return;}
    cancel=null;
-   batches=[...groups.values()].flat().filter(group=>group.length>=2).map(createBatch);
+   const next=[];
+   for(const choices of groups.values())for(const group of choices){
+    if(group.length<2)continue;
+    const previous=owners.get(group);
+    if(previous&&previous.members.length===group.length){next.push(previous);continue;}
+    if(previous){previous.dispose();preserved--;}
+    next.push(createBatch(group));
+   }
+   batches=next;
    if(batches.length)request();
   }
   cancel=schedule(consume);
@@ -190,5 +228,5 @@ export function createBodyBatches(parent,{request=()=>{},schedule=afterPaint}={}
    for(const [mesh,mask] of hidden)mesh.layers.mask=mask;
   }
  }
- return {prepare,reset,render,get count(){return drawn;},get groups(){return batches.length;}};
+ return {prepare,retain,reset,render,get preserved(){return preserved;},get count(){return drawn;},get groups(){return batches.length;}};
 }

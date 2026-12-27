@@ -14,6 +14,18 @@ export function createHistoryOrganizer({timeline,container,getFeatures,getBodies
  function selectOptions(input,choices,defaultValue=''){
   const value=input.value;input.replaceChildren();for(const [id,label]of choices)input.add(new Option(label,id));input.value=choices.some(([id])=>id===value)?value:defaultValue;
  }
+ function bodyOptions(open){
+  const input=q('body'),value=input.value;
+  if(open){
+   input.replaceChildren(new Option('すべてのボディ',''),...catalog.bodies.map(b=>new Option(b.name,b.id)));
+   input.value=catalog.bodies.some(b=>b.id===value)?value:'';
+   return;
+  }
+  // The timeline can stay filtered after the organizer closes.
+  const keep=value&&catalog.bodies.find(b=>b.id===value);
+  if(!keep){if(input.length)input.replaceChildren();return;}
+  if(input.length!==1||input.options[0].textContent!==keep.name)input.replaceChildren(new Option(keep.name,keep.id,true,true));
+ }
  function setCollapsed(group){collapsed.has(group)?collapsed.delete(group):collapsed.add(group);applyTimeline();renderList();}
  let folders=new Map();
  const empty=document.createElement('span');empty.className='history-empty';
@@ -53,14 +65,14 @@ export function createHistoryOrganizer({timeline,container,getFeatures,getBodies
   q('organizer-count').textContent=visible.length+'行（'+visible.reduce((n,e)=>n+e.ids.length,0)+'工程） / 全'+getFeatures().length+'工程 · '+selected.size+'工程を選択'+(!allowed?' ／ 加工中はグループ変更できません':'');
  }
  function renderList(){
-  const list=q('organizer-list'),scroll=list.scrollTop;list.replaceChildren();
+  const list=q('organizer-list'),scroll=list.scrollTop,bodyNames=new Map(catalog.bodies.map(b=>[b.id,b.name]));list.replaceChildren();
   windowTreeRows(list,visible.length);
   for(const bucket of historyBuckets(visible)){
    const parent=document.createElement('div');parent.className='history-list-group';
    if(bucket.group){const toggle=document.createElement('button');toggle.type='button';toggle.className='history-list-group-title';toggle.textContent=(collapsed.has(bucket.group)?'▶ ':'▼ ')+bucket.group;toggle.setAttribute('aria-expanded',String(!collapsed.has(bucket.group)));toggle.onclick=()=>setCollapsed(bucket.group);parent.append(toggle);}
    if(!collapsed.has(bucket.group))for(const entry of bucket.entries){
     const row=document.createElement('div');row.className='history-organizer-row';const checkbox=document.createElement('input');checkbox.type='checkbox';checkbox.setAttribute('aria-label',entry.number+'. '+entry.name+'を整理対象に選択');checkbox.checked=entry.ids.every(id=>selected.has(id));checkbox.indeterminate=!checkbox.checked&&entry.ids.some(id=>selected.has(id));checkbox.onchange=()=>{for(const id of entry.ids)checkbox.checked?selected.add(id):selected.delete(id);updateActions();};
-    const open=document.createElement('button');open.type='button';open.className='history-organizer-entry';open.dataset.featureId=entry.id;const title=document.createElement('span');title.textContent=entry.number+'. '+entry.name;const detail=document.createElement('small');detail.textContent=entry.typeLabel+(entry.group?' · '+entry.group:'')+' ／ '+[...entry.bodyIds].map(id=>catalog.bodies.find(b=>b.id===id)?.name).filter(Boolean).join('・');open.append(title,detail);open.onclick=()=>{dialog.close();onSelect(entry.id);};row.append(checkbox,open);parent.append(row);
+    const open=document.createElement('button');open.type='button';open.className='history-organizer-entry';open.dataset.featureId=entry.id;const title=document.createElement('span');title.textContent=entry.number+'. '+entry.name;const detail=document.createElement('small');detail.textContent=entry.typeLabel+(entry.group?' · '+entry.group:'')+' ／ '+[...entry.bodyIds].map(id=>bodyNames.get(id)).filter(Boolean).join('・');open.append(title,detail);open.onclick=()=>{dialog.close();onSelect(entry.id);};row.append(checkbox,open);parent.append(row);
    }
    list.append(parent);
   }
@@ -72,7 +84,7 @@ export function createHistoryOrganizer({timeline,container,getFeatures,getBodies
   rows=allRows||new Map([...container.querySelectorAll('[data-history-feature]')].map(row=>[row.dataset.historyFeature,row]));
   catalog=historyCatalog(getFeatures(),getBodies());
   const ids=new Set(getFeatures().map(f=>f.id));for(const id of selected)if(!ids.has(id))selected.delete(id);for(const group of collapsed)if(!catalog.groups.includes(group))collapsed.delete(group);
-  selectOptions(q('body'),[['','すべてのボディ'],...catalog.bodies.map(b=>[b.id,b.name])]);selectOptions(q('type'),[['','すべての加工種類'],...catalog.types.map(t=>[t.id,t.name])]);selectOptions(q('group-filter'),[['all','すべてのグループ'],['none','グループなし'],...catalog.groups.map(g=>['g:'+g,g])],'all');
+  bodyOptions(dialog.open);selectOptions(q('type'),[['','すべての加工種類'],...catalog.types.map(t=>[t.id,t.name])]);selectOptions(q('group-filter'),[['all','すべてのグループ'],['none','グループなし'],...catalog.groups.map(g=>['g:'+g,g])],'all');
   applyFilters();
  }
  function applyGroup(ids,name){try{if(!canModify())throw Error('加工や保存を終了してからグループを変更してください');onApply(ids,name);q('organizer-error').textContent='グループを更新しました';return true;}catch(error){q('organizer-error').textContent=error.message;return false;}}
@@ -83,7 +95,8 @@ export function createHistoryOrganizer({timeline,container,getFeatures,getBodies
  q('clear-filters').onclick=()=>{q('query').value=q('body').value=q('type').value='';q('group-filter').value='all';applyFilters();};
  q('select-visible').onclick=()=>{for(const entry of visible)for(const id of entry.ids)selected.add(id);renderList();};q('clear-selection').onclick=()=>{selected.clear();renderList();};
  q('collapse-all').onclick=()=>{catalog.groups.forEach(group=>collapsed.add(group));applyFilters();};q('expand-all').onclick=()=>{collapsed.clear();applyFilters();};
- q('organizer-close').onclick=()=>dialog.close();button.onclick=()=>{if(!dialog.open)dialog.show();renderList();q('query').focus();};
+ dialog.addEventListener('close',()=>{if(!dialog.open)bodyOptions(false);});
+ q('organizer-close').onclick=()=>dialog.close();button.onclick=()=>{if(!dialog.open){bodyOptions(true);dialog.show();}renderList();q('query').focus();};
  const stableStyle=document.createElement('style');stableStyle.textContent='#history-organizer-dialog{height:min(680px,calc(100dvh - 32px));background:#142231;color:#ddebf5;border:1px solid #526c80;border-radius:8px;box-shadow:0 10px 32px #0006}#history-organizer-dialog[open]{display:flex;flex-direction:column}#history-organizer-dialog>.dialog-heading,#history-organizer-dialog>.history-organizer-filters,#history-organizer-dialog>.history-organizer-actions,#history-organizer-dialog>.history-group-editor,#history-organizer-dialog>.history-organizer-hint,#history-organizer-count,#history-organizer-error{flex-shrink:0}#history-organizer-list{flex:1;max-height:none}';document.head.append(stableStyle);
  refresh();return {refresh,close(){if(dialog.open)dialog.close();},sync(){if(!dialog.open||Date.now()-lastSync<150)return;lastSync=Date.now();updateActions();}};
 }

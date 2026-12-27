@@ -34,7 +34,9 @@ const row=(i,what='.row-label')=>q('#bodies [data-body-id="id'+i+'"] '+what);
 const status=q('#project-draft-status');
 async function change(i,text,mode){
  const before=await status.getAttribute('data-save-revision');
- await row(i,'.body-rename-button').evaluate(b=>b.click());
+ // Off-screen bodies keep a focusable name, with controls created near the viewport.
+ await row(i).scrollIntoViewIfNeeded();
+ await row(i,'.body-rename-button').click();
  await q('#body-rename-name').fill(text);
  await q('#body-rename-dialog button[type=submit]').click();
  await page.waitForFunction(({i,text,mode,before})=>{

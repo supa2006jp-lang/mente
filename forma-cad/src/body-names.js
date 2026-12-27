@@ -1,5 +1,53 @@
 import {bodyOutputIds} from './project-display-data.js';
 
+// Commands replace the feature array on commit, undo and file load. Only
+// index names and feature references here, never clone geometric payloads.
+const metadata=new WeakMap();
+const jointTypes=new Set(['ballJoint','bossJoint','slideLid','snapLid','coilJoint','cylinderHinge']);
+export function bodyIndex(features){
+ let index=metadata.get(features);
+ if(index)return index;
+ const original=new Map(),joints=new Map(),printCopies=new Set(),circular=new Map();
+ let hasFillets=false;
+ for(const f of features){
+  if(!original.has(f.id))original.set(f.id,f);
+  const type=f.spec?.type;
+  if(type==='fillet')hasFillets=true;
+  if(!['sketch','plane','cadop'].includes(f.kind)&&(f.profile==='circle'||f.profile==='region')){
+   const id=f.operation==='new'?f.id:f.target;
+   if(!circular.has(id))circular.set(id,[]);
+   circular.get(id).push(f);
+  }
+  if(type==='printLayout'&&f.spec.copy){
+   for(const item of f.analysis?.placements||[])printCopies.add(item.outputId);
+  }
+  if(f.kind!=='cadop'||!jointTypes.has(type))continue;
+  const joint={id:f.id,spec:{target:f.spec.target}};
+  for(const {id} of f.outputs||[]){
+   let entry=joints.get(id);
+   if(!entry)joints.set(id,entry={});
+   entry[type]=joint;
+  }
+ }
+ index={original,joints,printCopies,circular,hasFillets};
+ metadata.set(features,index);
+ return index;
+}
+
+export function indexedBodyName(features,id,ordinal,qrText,qrName){
+ const name=customBodyName(features,id);
+ if(name)return name;
+ const {original,joints,printCopies}=bodyIndex(features);
+ const joint=joints.get(id),suffix='（'+ordinal+'）';
+ if(printCopies.has(id))return '印刷用コピー'+suffix;
+ if(qrText)return qrName(qrText,ordinal);
+ if(joint?.cylinderHinge)return (id===joint.cylinderHinge.spec.target?'円柱ヒンジ蓋 本体＋軸':'円柱ヒンジ蓋 蓋')+suffix;
+ if(joint?.slideLid)return (id===joint.slideLid.spec.target?'スライド蓋 本体':'スライド蓋 蓋')+suffix;
+ if(joint?.snapLid)return (id===joint.snapLid.spec.target?'被せ蓋 本体':'被せ蓋 蓋')+suffix;
+ if(joint?.coilJoint)return (id===joint.coilJoint.spec.target?'コイル接合 本体':'コイル接合 蓋')+suffix;
+ return (original.get(id)?.name||'ボディ')+suffix;
+}
+
 const cachedNames=new WeakMap();
 const validName=name=>typeof name==='string'&&!!name.trim()&&name.trim().length<=100;
 

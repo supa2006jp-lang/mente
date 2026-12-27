@@ -19,11 +19,34 @@ export function createBodyDisplay({meshes,scene,host,hiddenBodies,getFeatures,ge
  const q=id=>tools.querySelector('#'+id),notice=document.createElement('div');notice.id='body-display-notice';notice.hidden=true;host.parentElement.append(notice);
  const fourColors=document.createElement('button');fourColors.id='body-four-colors';fourColors.type='button';fourColors.textContent='4色にまとめる';fourColors.hidden=!onFourColors;
  fourColors.onclick=()=>{if(canChange())onFourColors?.();};q('body-auto-color').after(fourColors);
- function available(){return [...meshes.keys()].filter(id=>offsets.has(id)).length>=2;}
- function update(){
-  const lids=slideLidBodyIds(getFeatures());for(const [id,mesh]of meshes)setSlideLidTransparency(mesh,lidTransparent&&lids.has(id));q('transparent-slide-lids').hidden=![...lids].some(id=>meshes.has(id));q('transparent-slide-lids').disabled=!canChange();q('transparent-slide-lids').textContent=lidTransparent?'蓋を不透明に戻す':'蓋を半透明にする';q('transparent-slide-lids').setAttribute('aria-pressed',String(lidTransparent));host.dataset.transparentSlideLids=JSON.stringify(lidTransparent?[...lids].filter(id=>meshes.has(id)):[]);
-  const allowed=canChange(),ids=getSelected().filter(id=>meshes.has(id));q('explode-bodies').hidden=!available();q('explode-bodies').disabled=!allowed;q('explode-bodies').textContent=exploded?'元の位置で表示':'離して表示';q('explode-bodies').setAttribute('aria-pressed',String(exploded));q('explode-bodies').title='表示だけを離します。保存・出力の位置は変わりません。編集開始時に通常表示へ戻ります。';
-  q('isolate-selection').disabled=!allowed||!ids.length;q('body-selection-color').disabled=!allowed||!ids.length;q('body-auto-color').disabled=!allowed||!meshes.size;q('restore-isolation').hidden=!isolation;q('restore-isolation').disabled=!allowed;q('explode-gap-row').hidden=!exploded;q('explode-gap').disabled=!allowed;
+ let lids=[],hasSplit=false,lastSource,lastSettings;
+ function available(){return hasSplit;}
+ function update(force=false){
+  const source=getFeatures();
+  if(force===true||lastSource!==source){
+   lastSource=source;
+   const ids=slideLidBodyIds(source);
+   lids=[...ids].filter(id=>meshes.has(id));
+   for(const [id,mesh] of meshes)setSlideLidTransparency(mesh,lidTransparent&&ids.has(id));
+   hasSplit=[...offsets.keys()].filter(id=>meshes.has(id)).length>=2;
+   lastSettings=null;
+  }
+  const allowed=canChange(),chosen=getSelected().some(id=>meshes.has(id));
+  const settings=[allowed,chosen,isolation,exploded,lidTransparent,offsets,meshes.size];
+  if(lastSettings&&settings.every((v,i)=>lastSettings[i]===v))return;
+  lastSettings=settings;
+  q('transparent-slide-lids').hidden=!lids.length;
+  q('transparent-slide-lids').disabled=!allowed;
+  q('transparent-slide-lids').textContent=lidTransparent?'蓋を不透明に戻す':'蓋を半透明にする';
+  q('transparent-slide-lids').setAttribute('aria-pressed',String(lidTransparent));
+  host.dataset.transparentSlideLids=JSON.stringify(lidTransparent?lids:[]);
+  q('explode-bodies').hidden=!available();q('explode-bodies').disabled=!allowed;
+  q('explode-bodies').textContent=exploded?'元の位置で表示':'離して表示';
+  q('explode-bodies').setAttribute('aria-pressed',String(exploded));
+  q('explode-bodies').title='表示だけを離します。保存・出力の位置は変わりません。編集開始時に通常表示へ戻ります。';
+  q('isolate-selection').disabled=!allowed||!chosen;q('body-selection-color').disabled=!allowed||!chosen;
+  q('body-auto-color').disabled=!allowed||!meshes.size;q('restore-isolation').hidden=!isolation;
+  q('restore-isolation').disabled=!allowed;q('explode-gap-row').hidden=!exploded;q('explode-gap').disabled=!allowed;
   fourColors.disabled=!allowed||!meshes.size;
   const text=[exploded?'離して表示中（表示のみ）':'',isolation?'単独表示中':''].filter(Boolean).join(' / ');notice.hidden=!text;if(notice.textContent!==text)notice.textContent=text;
   host.dataset.exploded=String(exploded);host.dataset.isolatedBodies=JSON.stringify(isolation?[...isolation]:[]);host.dataset.displayOffsets=JSON.stringify(exploded?Object.fromEntries([...offsets].filter(([id])=>meshes.has(id)).map(([id,v])=>[id,v.toArray()])):{});
@@ -38,18 +61,18 @@ export function createBodyDisplay({meshes,scene,host,hiddenBodies,getFeatures,ge
   const original=mesh.raycast;
   mesh.userData.displayRaycast=function(raycaster,hits){const pick=this.geometry.boundsTree?acceleratedRaycast:original;const offset=exploded&&!transformed?offsets.get(mesh.userData.bodyId):null;if(!offset)return pick.call(this,raycaster,hits);const previous=raycaster.ray;raycaster.ray=previous.clone();raycaster.ray.origin.sub(offset);try{return pick.call(this,raycaster,hits);}finally{raycaster.ray=previous;}};mesh.raycast=mesh.userData.displayRaycast;
  }
- function rebuild(){exploded=false;offsets=splitDisplayOffsets(getFeatures(),gap);applyVisibility();for(const mesh of meshes.values())attach(mesh);update();}
+ function rebuild(){exploded=false;offsets=splitDisplayOffsets(getFeatures(),gap);applyVisibility();for(const mesh of meshes.values())attach(mesh);update(true);}
  function isolate(ids){if(!canChange())return;const selected=ids.filter(id=>meshes.has(id));if(!selected.length)return;isolation=new Set(selected);applyVisibility();update();onChange();}
- function restoreIsolation(silent=false){if(!isolation)return;isolation=null;applyVisibility();update();if(!silent)onChange();}
+ function restoreIsolation(silent=false){if(!isolation)return false;isolation=null;applyVisibility();update();if(!silent)onChange();return true;}
  function withDisplay(action){
   if(!exploded||transformed)return action();const changed=[];transformed=true;
   const move=(object,id)=>{const offset=offsets.get(id);if(!offset)return;changed.push([object,object.position.clone()]);object.position.add(offset);object.updateMatrixWorld(true);};
   try{for(const [id,mesh] of meshes)move(mesh,id);scene.traverse(object=>{if(object.userData.displayBodyId)move(object,object.userData.displayBodyId);});return action();}
   finally{for(const [object,position] of changed){object.position.copy(position);object.updateMatrixWorld(true);}transformed=false;}
  }
- function setLidTransparent(enabled){lidTransparent=!!enabled;update();}
+ function setLidTransparent(enabled){lidTransparent=!!enabled;for(const id of lids)setSlideLidTransparency(meshes.get(id),lidTransparent);update();}
  q('transparent-slide-lids').onclick=()=>{if(canChange())setLidTransparent(!lidTransparent);};
  q('explode-bodies').onclick=()=>{if(!canChange()||!available())return;exploded=!exploded;update();onChange();};q('body-auto-color').onclick=()=>{if(canChange())onAutoColor();};q('body-selection-color').onclick=()=>{if(canChange())onSelectionColor();};q('isolate-selection').onclick=()=>isolate(getSelected());q('restore-isolation').onclick=()=>restoreIsolation();
  q('explode-gap').oninput=()=>{const value=Number(q('explode-gap').value);q('explode-gap').setCustomValidity(value>=1&&value<=200?'':'表示の間隔は1〜200 mmです');if(value<1||value>200||!Number.isFinite(value))return;gap=value;offsets=splitDisplayOffsets(getFeatures(),gap);update();};
- rebuild();return {update,rebuild,setLidTransparent,get lidTransparent(){return lidTransparent;},withDisplay,isolate,restoreIsolation,stopExploded,isVisible,visibleIds(){return [...meshes.keys()].filter(isVisible);},reset(){setLidTransparent(false);stopExploded(true);restoreIsolation(true);update();},get exploded(){return exploded;},offset(id){return exploded?offsets.get(id)||new THREE.Vector3():new THREE.Vector3();}};
+ rebuild();return {update,rebuild,setLidTransparent,get lidTransparent(){return lidTransparent;},withDisplay,isolate,restoreIsolation,stopExploded,isVisible,hasVisible(){for(const id of meshes.keys())if(isVisible(id))return true;return false;},visibleIds(){return [...meshes.keys()].filter(isVisible);},reset(){setLidTransparent(false);stopExploded(true);restoreIsolation(true);update();},get exploded(){return exploded;},offset(id){return exploded?offsets.get(id)||new THREE.Vector3():new THREE.Vector3();}};
 }
