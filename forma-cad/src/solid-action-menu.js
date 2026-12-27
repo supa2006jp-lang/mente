@@ -166,7 +166,8 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   if(!isCurrent(current)){update();return;}
   stopFlyout();preview.clear();if(!home.hidden)returnButton=trigger;
   home.hidden=true;container.setAttribute('data-solid-submenu','');
-  if(special?.tool)inline.custom(current,special.tool);
+  if(special?.faceMirror)inline.faceMirror(current,special.faceMirror);
+  else if(special?.tool)inline.custom(current,special.tool);
   else if(special?.move)inline.position(current,special.move);
   else if(special?.remove)inline.remove(current,special.remove);
   else if(item)inline.open(current,item,special?.editor||editor(item));else inline.repeatForm(current);
@@ -931,5 +932,10 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   if(event.target.closest?.('#forma-manual,#manual-coach'))return;
   if((category||search.value)&&!panel.contains(event.target)&&!header.contains(event.target)&&root.hidden)close();
  },true);
- return {update,close,escape,aim,aimRim};
+ function openFaceMirror(faceMirror){
+  if(!current?.plane||!isCurrent(current)||!root.hidden)return;
+  const trigger=[...home.querySelectorAll('[data-command="mirror-selected-face"]')].find(el=>el.getClientRects().length);
+  openEditor(null,trigger,{faceMirror,field:'faceGap'});
+ }
+ return {update,close,escape,aim,aimRim,openFaceMirror};
 }

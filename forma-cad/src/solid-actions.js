@@ -249,7 +249,7 @@ const stockCommands=new Set(['slide-lid-tool','ball-joint-tool','cylinder-hinge-
 const directory=tools.concat([
  ['select','extrude','押し出し','plane','押出し'],['select','sketch-on-face-grid','スケッチ','plane','この面にスケッチ'],
  ['holes','thread-selected-surface','ねじ','cylinder','ねじ山 めねじ おねじ ねじ化'],
- ['select','mirror-selected-face','面をミラー','plane'],['select','color-selected-faces','面の色','face','面を着色'],
+ ['select','mirror-selected-face','面をミラー','plane','この面でミラー 面と面の間隔 すき間 隙間 離してミラー'],['select','color-selected-faces','面の色','face','面を着色'],
  ['select','align','面を合わせる','plane','面合わせ']
 ]).map(([,id,label,mode,keywords])=>({id,label,mode,keywords}));
 function searchedTool(query){

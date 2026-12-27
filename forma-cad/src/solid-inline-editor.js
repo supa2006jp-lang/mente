@@ -8,6 +8,7 @@ import {dimensionLines} from './solid-dimension-lines.js';
 import {worldPoint} from './frames.js';
 import {prepareHoleMove,removeFeature} from './solid-feature-tools.js';
 import {createImpactPanel} from './solid-impact.js';
+import {mountFaceMirrorGap} from './face-mirror-gap.js';
 
 export function createInlineEditor({root,workflow,preview,isCurrent,back,detail,repeat,describeError,placement,tools,bodyName,presetForm}){
  const doc=root.ownerDocument;
@@ -142,6 +143,12 @@ export function createInlineEditor({root,workflow,preview,isCurrent,back,detail,
   bar.append(inspect,submit);root.append(bar);compare=comparison();
   root.onkeydown=e=>{if(e.key==='Enter'&&e.target.type==='number'&&!e.isComposing){e.preventDefault();inspect.click();}};
   change();
+ }
+ function faceMirror(ctx,mirror){
+  heading('この面でミラー');
+  const opened=token;
+  extra=mountFaceMirrorGap({root,make,button,inputRow,errorBox,back,mirror,describeError,ctx,placement,
+   valid:()=>token===opened&&isCurrent(ctx)});
  }
  function open(ctx,item,editor){
   heading('変更前　'+editor.title);
@@ -425,5 +432,5 @@ export function createInlineEditor({root,workflow,preview,isCurrent,back,detail,
   for(const input of [type,through,diameter,depth,radius,distance])input.addEventListener(input.type==='number'?'input':'change',preset.refresh);
   root.append(start,preset);
  }
- return {open,custom,repeatForm,clear,position,remove,update(){handles?.update();extra?.update?.();},escape:()=>handles?.cancelDrag()};
+ return {open,custom,faceMirror,repeatForm,clear,position,remove,update(){handles?.update();extra?.update?.();},escape:()=>handles?.cancelDrag()};
 }

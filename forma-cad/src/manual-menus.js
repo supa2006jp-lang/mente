@@ -4,6 +4,7 @@ import {configureManual,bindManualPanel} from './manual-context.js';
 import {manualStyle} from './manual-style.js';
 
 const modes={
+ measurement:root=>root.querySelector('#face-mirror-gap')?'mirror':null,
  'tools-dialog':()=>document.getElementById('cad-command').value,
  'part-workshop-dialog':root=>root.dataset.workshop,
  'svg-wrap-dialog':()=>({image:'imageRelief',generated:'surfacePattern',svg:'svgWrap'})[document.getElementById('svg-wrap-source').value],
@@ -112,7 +113,8 @@ export function installManualMenus({editorKey,isSketchMirror,selection}){
   // Watch only each menu's visibility and the small controls which change
   // its meaning. Never rescan the canvas or the document for field edits.
   const observer=new MutationObserver(refresh);
-  observer.observe(root,{attributes:true,attributeFilter:editor?['hidden','class']:['open','hidden','data-workshop'],childList:true});
+  const attributeFilter=editor?['hidden','class']:id==='measurement'?['hidden','data-solid-submenu']:['open','hidden','data-workshop'];
+  observer.observe(root,{attributes:true,attributeFilter,childList:true});
   if(id==='tools-dialog')observer.observe(document.getElementById('cad-fields'),{childList:true});
   if(id==='workspace-commands')observer.observe(root.querySelector('[data-results]'),{childList:true,subtree:true,attributeFilter:['aria-selected']});
   if(modes[id])root.addEventListener('change',refresh);

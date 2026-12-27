@@ -18,7 +18,32 @@ const features=mirrorJoin([right],'right'),document={format:'forma-cad',version:
 const bodies=kernelBodies(features),body=bodies.get('right'),geo=rebuild(features).get('right').geometry;
 let topTriangles=[];const p=geo.attributes.position,ix=geo.index;
 for(let i=0;i<ix.count;i+=3){const a=new THREE.Vector3().fromBufferAttribute(p,ix.getX(i)),b=new THREE.Vector3().fromBufferAttribute(p,ix.getX(i+1)),c=new THREE.Vector3().fromBufferAttribute(p,ix.getX(i+2)),n=b.clone().sub(a).cross(c.clone().sub(a)).normalize();if(n.z>.9999&&Math.abs(a.z-10)<1e-6)topTriangles.push(i/3);}
-const groups=new Set(topTriangles.map(i=>cadFaceGroup(geo,i)));assert.equal(groups.size,1,'either half must map to the same selectable plane');const group=[...groups][0];assert.equal(group.parts.length,2,'fixture must retain its original native mirror seam');
+const groups=new Set(topTriangles.map(i=>cadFaceGroup(geo,i)));assert.equal(groups.size,1,'either half must map to the same selectable plane');
+const group=[...groups][0];
+assert.ok(group,'the entire top must remain selectable');
+// Current unions remove coplanar seams. Build a second, unsimplified BREP
+// to verify selection on saved models that still have both mirrored halves.
+{
+ const halves=kernelBodies(features.slice(0,2)),oc=R.getOC();
+ const fuse=new oc.BRepAlgoAPI_Fuse(halves.get('right').wrapped,halves.get('left').wrapped);
+ let legacy,display;
+ try{
+  fuse.Build();legacy=R.cast(fuse.Shape()).asShape3D();
+  const mesh=legacy.mesh();
+  display=new THREE.BufferGeometry().setAttribute('position',new THREE.Float32BufferAttribute(mesh.vertices,3)).setIndex(mesh.triangles);
+  display.userData.faceGroups=mesh.faceGroups;
+  display.userData.planarFaces=mesh.faceGroups.map(g=>g.faceId);
+  const caps=mesh.faceGroups.filter(g=>mesh.triangles.slice(g.start,g.start+g.count).every(i=>Math.abs(mesh.vertices[3*i+2]-10)<1e-6));
+  assert.equal(caps.length,2,'legacy fixture must retain its original native mirror seam');
+  const selected=cadFaceGroup(display,caps[0].start/3);
+  assert.equal(selected.parts.length,2);
+  assert.equal(cadFaceGroup(display,caps[1].start/3),selected);
+  for(const point of [[10,5,10],[-10,5,10]]){
+   const face=selectedConnectedPlanarFace(legacy,{point,normal:[0,0,1]});
+   try{assert(Math.abs(R.measureArea(face)-area)<1e-6);}finally{face.delete();}
+  }
+ }finally{display?.dispose();legacy?.delete();fuse.delete();halves.forEach(shape=>shape.delete());}
+}
 const highlight=cadFaceGeometry(geo,group),triangleArea=g=>{const p=g.attributes.position;let sum=0;for(let i=0;i<p.count;i+=3)sum+=new THREE.Triangle(...[0,1,2].map(j=>new THREE.Vector3().fromBufferAttribute(p,i+j))).getArea();return sum;};assert(Math.abs(triangleArea(highlight)-area)<1e-6);highlight.dispose();
 const region=planarFace(geo,topTriangles[0]);region.bodyId='right';region.cadFace={bodyId:'right',point:[10,5,10],normal:[0,0,1]};
 for(const point of [[10,5,10],[-10,5,10]]){const face=selectedConnectedPlanarFace(body,{point,normal:[0,0,1]});assert(Math.abs(R.measureArea(face)-area)<1e-6);face.delete();}

@@ -97,7 +97,9 @@ export function solidDock({host,panel,nav,meshes,camera,project}){
   if(blocks&&!fold()){auto=true;button.click();}
   else if(!blocks&&auto&&fold()){auto=false;button.click();}
  }
- return {update};
+ // When the camera fits the selected body the automatically collapsed
+ // toolbar may reopen. Reserve its expanded height in the fitted view.
+ return {update,get expandedBottom(){return auto&&fold()?blockedBottom||0:0;}};
 }
 
 const setting='forma.solid.continue.v1';

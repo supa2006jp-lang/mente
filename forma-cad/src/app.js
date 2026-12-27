@@ -463,7 +463,7 @@ import {sketchMirrorPlane} from './sketch-mirror.js';
 import {createMirrorGridAxis} from './mirror-grid-axis.js';
 import {mirrorSketchWorkflow,mirrorAxisReference,mirrorCopyTravel,mirrorCopyOffset} from './mirror-workflow.js';
 import {createMirrorAxisDrag} from './mirror-axis-drag.js';
-import {mirrorSketchRange,mirrorGapOffset} from './mirror-placement.js';
+import {mirrorSketchRange,mirrorGapOffset,faceMirrorOffset} from './mirror-placement.js';
 import {trimSketch} from './trim-sketch.js';
 import {sketchLine,updateSketchLine} from './sketch-line.js';
 import {installSplineEditor} from './spline-editor.js';
@@ -2082,7 +2082,7 @@ window.addEventListener('keydown',handleToolEscape,{capture:true});
 window.addEventListener('keyup',handleToolEscape,{capture:true});
 window.addEventListener('keydown',e=>{if(filletInspectionOpen()||nutPocketController?.active)return;if(!e.ctrlKey&&!e.metaKey&&!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName)){if(e.key.toLowerCase()==='l')$('new-line').click();if(e.key.toLowerCase()==='e'){if(!pendingExtrude)pendingOperation='new';beginExtrusion('solid');}}if((e.ctrlKey||e.metaKey)&&!['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName)){if(e.key.toLowerCase()==='z'){e.preventDefault();travel(e.shiftKey);}if(e.key.toLowerCase()==='y'){e.preventDefault();travel(true);}}});
 function viewHeight(){return (camera.top-camera.bottom)/camera.zoom;}
-function updateCameraDepth(){const apply=()=>fitCameraDepth(camera,controls.target,[grid,sketchGrid,axisGroup,modelGroup,sketchGroup,surfaceSketchGroup,regionGroup,preview,revolvePreview,editingRevolve?.view.group,sketchConstraintsController?.previewGroup,patternPreview?.group,formTool?.preview].filter(Boolean));if(bodyDisplay)bodyDisplay.withDisplay(apply);else apply();}
+function updateCameraDepth(){const apply=()=>fitCameraDepth(camera,controls.target,[grid,sketchGrid,axisGroup,modelGroup,sketchGroup,surfaceSketchGroup,regionGroup,preview,revolvePreview,solidMirrorPreview.group,editingRevolve?.view.group,sketchConstraintsController?.previewGroup,patternPreview?.group,formTool?.preview].filter(Boolean));if(bodyDisplay)bodyDisplay.withDisplay(apply);else apply();}
 function visibilityRay(point){const ndc=point.clone().project(camera),ray=new THREE.Raycaster();ray.setFromCamera(new THREE.Vector2(ndc.x,ndc.y),camera);return ray;}
 function fit(){
  const box=new THREE.Box3();
@@ -3534,9 +3534,22 @@ async function rotateUpperEdgeBody(reverse=false){
 let oppositePlaneBusy=false;
 let faceMirrorBusy=false;
 const solidMirrorPreview=createSolidMirrorPreview({scene,meshes,host});
-let faceMirrorPreviewFace=null;
-function clearFaceMirrorPreview(){solidMirrorPreview.clear();faceMirrorPreviewFace=null;}
-function previewFaceMirror(){if(faceMirrorBusy||faceMirrorButton.hidden)return;try{solidMirrorPreview.show([selectedFace.bodyId],selectedMirrorPlane('FACE'));faceMirrorPreviewFace=selectedFace;}catch{clearFaceMirrorPreview();}}
+let faceMirrorPreviewFace=null,faceMirrorEditing=false;
+function clearFaceMirrorPreview(){
+ if(!faceMirrorPreviewFace)return;
+ solidMirrorPreview.clear();faceMirrorPreviewFace=null;requestViewportRender();
+}
+function faceMirrorPlacement(gap){
+ return {...selectedMirrorPlane('FACE'),offset:faceMirrorOffset(gap)};
+}
+function showFaceMirrorPreview(gap){
+ solidMirrorPreview.show([selectedFace.bodyId],faceMirrorPlacement(gap));
+ faceMirrorPreviewFace=selectedFace;requestViewportRender();
+}
+function previewFaceMirror(){
+ if(faceMirrorBusy||faceMirrorEditing||faceMirrorButton.hidden)return;
+ try{showFaceMirrorPreview(0);}catch{clearFaceMirrorPreview();}
+}
 perpendicularSketchTool=createPerpendicularSketchTool({scene,camera,canvas:renderer.domElement,host,controls,measurement:$('measurement'),getMeshes:()=>[...meshes.values()],getFeatures:()=>features,getSource:()=>selectedFace?.bodyId&&selectedFaces.length<=1&&meshes.get(selectedFace.bodyId)?.visible?selectedFace:null,canUse:()=>stage==='model'&&!sketch&&!pendingExtrude&&!extrusionBusy&&!moveTool?.active&&!sketchMoveTool?.active&&!sketchVertexRotation?.active&&!holeActive&&!editingSectionSplitId&&!solidBoundaryFill?.active&&!document.querySelector('dialog[open]'),getSnap:()=>({enabled:$('snap-enabled').checked,step:Number(host.dataset.gridDisplayStep)||gridStep}),onPrepare:()=>{selectionPicker?.close();closeSolidFaceMenu();dropPreview();bodyDisplay?.stopExploded();$('measurement').hidden=true;},onSketch:face=>{selectionPicker?.close();pointDistance.reset();patternCenter=null;clearBodySelection();clearFaceSelection();clearEdgeSelection();selectedSurface=null;selected=null;chosenRegion=null;stage='model';selectedFace={...face,id:crypto.randomUUID(),workingGrid:true};startFeature('line','thin');$('draw').click();notify('基準平面を変えず、指定した紫グリッドでスケッチを開始しました');},notify});
 const facePhotoButton=document.createElement('button');facePhotoButton.id='photo-selected-face';facePhotoButton.type='button';facePhotoButton.style.cssText='pointer-events:auto;color:#155971;border:1px solid #8ab5c6;padding:8px 12px;margin-top:5px;background:#e8f7ff;font-size:12px;border-radius:4px';facePhotoButton.hidden=true;facePhotoButton.textContent='この面に写真を貼る';facePhotoButton.onclick=()=>{if(!facePhotoButton.hidden&&selectedFace?.bodyId)try{imageReferences.openOnFace(clone(selectedFace));}catch(error){notify(appErrorMessage(error));}};$('measurement').append(facePhotoButton);
 const faceColorButton=document.createElement('button');
@@ -3544,24 +3557,68 @@ faceColorButton.id='color-selected-faces';faceColorButton.type='button';faceColo
 faceColorButton.textContent='選択した面の色';faceColorButton.onclick=openFaceColors;
 $('measurement').append(faceColorButton);
 const facePhotoActions=createFacePhotoActions({measurement:$('measurement'),getFeatures:()=>features,getFace:()=>selectedFace,canUse:()=>!facePhotoButton.hidden,apply:next=>{const entry=selectedFaces[0],face=selectedFace,point=entry?.point&&new THREE.Vector3(...entry.point),normal=face&&basisFor(face).n;imageReferences.cancel();setProject(next);updateTargets();if(point&&normal){const ray=new THREE.Raycaster(point.clone().addScaledVector(normal,1),normal.clone().negate(),0,2),body=meshes.get(face.bodyId),hit=body&&ray.intersectObject(body,false)[0];if(hit)chooseFace(hit);}},notify});
-const faceMirrorButton=document.createElement('button');faceMirrorButton.id='mirror-selected-face';faceMirrorButton.type='button';faceMirrorButton.hidden=true;faceMirrorButton.textContent='この面でミラー';faceMirrorButton.title='選択した平面を基準に、このソリッドのミラーコピーを作成します';$('measurement').append(faceMirrorButton);
-async function applyFaceMirror(mode='コピー'){
- if(faceMirrorBusy||stage!=='model'||sketch||pendingExtrude||extrusionBusy||moveTool?.active||document.querySelector('dialog[open]')||selectedFaces.length>1||!selectedFace?.bodyId)return;
+const faceMirrorButton=document.createElement('button');faceMirrorButton.id='mirror-selected-face';faceMirrorButton.type='button';faceMirrorButton.hidden=true;faceMirrorButton.textContent='この面でミラー';faceMirrorButton.title='選んだ面とコピー側の面の間隔を mm で指定し、ボディ全体をミラーします';$('measurement').append(faceMirrorButton);
+async function applyFaceMirror(mode='コピー',gap=0,valid=null){
+ if(faceMirrorBusy||stage!=='model'||sketch||pendingExtrude||extrusionBusy||moveTool?.active||document.querySelector('dialog[open]')||selectedFaces.length>1||!selectedFace?.bodyId||!meshes.has(selectedFace.bodyId)){
+  if(valid)throw Error('基準にする平面を選び直してください');
+  return;
+ }
  const face=selectedFace,original=features,revision=toolCancelRevision;let cancel=null;
  try{
-  if(!meshes.has(face.bodyId))return;
-  const spec={type:'mirror',id:crypto.randomUUID(),target:face.bodyId,mirrorMode:mode,plane:'FACE',offset:0,...selectedMirrorPlane('FACE'),quickFaceMirror:true};
+  const spec={type:'mirror',id:crypto.randomUUID(),target:face.bodyId,mirrorMode:mode,plane:'FACE',...faceMirrorPlacement(gap),quickFaceMirror:true};
   clearFaceMirrorPreview();closeSolidFaceMenu();faceMirrorBusy=true;faceMirrorJoinButton.disabled=true;faceMirrorButton.disabled=true;faceMirrorButton.textContent='ミラーを作成しています…';cancel=()=>kernelClient.reset();pendingKernelCancel=cancel;
   const result=await kernelClient.run(original,spec);
+  if(valid&&!valid())return;
   if(features!==original||toolCancelRevision!==revision||selectedFace!==face||stage!=='model')throw Error('操作が変更されました。ミラーの基準面を選び直してください');
   Object.assign(spec,result.analysis?.mirrorPlane||{});delete spec.mirrorFace;
-  setProject([...original,{kind:'cadop',id:spec.id,name:mode==='ミラー＋結合'?'選択面でミラー＋結合':'選択面でミラー',spec,...result}]);selected=null;stage='model';syncFields();$('measurement').hidden=true;fit();notify(result.analysis?.mirrors?.[0]?.action==='joined'?'ミラーして元のボディと結合しました':mode==='ミラー＋結合'?'一体化できる接触がないため、ミラーコピーを別ボディで作成しました':'選択した面を基準にミラーコピーを作成しました。戻すで取り消せます');
- }catch(error){notify(appErrorMessage(error));}
+  const name=mode==='ミラー＋結合'?'選択面でミラー＋結合':gap?'選択面でミラー（間隔 '+gap+' mm）':'選択面でミラー';
+  setProject([...original,{kind:'cadop',id:spec.id,name,spec,...result}]);
+  selected=null;stage='model';syncFields();$('measurement').hidden=true;fit();
+  notify(result.analysis?.mirrors?.[0]?.action==='joined'?'ミラーして元のボディと結合しました':
+   mode==='ミラー＋結合'?'一体化できる接触がないため、ミラーコピーを別ボディで作成しました':
+   gap?'面と面を '+gap+' mm 空けてミラーコピーを作成しました':'選択した面を基準にミラーコピーを作成しました。戻すで取り消せます');
+ }catch(error){if(valid)throw error;notify(appErrorMessage(error));}
  finally{if(pendingKernelCancel===cancel)pendingKernelCancel=null;faceMirrorBusy=false;faceMirrorJoinButton.disabled=false;faceMirrorButton.disabled=false;faceMirrorButton.textContent='この面でミラー';}
 };
-faceMirrorButton.onclick=()=>applyFaceMirror();
+faceMirrorButton.onclick=()=>{
+ if(faceMirrorBusy||faceMirrorButton.hidden||!selectedFace?.bodyId)return;
+ selectionPicker?.close({force:true});
+ solidActions.openFaceMirror({
+  preview(gap){
+   faceMirrorEditing=true;
+   if(gap==null)clearFaceMirrorPreview();else showFaceMirrorPreview(gap);
+  },
+  fit(){
+   const mesh=meshes.get(faceMirrorPreviewFace?.bodyId),copy=solidMirrorPreview.group;
+   if(!mesh||!copy)return;
+   const box=new THREE.Box3().setFromObject(mesh).expandByObject(copy);
+   // Centre the pair in the visible workspace, leaving the menu where the user placed it.
+   const view=host.getBoundingClientRect(),menu=measurementPanel.getBoundingClientRect();
+   const nav=measurementNavigation?.getBoundingClientRect(),snap=$('snap-controls').getBoundingClientRect();
+   const ref=$('reference-plane-control')?.getBoundingClientRect();
+   const top=snap.height?Math.max(0,snap.bottom-view.top):0;
+   const bottom=Math.max(solidMenuDock.expandedBottom,nav?.height?view.bottom-nav.top:0);
+   let left=0,right=0;
+   if(measurementPanel.dataset.panelPosition!=='manual'){
+    if(measurementPanel.dataset.solidDock==='right')right=menu.width+10;else left=menu.width+10;
+   }else if(menu.right-view.left<view.right-menu.left)left=Math.max(0,menu.right-view.left);
+   else right=Math.max(0,view.right-menu.left);
+   if(ref?.width&&ref.left-view.left-left>view.width*.35)right=Math.max(right,view.right-ref.left);
+   const width=Math.max(view.width*.3,view.width-left-right),height=Math.max(view.height*.5,view.height-top-bottom);
+   const target=fitSelectionBox(camera,box,width,height);
+   if(target){
+    camera.zoom*=height/view.height;camera.updateProjectionMatrix();
+    const shift=new THREE.Vector3(right-left,top-bottom,0).multiplyScalar(viewHeight()/(2*view.height)).applyQuaternion(camera.quaternion);
+    camera.position.add(shift);target.add(shift);
+    resetViewControls(target,controls.enabled);requestViewportRender();
+   }
+  },
+  clear(){faceMirrorEditing=false;clearFaceMirrorPreview();requestViewportRender();},
+  apply:(gap,valid)=>applyFaceMirror('コピー',gap,valid)
+ });
+};
 const faceMirrorJoinButton=document.createElement('button');faceMirrorJoinButton.id='mirror-join-selected-face';faceMirrorJoinButton.type='button';faceMirrorJoinButton.hidden=true;faceMirrorJoinButton.textContent='ミラー＋結合';faceMirrorJoinButton.title='この面でミラーし、元とコピーが一体化できる場合は結合します';$('measurement').append(faceMirrorJoinButton);faceMirrorJoinButton.onclick=()=>applyFaceMirror('ミラー＋結合');
-for(const button of [faceMirrorButton,faceMirrorJoinButton]){button.addEventListener('pointerenter',previewFaceMirror);button.addEventListener('focus',previewFaceMirror);button.addEventListener('pointerleave',()=>{if(!faceMirrorBusy&&faceMirrorPreviewFace)clearFaceMirrorPreview();});button.addEventListener('blur',()=>{if(!faceMirrorBusy&&faceMirrorPreviewFace)clearFaceMirrorPreview();});}
+for(const button of [faceMirrorButton,faceMirrorJoinButton]){button.addEventListener('pointerenter',previewFaceMirror);button.addEventListener('focus',previewFaceMirror);for(const event of ['pointerleave','blur'])button.addEventListener(event,()=>{if(!faceMirrorBusy&&!faceMirrorEditing)clearFaceMirrorPreview();});}
 
 const faceContactButton=document.createElement('button');faceContactButton.id='move-contact-selected-face';faceContactButton.type='button';faceContactButton.hidden=true;faceContactButton.textContent='ぶつかるまで移動';$('measurement').append(faceContactButton);
 let faceContactBusy=false,faceContactCache=null;
@@ -5244,6 +5301,7 @@ const measurementPlacement=createMeasurementPlacement({
   const picked=selectedEdges.length?edgeHighlight?.children||[]:
    selectedFaces.length||selectedFace?.bodyId||selectedSurface?.bodyId
     ?regionGroup.children.filter(child=>child.isMesh&&!child.userData.planeId&&(!selectedFaces.length||child.userData.multiFace)):[];
+  if(faceMirrorEditing&&solidMirrorPreview.group)parts.push(...solidMirrorPreview.group.children);
   return [...picked,...parts];
  },
  getPoint:solidFocusPoint,
@@ -7367,7 +7425,7 @@ function updateSelectionUI(){syncCadWorkflows();updateOpeningHighlight();updateM
  selectionCommands?.update();const radiusShortcut=$('selected-edge-radius-search');if(radiusShortcut)radiusShortcut.hidden=selectedEdges.length<2||stage!=='model'||sketch||!!document.querySelector('dialog[open]');perpendicularSketchTool?.update();solidBoundaryFill?.update();interiorEdgeTool?.update(selectionBodyIds(),stage==='model'&&!sketch&&!pendingExtrude&&!extrusionBusy&&!moveTool?.active&&!document.querySelector('dialog[open]'));sketchMoveButton.hidden=!activeSketchMoveReference();updateFaceContact();const mirrorSketchSource=activeSketchMirrorEdge();sketchMirrorButton.hidden=!mirrorSketchSource;if(!mirrorSketchSource||sketchMirrorChoices.dataset.reference!==JSON.stringify(sketchMirrorEdge))closeSketchMirrorChoices();if(mirrorSketchSource)sketchMirrorButton.title=mirrorSketchSource.name+' のクリックした辺'+(sketchMirrorEdge.index+1)+'を基準に、端点がつながる線・曲線をまとめてミラーします';const selectedBodyIds=selectionBodyIds(),bodyActionsAvailable=stage==='model'&&!sketch&&!pendingExtrude&&!extrusionBusy&&!moveTool?.active&&!document.querySelector('dialog[open]');bodySelectionActions?.update(bodyActionsAvailable&&selectedBodies.size>0,{selectedCount:selectedBodyIds.length,mirrorVisible:bodyActionsAvailable&&(selectedBodies.size>0||selectedBodyIds.length>1)});threadActions?.update();$('wrap-selected-cylinder').hidden=!(selectedSurface&&!selectedFace&&selectedSurface.internal!==true&&stage==='model'&&!document.querySelector('dialog[open]'));$('pattern-selected-cylinder').hidden=$('wrap-selected-cylinder').hidden;if($('image-relief-selected-cylinder'))$('image-relief-selected-cylinder').hidden=$('wrap-selected-cylinder').hidden;bodyDisplay?.update();$('fit-selection').disabled=!hasFitSelection();
  const wholeBodyIds=selectionBodyIds();wholeBodyButton.hidden=!!selectedBodies.size||!wholeBodyIds.length||stage!=='model'||sketch||pendingExtrude||extrusionBusy||!!moveTool?.active||!!document.querySelector('dialog[open]');wholeBodyButton.textContent=wholeBodyIds.length>1?'選択元のソリッド全体を選択':'このソリッド全体を選択';
  edgeReverseTurnButton.hidden=edgeTurnButton.hidden=!edgeTurnBusy&&!(selectedEdges.length===1&&selectedEdge&&!selectedEdge.circle&&!selectedEdge.arc&&!selectedEdge.curve&&meshes.has(selectedEdge.bodyId)&&stage==='model'&&!sketch&&!pendingExtrude&&!moveTool?.active&&!document.querySelector('dialog[open]'));edgeReverseTurnButton.disabled=edgeTurnButton.disabled=edgeTurnBusy||extrusionBusy;edgeTurnActions.hidden=edgeTurnButton.hidden;edgeBodyRevolveButton.hidden=edgeTurnButton.hidden||edgeTurnBusy;edgeBodyRevolveButton.disabled=edgeTurnBusy||extrusionBusy||machiningBusy||!!pendingKernelCancel;
- faceMirrorButton.hidden=!faceMirrorBusy&&!(selectedFace?.bodyId&&meshes.has(selectedFace.bodyId)&&selectedFaces.length<=1&&stage==='model'&&!sketch&&!pendingExtrude&&!extrusionBusy&&!moveTool?.active&&!document.querySelector('dialog[open]'));facePhotoButton.hidden=faceMirrorButton.hidden;facePhotoActions.update();faceColorButton.hidden=!(bodyActionsAvailable&&selectedFaces.length);faceMirrorButton.disabled=faceMirrorBusy;faceMirrorJoinButton.hidden=faceMirrorButton.hidden;faceMirrorJoinButton.disabled=faceMirrorBusy;if(faceMirrorPreviewFace&&(faceMirrorPreviewFace!==selectedFace||faceMirrorButton.hidden||document.querySelector('dialog[open]')))clearFaceMirrorPreview();
+ faceMirrorButton.hidden=!faceMirrorBusy&&!(selectedFace?.bodyId&&meshes.has(selectedFace.bodyId)&&selectedFaces.length<=1&&stage==='model'&&!sketch&&!pendingExtrude&&!extrusionBusy&&!moveTool?.active&&!document.querySelector('dialog[open]'));facePhotoButton.hidden=faceMirrorButton.hidden;facePhotoActions.update();faceColorButton.hidden=!(bodyActionsAvailable&&selectedFaces.length);faceMirrorButton.disabled=faceMirrorBusy;faceMirrorJoinButton.hidden=faceMirrorButton.hidden;faceMirrorJoinButton.disabled=faceMirrorBusy;if(faceMirrorPreviewFace&&(faceMirrorPreviewFace!==selectedFace||!faceMirrorEditing&&faceMirrorButton.hidden))clearFaceMirrorPreview();
  oppositePlaneButton.hidden=!oppositePlaneBusy&&!(selectedFace?.bodyId&&meshes.has(selectedFace.bodyId)&&selectedFaces.length<=1&&!sketch&&!pendingExtrude&&!moveTool?.active&&!document.querySelector('dialog[open]'));
  const parts=[],moving=moveTool?.active?moveTool.selectedBodyIds:[];if(moving.length)parts.push('ボディ '+moving.length+' 個（移動中）');else if(selectedBodies.size)parts.push('ボディ '+selectedBodies.size+' 個');if(selectedFaces.length)parts.push('面 '+selectedFaces.length+' 枚');if(selectedEdges.length)parts.push('辺 '+selectedEdges.length+' 本');
  let lines=0,points=0;for(const [id,indices] of selectedSketchSegments){const f=features.find(f=>f.id===id);if(!f)continue;if(f.profile==='point')points++;else lines+=['circle','ellipse','spline'].includes(f.profile)||f.arc?Number(indices.size>0):indices.size;}
@@ -8115,7 +8173,7 @@ function selectedExtrudeShortcuts(){
  const selection=selectedExtrudeShortcut();return selection?[selection]:[];
 }
 function selectedExtrudeShortcut(){
- if(perpendicularSketchTool?.active)return null;
+ if(faceMirrorEditing||perpendicularSketchTool?.active)return null;
  if(stage!=='model'||sketch||pendingExtrude||extrusionBusy||moveTool?.active||selectedBodies.size||selectedEdges.length||patternCenter||bodyDisplay?.exploded||document.querySelector('dialog[open]'))return null;
  const cached=extrudeShortcutCache;
  if(!cached||cached.faces!==selectedFaces||cached.region!==chosenRegion||cached.features!==features||cached.anchor!==regionExtrudeAnchor){

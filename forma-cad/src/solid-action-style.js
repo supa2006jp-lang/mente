@@ -313,6 +313,16 @@ body:has(#canvas-host > .hole-snap-guide[data-snap-visible]):has(#canvas-host ca
 #measurement #solid-actions .solid-batch-list label { font-size:11.5px; padding:4px 5px; }
 #measurement #solid-actions .solid-batch-list label:hover { background:#fff2d5; }
 #measurement #solid-actions .solid-inline-status[data-error] { color:#a3321f; }
+#measurement #solid-actions .face-mirror-presets { display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px; }
+#measurement #solid-actions .face-mirror-presets button {
+ width:100%;min-width:0;min-height:29px;padding:3px 1px;justify-content:center;white-space:nowrap;
+}
+#measurement #solid-actions .face-mirror-presets button[aria-pressed=true] {
+ color:#075362;background:#cdf3f5;border-color:#188597;font-weight:700;
+}
+#measurement #solid-actions #face-mirror-gap { font-size:15px;font-variant-numeric:tabular-nums; }
+#measurement #solid-actions #face-mirror-gap[aria-invalid=true] { border-color:#b23b18; }
+#measurement #solid-actions [data-inline=fit-mirror] { width:100%;justify-content:center; }
 #measurement #solid-actions .solid-inline button:is([data-inline=apply],[data-inline=start]):enabled {
  color:#fff; background:#076b7e; font-weight:bold; border-color:#056072; min-height:33px;
 }
@@ -337,6 +347,8 @@ body:has(#canvas-host > .hole-snap-guide[data-snap-visible]):has(#canvas-host ca
 }
 .solid-dim-value:has([data-dimension-line=center]) { color:#863300; border-color:#a84d00; background:#fff7e9; }
 .solid-dim-value:focus-within { z-index:2; outline:2px solid #10afcc; }
+.face-mirror-dimension path { stroke:#9b3900;stroke-width:2px;filter:drop-shadow(0 0 1px white) drop-shadow(0 0 1px white); }
+.face-mirror-dimension .solid-dim-value { pointer-events:none;font-size:13px;color:#813400;background:#fff9ed;border-color:#b6500a;padding:4px 8px; }
 #canvas-host .solid-dim-value input[type=number] {
  box-sizing:border-box; padding:1px; width:54px; min-width:0; height:22px; text-align:center; font:bold 12px system-ui;
  background:transparent; color:inherit; border:none; outline:none; appearance:textfield;

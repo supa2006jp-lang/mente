@@ -27,9 +27,16 @@ export function mirrorSketchRange(sources,normal){
  return [low,high];
 }
 
-export function mirrorGapOffset(range,spec,gap,side=1){
+// The reflection plane lies halfway between the picked face and its copy.
+// Keep the exact, unshifted face reference for native resolution and replay.
+export function faceMirrorOffset(gap){
  if(!Number.isFinite(gap)||gap<0||gap>10000)throw Error('すき間は0〜10000 mmで入力してください');
- const normal=new THREE.Vector3(...spec.mirrorNormal).normalize(),origin=new THREE.Vector3(...spec.mirrorOrigin).dot(normal),plane=side<0?range[0]-gap/2:range[1]+gap/2,offset=plane-origin;
+ return gap/2;
+}
+
+export function mirrorGapOffset(range,spec,gap,side=1){
+ const offsetFromEdge=faceMirrorOffset(gap);
+ const normal=new THREE.Vector3(...spec.mirrorNormal).normalize(),origin=new THREE.Vector3(...spec.mirrorOrigin).dot(normal),plane=side<0?range[0]-offsetFromEdge:range[1]+offsetFromEdge,offset=plane-origin;
  if(Math.abs(offset)>10000)throw Error('配置が移動できる範囲を超えています');
  return offset;
 }
