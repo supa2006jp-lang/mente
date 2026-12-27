@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {displayLanes} from '../src/display-repair-pool.js';
 import {scheduleDisplay} from '../src/display-schedule.js';
 import {prepareOpeningBodies,cadGeometry,rebuild} from '../src/geometry.js';
 import {viewportSnapshot} from '../src/viewport-details.js';
@@ -114,13 +115,21 @@ test('the private decoded packet requires exact valid bytes, version, size, expi
  });
  const initial=await decode(new Blob([text]));
  assert.equal(eligible,true);
- const packet=transferDocument(initial).payload;
+ const {payload:packet,transfer:buffers}=transferDocument(initial);
  packet.draftSource.rows=[['fake',0]];
+ assert.equal(decodedFileCache({memory:2}).remember(packet),false);
+ assert.equal(decodedFileCache({limit:100}).remember(packet),false);
+ const short=decodedFileCache({lifetime:1});
+ assert.ok(short.remember(packet));
  assert.ok(cache.remember(packet));
+ // First delivery and each subsequent delivery detach only the recipient's
+ // snapshot. The private cache must remain usable by the next load.
+ structuredClone(packet,{transfer:buffers});
+ assert.ok(packet.chunks.every(([,,a])=>a.byteLength===0));
  const hit=await decode(new Blob(['\ufeff',text]));
  assert.equal(hit.decodedReuse,true);
  assert.equal(await hit.draftSource.file.text(),text);
- const copy=structuredClone(hit);
+ const copy=structuredClone(hit,{transfer:[...new Set(hit.chunks.map(([,,a])=>a.buffer))]});
  await restoreLoadedBuffers(copy.chunks);
  assert.deepEqual(copy.document,doc);
  copy.document.features[0].outputs[0].triangles.fill(8);
@@ -134,10 +143,7 @@ test('the private decoded packet requires exact valid bytes, version, size, expi
  bad[text.indexOf('AAAA')]=255;
  await decode(new Blob([bad]));assert.equal(eligible,false);
  assert.throws(()=>cache.get(packet.displayKey,text.length,100),{code:'PROJECT_SIZE_LIMIT'});
- assert.equal(decodedFileCache({memory:2}).remember(packet),false);
- assert.equal(decodedFileCache({limit:100}).remember(packet),false);
- const short=decodedFileCache({lifetime:1});
- assert.ok(short.remember(packet));await new Promise(r=>setTimeout(r,8));
+ await new Promise(r=>setTimeout(r,8));
  assert.equal(short.possible(text.length),false);
  cache.clear();assert.equal(cache.get(packet.displayKey,text.length),undefined);
 });
@@ -233,4 +239,17 @@ test('recoloured A1 mini files reference stock processes and the matching filame
   assert.equal(project.different_settings_to_system[0],'layer_height;wall_loops');
   assert.equal(project.different_settings_to_system[4],material==='PETG'?'textured_plate_temp;textured_plate_temp_initial_layer':'');
  }
+});
+
+test('a fourth native engine is reserved for substantial bounded workloads on high-memory desktops',()=>{
+ const pc={hardwareConcurrency:12,deviceMemory:16};
+ const workload=(n,size,count)=>Array.from({length:n},()=>({output:{brep:{length:size},triangles:{length:3*count}}}));
+ const big=workload(50,700000,8000);
+ assert.equal(displayLanes(big,pc),4);
+ assert.equal(displayLanes(big,{...pc,deviceMemory:8}),3);
+ assert.equal(displayLanes(big,{...pc,hardwareConcurrency:8}),3);
+ assert.equal(displayLanes(workload(32,700000,8000),pc),3);
+ assert.equal(displayLanes(workload(100,800000,6000),pc),3);
+ assert.equal(displayLanes(workload(60,40000,20000),pc),3);
+ assert.equal(displayLanes(workload(80,5000,50),pc),1);
 });

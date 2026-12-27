@@ -122,15 +122,19 @@ if(typeof self!=='undefined'&&typeof document==='undefined')self.onmessage=async
    start:(key,validBytes)=>{opening=prefetch.start(key);cacheable=validBytes;},take:prefetch.take,files
   });
   if(payload.action==='decode'||payload.action==='restoreDraft'){
-   const wire=result.decodedReuse?{payload:result}:transferDocument(result);
+   const wire=result.decodedReuse?{payload:result,
+    transfer:[...new Set(result.chunks.map(([,,a])=>a.buffer))]}:transferDocument(result);
    const draft=result.decodedReuse?Promise.resolve(result.draftSource):result.draftSource&&optionalStore(()=>describeDraftSource(wire.payload,wire.payload.chunks),1000);
+   // Draft field digests must finish before transfer anyway. Give the
+   // concurrent part lookup that time before starting its extra deadline.
+   const seed=await draft;
    let prepareKeys;
    if(opening&&wire.payload.chunks&&opening.key===result.displayKey){
     // Never hold the first view for an IndexedDB miss or a slow disk.
     const hints=await optionalStore(()=>opening.hints,30);
     if(hints?.size){
      const check=await opening.result;
-     const refs=await optionalStore(()=>prepareDisplayInputs(wire.payload,check?.ticket,hints,draft),900);
+     const refs=await optionalStore(()=>prepareDisplayInputs(wire.payload,check?.ticket,hints,seed),900);
      if(refs?.rows.length){
       wire.payload.displayInputs=refs.rows;
       prepareKeys=refs.inputKeys;
@@ -138,12 +142,11 @@ if(typeof self!=='undefined'&&typeof document==='undefined')self.onmessage=async
     }
    }
    if(draft){
-    const seed=await draft;
     if(seed)wire.payload.draftSource=seed;
     else delete wire.payload.draftSource;
    }
-   const retained=result.decodedReuse||cacheable&&payload.action==='decode'&&files.remember(wire.payload);
-   self.postMessage({id,result:wire.payload},retained?[]:wire.transfer||[]);
+   if(!result.decodedReuse&&cacheable&&payload.action==='decode')files.remember(wire.payload);
+   self.postMessage({id,result:wire.payload},wire.transfer||[]);
    if(prepareKeys)opening.inputKeys=prepareKeys();
    return;
   }

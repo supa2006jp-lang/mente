@@ -15,6 +15,11 @@ export function displayLanes(entries,hardware=globalThis.navigator){
  let bytes=0,triangles=0;
  for(const {output} of entries){bytes+=output.brep.length;triangles+=output.triangles.length/3;}
  if(bytes<1_500_000&&triangles<60000)return 1;
+ // Leave CPU and memory for rendering and picking. A fourth native heap
+ // is useful only for a large queue of independent, moderately sized parts.
+ // Very large inputs already put pressure on the editor's own arrays.
+ if(cores>=12&&memory>=16&&entries.length>=48&&
+    (bytes>=12_000_000||triangles>=200000)&&bytes<=64*1024*1024&&triangles<=1000000)return 4;
  return Math.min(entries.length,cores>=8&&memory>=8&&(bytes>=5_000_000||triangles>=200000)?3:2);
 }
 // A progress packet owns no CAD objects. Keep the parent's buffers for

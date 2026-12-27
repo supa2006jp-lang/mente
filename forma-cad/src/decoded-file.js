@@ -3,7 +3,15 @@ import {assertProjectBytes,projectByteLimit} from './project-limits.js';
 const MiB=1024*1024;
 // Keep just the last wire image inside the decoder worker. It contains
 // no File handle, live model, viewer state, undo stack or verification.
-// Mesh buffers in this private packet must be cloned, never transferred.
+// Only copy the buffers that must leave the worker. Keep the descriptor
+// graph intact so that each chunk still points at the correct output.
+function copyChunks(chunks){
+ const copies=new Map();
+ return chunks.map(([owner,field,array])=>{
+  if(!copies.has(array))copies.set(array,array.slice());
+  return [owner,field,copies.get(array)];
+ });
+}
 export function decodedFileCache({memory=globalThis.navigator?.deviceMemory??4,
  limit=memory<4?0:(memory>=8?160:80)*MiB,lifetime=30000}={}){
  let entry,timer;
@@ -19,7 +27,8 @@ export function decodedFileCache({memory=globalThis.navigator?.deviceMemory??4,
   assertProjectBytes(bytes,'ファイル',limit);
   assertProjectBytes(entry.packet.sourceBytes,'展開後の作業データ',limit);
   expire();
-  return {...entry.packet,decodedReuse:true};
+  try{return {...entry.packet,chunks:copyChunks(entry.packet.chunks),decodedReuse:true};}
+  catch{clear();}
  }
  function remember(payload){
   const {displayKey,document,chunks,draftSource,compressed,sourceBytes}=payload;
@@ -46,7 +55,9 @@ export function decodedFileCache({memory=globalThis.navigator?.deviceMemory??4,
   if(!charge(document,0)||!charge(draftSource.rows,0))return false;
   // Keep only the draft field digests. Recreate the Blob from the new
   // file's verified bytes and make new display hints for its current revision.
-  const packet={displayKey,document,chunks,compressed,sourceBytes,
+  let snapshot;
+  try{snapshot=copyChunks(chunks);}catch{return false;}
+  const packet={displayKey,document,chunks:snapshot,compressed,sourceBytes,
    draftSource:{hash:draftSource.hash,rows:draftSource.rows,sourceBytes}};
   entry={key:displayKey,bytes:draftSource.file.size,packet};
   expire();

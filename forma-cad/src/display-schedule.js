@@ -98,7 +98,7 @@ export function scheduleDisplay(entries,count,cost,getView,quick){
  let view=getView?.();
  // Extra bins keep small visible groups from being tied to a long
  // triangulation. Only the streaming path needs these early replies.
- const batches=partitionDisplay(entries,Math.max(1,count*(quick&&count>1?32:12)),cost,view);
+ const batches=partitionDisplay(entries,Math.max(1,Math.min(96,count*(quick&&count>1?32:12))),cost,view);
  const tier=classifier(view);
  const deferred=batches.reduce((n,b)=>n+(tier(b)>=2?b.length:0),0);
  if(quick&&batches.length>count){
