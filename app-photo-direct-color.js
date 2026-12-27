@@ -2462,6 +2462,62 @@
         const inRange = () => mode === 'batch' && scope.value === 'range';
         const choosingTargets = () => !!copied && choosing;
         const usingArea = () => inRange() || choosingTargets();
+        // Keep a second set of range tools stationary even when the palette dodges the pointer.
+        const dock = document.createElement('div');
+        dock.className = 'pe-range-dock';
+        dock.setAttribute('role','toolbar');
+        dock.setAttribute('aria-label','範囲の固定操作');
+        dock.hidden = true;
+        const dockButton = (parent,label,title,fn) => {
+            const element=document.createElement('button');
+            element.type='button'; element.textContent=label; element.title=title;
+            element.addEventListener('click',fn,{signal});parent.append(element);return element;
+        };
+        const dockOpen=dockButton(exclude,'操作を固定','画面の端に範囲の操作を固定します',()=>{
+            pinnedRange=!pinnedRange;
+            syncDock();
+        });
+        dockOpen.className='pe-range-toggle';
+        let pinnedRange=false;
+        const counts=document.createElement('output');counts.setAttribute('aria-live','polite');dock.append(counts);
+        const shortcuts=[...rangeTools.children].map(original=>{
+            const button=dockButton(dock,original.textContent,original.title,()=>original.click());
+            button.dataset.rangeMode=original.dataset.area;
+            return {button,original};
+        });
+        const backRange=dockButton(dock,'戻す','範囲を1つ戻す',()=>undoArea.click());
+        const dockList=dockButton(dock,'一覧','対象の一覧を開く',()=>{
+            if(palette.classList.contains('is-stowed'))this.toggleShiftPhotoComparePaletteShelf(false);
+            targetsButton.click();
+        });
+        const flip=dockButton(dock,'↑','操作バーを上に移す',()=>{
+            const top=dock.classList.toggle('pe-top');
+            flip.textContent=top?'↓':'↑';
+            flip.title=top?'操作バーを下に移す':'操作バーを上に移す';
+            flip.setAttribute('aria-label',flip.title);
+        });
+        flip.setAttribute('aria-label',flip.title);
+        dockButton(dock,'×','操作バーの固定を解除',()=>{pinnedRange=false;syncDock();}).setAttribute('aria-label','操作バーの固定を解除');
+        overlay.append(dock);
+        signal.addEventListener('abort',()=>{dock.remove();dockOpen.remove();});
+        const syncDock=()=>{
+            const on=usingArea()&&!signal.aborted;
+            dockOpen.hidden=!on;
+            dock.hidden=!(on&&pinnedRange);
+            if(!on)return;
+            const n=choosingTargets()?plans.length:inBatch()?Math.max(0,fixed.matches.length-fixed.excludedCount):(area?.marks.size||0);
+            const removed=area?.removed.size||0, parts=inBatch()?fixed.excludedCount:0;
+            const msg='対象 '+n+(inBatch()?'か所':'件')+'　除外 '+removed+'件'+(parts?' ＋ '+parts+'か所':'');
+            dockOpen.textContent=(pinnedRange?'固定解除':'操作を固定')+'　'+msg;
+            dockOpen.setAttribute('aria-pressed',String(pinnedRange));
+            dockOpen.setAttribute('aria-label',pinnedRange?'操作の固定を解除':'操作を固定');
+            if(counts.textContent!==msg)counts.textContent=msg;
+            for(const {button,original} of shortcuts) {
+                button.disabled=original.disabled;
+                button.setAttribute('aria-pressed',original.getAttribute('aria-pressed'));
+            }
+            backRange.disabled=undoArea.disabled;dockList.hidden=inspect.hidden;
+        };
         const markHitFor = mark => ({ mark, wrap: mark.closest(surface), whole: true });
         const selectionPlans = () => {
             if (!copied?.fields.size) return [];
@@ -3195,6 +3251,7 @@
                 hint.textContent = fixed?.excludedCount ? fixed.excludedCount + 'か所を除外中' : '押すと除外・もう一度で復帰';
             }
             if (editing) info.textContent = single ? 'つかんだ側だけ調整' : '枠内で移動・端で伸縮';
+            syncDock();
             if (panel.dataset.view === 'targets') renderTargets(changedBox);
             if (!palette.hidden) this.positionShiftPhotoComparePickerPalette();
         };
@@ -3431,27 +3488,34 @@
         }, { signal });
         // A fast marquee can suppress the next synthetic click on touch screens.
         // Handle a clean tap once, leaving scrolling and multi-touch to the browser.
-        let tap = null;
-        review.addEventListener('touchstart', e => {
-            const button = e.target.closest('.photo-direct-range button, .photo-direct-format-actions button, ' +
-                '.photo-area-actions button, .photo-area-correction button, .photo-change-list, .photo-format-trial');
-            const touch = e.touches[0];
-            tap = button && !button.disabled && e.touches.length === 1
-                ? { button, x: touch.clientX, y: touch.clientY } : null;
-        }, { signal, passive: true });
-        review.addEventListener('touchmove', e => {
-            const touch = e.touches[0];
-            if (tap && (e.touches.length !== 1 || Math.hypot(touch.clientX - tap.x, touch.clientY - tap.y) > 9)) tap = null;
-        }, { signal, passive: true });
-        review.addEventListener('touchcancel', () => { tap = null; }, { signal });
-        review.addEventListener('touchend', e => {
-            const button = tap?.button;
-            tap = null;
-            if (!button || e.touches.length || !e.cancelable) return;
-            const touch = e.changedTouches[0];
-            e.preventDefault();
-            if (inBox(button.getBoundingClientRect(), touch.clientX, touch.clientY)) button.click();
-        }, { signal, passive: false });
+        for (const panel of [review,dock]) {
+            let tap = null;
+            panel.addEventListener('touchstart', e => {
+                const button = e.target.closest('.pe-range-dock button, .pe-range-toggle, .photo-direct-range button, .photo-direct-format-actions button, ' +
+                    '.photo-area-actions button, .photo-area-correction button, .photo-change-list, .photo-format-trial');
+                const touch = e.touches[0];
+                tap = button && !button.disabled && e.touches.length === 1
+                    ? { button, x: touch.clientX, y: touch.clientY } : null;
+            }, { signal, passive: true });
+            panel.addEventListener('touchmove', e => {
+                const touch = e.touches[0];
+                if (tap && (e.touches.length !== 1 || Math.hypot(touch.clientX - tap.x, touch.clientY - tap.y) > 9)) tap = null;
+            }, { signal, passive: true });
+            panel.addEventListener('touchcancel', () => { tap = null; }, { signal });
+            panel.addEventListener('touchend', e => {
+                const target = tap;
+                tap = null;
+                if (!target || e.touches.length || !e.changedTouches.length) return;
+                const {button,x,y}=target, touch=e.changedTouches[0];
+                const range=button.hasAttribute('data-area') || button.hasAttribute('data-range-mode');
+                if (!e.cancelable && !range) return;
+                if (e.cancelable) e.preventDefault();
+                // A range button selects a mode, never toggles it. Keep the original target
+                // if layout moved during a tap, and never turn a scroll into a mode switch.
+                if (range ? Math.hypot(touch.clientX-x,touch.clientY-y)<=9 :
+                    inBox(button.getBoundingClientRect(),touch.clientX,touch.clientY)) button.click();
+            }, { signal, passive: false });
+        }
         fields.addEventListener('click', event => {
             const button = event.target.closest('button');
             if (!copied || !button || button === fieldToggle) return;
@@ -3783,7 +3847,7 @@
                 }
                 return;
             }
-            if (e.target.closest?.('.photo-area-actions, .photo-area-correction, .photo-direct-inspect, .photo-format-library, .photo-palette-stow, .photo-palette-pin, .photo-used-colors, .photo-legibility')) return;
+            if (e.target.closest?.('.pe-range-dock, .pe-range-toggle, .photo-area-actions, .photo-area-correction, .photo-direct-inspect, .photo-format-library, .photo-palette-stow, .photo-palette-pin, .photo-used-colors, .photo-legibility')) return;
             if (fixed && e.target.closest?.('.photo-direct-before, .photo-direct-mini, .photo-direct-include-all, .photo-direct-exact, .photo-direct-guides, .photo-direct-snap, .photo-direct-range')) return;
             if (comparing) return;
             if (fixed && !(inBatch() && cursor && (e.key === 'Tab' || cycle))) {
@@ -3854,7 +3918,7 @@
             return rect;
         };
         window.addEventListener('pointerdown', e => {
-            if (list.panel.contains(e.target) || focusZoom?.contains(e.target)) return;
+            if (dock.contains(e.target) || list.panel.contains(e.target) || focusZoom?.contains(e.target)) return;
             if (focusZoom && e.target.closest?.('.shift-photo-compare-picker-palette-head') && !e.target.closest('button')) endZoom();
             if (comparing) return;
             const control = controlFor(e.target);

@@ -225,13 +225,13 @@
         const wrap=ui.wrapOf(m),all=record?[]:Array.from(wrap.querySelectorAll(ui.markSelector));
         const raw=record||ui.app.readShiftPhotoCompareMarksFromWrap(wrap)[all.indexOf(m)];
         const data={...raw,fitPhoto:true,locked:false};
-        for(const k of Object.keys(data))if(/^(?:wrap|animation|lens|group|copyGroup|shapeId|arrowTarget|leader|wire|penFrame|penParent|autoRoute|routePins|measure|chain|pairId|freehandSource|regionComment|spotlight)/.test(k))delete data[k];
+        for(const k of Object.keys(data))if(/^(?:wrap|animation|lens|group|copyGroup|imageX|imageY|imagePoints|imageDisplay|editId|editLink|layerHidden|layerName|shapeId|arrowTarget|leader|wire|penFrame|penParent|autoRoute|routePins|measure|chain|pairId|freehandSource|regionComment|spotlight)/.test(k))delete data[k];
         return data;
     }
     P.photoParallelEditor=function(ui){
         const {body,row,select,app,wraps,photoName,selected,markSelector,wrapOf,hint,button,say,primary,commit}=ui;
         const items=wraps.flatMap(w=>Array.from(w.querySelectorAll(markSelector)).filter(m=>
-            (pointPath(m.dataset)||m.dataset.mode==='arrow')&&!m.dataset.highlighter));
+            (pointPath(m.dataset)||m.dataset.mode==='arrow')&&!m.dataset.highlighter&&!m.dataset.layerHidden));
         if(!items.length)return hint(body,'ペン・直線・折れ線・矢印を描いてから平行コピーを開いてください。');
         const a=row(body),pick=select(a,'元の線',items.map((m,i)=>photoName(wrapOf(m))+' ・ '+(i+1)+' '+ui.names[m.dataset.mode]+' '+m.dataset.color),
             Math.max(0,items.findIndex(m=>selected.includes(m))));
@@ -240,15 +240,17 @@
         const copies=app.photoNumericField(ui,a,'片側の本数',1,1,16);
         const b=row(body),color=app.photoEditorColor(ui,b,'コピーの色');
         button(b,'元の色',()=>{color.value=source.dataset.color;view.draw();},'parallel-reset');
+        const follow=ui.check(b,'元の線に追従',false);
         const units=ui.node(b,'output',null,'pa-measured-length');
-        hint(body,'線の始点から見た左右です。写真を押すと、線からの距離で間隔と向きを決められます。矢印の曲線は折れ線として複製します。');
+        hint(body,'始点から見た左右です。写真を押すと間隔と向きが決まります。追従を選ぶと元の線を動かしたり曲げたりしても間隔を保ちます。');
         let source,wrap,base,pts,plan=[];
         const view=app.photoStudioCanvas(ui,'平行線の位置を指定',paint);
         const apply=primary('平行コピーを追加',()=>{
             if(!view.ready||apply.disabled||!plan.length)return;
-            commit(()=>app.photoCreateMany(wrap,plan.map(p=>{
+            commit(()=>app.photoCreateMany(wrap,plan.map(({p,offset})=>{
                 const points=app.photoPathPercent(p,view.scene.bounds),arrow=base.mode==='arrow';
                 return {...base,...points[0],mode:arrow?'polyline':base.mode,color:color.value,points,
+                    editLink:follow.checked?JSON.stringify({kind:'parallel',from:source.dataset.editId,offset:offset/view.scene.photo.width}):'',
                     polylineEndArrow:arrow?!base.arrowHeadHidden:base.polylineEndArrow,
                     polylineFill:false,polylineRegionFills:[],angle:0,stretch:1,stretchY:1};
             })),plan.length+'本を追加しました',true);
@@ -263,7 +265,7 @@
             for(let i=1;i<=Math.floor(value(copies));i++)for(const sign of [[1],[-1],[-1,1]][+side.value]){
                 const p=app.photoParallelPath(pts,i*value(gap)*sign);
                 if(p.length<2||p.length>500||p.some(q=>!inFrame(q,scene.photo))){invalid=true;continue;}
-                plan.push(p);
+                plan.push({p,offset:i*value(gap)*sign});
                 stroke(g,p,'#0f172a',4*unit);stroke(g,p,color.value,2.5*unit);
             }
             apply.disabled=invalid||!plan.length;
@@ -347,6 +349,7 @@
         const b=row(body),tool=select(b,'対称描画の操作',['既存の図形を複製','ペン','直線','矢印','丸','四角','三角'],1);
         const item=select(b,'複製する図形',[]);
         const color=app.photoEditorColor(ui,b,'線の色'),width=app.photoNumericField(ui,b,'線幅 px',3,1,12),solid=check(b,'塗りつぶす',false);
+        const follow=check(b,'元の図形に追従',false);
         const undo=button(b,'1つ戻す',()=>{strokes.pop();view.draw();},'mirror-undo');
         const tip=hint(body,''),keys=['copy','freehand','polyline','arrow','circle','rect','triangle'];
         let wrap,choices=[],strokes=[],active,placing=false,plan=[];
@@ -375,12 +378,14 @@
             g.save();g.setLineDash([6*unit,5*unit]);stroke(g,ends,'#071426',3*unit);stroke(g,ends,'#fde047',1.6*unit);g.restore();
             const source=copy?(choices[+item.value]?.data||[]):active?.draft?[...strokes,active.draft]:strokes;
             plan=[];let invalid=false;
-            for(const data of source){
+            for(const [i,data] of source.entries()){
+                const from=copy?choices[+item.value].marks[i].dataset.editId:app.newPhotoEditId();
                 const flipped=app.photoMirrorMark(data,k,at*100/(k?b.height:b.width));
-                if(!copy){preview(app,data,v);plan.push(data);}
+                if(!copy){preview(app,data,v);plan.push({...data,editId:from});}
                 if(!flipped||!(pointPath(flipped)?flipped.points:[flipped]).every(p=>inFrame([p.x*b.width/100,p.y*b.height/100],r))){
                     invalid=true;continue;
                 }
+                if(follow.checked)flipped.editLink=JSON.stringify({kind:'mirror',from,axis:k,at:value(pos)/100});
                 preview(app,flipped,v);plan.push(flipped);
             }
             aim.setAttribute('aria-pressed',String(placing));
@@ -389,7 +394,7 @@
             color.parentElement.hidden=width.parentElement.hidden=copy;solid.parentElement.hidden=+tool.value<4;
             apply.disabled=invalid||!plan.length||!!active;
             tip.textContent=placing?'写真を押すかドラッグして黄色の基準線を移動します。':
-                copy?'元の図形を残し、黄色の線の反対側に複製します。':'写真にドラッグすると両側に描けます。基準線は保存されません。';
+                copy?'黄色の線の反対側に複製します。追従を選ぶと元の形・位置・角度に合わせて変わります。':'ドラッグした側が元の図形です。追従を選ぶと反対側も一緒に変わります。';
             say(invalid?'反対側が写真からはみ出します。基準線を調整してください。':plan.length?'追加する図形 '+plan.length+'件':'');
         }
         const cancel=app.photoStrokeInput(ui,view,{
@@ -413,17 +418,17 @@
         function load(){
             cancel();wrap=wraps[+pick.value];apply.disabled=true;
             const marks=Array.from(wrap.querySelectorAll(markSelector)).filter(m=>['freehand','polyline','circle','rect','triangle','arrow'].includes(m.dataset.mode)&&
-                !m.dataset.lensZoom&&!m.dataset.penFrame&&!m.dataset.highlighter);
+                !m.dataset.lensZoom&&!m.dataset.penFrame&&!m.dataset.highlighter&&!m.dataset.layerHidden);
             const data=app.readShiftPhotoCompareMarksFromWrap(wrap),all=Array.from(wrap.querySelectorAll(markSelector));
             const toData=m=>sourceData(ui,m,data[all.indexOf(m)]);
             const chosen=marks.filter(m=>selected.includes(m));
-            choices=marks.map((m,i)=>({name:(i+1)+' '+ui.names[m.dataset.mode]+' '+m.dataset.color,data:[toData(m)]}));
-            if(chosen.length>1)choices.unshift({name:'選択中の '+chosen.length+' 件',data:chosen.map(toData)});
+            choices=marks.map((m,i)=>({name:(i+1)+' '+ui.names[m.dataset.mode]+' '+m.dataset.color,data:[toData(m)],marks:[m]}));
+            if(chosen.length>1)choices.unshift({name:'選択中の '+chosen.length+' 件',data:chosen.map(toData),marks:chosen});
             item.replaceChildren(...choices.map(({name},i)=>new Option(name,i)));
             item.selectedIndex=chosen.length===1?marks.indexOf(chosen[0]):0;
             tool.value=chosen.length?'0':'1';view.load(wrap);
         }
-        for(const field of [axis,pos,item,tool])field.oninput=()=>view.draw();
+        for(const field of [axis,pos,item,tool,follow])field.oninput=()=>view.draw();
         pick.onchange=load;load();return ()=>{cancel();view.dispose();};
     };
 

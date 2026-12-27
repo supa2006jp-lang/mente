@@ -493,7 +493,7 @@
         if (!to || !(bundle?.unit > 0) || !Array.isArray(bundle.marks) || !bundle.marks.length) return [];
         const normalized = this.parseShiftPhotoCompareMarks(JSON.stringify(bundle.marks));
         if (normalized.length !== bundle.marks.length || !normalized.every(canCopy)) return [];
-        const shape = new Map(), pair = new Map(), group = new Map(), leaders = new Map(), wires = new Map();
+        const shape = new Map(), pair = new Map(), group = new Map(), leaders = new Map(), wires = new Map(), edits = new Map();
         const groupId = set && normalized.length > 1 ? store.generateId() : '';
         let factor = to.unit / bundle.unit;
         let cx = .5, cy = .5;
@@ -515,11 +515,16 @@
             if (d.shapeId) rebasedId(shape, d.shapeId);
             if (d.leaderId) rebasedId(leaders, d.leaderId);
             if (d.wireId) rebasedId(wires,d.wireId);
+            if (d.editId) edits.set(d.editId, this.newPhotoEditId());
         }
         return normalized.map((d, i) => {
             const raw = bundle.marks[i];
             const peers=(this.photoWireLinks?.(d.wireLinks)||[]).filter(v=>wires.has(v.to)).map(v=>({...v,to:wires.get(v.to)}));
             const item = { ...d, ...convert(raw), ...scaled(this, d, factor),
+                editId:edits.get(d.editId)||'', editLink:this.photoRemapDependency?.(d,edits,set?{
+                    start:{x:clamp(cx,.05,.95)-cx*bundle.width*factor/to.width,y:clamp(cy,.05,.95)-cy*bundle.height*factor/to.height},
+                    x:bundle.width*factor/to.width,y:bundle.height*factor/to.height
+                }:null)||'', lensSources:'',
                 shapeId: shape.get(d.shapeId) || '', arrowTarget: shape.get(d.arrowTarget) || '', penParent:shape.get(d.penParent)||'',
                 leaderId: leaders.get(d.leaderId) || '', leaderFor: leaders.get(d.leaderFor) || '',
                 wireId:wires.get(d.wireId)||'',wireLinks:peers.length?JSON.stringify(peers):'',wirePaint:'',

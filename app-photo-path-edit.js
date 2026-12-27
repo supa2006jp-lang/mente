@@ -354,7 +354,7 @@
     function lineEditor(ui,wire){
         const {app,body,row,button,select,wraps,global,markSelector,selected,hint,photoName,say,primary,stateOf,commit,check}=ui;
         const layers=[...wraps,global].filter(Boolean).map(w=>({w,list:[...w.querySelectorAll(markSelector)].filter(m=>eligible(app,m)&&
-            !app.normalizeShiftPhotoComparePolylineArrowPoints(m.dataset.polylineArrowPoints).length)})).filter(v=>v.list.length>(wire?1:0));
+            !m.dataset.layerHidden&&!app.normalizeShiftPhotoComparePolylineArrowPoints(m.dataset.polylineArrowPoints).length)})).filter(v=>v.list.length>(wire?1:0));
         if(!layers.length){
             hint(body,wire?'同じ写真で、ペンまたは直線を2本以上交差させます。':'手描きのペンまたは直線を先に描きます。');
             hint(body,'ロック、塗り、連動、途中の矢印、範囲ペンが付いた線は対象外です。');return;
@@ -369,12 +369,24 @@
         const size=app.photoNumericField(ui,controls,'半径 px',9,6,48);
         const flip=check(controls,'半円の向きを反転',false);
         const cycle=button(controls,'次の交点',()=>{idx++;refresh();},'wire-next');
+        const range=wire&&select(controls,'交点の範囲',['この交点','この2本の全交点','上の線と交差する全ての線']);
+        const batch=()=>wire&&range.value!=='0',all=()=>wire&&range.value==='2';
         const tips=hint(body,'');
         const unlink=wire&&button(controls,'追従を解除',()=>follow(false),'wire-unlink');
         const live=wire&&primary('移動に追従',()=>follow(true),'wire-follow');
         function follow(enabled){
             if(!wire||!itemOK()||enabled&&(!plan||live.disabled))return;
             const ma=items[+first.value],mb=items[+second.value],site=sites[idx];
+            if(batch()){
+                const others=enabled?plan.touched:items.filter(m=>(all()||m===mb)&&app.photoWirePair(ma,m));
+                if(!others.length||others.some(m=>!eligible(app,m)))return;
+                commit(()=>{
+                    if(!app.setPhotoWireBatch(ma,others,enabled?plan.config:null))return [];
+                    app.renderPhotoAnnotationMarks(scene.layer);
+                    return [ma,...others].map(stateOf);
+                },enabled?plan.plans.length+'か所に'+(mode?'黒丸':'半円')+'を設定しました':'交点の追従を解除しました',true);
+                return;
+            }
             if(!mb||ma===mb)return;
             const entry=enabled?{at:site.first/app.photoPathLength(pathA),radius:radius(),dot:!!mode,flip:flip.checked}:null;
             commit(()=>{
@@ -385,7 +397,7 @@
         }
         const view=app.photoStudioCanvas(ui,wire?'交点を選んで半円または黒丸を付ける':'写真上の線を押して切断・結合',paint);
         const apply=primary('反映',()=>{
-            if(!plan||apply.disabled||!itemOK())return;
+            if(batch()||!plan||apply.disabled||!itemOK())return;
             const {a,b,point,flags}=plan;
             commit(()=>{
                 if(wire&&app.photoWirePair(items[+first.value],items[+second.value]))app.setPhotoWirePair(items[+first.value],items[+second.value],null);
@@ -409,9 +421,18 @@
         const radius=()=>Math.min(48,Math.max(6,+size.value||9));
         const color=i=>items[+i.value]?.dataset.color||'#dc2626';
         const lineSize=i=>Math.max(.5,+items[+i.value].dataset.size*.08*(+items[+i.value].dataset.stroke||1));
-        const itemOK=()=>[first,...(wire||mode?[second]:[])].every(el=>items[+el.value]?.isConnected&&eligible(app,items[+el.value]));
+        const itemOK=()=>[first,...(wire&&!all()||!wire&&mode?[second]:[])].every(el=>items[+el.value]?.isConnected&&eligible(app,items[+el.value]));
         function paint({ctx:g,unit}){
             if(!pathA)return;
+            if(batch()&&plan?.paint){
+                const rect={x:0,y:0,width:scene.bounds.width,height:scene.bounds.height};
+                for(const [m,fx] of [...plan.paint].reverse()){
+                    const copy=m.cloneNode(false);
+                    copy.dataset.wirePaint=JSON.stringify(fx);
+                    if(!app.paintPhotoStyledLine(g,copy,rect))app.photoPathEditorStroke(g,app.photoPathPixels(m.dataset,rect),m.dataset.color,Math.max(1,+m.dataset.size*.08*(+m.dataset.stroke||1)));
+                }
+                return;
+            }
             const show=(p,c,w)=>{strokeLine(p,'#0f172a',w+2*unit);strokeLine(p,c,w);};
             const strokeLine=(p,c,w)=>app.photoPathEditorStroke(g,p,c,w);
             const preview=wire&&!mode&&plan;
@@ -441,6 +462,7 @@
             if(!wire||!scene)return;
             const a=items[+first.value],b=items[+second.value],info=app.photoWirePair(a,b);
             if(!info)return;
+            if(!all())range.value=info.all?'1':'0';
             if(info.reversed&&restoreOrder){const t=second.value;second.value=first.value;first.value=t;}
             mode=info.dot?1:0;size.value=info.radius;flip.checked=info.flip;
             const path=app.photoPathPixels(items[+first.value].dataset,scene.bounds);
@@ -452,6 +474,18 @@
         }
         function compute(){
             if(!pathA?.length)return '線を選んでください。';
+            if(wire&&batch()){
+                const top=items[+first.value],others=all()?items:[items[+second.value]];
+                if(!all()&&(first.value===second.value||!others[0]))return '別の線を選んでください。';
+                const config={at:.5,all:true,dot:!!mode,radius:radius(),flip:flip.checked};
+                const next=app.photoWireBatchPreview(top,others,config,scene.bounds);
+                if(next.excess)return '対象が多いため、2本ずつ指定してください（1本につき32本、64交点まで）。';
+                if(!next.count)return '交点がありません。ほかの線を選んでください。';
+                plan=next;
+                const n=next.plans.length;
+                return '交点 '+n+' / '+next.count+'　相手の線 '+next.touched.length+'本'+
+                    (n===next.count?'　線を動かしても追従します。':'　端に近い交点などは表示できません。半径や向きを調整してください。');
+            }
             if((wire||mode)&&(!pathB||first.value===second.value))return '同じ写真で別の線を2本選んでください。';
             if(wire){
                 sites=app.photoWireCrossings(pathA,pathB);idx=sites.length?idx%sites.length:0;
@@ -500,19 +534,26 @@
             const n=++seq;plan=null;apply.disabled=true;sites=[];if(wire){live.disabled=true;unlink.hidden=true;}
             choices.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===mode)));
             for(const el of [aSide,bSide])el.parentElement.hidden=wire||!mode;
-            second.parentElement.hidden=!wire&&!mode;size.parentElement.hidden=!wire;flip.parentElement.hidden=!wire||!!mode;cycle.hidden=!wire;
+            second.parentElement.hidden=all()||!wire&&!mode;size.parentElement.hidden=!wire;flip.parentElement.hidden=!wire||!!mode;cycle.hidden=!wire||batch();
+            apply.hidden=!!batch();
             apply.textContent=wire?(mode?'黒丸を固定':'半円を固定'):mode?'2本をつなぐ':'ここで切る';
-            tips.textContent=wire?'線を2本選び、交点を押します。「移動に追従」なら線を動かすと交点も移ります。固定すると下の線を分けるか、別の黒丸を置きます。':
+            tips.textContent=batch()?'交点をまとめて設定します。元の線は残り、線を移動すると印も追従します。選んだ線同士の設定を置き換えます。':wire?'線を2本選び、交点を押します。「移動に追従」なら線を動かすと交点も移ります。固定すると下の線を分けるか、別の黒丸を置きます。':
                 mode?'2本の端点を順に押すか、上の一覧で接続する端を選びます。':'手描き線・折れ線を押して切ります。位置は何度でも指定し直せます。';
             const ma=items[+first.value],mb=(wire||mode)&&items[+second.value];
             if(!scene||!ma)return;
             pathA=app.photoPathPixels(ma.dataset,scene.bounds);
             pathB=mb&&mb!==ma?app.photoPathPixels(mb.dataset,scene.bounds):null;
             const message=compute();
-            await view.load(wrap,[ma,...(pathB?[mb]:[])]);
+            await view.load(wrap,plan?.paint?[...plan.paint.keys()]:[ma,...(pathB?[mb]:[])]);
             if(n!==seq||!view.ready)return;
             say(message);apply.disabled=!plan||!!anchor;
             if(wire){
+                if(batch()){
+                    live.disabled=!plan?.plans?.length;
+                    live.textContent=(plan?.plans?.length||0)+'か所に'+(mode?'黒丸':'半円')+'を設定';
+                    unlink.hidden=!items.some(m=>(all()||m===mb)&&app.photoWirePair(ma,m));
+                    return;
+                }
                 const paired=app.photoWirePair(ma,mb);
                 unlink.hidden=!paired;live.disabled=!plan;
                 live.textContent=paired?'追従を更新':'移動に追従';
@@ -544,7 +585,7 @@
             if(!view.ready||e.button)return;e.preventDefault();
             const p=view.project(e),d=(e.pointerType==='touch'?25:17)*view.unit;
             if(wire){
-                if(!sites.length)return;
+                if(batch()||!sites.length)return;
                 idx=sites.map(s=>length(s.p,p)).reduce((j,v,i,a)=>v<a[j]?i:j,0);
             }else{
                 let best;
@@ -570,6 +611,7 @@
         };
         photo.onchange=load;
         for(const ctrl of [first,second,aSide,bSide])ctrl.onchange=()=>{hit=anchor=null;recallCrossing();refresh();};
+        if(wire)range.onchange=()=>{idx=0;refresh();};
         size.onchange=flip.onchange=()=>refresh();
         load();return ()=>{seq++;view.dispose();};
     }

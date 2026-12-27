@@ -721,6 +721,8 @@
             if (current.departmentId !== store.data.currentDepartmentId) throw Error('部署が変わったため画像を保存できません。元の部署に戻してください。');
             this.rememberImageEditStart(current);
             this.setImageEditSaveStatus('changed', current);
+            current.studio?.changed();
+            current.drawingDraft?.schedule();
             return this.trackImageEditSave(originalSync?.(current), current);
         };
         const undo = overlay.querySelector('.shift-photo-compare-undo');
@@ -733,6 +735,7 @@
         const status = node('span', null, group); status.id = 'image-edit-save-status'; status.setAttribute('role', 'status');
         this.setImageEditSaveStatus('ready', context); this.updateShiftPhotoCompareUndoButton();
         this.initializeImageEditToolbar();
+        this.installPhotoDrafts?.(context,overlay);
     };
 
     P.applyImageEditSnapshot = function (snapshot, preview = false, recordUndo = false) {

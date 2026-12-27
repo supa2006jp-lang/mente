@@ -14,7 +14,8 @@
         unify:'サイズ統一',combine:'合体・型抜き',redraw:'線の修正',crop:'自由切抜き',sync:'同期拡大',metrics:'寸法比較',sheet:'部位比較',edgePen:'輪郭ペン',finder:'機能検索',
         region:'範囲ペン', cut:'ハサミ', cross:'交差線', pivot:'支点回転', focus:'集中編集', lengths:'曲線・外周',checks:'点検記録',syncInk:'同期描画',joinPen:'線の結合',
         reselect:'再選択', syncEdit:'同期編集', section:'区間の色・太さ', edge:'自動縁取り', parallel:'平行コピー',
-        mirror:'対称描画', sector:'扇形・ドーナツ', chain:'連続寸法'
+        mirror:'対称描画', sector:'扇形・ドーナツ', chain:'連続寸法',
+        temporary:'一時編集', layers:'レイヤー管理', similar:'同じ図形を選択', groupEdit:'個別編集', objectHistory:'図形の履歴', recovery:'下書き復旧', triplet:'3点円', attachDim:'寸法の追従', lensMarks:'窓に図形を反映', linked:'図形の連動'
     };
     const defaults=['move','arrow','solidCircle','freeFill','lensDraw','measure','palette','precision'];
     const controls={
@@ -22,7 +23,7 @@
         solidCircle:'[data-solid-shape="circle"]',solidRect:'[data-solid-shape="rect"]',solidTriangle:'[data-solid-shape="triangle"]',
         highlight:'[data-highlighter="1"][data-mark-mode]',loupe:'[data-loupe]'
     };
-    const tabs=['ink','contour','vertices','leaders','repeat','measure','layout','align','copy','sets','style','notes','unify','combine','redraw','crop','sync','metrics','sheet','region','cut','cross','pivot','focus','lengths','checks','section','edge','parallel','mirror','sector','chain'];
+    const tabs=['ink','contour','vertices','leaders','repeat','measure','layout','align','copy','sets','style','notes','unify','combine','redraw','crop','sync','metrics','sheet','region','cut','cross','pivot','focus','lengths','checks','section','edge','parallel','mirror','sector','chain','layers','similar','groupEdit','objectHistory','recovery','triplet','attachDim','lensMarks','linked'];
     const offsetKey='photo-drawing-touch-offset';
     const storeGet=k=>{try{return localStorage.getItem(k);}catch{return null;}};
     const storeSet=(k,s)=>{try{localStorage.setItem(k,s);return true;}catch{return false;}};
@@ -120,6 +121,7 @@
         };
         const run=id=>{
             if(context.cancelDrawing||context._imageComparison||context._saving||context._closing)return;
+            if(id==='temporary')return context.studio?.temporary();
             if(id==='reselect')return context.restorePhotoSelection?.();
             if(id==='syncEdit'){context._startSyncEdit=true;context.openAnnotation('sync');delete context._startSyncEdit;return;}
             if(id==='syncInk'){context._startSyncDraw=true;context.openAnnotation('sync');delete context._startSyncDraw;return;}

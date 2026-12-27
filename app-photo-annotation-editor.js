@@ -14,7 +14,8 @@
     const tabs = { align: '位置合わせ', ink: '窓に描画', vertices: '頂点編集', layout: '配置調整', shape: '図形追加', contour: '輪郭・角丸', leaders: '引き出し矢印', repeat: '連続複製', measure: '寸法測定', copy: '写真間コピー', sets: '描画セット', style: '線・透明度', notes: '番号一覧', favorites: 'お気に入り',
         unify:'サイズ統一', combine:'合体・型抜き', redraw:'線の修正', crop:'自由切抜き', sync:'同期拡大', metrics:'寸法比較', sheet:'部位比較',
         region:'範囲ペン', cut:'ハサミ', cross:'交差線', pivot:'支点回転', focus:'集中編集', lengths:'曲線・外周', checks:'点検記録',
-        section:'区間の色・太さ', edge:'自動縁取り', parallel:'平行コピー', mirror:'対称描画', sector:'扇形・ドーナツ', chain:'連続寸法' };
+        section:'区間の色・太さ', edge:'自動縁取り', parallel:'平行コピー', mirror:'対称描画', sector:'扇形・ドーナツ', chain:'連続寸法',
+        layers:'レイヤー管理', similar:'同じ図形を選択', groupEdit:'個別編集', objectHistory:'図形の履歴', recovery:'下書き復旧', triplet:'3点円', attachDim:'寸法の追従', lensMarks:'窓に図形を反映', linked:'図形の連動' };
     function node(parent, tag, text, cls) {
         const el = document.createElement(tag);
         if (cls) el.className = cls;
@@ -212,7 +213,10 @@
                 sync:app.photoSyncEditor, metrics:app.photoMetricEditor, sheet:app.photoSheetEditor,
                 region:app.photoRegionPenEditor,cut:app.photoCutEditor,cross:app.photoCrossEditor,pivot:app.photoPivotEditor,focus:app.photoFocusEditor,lengths:app.photoLengthEditor,checks:app.photoCheckEditor,
                 section:app.photoSectionEditor,edge:app.photoOutlineEditor,parallel:app.photoParallelEditor,
-                mirror:app.photoMirrorEditor,sector:app.photoSectorEditor,chain:app.photoChainEditor })[key](ui);
+                mirror:app.photoMirrorEditor,sector:app.photoSectorEditor,chain:app.photoChainEditor,
+                layers:app.photoLayersEditor,similar:app.photoSimilarEditor,groupEdit:app.photoGroupEditor,
+                objectHistory:app.photoHistoryEditor,recovery:app.photoDraftEditor,triplet:app.photoThreePointEditor,
+                attachDim:app.photoDimensionLinkEditor,lensMarks:app.photoLensMarksEditor,linked:app.photoDependencyEditor })[key](ui);
         };
         for (const [key, label] of Object.entries(tabs)) {
             buttons[key] = button(nav, label, () => { if (current !== key) render(key); });
@@ -239,6 +243,7 @@
             dialog.showModal();
             render(key);
             (nav.hidden ? roomy : buttons[key]).focus({ preventScroll: true });
+            if (!nav.hidden) buttons[key].scrollIntoView({block:'nearest',inline:'nearest'});
         };
         dialog.addEventListener('close', () => { if (dialog.open) return; cleanup?.(); cleanup = handleKey = null; body.replaceChildren(); actions.replaceChildren(); });
         dialog.addEventListener('click', e => { e.stopPropagation(); if (e.target === dialog && e.clientY < dialog.getBoundingClientRect().top) close(); });

@@ -42210,3 +42210,367 @@ test('Workspace actions: recovery copies saved media and board searches to a sep
         return [...result,app.currentView,document.getElementById('photo-manager-query').value];
     }),[true,'todos','medium',{today:{col:1,row:1}},'photos','荷下ろし']);
 });
+
+test('photo edit studio: temporary editing restores the original solid drawing tool and keyboard hold', { timeout: 210000 }, async t => {
+    const { run,page,press,click,drag,mouse,resize,screenshot,layer,bounds,reset,history,settle,near,base,rect,key,act,tab,input,marks,
+        set,actOn,at,enabled,capture,pair,close,undo,screen,studio,choose,tick,trace,again,waitScene,bothMarks,openPanel,hit,visible,data,status,photo,awaitActive,done } = await photoRefinementHarness(t);
+    await reset([base]);
+    await run(()=>{app.setShiftPhotoCompareMarkMode('circle',{solid:true});app._shiftPhotoCompareMarkColor='#3b82f6';app._shiftPhotoCompareMarkStroke=174;});
+    await settle();
+    const mode=()=>run(()=>[app._shiftPhotoCompareMarkMode,app._shiftPhotoCompareContext.solidShape,app._shiftPhotoCompareMarkColor,app._shiftPhotoCompareMarkStroke]);
+    const initial=await mode(), before=await marks();
+    await hit('.pe-once');
+    assert.equal((await mode())[0],'move');
+    await choose();
+    assert.equal((await mode())[0],'move','selecting does not end the edit');
+    const box=await bounds(rect);
+    await drag(box.cx,box.cy,42,-8);await settle();
+    assert.deepEqual(await mode(),initial);
+    assert.ok((await marks())[0].x>before[0].x);
+    assert.deepEqual(await history(),[1,0]);
+    await page.send('Input.dispatchKeyEvent',{type:'keyDown',key:'q'});
+    await settle();assert.equal((await mode())[0],'move');await choose();
+    await run(()=>app.editPhotoSelectionByStep('move',5,3));await settle();
+    assert.equal((await mode())[0],'move');
+    await page.send('Input.dispatchKeyEvent',{type:'keyUp',key:'q'});
+    await settle();assert.deepEqual(await mode(),initial);
+    await hit('.pe-once');await key('Escape');await settle();
+    assert.deepEqual(await mode(),initial);
+    await hit('.pe-once');await key('p');await settle();
+    assert.equal((await mode())[0],'freehand','an explicit tool choice wins');
+    assert.equal(await run(()=>!!app._shiftPhotoCompareContext.studio.tool),false);
+});
+
+test('photo edit studio: group member editing and conditional selections leave other shapes alone', { timeout: 210000 }, async t => {
+    const { run,page,press,click,drag,mouse,resize,screenshot,layer,bounds,reset,history,settle,near,base,rect,key,act,tab,input,marks,
+        set,actOn,at,enabled,capture,pair,close,undo,screen,studio,choose,tick,trace,again,waitScene,bothMarks,openPanel,hit,visible,data,status,photo,awaitActive,done } = await photoRefinementHarness(t);
+    const a={...base,x:20,groupId:'group-10'},b={...base,mode:'circle',x:46,groupId:'group-10'};
+    await reset([a,b,{...base,x:67},{...base,x:80,stroke:1.7},{...base,x:35,locked:true}]);
+    const n=()=>run(()=>app.getShiftPhotoCompareSelectedMarks().length);
+    await choose(0);assert.equal(await n(),2);
+    await hit('.pe-inside');assert.equal(await n(),1);
+    await run(()=>app.editPhotoSelectionByStep('move',32,0));await settle();
+    let d=await marks();
+    assert.ok(d[0].x>20);near(d[1].x,46,'sibling',.05);
+    assert.equal(d[0].groupId,'group-10');
+    await key('Escape');await settle();assert.equal(await n(),2);
+    await choose(0);await openPanel('similar');await tick('同じ線幅');
+    assert.equal(await run(()=>document.querySelectorAll('.pe-items .pa-check').length),2);
+    await done('similar-select');assert.equal(await n(),2);
+    assert.equal(await run(()=>app.expandShiftPhotoCompareMarksWithPairs(app.getShiftPhotoCompareSelectedMarks()).length),2);
+    await run(()=>app.editPhotoSelectionByStep('move',15,6));await settle();
+    d=await marks();near(d[1].x,46,'non-matching member',.05);near(d[3].x,80,'different stroke',.05);near(d[4].x,35,'locked',.05);
+    await openPanel('groupEdit');await actOn('group-item');await settle();
+    assert.equal(await n(),1);
+    await hit('.pe-inside');assert.equal(await n(),2);
+});
+
+test('photo edit studio: layers, per-mark history, ordering and visibility survive reopening', { timeout: 210000 }, async t => {
+    const { run,page,press,click,drag,mouse,resize,screenshot,layer,bounds,reset,history,settle,near,base,rect,key,act,tab,input,marks,
+        set,actOn,at,enabled,capture,pair,close,undo,screen,studio,choose,tick,trace,again,waitScene,bothMarks,openPanel,hit,visible,data,status,photo,awaitActive,done } = await photoRefinementHarness(t);
+    await reset([{...base,x:28,fillWithBorder:true,fillColor:'#dc2626'}, {...base,x:61,mode:'circle'}]);
+    const step=async dx=>{await run(n=>app.editPhotoSelectionByStep('move',n,0),dx);await settle();};
+    await choose();const start=await marks();await step(54);
+    await choose(1);await step(21);
+    const moved=await marks();assert.ok(moved[0].x>29&&moved[1].x>61);
+    await choose(0);await openPanel('objectHistory');await set(input('戻す項目'),1);
+    await done('history-restore');
+    let d=await marks();near(d[0].x,start[0].x,'individual history',.12);near(d[1].x,moved[1].x,'other object',.12);
+    await undo();near((await marks())[0].x,moved[0].x,'undo history restore',.12);
+    await openPanel('layers');
+    const box='.pe-layer[data-edit-id="'+start[0].editId+'"]';
+    await set(box+' input','対象のねじ');
+    await hit(box+' [data-anno-action=layers-up]');
+    await hit(box+' [data-anno-action=layers-visibility]');
+    await done('layers-apply');d=await marks();
+    assert.equal(d[1].layerName,'対象のねじ');assert.equal(d[1].layerHidden,'1');assert.equal(d[0].mode,'circle');
+    assert.equal(await run(()=>app.getShiftPhotoCompareOutputMarks(drawing.wrap()).length),1);
+    await again();assert.equal((await marks())[1].layerHidden,'1');
+    await openPanel('layers');await set('.pe-search','ねじ');
+    assert.equal(await run(()=>document.querySelectorAll('.pe-layer').length),1);
+    await actOn('layers-show');await done('layers-apply');
+    assert.ok(!(await marks())[1].layerHidden);
+    await undo();assert.equal((await marks())[1].layerHidden,'1');
+});
+
+test('photo edit studio: local recovery is scoped to the source and survives a real page reload without saving', { timeout: 210000 }, async t => {
+    const { run,page,press,click,drag,mouse,resize,screenshot,layer,bounds,reset,history,settle,near,base,rect,key,act,tab,input,marks,
+        set,actOn,at,enabled,capture,pair,close,undo,screen,studio,choose,tick,trace,again,waitScene,bothMarks,openPanel,hit,visible,data,status,photo,awaitActive,done } = await photoRefinementHarness(t);
+    await reset([base]);await choose();
+    const src=await run(()=>drawing.wrap().querySelector(':scope > img').src);
+    const before=(await marks())[0].x;
+    await run(()=>{app.editPhotoSelectionByStep('move',86,0);app.toggleImageEditComparison();});await settle();
+    assert.equal(await run(()=>!!app._shiftPhotoCompareContext._imageComparison),true);
+    const after=(await marks())[0].x;assert.ok(after>before);
+    const recoveredX=(await marks())[0].imageX;
+    const wait=()=>page.waitFor("app._shiftPhotoCompareContext?.drawingDraft?.state().lastTime>0",'automatic draft',10000);
+    await wait();
+    await reloadApp(page,'reload without saving');
+    const open=async(source,photo=src)=>run(async (source,src,base)=>{
+        await maintenanceLazyFeatures.loadPhotoEffects();
+        window.drawing={
+            layer:()=>document.querySelector('.shift-photo-compare-mark-layer'),
+            wrap:()=>document.querySelector('.shift-photo-compare-image-wrap'),
+            settle:()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done)))),
+            marks:()=>app.captureImageEditSnapshot().wraps[0].marks
+        };
+        await app.openShiftPhotoCompareWithPhotos([{src,marks:[base]}],{source});
+        await drawing.wrap().querySelector(':scope > img').decode();
+        await app._shiftPhotoCompareContext.drawingDraft.ready;await drawing.settle();
+        return app._shiftPhotoCompareContext.drawingDraft.state().backups.length;
+    },source,photo,base);
+    assert.equal(await open('another-source'),0);
+    const other=await run(()=>{const c=document.createElement('canvas');c.width=300;c.height=200;return c.toDataURL();});
+    assert.equal(await open('shift',other),0);
+    assert.equal(await open('shift'),1);
+    const reopenedX=(await marks())[0].imageX;near((await marks())[0].x,before,'does not overwrite on open',.1);
+    await hit('.pe-recover');await actOn('draft-restore');
+    await page.waitFor("!document.querySelector('.photo-annotations').open",'restore draft');
+    near((await marks())[0].imageX,recoveredX,'recovered',.1);
+    await undo();near((await marks())[0].imageX,reopenedX,'cancel recovery',.1);
+    await key('y',2);await settle();
+    near((await marks())[0].imageX,recoveredX,'redo recovery',.1);
+    assert.equal(await run(async()=>{
+        const persist=app.persistImageEditor;
+        try{
+            app.persistImageEditor=async()=>{throw Error('simulated save failure');};
+            return await app.saveShiftPhotoCompare();
+        }finally{app.persistImageEditor=persist;}
+    }),false);
+    await wait();
+    assert.equal(await run(()=>app.saveShiftPhotoCompare()),true);
+    await reloadApp(page,'after explicit save');assert.equal(await open('shift'),0);
+    await openPanel('recovery');await actOn('draft-now');await wait();
+    await actOn('draft-pause');await actOn('draft-pause');
+    assert.equal(await run(()=>app._shiftPhotoCompareContext.drawingDraft.state().paused),true);
+    await close();await reloadApp(page,'after removing draft');assert.equal(await open('shift'),0);
+});
+
+test('photo edit studio: parallel and mirror copies follow their own sources until detached', { timeout: 210000 }, async t => {
+    const { run,page,press,click,drag,mouse,resize,screenshot,layer,bounds,reset,history,settle,near,base,rect,key,act,tab,input,marks,
+        set,actOn,at,enabled,capture,pair,close,undo,screen,studio,choose,tick,trace,again,waitScene,bothMarks,openPanel,hit,visible,data,status,photo,awaitActive,done } = await photoRefinementHarness(t);
+    await reset([{...base,x:39,angle:20}]);await choose();await openPanel('mirror');await waitScene();
+    await tick('元の図形に追従');await done('mirror-apply');
+    let list=await marks();assert.equal(JSON.parse(list[1].editLink).from,list[0].editId);
+    near(list[1].angle,340,'reflected angle',.01);
+    await again();await choose(0);
+    await run(()=>app.editPhotoSelectionByStep('move',60,0));await settle();
+    list=await marks();assert.ok(list[0].x>39);near(list[1].x+list[0].x,100,'parallel drag',.1);
+    await run(()=>{const m=drawing.layer().querySelector('.shift-photo-compare-mark');
+        app.applyShiftPhotoCompareSettingsToMark(m,{angle:337,size:62,stretch:1.3});
+        app.syncShiftPhotoCompareMarks(drawing.wrap());});await settle();
+    list=await marks();near(list[1].angle,23);near(list[1].size,62);near(list[1].stretch,1.3);
+    await openPanel('linked');await set(input('基準線 %'),51);await done('link-update');
+    list=await marks();near(list[1].imageX+list[0].imageX,102,'new axis',.1);
+    await openPanel('linked');await done('link-remove');
+    assert.ok(!(await marks())[1].editLink);await undo();assert.ok((await marks())[1].editLink);
+    await reset();await openPanel('mirror');await waitScene();await set(input('対称描画の操作'),2);
+    await tick('元の図形に追従');await at(studio,.18,.26,.21,.12);await done('mirror-apply');
+    await choose(0);await openPanel('parallel');await waitScene();await tick('元の線に追従');
+    await set(input('コピーする側'),2);await set(input('間隔 px'),10);await done('parallel-apply');
+    await again();list=await marks();assert.equal(list.length,4);
+    const ids=list.map(m=>m.editId);assert.equal(new Set(ids).size,4);
+    for(const m of list.slice(1))assert.equal(JSON.parse(m.editLink).from,ids[0]);
+    const prev=list.map(m=>m.points[0].x);
+    await choose();await run(()=>app.editPhotoSelectionByStep('move',30,0));await settle();
+    list=await marks();const delta=list[0].points[0].x-prev[0];
+    assert.ok(delta>1);near(list[1].points[0].x,prev[1]-delta,'mirrored drag',.15);
+    for(const i of [2,3])near(list[i].points[0].x,prev[i]+delta,'parallel drag',.15);
+    await undo();list=await marks();list.forEach((m,i)=>near(m.points[0].x,prev[i],'undo link',.15));
+});
+
+test('photo edit studio: dimension endpoints follow rotation, movement and changes of scale', { timeout: 210000 }, async t => {
+    const { run,page,press,click,drag,mouse,resize,screenshot,layer,bounds,reset,history,settle,near,base,rect,key,act,tab,input,marks,
+        set,actOn,at,enabled,capture,pair,close,undo,screen,studio,choose,tick,trace,again,waitScene,bothMarks,openPanel,hit,visible,data,status,photo,awaitActive,done } = await photoRefinementHarness(t);
+    await reset([{...base,x:39,layerName:'左の部品'},{...base,mode:'circle',stretch:1,x:60,layerName:'右の部品'}]);
+    await choose(0);await openPanel('attachDim');await waitScene();
+    await set(input('始点の位置'),'right');await set(input('終点の位置'),'left');
+    assert.match(await status(),/px/);await done('dim-attach');
+    const compare=async()=>{
+        const {a,b,x,y}=await run(()=>{
+            const [s,t,m]=drawing.layer().querySelectorAll('.shift-photo-compare-mark'),l=drawing.layer().getBoundingClientRect();
+            const a=app.photoLinkAnchor(s,'right',l),b=app.photoLinkAnchor(t,'left',l);
+            const {start,end}=app.getShiftPhotoCompareArrowEndpointPixels(m,drawing.wrap());
+            return {a,b,x:[start.x-l.left,start.y-l.top],y:[end.x-l.left,end.y-l.top]};
+        });
+        for(const i of [0,1]){near(x[i],a[i],'first anchor',.12);near(y[i],b[i],'last anchor',.12);}
+    };
+    await compare();await again();await compare();
+    const initial=(await marks())[2].text;assert.match(initial,/px/);
+    const pixel=s=>Number(s.match(/[\d.]+/)[0]);
+    for(const [w,h] of [[390,844],[844,390],[1366,900]]){
+        await resize(w,h);await settle();await settle();
+        await compare();
+        near(pixel((await marks())[2].text),pixel(initial),'same photo distance at '+w+'x'+h,1);
+    }
+    await choose(0);await run(()=>app.editPhotoSelectionByStep('move',36,0));await settle();
+    await compare();assert.notEqual((await marks())[2].text,initial);
+    await run(()=>{const m=drawing.layer().querySelector('.shift-photo-compare-mark');
+        app.applyShiftPhotoCompareSettingsToMark(m,{size:56,angle:90});
+        app.savePhotoGuide(drawing.wrap(),{scale:{a:[0,0],b:[.5,0],length:10,unit:'cm'}});
+        app.syncShiftPhotoCompareMarks(drawing.wrap());});await settle();await compare();
+    let list=await marks();assert.match(list[2].text,/cm/);
+    await choose(2);await openPanel('linked');await actOn('link-dimension');await waitScene();
+    assert.equal(await data(input('寸法線')),'1');assert.equal(await data(input('始点の位置')),'right');
+    await set(input('終点の位置'),'center');await done('dim-attach');list=await marks();
+    assert.equal(list.filter(m=>m.mode!=='photoGuide').length,3);assert.equal(list.filter(m=>m.mode==='photoGuide').length,1);assert.equal(JSON.parse(list[2].editLink).b[1],'center');
+    await undo();await compare();
+    await reset([{...base,size:24,stretch:1}]);await choose();await openPanel('attachDim');await waitScene();
+    await set(input('始点の位置'),'right');assert.equal(await enabled('dim-attach'),false);
+    await set(input('始点の位置'),'left');await done('dim-attach');assert.equal((await marks()).length,2);
+    const full=pixel((await marks())[1].text);
+    await resize(568,320);await settle();await settle();
+    near(pixel((await marks())[1].text),full,'stamp at narrowest layout',1);
+    await again();await settle();
+    near(pixel((await marks())[1].text),full,'reopen on small screen',1);
+    await resize(1366,900);await settle();await settle();
+    near(pixel((await marks())[1].text),full,'original size after rotation',1);
+});
+
+test('photo edit studio: three points fit an editable circle with a center and calibrated diameter or radius', { timeout: 210000 }, async t => {
+    const { run,page,press,click,drag,mouse,resize,screenshot,layer,bounds,reset,history,settle,near,base,rect,key,act,tab,input,marks,
+        set,actOn,at,enabled,capture,pair,close,undo,screen,studio,choose,tick,trace,again,waitScene,bothMarks,openPanel,hit,visible,data,status,photo,awaitActive,done } = await photoRefinementHarness(t);
+    await reset();await openPanel('triplet');await waitScene();
+    await at(studio,.3,.5);await at(studio,.5,.5);await at(studio,.7,.5);
+    assert.match(await status(),/直線/);assert.equal(await enabled('circle-apply'),false);
+    await actOn('circle-point-1');await at(studio,.5,.2);
+    assert.match(await status(),/直径.+px.+半径/);
+    await actOn('circle-back');assert.equal(await enabled('circle-apply'),false);
+    await at(studio,.7,.5);await done('circle-apply');await again();
+    let m=(await marks())[0];
+    assert.equal(m.mode,'circle');assert.equal(m.circleReading,'both');near(m.imageX,50,'center X',.3);near(m.imageY,50,'center Y',.3);
+    const readings=text=>text.match(/[0-9.]+/g).map(Number);
+    const [d,r]=readings(m.measureText);near(d,480,'original pixels',4);near(r,240,'radius in pixels',2);
+    await run(()=>{
+        app.savePhotoGuide(drawing.wrap(),{scale:{a:[0,0],b:[.5,0],length:10,unit:'cm'}});
+        app.syncShiftPhotoCompareMarks(drawing.wrap());
+    });await settle();m=(await marks())[0];
+    assert.match(m.measureText,/直径.+cm.+半径.+cm/);near(readings(m.measureText)[0],8,'diameter in cm',.1);
+    await openPanel('triplet');await waitScene();await set(input('円に表示する値'),2);
+    await at(studio,.3,.5);await at(studio,.7,.5);await at(studio,.5,.22);await at(studio,.5,.22,0,-.02);
+    await done('circle-apply');m=(await marks())[1];assert.equal(m.circleReading,'radius');
+    assert.doesNotMatch(m.measureText,/直径/);near(readings(m.measureText)[0],4,'radius in cm',.1);
+    await undo();assert.equal((await marks()).filter(v=>v.mode==='circle').length,1);
+});
+
+test('photo edit studio: all crossings across two or more wires track edits, undo and reopen as a unit', { timeout: 210000 }, async t => {
+    const { run,page,press,click,drag,mouse,resize,screenshot,layer,bounds,reset,history,settle,near,base,rect,key,act,tab,input,marks,
+        set,actOn,at,enabled,capture,pair,close,undo,screen,studio,choose,tick,trace,again,waitScene,bothMarks,openPanel,hit,visible,data,status,photo,awaitActive,done } = await photoRefinementHarness(t);
+    const line={mode:'polyline',size:48,stroke:1,color:'#dc2626',outline:false,polylineEndArrow:false,points:[{x:34,y:50},{x:66,y:50}]};
+    const u={...line,mode:'freehand',color:'#325378',points:[{x:40,y:27},{x:40,y:70},{x:60,y:70},{x:60,y:27}]};
+    const mid={...line,color:'#18af50',points:[{x:50,y:25},{x:50,y:72}]};
+    const effects=async type=>(await marks()).flatMap(d=>JSON.parse(d.wirePaint||'[]')).filter(e=>e.type===type);
+    await reset([line,u,mid]);await openPanel('cross');await waitScene();
+    await set(input('交点の範囲'),1);await awaitActive('wire-follow');assert.match(await status(),/2 \/ 2/);
+    await done('wire-follow');await again();assert.equal((await effects('bridge')).length,2);
+    assert.equal((await effects('gap')).length,2);assert.equal((await marks()).length,3);
+    await choose();await openPanel('cross');await waitScene();assert.equal(await data(input('交点の範囲')),'1');
+    await set(input('交点の範囲'),2);await awaitActive('wire-follow');assert.match(await status(),/3 \/ 3/);
+    await done('wire-follow');assert.equal((await effects('bridge')).length,3);await undo();
+    assert.equal((await effects('bridge')).length,2);await choose();
+    await openPanel('cross');await waitScene();await set(input('交点の範囲'),2);await actOn('wire-1');await awaitActive('wire-follow');
+    await done('wire-follow');await again();assert.equal((await effects('dot')).length,3);
+    assert.equal((await effects('gap')).length,0);assert.equal((await effects('bridge')).length,0);
+    await choose(2);await run(()=>app.editPhotoSelectionByStep('move',45,0));await settle();
+    const dots=await effects('dot');assert.equal(dots.length,3);assert.ok(dots.some(d=>d.p[0]>.52&&d.p[0]<.56));
+    await choose();await openPanel('cross');await waitScene();await set(input('交点の範囲'),2);
+    await actOn('wire-unlink');assert.equal((await effects('dot')).length,0);assert.equal((await marks()).length,3);
+});
+
+test('photo edit studio: magnifier shows only selected live source marks while respecting masks in every output', { timeout: 210000 }, async t => {
+    const { run,page,press,click,drag,mouse,resize,screenshot,layer,bounds,reset,history,settle,near,base,rect,key,act,tab,input,marks,
+        set,actOn,at,enabled,capture,pair,close,undo,screen,studio,choose,tick,trace,again,waitScene,bothMarks,openPanel,hit,visible,data,status,photo,awaitActive,done } = await photoRefinementHarness(t);
+    const lens={...base,x:45,y:50,stretch:1,lensZoom:2,lensX:75,lensY:48,lensWidth:22,lensHeight:20,outline:false,lensLeader:'none'};
+    const source={...base,x:45,y:50,size:30,stretch:1,color:'#ee0b20',fillWithBorder:true,outline:false,layerName:'対象'};
+    const arrow={...source,mode:'arrow',color:'#1199ee',layerName:'矢印',size:32,stretch:1.4};
+    const text={...source,mode:'text',x:42,y:42,size:24,layerName:'文字',text:'検査'};
+    const modes=['live','photo','saved','all','animation','manager'];
+    const sample=async (type,expect)=>{
+        const r=await photo(),pos=[r.x+.75*r.w,r.y+.48*r.h];
+        const [pixel]=await capture(type,[pos]);
+        assert.ok(expect(pixel),type+' '+pixel);
+    };
+    await reset([lens,source,arrow,text]);await choose();await openPanel('ink');await actOn('ink-sources');
+    assert.equal(await run(()=>document.querySelector('.photo-annotations').dataset.panel),'lensMarks');
+    const opt='.pe-lens-items input';
+    assert.equal(await run(s=>document.querySelectorAll(s).length,opt),3);
+    await actOn('lens-all');await awaitActive('lens-marks-apply');await actOn('lens-clear');await hit(opt);
+    await awaitActive('lens-marks-apply');await done('lens-marks-apply');await settle();
+    let list=await marks();assert.deepEqual(JSON.parse(list[0].lensSources),[list[1].editId]);
+    for(const mode of modes)await sample(mode,([r,g,b])=>r>190&&g<60&&b<65);
+    await again();await settle();await choose(1);
+    await run(()=>{const m=drawing.layer().querySelectorAll('.shift-photo-compare-mark')[1];
+        app.applyShiftPhotoCompareSettingsToMark(m,{color:'#0bdf19'});app.syncShiftPhotoCompareMarks(drawing.wrap());});
+    await settle();await settle();
+    for(const mode of modes)await sample(mode,([r,g,b])=>r<60&&g>180&&b<80);
+    list=await marks();await reset(list.map((m,i)=>i===1?{...m,layerHidden:'1'}:m));await settle();
+    for(const mode of ['live','photo','manager'])await sample(mode,([r,g,b])=>!(r<60&&g>180&&b<80));
+    await reset([...list,{...source,mode:'mosaic',size:58}]);await settle();
+    for(const mode of modes)await sample(mode,([r,g,b])=>Math.abs(r-51)<5&&Math.abs(g-65)<5&&Math.abs(b-85)<5);
+    await choose();await openPanel('lensMarks');await actOn('lens-clear');
+    await awaitActive('lens-marks-apply');await done('lens-marks-apply');assert.ok(!(await marks())[0].lensSources);
+    await undo();assert.ok((await marks())[0].lensSources);
+});
+
+test('photo edit studio: pinned palette controls add, exclude and undo areas with a stable mouse and touch target', { timeout: 210000 }, async t => {
+    const { run,page,press,click,drag,mouse,resize,screenshot,layer,bounds,reset,history,settle,near,base,rect,key,act,tab,input,marks,
+        set,actOn,at,enabled,capture,pair,close,undo,screen,studio,choose,tick,trace,again,waitScene,bothMarks,openPanel,hit,visible,data,status,photo,awaitActive,done } = await photoRefinementHarness(t);
+    for(const [w,h,touch] of [[1366,900,false],[390,844,true]]){
+        await resize(w,h);
+        const purple='#7c3aed',dock='.pe-range-dock',count=()=>run(s=>document.querySelector(s+' output').textContent,dock);
+        const nth=n=>layer+'.shift-photo-compare-mark:nth-child('+n+' of .shift-photo-compare-mark)';
+        const action=k=>dock+' [data-range-mode="'+k+'"]';
+        const event=(type,p)=>page.send('Input.dispatchTouchEvent',{type,touchPoints:p?[{id:1,x:p[0],y:p[1]}]:[]});
+        const tap=async s=>{
+            if(!touch)return hit(s);
+            await run(s=>document.querySelector(s).scrollIntoView({block:'nearest'}),s);await settle();
+            const b=await bounds(s);await event('touchStart',[b.cx,b.cy]);await event('touchEnd');await settle();
+        };
+        const sweep=async(i,j)=>{
+            const a=await bounds(nth(i)),b=await bounds(nth(j)),x=a.x-7,y=a.y-7,r=b.x+b.w+7,v=b.y+b.h+7;
+            if(touch){await event('touchStart',[x,y]);await event('touchMove',[r,v]);await event('touchEnd');}
+            else await drag(x,y,r-x,v-y);
+            await settle();
+        };
+        await reset([16,40,62,85].map((x,i)=>({...base,x,y:67,size:36,stretch:1,outline:false,color:i?base.color:purple})));
+        if(touch)await page.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
+        try{
+            await tap('#shift-photo-compare-palette-toggle');await tap('#shift-photo-compare-force-color');
+            await tap('.photo-direct-format');await tap(nth(1));await tap('.photo-direct-format-range');
+            await tap('.pe-range-toggle');assert.equal(await visible(dock),true);
+            const a=await bounds(dock);assert.ok(a.x>=-.5&&a.x+a.w<=w+.5&&a.y+a.h<=h+.5);
+            await sweep(2,2);assert.match(await count(),/対象 1件/);
+            await tap(action('add'));assert.equal(await run(s=>document.querySelector(s).getAttribute('aria-pressed'),action('add')),'true');
+            await sweep(3,4);
+            assert.match(await count(),/対象 3件/);await tap(action('remove'));await sweep(3,3);
+            assert.match(await count(),/対象 2件.*除外 1件/);
+            await tap(dock+' [title="範囲を1つ戻す"]');assert.match(await count(),/対象 3件/);
+            await tap(action('remove'));await sweep(3,3);
+            await tap(dock+' [aria-label="操作バーを上に移す"]');assert.ok((await bounds(dock)).y<a.y);
+            await tap(dock+' [aria-label="操作バーの固定を解除"]');assert.equal(await visible(dock),false);
+            await tap('.photo-direct-paste');
+            assert.deepEqual((await marks()).map(m=>m.color),[purple,purple,base.color,purple]);
+            assert.deepEqual(await history(),[1,0]);
+        }finally{if(touch)await page.send('Emulation.setTouchEmulationEnabled',{enabled:false});}
+    }
+});
+
+test('photo edit studio: similar fill, text and outline use visible paint only and hidden layers do not intercept clicks', { timeout: 210000 }, async t => {
+    const { run,page,press,click,drag,mouse,resize,screenshot,layer,bounds,reset,history,settle,near,base,rect,key,act,tab,input,marks,
+        set,actOn,at,enabled,capture,pair,close,undo,screen,studio,choose,tick,trace,again,waitScene,bothMarks,openPanel,hit,visible,data,status,photo,awaitActive,done } = await photoRefinementHarness(t);
+    const red={...base,fillWithBorder:true,color:'#dc2626'},face={...base,mode:'text',text:'内',size:32};
+    await reset([{...red,x:34}, {...red,x:43,mode:'circle'}, {...red,x:51,color:'#2563eb'},
+        {...base,x:58}, {...face,x:68},{...face,x:72,color:'#2563eb'},
+        {...red,x:34,layerHidden:'1',color:'#111111'},{...base,x:63,mode:'mosaic',size:30}]);
+    const first=await bounds(layer+'.shift-photo-compare-mark');
+    await mouse('mousePressed',first.cx,first.cy);await mouse('mouseReleased',first.cx,first.cy);await settle();
+    assert.equal(await run(()=>app._shiftPhotoCompareSelectedMark?.dataset.editId),(await marks())[0].editId);
+    await openPanel('similar');await tick('同じ種類');await set(input('比較する色'),1);
+    const n=()=>run(()=>document.querySelectorAll('.pe-items .pa-check').length);
+    assert.equal(await n(),2);await hit('.pe-items input');assert.match(await status(),/除外 1件/);
+    await done('similar-select');assert.equal(await run(()=>app.getShiftPhotoCompareSelectedMarks().length),1);
+    await choose(4);await openPanel('similar');await tick('同じ種類');await set(input('比較する色'),2);
+    assert.equal(await n(),1);await set(input('比較する色'),4);assert.equal(await n(),0);
+    await close();await openPanel('layers');await set('.pe-search','モザイク');
+    assert.equal(await enabled('layers-visibility'),false);await close();
+});

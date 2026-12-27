@@ -354,9 +354,14 @@
                 }
                 continue;
             }
-            if(!scale&&k!=='angle')continue;
+            if(!scale&&k!=='angle'&&!d.circleReading)continue;
             const geo=this.photoMeasureGeometry(m,projection);
             if(!geo){delete d.measureKind;delete d.measureText;continue;}
+            if(k==='diameter'&&d.circleReading){
+                const text=this.photoCircleReading(wrap,r,distance(...geo.pts),scale,geo.ellipse&&d.circleReading!=='center'?'width':d.circleReading);
+                if(text!==d.measureText)d.measureText=text;
+                continue;
+            }
             let value=this.isPhotoCurve?.(k)?this.photoEstimateLength(scale,r.width,r.height,geo.pixels):this.photoMeasureValue(k,geo.pts,scale,r.width,r.height);
             if(k==='area'&&geo.rings.length>1){
                 const ratio=this.photoEstimateLength(scale,r.width,r.height,1);
@@ -379,9 +384,11 @@
         if(!g||!d.measureText)return;
         const u=sizeScale||1;
         ctx.save();ctx.lineCap='round';
+        if(d.circleReading)this.paintPhotoCenterPoint(ctx,g.anchor,u,color(d.color));
+        if(d.circleReading==='center'){ctx.restore();return;}
         if(k==='diameter'||k==='angle'){
             ctx.beginPath();
-            if(k==='diameter'){ctx.moveTo(...g.pts[0]);ctx.lineTo(...g.pts[1]);}
+            if(k==='diameter'){ctx.moveTo(...(d.circleReading==='radius'?g.anchor:g.pts[0]));ctx.lineTo(...g.pts[1]);}
             else{
                 const [a,b,c]=g.pts,start=Math.atan2(a[1]-b[1],a[0]-b[0]),end=Math.atan2(c[1]-b[1],c[0]-b[0]);
                 const r=Math.min(25*u,distance(a,b)*.44,distance(c,b)*.44);
@@ -399,7 +406,7 @@
         ctx.restore();
     };
     P.renderPhotoReadings=function (layer) {
-        const list=layer.querySelectorAll('.shift-photo-compare-mark[data-measure-kind]:not(.shift-photo-compare-animation-hidden,.photo-appearance-source,.photo-cut-source,[data-animation-ghost="1"])');
+        const list=layer.querySelectorAll('.shift-photo-compare-mark[data-measure-kind]:not([data-layer-hidden],.shift-photo-compare-animation-hidden,.photo-appearance-source,.photo-cut-source,[data-animation-ghost="1"])');
         let c=layer.querySelector(':scope > .photo-measure-readings');
         if(!list.length){c?.remove();return;}
         const {width,height}=layer.getBoundingClientRect();

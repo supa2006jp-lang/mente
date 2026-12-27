@@ -94,7 +94,7 @@
         const links=parse(raw,9000);
         if(!Array.isArray(links)||links.length>32)return [];
         return links.filter(v=>id(v?.to)&&Number.isFinite(v.at)&&v.at>=0&&v.at<=1&&Number.isFinite(v.radius)&&v.radius>=1&&v.radius<=80)
-            .map(({to,at,radius,flip,dot})=>({to,at,radius,flip:!!flip,dot:!!dot}));
+            .map(({to,at,radius,flip,dot,all})=>({to,at,radius,flip:!!flip,dot:!!dot,...(all===true?{all:true}:{})}));
     };
     P.photoWireDecorations=function(raw){
         const effects=parse(raw,20000);
@@ -131,7 +131,7 @@
         const b=this.photoWireLinks(second.dataset.wireLinks).find(v=>v.to===first.dataset.wireId);
         return a?{...a,reversed:false}:b?{...b,reversed:true}:null;
     };
-    P.setPhotoWirePair=function(first,second,info){
+    P.setPhotoWirePair=function(first,second,info,defer=false){
         if(!first||!second||first===second)return false;
         const a=first.dataset,b=second.dataset;
         const top=this.photoWireLinks(a.wireLinks).filter(q=>q.to!==b.wireId);
@@ -143,13 +143,13 @@
         }
         put(a,'wireLinks',top.length?JSON.stringify(top):null);
         put(b,'wireLinks',bottom.length?JSON.stringify(bottom):null);
-        this.refreshPhotoWires(first.parentElement,true);
+        if(!defer)this.refreshPhotoWires(first.parentElement,true);
         return true;
     };
-    P.photoWirePlan=function(A,B,config,rect,gap){
+    P.photoWirePlan=function(A,B,config,rect,gap,picked){
         const l=this.photoPathLength(A),n=this.photoPathLength(B);
         if(!l||!n)return null;
-        const site=this.photoWireCrossings(A,B).sort((p,q)=>Math.abs(p.first/l-config.at)-Math.abs(q.first/l-config.at))[0];
+        const site=picked||this.photoWireCrossings(A,B).sort((p,q)=>Math.abs(p.first/l-config.at)-Math.abs(q.first/l-config.at))[0];
         if(!site)return null;
         const norm=p=>[+(p[0]/rect.width).toFixed(9),+(p[1]/rect.height).toFixed(9)];
         if(config.dot)return {dot:{type:'dot',p:norm(site.p),radius:config.radius}};
@@ -161,6 +161,65 @@
             bridge:{type:'bridge',a:(site.first-r)/l,b:(site.first+r)/l,start:norm(jump.arc[0]),end:norm(jump.arc.at(-1)),flip:!!config.flip},
             gap:{type:'gap',a:this.photoPathLength(jump.lower[0])/n,b:1-this.photoPathLength(jump.lower[1])/n}
         };
+    };
+    // Generate the same arc and gap for a single pick, a pair of polylines
+    // and a whole conductor. Use neighbouring sites to keep arches apart.
+    const lineWidth=d=>(+d.size||56)*.08*(+d.stroke||1)+(d.outline!=='0'?2*(+d.outerOutlineWidth||6):0);
+    P.photoWireBatch=function(A,entries,rect){
+        const l=this.photoPathLength(A),picks=[];
+        if(!l)return [];
+        for(const source of entries){
+            const {path:B,entry}=source,n=this.photoPathLength(B);
+            if(!n)continue;
+            const sites=this.photoWireCrossings(A,B);
+            if(!sites.length)continue;
+            const chosen=entry.all?sites:[sites.reduce((p,q)=>Math.abs(p.first/l-entry.at)<=Math.abs(q.first/l-entry.at)?p:q)];
+            for(const site of chosen)picks.push({source,site});
+        }
+        picks.sort((a,b)=>a.site.first-b.site.first);
+        const out=[];
+        for(const [i,{site,source}] of picks.entries()){
+            const {other,path:B,entry,gap}=source;
+            const before=site.first-(picks[i-1]?.site.first??-Infinity),after=(picks[i+1]?.site.first??Infinity)-site.first;
+            const config={...entry,at:site.first/l};
+            if(!config.dot&&entry.all)config.radius=Math.min(config.radius,(Math.min(before,after)-.4)/2);
+            const plan=this.photoWirePlan(A,B,config,rect,gap,site);
+            if(plan)out.push({other,plan,site});
+        }
+        return out;
+    };
+    P.photoWireBatchPreview=function(top,others,config,rect){
+        const path=this.photoPathPixels(top.dataset,rect),width=lineWidth(top.dataset);
+        let count=0;
+        const pairs=[];
+        for(const other of others){
+            if(other===top||other.dataset.layerHidden)continue;
+            const b=this.photoPathPixels(other.dataset,rect);
+            const sites=this.photoWireCrossings(path,b);
+            if(!sites.length)continue;
+            count+=sites.length;
+            pairs.push({other,path:b,entry:config,gap:(width+lineWidth(other.dataset))/2+2});
+            if(count>64||pairs.length>32)break;
+        }
+        const touched=pairs.map(p=>p.other);
+        const old=this.photoWireLinks(top.dataset.wireLinks).filter(v=>!touched.some(m=>m.dataset.wireId===v.to));
+        const excess=count>64||pairs.length+old.length>32;
+        const plans=excess?[]:this.photoWireBatch(path,pairs,rect);
+        const paint=new Map([top,...touched].map(m=>[m,[]]));
+        for(const {other,plan} of plans){
+            if(plan.dot)paint.get(top).push(plan.dot);
+            else{paint.get(top).push(plan.bridge);paint.get(other).push(plan.gap);}
+        }
+        return {count,excess,plans,paint,touched,config};
+    };
+    P.setPhotoWireBatch=function(first,others,info){
+        const list=[...new Set(others)].filter(m=>m!==first);
+        if(!list.length||list.some(m=>!m||m.parentElement!==first.parentElement))return false;
+        const prior=this.photoWireLinks(first.dataset.wireLinks).filter(q=>!list.some(m=>m.dataset.wireId===q.to));
+        if(info&&prior.length+list.length>32)return false;
+        for(const other of list)this.setPhotoWirePair(first,other,info,true);
+        this.refreshPhotoWires(first.parentElement,true);
+        return true;
     };
     const wireCache=new WeakMap();
     P.refreshPhotoWires=function(layer,remove=false){
@@ -179,24 +238,26 @@
             keys.set(d.wireId,m);work.set(m,[]);
         }
         const cache=wireCache.get(layer)||new Map(),next=new Map();
-        const width=d=>(+d.size||56)*.08*(+d.stroke||1)+(d.outline!=='0'?2*(+d.outerOutlineWidth||6):0);
         const record=(m,v)=>{const table=work.get(m);if(table.length<64)table.push(v);};
         for(const [from,m] of keys){
             const d=m.dataset,links=this.photoWireLinks(d.wireLinks);
             if(!links.length)continue;
-            const kept=[];
+            const kept=[],pairs=[];
             for(const entry of links){
                 const other=keys.get(entry.to);if(!other||other===m)continue;
                 kept.push(entry);uses.add(from);uses.add(entry.to);
-                const b=other.dataset,code=from+'|'+entry.to;
-                const gap=(width(d)+width(b))/2+2;
-                const signature=[rect.width,rect.height,d.points,b.points,JSON.stringify(entry),gap].join('|');
-                const prior=cache.get(code);
-                const plan=prior?.signature===signature?prior.plan:this.photoWirePlan(this.photoPathPixels(d,rect),this.photoPathPixels(b,rect),entry,rect,gap);
-                next.set(code,{plan,signature});
-                if(!plan)continue;
-                if(plan.dot)record(list.indexOf(m)>list.indexOf(other)?m:other,plan.dot);
-                else {record(m,plan.bridge);record(other,plan.gap);}
+                if(!d.layerHidden&&!other.dataset.layerHidden)pairs.push({entry,other,gap:(lineWidth(d)+lineWidth(other.dataset))/2+2});
+            }
+            if(pairs.length){
+                const signature=[rect.width,rect.height,d.points,...pairs.flatMap(p=>[p.other.dataset.points,JSON.stringify(p.entry),p.gap])].join('|');
+                const prior=cache.get(m);
+                const plans=prior?.signature===signature&&pairs.every((p,i)=>prior.others[i]===p.other)?prior.plans:
+                    this.photoWireBatch(this.photoPathPixels(d,rect),pairs.map(p=>({...p,path:this.photoPathPixels(p.other.dataset,rect)})),rect);
+                next.set(m,{signature,plans,others:pairs.map(p=>p.other)});
+                for(const {other,plan} of plans){
+                    if(plan.dot)record(list.indexOf(m)>list.indexOf(other)?m:other,plan.dot);
+                    else if(work.get(m).length<64&&work.get(other).length<64){record(m,plan.bridge);record(other,plan.gap);}
+                }
             }
             if(remove&&kept.length!==links.length)put(d,'wireLinks',kept.length?JSON.stringify(kept):null);
         }

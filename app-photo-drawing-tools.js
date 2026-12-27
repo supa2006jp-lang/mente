@@ -39,7 +39,7 @@
 
     // The same optional fields round-trip through saved versions, undo, and DOM data attributes.
     P.photoDrawingFields = function (data) {
-        const fields = this.photoAnnotationFields(data);
+        const fields = Object.assign(this.photoAnnotationFields(data), this.photoStudioFields?.(data));
         if (isShape(data.mode)) {
             if (validId(data.shapeId)) fields.shapeId = data.shapeId;
             if (num(data.spotlight) > 0) fields.spotlight = clamp(num(data.spotlight), 15, 85);
@@ -435,7 +435,7 @@
         setLensCenter(d, center.x, center.y, photo, { edgeX, edgeY });
     }
     P.photoLensBox = lensBox;
-    function paintMagnified(app, ctx, source, lens, image, photo, masked, stamps) {
+    function paintMagnified(app, ctx, source, lens, image, photo, masked, stamps, overlay) {
         const { x, y, zoom, sizeScale } = lens;
         ctx.translate(x, y);
         ctx.scale(zoom, zoom);
@@ -449,6 +449,7 @@
                 outlineEnabled: d.outline !== '0', outerOutlineColor: d.outerOutlineColor || '#ffffff'
             });
         }
+        if (overlay) ctx.drawImage(overlay.pad, overlay.x, overlay.y, overlay.w, overlay.h);
         // Never expose original pixels behind a mosaic, even if the mask belongs to a shared layer.
         for (const box of masked) {
             const mask = trace(new Path2D(), box);
@@ -523,7 +524,7 @@
         lines.forEach((text, index) => ctx.fillText(text, x + w / 2,
             y + h / 2 + (index - (lines.length - 1) / 2) * font * 1.29, w - font));
     }
-    function drawLens(app, ctx, source, lens, image, photo, masked, stamps, ink) {
+    function drawLens(app, ctx, source, lens, image, photo, masked, stamps, ink, overlay) {
         if (ink.some(s => s.both)) app.paintPhotoLensInk(ctx, {
             ...lens, x: source.x, y: source.y, w: lens.w / lens.zoom, h: lens.h / lens.zoom
         }, ink, true);
@@ -557,7 +558,7 @@
         ctx.save();
         ctx.clip(frame);
         ctx.save();
-        paintMagnified(app, ctx, source, lens, image, photo, masked, stamps);
+        paintMagnified(app, ctx, source, lens, image, photo, masked, stamps, overlay);
         ctx.restore();
         app.paintPhotoLensInk(ctx, lens, ink);
         ctx.restore();
@@ -566,7 +567,7 @@
         ctx.restore();
     }
 
-    P.photoLensPad = function (mark) {
+    P.photoLensPad = function (mark, options = {}) {
         const layer = layerOf(wrapOf(mark)), bounds = layer?.getBoundingClientRect();
         if (!bounds?.width || !mark.dataset.lensZoom) return null;
         const { image, photo } = localPhoto(this, layer, bounds);
@@ -574,13 +575,14 @@
         const projection = projected(bounds, bounds);
         const source = geometry(mark, projection), lens = lensBox(source, photo, mark.dataset);
         const masked = sharedMasks(layer, r => projected(r, bounds)), stamps = [];
-        const marks = Array.from(layer.querySelectorAll(markSelector));
+        const marks = Array.from(layer.querySelectorAll(markSelector)).filter(m => m.dataset.layerHidden !== '1');
         for (const m of marks) if (m.dataset.mode === 'mosaic') masked.push(geometry(m, projection));
         for (const m of marks.slice(0, marks.findIndex(hasEffect))) {
             const img = m.dataset.mode === 'image' && m.querySelector('img');
             if (img?.naturalWidth) stamps.push({ mark: m, img, projection });
         }
         const pad = document.createElement('canvas'), scale = 1440 / Math.max(lens.w, lens.h);
+        if (options.prepare) return { source, lens, projection, marks, scale };
         pad.width = Math.max(1, Math.round(lens.w * scale));
         pad.height = Math.max(1, Math.round(lens.h * scale));
         const ctx = pad.getContext('2d');
@@ -591,7 +593,7 @@
         ctx.clip(trace(new Path2D(), lens));
         ctx.fillStyle = '#172033';
         ctx.fillRect(lens.x - lens.w - lens.h, lens.y - lens.w - lens.h, (lens.w + lens.h) * 2, (lens.w + lens.h) * 2);
-        paintMagnified(this, ctx, source, lens, image, photo, masked, stamps);
+        paintMagnified(this, ctx, source, lens, image, photo, masked, stamps, options.overlay);
         return { pad, box: { mode: lens.mode, x: pad.width / 2, y: pad.height / 2, w: pad.width, h: pad.height } };
     };
 
@@ -655,7 +657,7 @@
         ctx.stroke();
         ctx.restore();
     }
-    P.drawPhotoEffects = function (ctx, marks, projection, image, photo, masks = [], stamps = [], preview = null, live = false) {
+    P.drawPhotoEffects = function (ctx, marks, projection, image, photo, masks = [], stamps = [], preview = null, live = false, prepared = null) {
         const dim = m => live && m.classList?.contains('photo-focus-muted') ? .19 : 1;
         const paintInk = (g, m) => {
             g.save(); g.globalAlpha *= dim(m);
@@ -692,9 +694,13 @@
                 ctx.fill(frame);
                 ctx.restore();
             }
+            const budget = 14000000 / Math.max(1, lenses.filter(o => o.mark.dataset.lensSources).length);
             for (const { mark, source, lens } of lenses) {
                 ctx.save(); ctx.globalAlpha *= dim(mark);
-                drawLens(this, ctx, source, lens, image, photo, masked, stamps, this.photoLensStrokes(mark.dataset.lensInk));
+                const overlay = live && mark.dataset.lensSources
+                    ? this.photoLensSourceLayer(mark, marks, project, source, lens, Math.hypot(ctx.getTransform().a, ctx.getTransform().b), { live, budget })
+                    : prepared?.get(mark);
+                drawLens(this, ctx, source, lens, image, photo, masked, stamps, this.photoLensStrokes(mark.dataset.lensInk), overlay);
                 ctx.restore();
             }
             ctx.restore();
@@ -735,6 +741,7 @@
         [m.style.left, m.style.top, m.dataset.mode, m.dataset.size, m.dataset.angle, m.dataset.stretch, m.dataset.stretchY, m.dataset.shapeVertices, m.dataset.cornerRound, m.dataset.extraContours])].join('/');
     P.refreshPhotoArrows = function (wrap, removeOrphans = false) {
         const layer = layerOf(wrap);
+        this.refreshPhotoDependencies?.(layer,removeOrphans);
         this.refreshPhotoPens?.(layer,removeOrphans);
         this.refreshPhotoLeaders?.(layer, removeOrphans);
         this.refreshPhotoWires?.(layer,removeOrphans);
@@ -885,6 +892,7 @@
     };
     const hasEffect = mark => !!(mark.dataset.spotlight || mark.dataset.lensZoom || mark.dataset.highlighter);
     P.photoEffectMarks = async function (ctx, marks, projection, image, photo, masks, options = {}) {
+        marks = marks.filter(m => m.dataset.layerHidden !== '1');
         const first = marks.findIndex(hasEffect);
         if (first < 0) return marks;
         const project = mark => typeof projection === 'function' ? projection(mark) : projection;
@@ -904,12 +912,23 @@
                 } catch { /* Failed stamps are omitted by the normal export as well. */ }
             }
         }
-        this.drawPhotoEffects(ctx, marks, projection, image, photo, masks, stamps);
+        const overlays = new Map();
+        if (image && photo && magnify) {
+            const bound = marks.filter(m => m.dataset.lensZoom && m.dataset.lensSources);
+            for (const mark of bound) {
+                const source = geometry(mark, project(mark)), lens = lensBox(source, photo, mark.dataset);
+                const density = Math.hypot(ctx.getTransform().a, ctx.getTransform().b);
+                const overlay = await this.photoLensSourceLayer(mark, marks, project, source, lens, density, { budget: 14000000 / bound.length });
+                if (overlay) overlays.set(mark, overlay);
+            }
+        }
+        this.drawPhotoEffects(ctx, marks, projection, image, photo, masks, stamps, null, false, overlays);
+        for (const { pad } of overlays.values()) pad.width = pad.height = 1;
         return marks.slice(first).filter(m => !m.dataset.highlighter);
     };
     P.photoWrapOutputMarks = async function (ctx, wrap, image, photo, options = {}, marks = null) {
         const raw = marks || this.getShiftPhotoCompareOutputMarks(wrap, options);
-        const list = raw.filter(m => m.dataset.mode !== 'registration');
+        const list = raw.filter(m => m.dataset.mode !== 'registration' && m.dataset.layerHidden !== '1');
         const saved = raw.find(m => m.dataset.mode === 'registration');
         const data = saved?.dataset || (Array.isArray(options.marks) ? null : this.photoRegistration(wrap));
         image = this.paintPhotoRegistration(ctx, image, photo, data);
@@ -933,7 +952,7 @@
         let canvas = layer.querySelector(':scope > .photo-drawing-effects');
         if (!canvas && !layer.querySelector('[data-lens-zoom],[data-spotlight],[data-highlighter]')) return;
         const marks = Array.from(layer.querySelectorAll(previewSelector)).filter(mark =>
-            !mark.matches('.shift-photo-compare-animation-hidden, .photo-appearance-source, .photo-cut-source') && mark.style.display !== 'none');
+            mark.dataset.layerHidden !== '1' && !mark.matches('.shift-photo-compare-animation-hidden, .photo-appearance-source, .photo-cut-source') && mark.style.display !== 'none');
         const first = marks.findIndex(hasEffect);
         if (first < 0) {
             canvas?.remove();
@@ -1970,6 +1989,7 @@
         this.initializePhotoAnnotationEditor(overlay, context, listeners.signal);
         this.initializePhotoQuickControls(overlay, context, listeners.signal);
         this.installPhotoStackPress(overlay, context, listeners.signal);
+        this.installPhotoEditStudio?.(overlay, context, listeners.signal);
         const grid = overlay.querySelector('.shift-photo-compare-grid');
         let frame = 0;
         const pending = new Set();
@@ -2001,7 +2021,7 @@
                 if (!localLayer(layer) && (type === 'childList' || target.dataset.mode === 'mosaic')) {
                     grid.querySelectorAll('.shift-photo-compare-mark-layer:has([data-lens-zoom],[data-auto-route])').forEach(queue);
                 }
-                if (layer.querySelector('[data-lens-zoom],[data-spotlight],[data-highlighter],[data-arrow-target],[data-leader-for],[data-corner-round],[data-measure-kind],[data-pen-frame],[data-line-sections],[data-auto-edge],[data-wire-id],.photo-line-paint,.photo-measure-readings,.photo-drawing-effects,.photo-registration,[data-line-alpha],[data-fill-alpha],[data-curve],[data-shape-vertices],[data-arc-sweep],.photo-custom-ink,[data-mode="arrow"],[data-copy-group]') ||
+                if (layer.querySelector('[data-edit-link],[data-lens-zoom],[data-spotlight],[data-highlighter],[data-arrow-target],[data-leader-for],[data-corner-round],[data-measure-kind],[data-pen-frame],[data-line-sections],[data-auto-edge],[data-wire-id],.photo-line-paint,.photo-measure-readings,.photo-drawing-effects,.photo-registration,[data-line-alpha],[data-fill-alpha],[data-curve],[data-shape-vertices],[data-arc-sweep],.photo-custom-ink,[data-mode="arrow"],[data-copy-group]') ||
                     layer.parentElement?.querySelector(':scope > .photo-aligned-base')) queue(layer);
             }
         });
@@ -2009,9 +2029,9 @@
             changes.observe(grid, { subtree: true, childList: true, attributes: true, attributeFilter: [
                 'class', 'style', 'data-points', 'data-lens-zoom', 'data-lens-x', 'data-lens-y', 'data-lens-width', 'data-lens-height', 'data-spotlight',
                 'data-lens-color', 'data-lens-stroke', 'data-lens-round', 'data-lens-shadow', 'data-lens-leader',
-                'data-lens-caption', 'data-lens-caption-side', 'data-highlighter', 'data-arrow-target', 'data-mode', 'data-color', 'data-size', 'data-angle', 'data-stroke',
-                'data-stretch', 'data-stretch-y', 'data-shape-vertices', 'data-corner-round', 'data-extra-contours', 'data-leader-for', 'data-leader-id', 'data-measure-kind', 'data-measure-text', 'data-text', 'data-arc-sweep', 'data-lens-ink', 'data-line-alpha', 'data-fill-alpha', 'data-curve', 'data-dashed',
-                'data-inner-outline', 'data-outline', 'data-fill-pattern', 'data-fill-with-border', 'data-arrow-head-hidden', 'data-copy-group', 'data-auto-edge', 'data-line-sections', 'data-wire-paint', 'data-wire-id', 'data-chain-dims', 'data-chain-axes', 'data-pen-parent', 'data-auto-route', 'data-route-pins'
+                'data-layer-hidden','data-edit-link','data-lens-sources','data-lens-caption', 'data-lens-caption-side', 'data-highlighter', 'data-arrow-target', 'data-mode', 'data-color', 'data-size', 'data-angle', 'data-stroke',
+                'data-stretch', 'data-stretch-y', 'data-shape-vertices', 'data-corner-round', 'data-extra-contours', 'data-leader-for', 'data-leader-id', 'data-measure-kind', 'data-measure-text', 'data-wire-paint', 'data-auto-measure', 'data-outer-outline-color', 'data-inner-outline-color', 'data-fill-color', 'data-text-effect', 'data-font', 'data-text', 'data-arc-sweep', 'data-lens-ink', 'data-line-alpha', 'data-fill-alpha', 'data-curve', 'data-dashed',
+                'data-inner-outline', 'data-outline', 'data-fill-pattern', 'data-fill-with-border', 'data-arrow-head-hidden', 'data-copy-group', 'data-auto-edge', 'data-line-sections', 'data-wire-id', 'data-chain-dims', 'data-chain-axes', 'data-pen-parent', 'data-auto-route', 'data-route-pins'
             ] });
             grid.addEventListener('load', e => {
                 if (e.target.matches('.shift-photo-compare-image-wrap > img, .shift-photo-compare-mark.image > img')) queue(layerOf(wrapOf(e.target)));

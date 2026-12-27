@@ -39,7 +39,7 @@
     P.photoInkEditor = function (ui) {
         const { app, wraps, body, selected, primary, say, commit, node, row, button, select, check, hint,
             photoName, wrapOf, stateOf, markSelector, minmax, keyboard } = ui;
-        const lenses = wraps.flatMap(w => Array.from(w.querySelectorAll(markSelector + '[data-lens-zoom]')));
+        const lenses = wraps.flatMap(w => Array.from(w.querySelectorAll(markSelector + '[data-lens-zoom]:not([data-layer-hidden])')));
         if (!lenses.length) {
             hint(body, '「描画」の「拡大窓」を押し、拡大したい場所をドラッグしてください。作った窓をここで大きく開いて編集できます。');
             return;
@@ -53,6 +53,11 @@
             try{ui.render('align');}finally{delete ui.context._comparisonView;delete ui.context._compareLens;}
         },'ink-split');
         compare.hidden=wraps.length<2;compare.disabled=true;
+        const reflect=button(bar,'元の図形を反映',()=>{
+            if(drag||!mark||original!==JSON.stringify(strokes))return;
+            ui.context.lensMarksTarget=mark;
+            ui.render('lensMarks');
+        },'ink-sources');
         const objects = select(bar, '線を選択', ['未選択']);
         const both = check(bar, '元写真にも表示', false);
         const controls = row(body), buttons = {};
@@ -204,6 +209,8 @@
             const dirty = original !== JSON.stringify(strokes);
             chooser.disabled = !!drag || (dirty && lenses.length > 1);
             compare.disabled=!!drag||dirty;compare.title=dirty?'先に窓の描画を反映してください':'この拡大範囲で変更前と変更後を比較します';
+            reflect.disabled=locked||!!drag||dirty;
+            reflect.title=dirty?'先に窓の描画を反映してください':'元写真の図形・文字を選んで窓にも表示します';
             apply.disabled = locked || !!drag || !dirty;
             canvas.style.cursor = picking ? 'default' : 'crosshair';
             description.textContent = tool==='eraser'?'なぞった部分だけを消します。元写真は変わりません。消し幅は窓の短辺に対する割合です。':
@@ -234,6 +241,12 @@
             tool = strokes.length ? 'select' : 'pen';
             history = []; future = []; cycle = []; index = -1; drag = hover = null;
             refresh();
+            if (mark.dataset.lensSources) {
+                const current=mark;
+                app.photoLensPreviewWithSources(current).then(preview=>{
+                    if(preview&&mark===current&&canvas.isConnected){base=preview.pad;paint();}
+                }).catch(error=>console.warn('Lens drawing preview',error));
+            }
         }
         canvas.dataset.touchAim='1';
         function coords(e) {
