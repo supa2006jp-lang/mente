@@ -29,6 +29,7 @@ export function deferredTool(label,load,install,{notify=()=>{},context=()=>null}
 // Commands register their buttons at startup. Only the interactive editor,
 // its preview geometry and pointer handlers wait for the first open.
 let opening;
+export function isEditorOpening(){return !!opening?.pending;}
 export function cancelEditorOpen(){
  const current=opening;
  if(!current)return false;

@@ -142,7 +142,7 @@ import {createCadWorkflow} from './cad-workflow.js';
 const outputDialog=appEditor('出力',()=>import('./export-command.js'),m=>m.createOutputDialog());
 let reinforcementRibController,ribRemovalController;
 import {faceShortcut} from './print-support-shortcut.js';
-import {deferredTool,lazyEditor,cancelEditorOpen} from './deferred-tool.js';
+import {deferredTool,lazyEditor,cancelEditorOpen,isEditorOpening} from './deferred-tool.js';
 import {mergeSupportPackages,supportHistoryFeature} from './print-support-batch.js';
 import {printSupport3mf,savePrintSupport3mf} from './print-support-3mf.js';
 let printSupportController=null,failureRecovery=null,supportShortcut=null;
@@ -2919,7 +2919,10 @@ async function verifyLoadedProjectDisplay(original,displayCheck,stream){
  let live=original,settled=false;
  const signal=detailController.signal;
  const current=()=>documentRevision===projectDocumentRevision&&features===live&&!signal.aborted;
- const busy=()=>stage!=='model'||selectionBodyIds().length||document.querySelector('dialog[open]')||moveTool?.active||projectSaving||color3mfBusy||stlExportBusy||$('section-panel')?.hidden===false;
+ // Cold tools capture the current feature list before their dialog exists.
+ // Replacing that list during the import would discard a valid first click.
+ const busy=()=>stage!=='model'||selectionBodyIds().length||isEditorOpening()||drawingTool.pending||supportTool.pending||
+  document.querySelector('dialog[open]')||moveTool?.active||projectSaving||color3mfBusy||stlExportBusy||$('section-panel')?.hidden===false;
  stream?.bind({signal,priority:priorityAt(camera,selectionBodyIds()),apply(record,commit){
   if(!current()||modified||busy())return false;
   const next=applyProjectDisplayRepairs(live,[record]);

@@ -117,12 +117,25 @@ try{
  assert.equal(requests.filter(p=>delayed.test(p)).length,1);
  console.log('PASS lazy text import, cancel, reopen and real glyph layout');
  await open(page,'view.forma',scene);await waiting(page);await clean(page);
+ // Finish verification precisely between the first output click and the
+ // lazy chunk arriving. Both that click and the final repair must survive.
+ let exportStarted,allowExport;
+ const loadingExport=new Promise(done=>{exportStarted=done;});
+ const exportGate=new Promise(done=>{allowExport=done;});
+ const lazyExport=/\/lazy-export-command-[^/]+\.js(?:\?.*)?$/;
+ await page.route(lazyExport,async route=>{exportStarted();await exportGate;await route.continue();});
+ await click('export');
+ await Promise.race([loadingExport,page.waitForTimeout(5000)]);
+ assert.ok(requests.some(p=>lazyExport.test(p)));
  await page.evaluate(()=>window.resumeDisplay());
+ await page.waitForTimeout(400);
+ allowExport();
+ await page.locator('#export-dialog[open]').waitFor();
+ await page.keyboard.press('Escape');await page.locator('#export-dialog').waitFor({state:'hidden'});
  await page.waitForFunction(()=>JSON.parse(document.getElementById('canvas-host').dataset.projectDisplayRepair||'{}').count===36);
  await clean(page);
  assert.equal(await page.locator('#body-count').textContent(),'36');
- await click('export');await page.locator('#export-dialog[open]').waitFor();
- await page.keyboard.press('Escape');await page.locator('#export-dialog').waitFor({state:'hidden'});
+ console.log('PASS initial output click survives final display repair');
  assert.ok(requests.some(p=>p.includes('lazy-export-command-')));
  console.log('PASS unchanged cold load, before and after final receipt');
  await page.evaluate(()=>sessionStorage.setItem('ui-refresh','1'));
