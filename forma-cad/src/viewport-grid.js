@@ -20,12 +20,49 @@ export function viewportGridLayout(view,snapStep){
  return {step,divisions,u,v,bounds:{u:[u-half,u+half],v:[v-half,v+half]}};
 }
 
+// Keep the oriented bounds in world space. Projecting their three half-axes
+// gives the same extrema as transforming eight corners on every camera move.
+// No reference to a removed object is kept alive by this cache.
+const depthBounds=new WeakMap();
+function worldBounds(object,g){
+ let entry=depthBounds.get(object);
+ const position=g.attributes.position,world=object.matrixWorld;
+ if(!g.boundingBox||(entry?.geometry===g&&(entry.position!==position||entry.version!==position.version)))g.computeBoundingBox();
+ const box=g.boundingBox;
+ if(!box||box.isEmpty())return;
+ if(entry&&entry.geometry===g&&entry.position===position&&entry.version===position.version&&
+    entry.matrix.equals(world)&&entry.box.equals(box))return entry;
+ if(!entry){
+  entry={box:new THREE.Box3(),matrix:new THREE.Matrix4(),center:new THREE.Vector3(),
+   x:new THREE.Vector3(),y:new THREE.Vector3(),z:new THREE.Vector3()};
+  depthBounds.set(object,entry);
+ }
+ entry.geometry=g;entry.position=position;entry.version=position.version;
+ entry.box.copy(box);entry.matrix.copy(world);
+ box.getCenter(entry.center).applyMatrix4(world);
+ for(const [index,key] of ['x','y','z'].entries())
+  entry[key].setFromMatrixColumn(world,index).multiplyScalar((box.max[key]-box.min[key])/2);
+ return entry;
+}
+
 // Move along the view direction only: screen positions and zoom stay unchanged,
 // while both rendering and picking start in front of the visible geometry.
 export function fitCameraDepth(camera,target,objects){
  const direction=camera.position.clone().sub(target).normalize();if(!direction.lengthSq())return;
  let low=Infinity,high=-Infinity;const point=new THREE.Vector3();
- function visit(object){if(!object.visible)return;const g=object.geometry;if(g?.attributes?.position){if(!g.boundingBox)g.computeBoundingBox();const box=g.boundingBox;if(box&&!box.isEmpty())for(const x of [box.min.x,box.max.x])for(const y of [box.min.y,box.max.y])for(const z of [box.min.z,box.max.z]){point.set(x,y,z).applyMatrix4(object.matrixWorld).sub(target);const depth=point.dot(direction);low=Math.min(low,depth);high=Math.max(high,depth);}}for(const child of object.children)visit(child);}
+ function visit(object){
+  if(!object.visible)return;
+  const g=object.geometry;
+  if(g?.attributes?.position){
+   const bounds=worldBounds(object,g);
+   if(bounds){
+    const depth=point.subVectors(bounds.center,target).dot(direction);
+    const radius=Math.abs(bounds.x.dot(direction))+Math.abs(bounds.y.dot(direction))+Math.abs(bounds.z.dot(direction));
+    low=Math.min(low,depth-radius);high=Math.max(high,depth+radius);
+   }
+  }
+  for(const child of object.children)visit(child);
+ }
  for(const object of objects){object.updateWorldMatrix(true,true);visit(object);}if(!Number.isFinite(low)||!Number.isFinite(high))return;
  const padding=Math.max(10,Math.max(camera.top-camera.bottom,camera.right-camera.left)/camera.zoom*.02),distance=Math.max(180,high+padding),far=Math.max(1000,distance-low+padding);
  const moved=Math.abs(camera.position.distanceTo(target)-distance)>.001,changed=Math.abs(camera.far-far)>.001;

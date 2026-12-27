@@ -1,5 +1,6 @@
 import {filletBodyTargets,isFilletBodySuppressed,filletSuppressionState,setFilletBodySuppressed} from './fillet-state.js';
 import {draggableDialog} from './draggable-dialog.js';
+import {copyHistoryForEdit} from './document-history.js';
 
 function filletIndex(features,id){
  const start=features.findIndex(f=>f.id===id),feature=features[start];
@@ -9,14 +10,14 @@ function filletIndex(features,id){
 export function filletHistoryChange(features,id,suppressed){
  const start=filletIndex(features,id);
  if(typeof suppressed!=='boolean')throw Error('フィレットの適用状態が不正です');
- const next=structuredClone(features),spec=next[start].spec;delete spec.suppressedTargets;
+ const next=copyHistoryForEdit(features),spec=next[start].spec;delete spec.suppressedTargets;
  if(suppressed)spec.suppressed=true;else delete spec.suppressed;
  return {before:features,features:next,start,id,suppressed,action:'toggle'};
 }
 export function filletRadiusChange(features,id,radius,expression){
  const start=filletIndex(features,id);
  if(!Number.isFinite(radius)||radius<=0)throw Error('半径は0より大きい数値で指定してください');
- const next=structuredClone(features);next[start].spec.radius=radius;
+ const next=copyHistoryForEdit(features);next[start].spec.radius=radius;
  const links={...next[start].dimensionLinks};delete links.radius;if(expression)links.radius=expression;
  if(Object.keys(links).length)next[start].dimensionLinks=links;else delete next[start].dimensionLinks;
  return {before:features,features:next,start,id,radius,action:'radius'};
@@ -27,7 +28,7 @@ export function bodyFilletFeatures(features,bodyId,suppressed=false){
 export function bodyFilletsChange(features,bodyId,suppressed=true){
  const affected=bodyFilletFeatures(features,bodyId,!suppressed),ids=new Set(affected.map(f=>f.id));
  if(!ids.size)throw Error('このボディに'+(suppressed?'適用中':'解除中')+'のフィレットはありません');
- const next=structuredClone(features),start=features.findIndex(f=>ids.has(f.id));
+ const next=copyHistoryForEdit(features),start=features.findIndex(f=>ids.has(f.id));
  for(const f of next)if(ids.has(f.id))f.spec=setFilletBodySuppressed(f.spec,bodyId,suppressed);
  return {before:features,features:next,start,ids:[...ids],bodyId,count:ids.size,suppressed,action:'batch'};
 }

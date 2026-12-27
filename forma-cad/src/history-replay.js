@@ -12,10 +12,12 @@ import {depthToFacePlane} from './extrusion-face-target.js';
 import {refreshLinkedOffset} from './linked-sketch-offset.js';
 import {featureReads,featureWrites,localHistoryFeature,reusableHistoryResult} from './history-impact.js';
 import {machiningSuppressed} from './machining-suppression.js';
+import {copyHistoryForEdit} from './document-history.js';
+import {sameValue} from './document-values.js';
 const copy=x=>JSON.parse(JSON.stringify(x));
 // Thread provenance embeds a historical document. An edit to an unrelated
 // body can alter that embedded copy without changing this operation's inputs.
-const cacheSignature=feature=>JSON.stringify(feature,(key,value)=>key==='threadSource'?undefined:value);
+const sameInputs=(a,b)=>sameValue(a,b,'threadSource');
 const signature=r=>JSON.stringify([...(r.sourceIds||[])].sort())+':'+r.holes.length;
 function reverseRegionNormal(region){
  const basis=basisFor(region),frame={u:basis.u.toArray(),v:basis.v.negate().toArray(),n:basis.n.negate().toArray()};
@@ -82,7 +84,7 @@ export function* replayHistorySteps(before,proposed,start,run,remap,resolveParti
  validateSolidBoundaryLinks(proposed);
  guardSolidBoundaryEdits(proposed,before);
  proposed=solveSketchConstraints(proposed,{before});start=Math.min(start,earliestSketchChange(before,proposed));
- const next=copy(proposed),prefix=[],changed=new Set(),ordered=before.length===next.length&&before.every((f,i)=>f.id===next[i].id);
+ const next=copyHistoryForEdit(proposed),prefix=[],changed=new Set(),ordered=before.length===next.length&&before.every((f,i)=>f.id===next[i].id);
  let reused=0,recalculated=0;const refreshedBoundaries=new Set();
  let verifySuppressionReferences=false;
  for(let i=0;i<next.length;i++){
@@ -95,7 +97,7 @@ export function* replayHistorySteps(before,proposed,start,run,remap,resolveParti
      for(let j=0;j<result.features.length;j++)if(JSON.stringify(result.features[j])!==JSON.stringify(next[j])){next[j]=result.features[j];changed.add(next[j].id);if(j<i)prefix[j]=next[j];}}
     refreshedBoundaries.add(f.solidBoundaryLink.bundleId);f=next[i];
    }
-   const old=before[i],same=ordered&&cacheSignature(old)===cacheSignature(f);
+   const old=before[i],same=ordered&&sameInputs(old,f);
    const toggled=i>=start&&old?.id===f.id&&machiningSuppressed(old)!==machiningSuppressed(f);
    if(toggled)verifySuppressionReferences=true;
    if(i>=start&&machiningSuppressed(f)){
@@ -105,7 +107,7 @@ export function* replayHistorySteps(before,proposed,start,run,remap,resolveParti
    }
    const reuse=(i>start||i===start&&refreshStart)&&!forceFull&&same&&localHistoryFeature(f)&&reusableHistoryResult(f)&&![...featureReads(f)].some(id=>changed.has(id));
    if(i>=start){if(reuse)reused++;else recalculated++;onStep?.({stage:(i+1)+'工程目「'+(f.name||f.spec?.type||'形状')+'」'+(reuse?'の保存済み結果を再利用しています':'を再計算しています'),current:i-start,total:next.length-start,featureId:f.id,reused,recalculated});}
-   if(reuse){prefix.push(copy(old));continue;}
+   if(reuse){prefix.push(copyHistoryForEdit([old])[0]);continue;}
    // A prepared edited extrusion is already in the prefix. Its first successor
    // still needs its sketch/face references refreshed against that new shape.
    if(i>start||(i===start&&(refreshStart||f.kind==='cadop'&&f.spec))){

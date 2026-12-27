@@ -1,4 +1,5 @@
 import {refreshLinkedMeshRecords} from './linked-copies.js';
+import {copyHistoryForEdit} from './document-history.js';
 export const THREAD_DISPLAY_MESH=Object.freeze({purpose:'thread-display',version:1,tolerance:.1,angularTolerance:.35});
 export const STL_MESH=Object.freeze({tolerance:.02,angularTolerance:.12});
 const copies=new Set(['move','mirror','rectangular','circular','printLayout']);
@@ -39,7 +40,7 @@ export function threadDisplayForOperation(features,spec,id,sourceId){
 export function needsThreadDisplay(output){const q=output?.displayMesh;return !!output?.brep&&(!q||q.purpose!==THREAD_DISPLAY_MESH.purpose||q.version!==1||q.tolerance!==THREAD_DISPLAY_MESH.tolerance||q.angularTolerance!==THREAD_DISPLAY_MESH.angularTolerance);}
 export function lightweightThreadBodies(features){return [...currentBodyMeshRecords(features)].filter(([,r])=>r.thread&&needsThreadDisplay(r.output)).map(([id,r])=>({id,brep:r.output.brep}));}
 export function applyThreadDisplayMeshes(features,result){
- const next=structuredClone(features),records=currentBodyMeshRecords(next);
+ const next=copyHistoryForEdit(features),records=currentBodyMeshRecords(next);
  for(const mesh of result.outputs||[]){const output=records.get(mesh.id)?.output;if(!output?.brep)throw Error('ねじの元のCAD形状が見つかりません');const {brep,id,...display}=mesh;Object.assign(output,display);}
  return next;
 }

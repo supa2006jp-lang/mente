@@ -57,3 +57,39 @@ export function updateSketchLine(line,geometry){
   next.setPositions(positions);child.geometry.dispose();child.geometry=next;
  }
 }
+
+// The same sketch can be cloned by undo, or edited in place by a constraint.
+// Keep a value snapshot of just the inputs to makeSketchGeometry and the stroke.
+const sketchDrawingKeys=new WeakMap();
+function drawingKey(f){
+ return JSON.stringify([f.profile,f.plane,f.frame,f.x,f.y,f.z,f.width,f.height,f.diameter,
+  f.angle,f.points,f.closed,f.tangents,f.tangentLengths,!!f.construction]);
+}
+export function reconcileSketchObjects(group,features,selected,create,dispose){
+ const previous=new Map(group.children.map(o=>[o.userData.featureId,o])),ordered=[];
+ for(const f of features){
+  if(f.kind!=='sketch'||f.groupHidden)continue;
+  const key=drawingKey(f),color=f.construction?0x8a65b5:f.id===selected?0x00799f:0x245d99;
+  let object=previous.get(f.id);
+  const cached=sketchDrawingKeys.get(object);
+  if(cached?.key===key){
+   previous.delete(f.id);
+   // Selection only changes the inner stroke. Preserve the white outline,
+   // pick geometry and temporary visibility managed by interactive tools.
+   if(!object.isPoints&&cached.color!==color){
+    object.material.color.setHex(color);
+    object.children[1].material.color.setHex(color);
+    cached.color=color;
+   }
+  }else{
+   object=create(f,color);
+   object.userData.featureId=f.id;
+   sketchDrawingKeys.set(object,{key,color});
+   group.add(object);
+  }
+  ordered.push(object);
+ }
+ for(const old of previous.values())dispose(old);
+ // Reproduce feature order for raycasts, even after inserting/undoing a line.
+ for(let i=0;i<ordered.length;i++)if(group.children[i]!==ordered[i])group.children[i]=ordered[i];
+}

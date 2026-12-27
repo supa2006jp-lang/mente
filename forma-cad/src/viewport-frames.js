@@ -1,7 +1,10 @@
 // Only the modelling viewport drives the camera and the projected labels.
 // A label may ask to run again next frame without keeping the GPU awake.
 const overlays=new Set();
-let wake,painting=false;
+let wake,painting=false,motionMeter;
+// Listen to frames the viewport already needs. Recording must never wake
+// an otherwise idle viewport or create a second animation loop.
+export function observeViewportMotion(meter){motionMeter=meter;}
 export function requestViewportRender(){wake?.();}
 export function requestCameraRender(){wake?.('camera');}
 export function requestHoverRender(){wake?.('hover');}
@@ -12,7 +15,7 @@ export function requestOverlayFrame(callback){
 }
 export function cancelOverlayFrame(callback){overlays.delete(callback);}
 
-export function installViewportFrames({canvas,scene,render,release}){
+export function installViewportFrames({canvas,scene,render,release,rotating}){
  let frame=null,settleTimer=null,idleTimer=null,lost=false,suspended=false,full=false,cameraMoved=false,needsSettle=false;
  let pointerOnly=true;
  const visible=()=>!document.hidden&&!lost&&!suspended;
@@ -40,6 +43,7 @@ export function installViewportFrames({canvas,scene,render,release}){
     if(overlays.delete(update))update(time);
    }
    render(motion,passive);
+   motionMeter?.present();
   }finally{painting=false;}
   // Camera damping and explicit scene updates schedule their own frames.
   // Only one trailing refresh is needed for overlays throttled to 90 ms.
@@ -51,6 +55,7 @@ export function installViewportFrames({canvas,scene,render,release}){
   else idleTimer=setTimeout(()=>{idleTimer=null;release();},30000);
  }
  function pause(){
+  motionMeter?.reset();
   if(frame!==null)cancelAnimationFrame(frame);
   frame=null;full=false;cameraMoved=false;needsSettle=false;
   clearTimeout(settleTimer);settleTimer=null;
@@ -66,7 +71,15 @@ export function installViewportFrames({canvas,scene,render,release}){
   // Moving across toolbar labels changes only CSS hover. Still capture drags,
   // exits, clicks and commands that explicitly request a viewport update.
   if(move&&!event.buttons&&event.target?.closest?.('.workspace-tabs,.top-menu-rail,nav.toolbar'))return;
-  if(event.target===canvas&&(event.type==='wheel'||move&&!(event.buttons&1))){
+  const turning=move&&event.buttons&&rotating?.(event);
+  if(motionMeter&&event.isTrusted&&visible()){
+   if(event.type==='wheel'&&event.target===canvas)motionMeter.input('zoom',event.timeStamp);
+   // The extrusion and split handles are siblings of the canvas host.
+   else if(move&&event.buttons&&(event.target===canvas||event.target?.closest?.('section.viewport,.fusion-view-cube'))){
+    motionMeter.input(turning?'rotate':'drag',event.timeStamp);
+   }else if(event.type==='pointercancel'||event.type==='blur')motionMeter.reset();
+  }
+  if(turning||event.target===canvas&&(event.type==='wheel'||move&&!(event.buttons&1))){
    invalidate(move&&!event.buttons?'pointer':'camera');
   }else invalidate();
  }

@@ -40,3 +40,43 @@ export const captureHistory=(features,previous)=>share(features,previous);
 // Reuse unchanged live buffers when restoring. Anything changed comes from
 // a fresh copy, so no renderer or editor can write back into the undo stack.
 export const restoreHistory=(snapshot,live)=>share(snapshot,live);
+
+// Editing a dimension or a command replaces complete result meshes. Those
+// paths never edit vertex data in place or transfer ownership to a worker.
+// Keep their large numeric arrays and BREP strings, but give the plan its own output records,
+// parameters, sketch points and face metadata. Do not use for snapshots,
+// export, mesh editing or any API that hands mutable data to callers.
+const meshFields=['vertices','normals','triangles','brep'];
+export function copyHistoryForEdit(features){
+ const stripped=new Map(),buffers=[];
+ function record(source){
+  if(!source||typeof source!=='object')return source;
+  if(stripped.has(source))return stripped.get(source);
+  const item={...source};stripped.set(source,item);
+  if(source.cadResult)item.cadResult=record(source.cadResult);
+  if(Array.isArray(source.outputs))item.outputs=source.outputs.map(output);
+  return item;
+ }
+ function output(source){
+  if(!source||typeof source!=='object')return source;
+  const item={...source};
+  for(const field of meshFields){
+   const data=source[field];
+   if(data?.length>=512&&(typeof data==='string'||Array.isArray(data)||ArrayBuffer.isView(data))){
+    item[field]=undefined;
+    buffers.push([item,field,data]);
+   }
+  }
+  if(Array.isArray(source.threadSource?.features)){
+   item.threadSource={...source.threadSource,features:source.threadSource.features.map(record)};
+  }
+  return item;
+ }
+ const plan=features.map(record);
+ if(!buffers.length)return structuredClone(plan);
+ // Clone the owner references in the same pass, including nested thread
+ // sources. This keeps aliases intact without placeholder keys in the model.
+ const [next,owners]=structuredClone([plan,buffers.map(([owner])=>owner)]);
+ for(let i=0;i<buffers.length;i++)owners[i][buffers[i][1]]=buffers[i][2];
+ return next;
+}

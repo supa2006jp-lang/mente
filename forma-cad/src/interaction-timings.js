@@ -1,9 +1,12 @@
 import {releaseSearch} from './asset-url.js';
+import {observeViewportMotion} from './viewport-frames.js';
 
 const labels={
  body:'部品一覧から選択',history:'履歴から編集',menu:'選択メニュー',canvas:'作図画面をクリック',
- face:'面を選択',edge:'辺を選択',point:'点を選択',solid:'ボディを選択',tool:'コマンドを開く',view:'視点を変更'
+ face:'面を選択',edge:'辺を選択',point:'点を選択',solid:'ボディを選択',tool:'コマンドを開く',view:'視点を変更',
+ zoom:'ズーム',rotate:'視点の回転',drag:'ドラッグ'
 };
+const movements=new Set(['zoom','rotate','drag']);
 const ranges=['0～19部品','20～99部品','100～499部品','500部品以上'];
 const storageKey='forma.interaction.medians.v1';
 const minSamples=10;
@@ -45,7 +48,7 @@ export function interactionTimes({storage,version}={}){
    // A temporary slow frame should not trigger a warning. Compare two
    // distinct windows when the user has not kept a baseline.
    const comparison=!saved&&baseline?summarizeTimes(values.slice(-10),baseline):stats;
-   results.push({key,label:labels[kind],range:ranges[bucket],saved,...stats,
+   results.push({key,label:labels[kind],range:ranges[bucket],motion:movements.has(kind),saved,...stats,
     slower:comparison.slower,comparisonMedian:comparison.median});
   }
   return results.sort((a,b)=>Number(b.slower)-Number(a.slower)||b.p95-a.p95);
@@ -67,6 +70,24 @@ export function interactionTimes({storage,version}={}){
   subscribe(fn){listeners.add(fn);return ()=>listeners.delete(fn);}};
 }
 
+// Use the first input handled by a frame, even when several pointer events
+// arrive before paint. Do not count idle time, damping or trailing refreshes.
+export function viewportMotionMeter(log,tracker,count,now=()=>performance.now()){
+ let pending=null;
+ return {
+  input(kind,start){
+   if(!log.enabled||!movements.has(kind)||!Number.isFinite(start))return;
+   if(!pending||pending.epoch!==tracker.epoch)pending={kind,start,epoch:tracker.epoch,count:count()};
+  },
+  present(){
+   if(!pending)return;
+   const sample=pending;pending=null;
+   if(log.enabled&&sample.epoch===tracker.epoch)tracker.add(sample.kind,sample.count,now()-sample.start);
+  },
+  reset(){pending=null;}
+ };
+}
+
 function action(el,doc){
  if(!el?.closest||el.closest('#workspace-speed,#workspace-speed-open'))return;
  if(el.closest('#bodies .row-label'))return 'body';
@@ -84,9 +105,19 @@ export function monitorInteractions(log,doc=document){
  try{storage=doc.defaultView.localStorage;}catch{}
  const version=new URLSearchParams(releaseSearch()).get('v')||'local';
  const tracker=interactionTimes({storage,version});
- doc.addEventListener('visibilitychange',()=>tracker.invalidate());
+ observeViewportMotion(viewportMotionMeter(log,tracker,()=>Number(doc.getElementById('body-count')?.textContent)||0));
+ // Pointer capture can dispatch a canvas click at the end of an orbit.
+ // Count the drag's frames, without counting this as a separate selection.
+ let press=null;
+ doc.addEventListener('pointerdown',e=>{
+  press=log.enabled&&e.isTrusted&&e.button===0&&e.target?.closest?.('#canvas-host canvas')?
+   {x:e.clientX,y:e.clientY}:null;
+ },{capture:true,passive:true});
+ doc.addEventListener('visibilitychange',()=>{press=null;tracker.invalidate();});
  doc.addEventListener('click',e=>{
+  const from=press;press=null;
   if(!log.enabled||!e.isTrusted||doc.hidden)return;
+  if(from&&e.detail&&e.target?.closest?.('#canvas-host canvas')&&Math.hypot(e.clientX-from.x,e.clientY-from.y)>=5)return;
   const kind=action(e.target,doc);
   if(!kind)return;
   const count=Number(doc.getElementById('body-count')?.textContent)||0;

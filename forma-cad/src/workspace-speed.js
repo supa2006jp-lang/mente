@@ -34,7 +34,8 @@ function makePanel(dialog,clicks){
  #workspace-speed .work-slow .work-rail i{background:#df8c26}
  #workspace-speed h3{font-size:14px;margin:14px 0 0}
  #workspace-speed [data-empty]{padding:16px 0;text-align:center;font-size:13px}
- #workspace-speed .response-table{max-height:180px;overflow:auto}
+ #workspace-speed .response-table{max-height:clamp(160px,32vh,275px);overflow:auto}
+ #workspace-speed [data-motion-hint]{border-left:3px solid #df8c26;padding-left:8px}
  #workspace-speed table{width:100%;font-size:12px;border-collapse:collapse;font-variant-numeric:tabular-nums}
  #workspace-speed :is(th,td){text-align:right;padding:5px 4px;border-bottom:1px solid #879ca744}
  #workspace-speed :is(th,td):first-child{text-align:left}
@@ -46,13 +47,14 @@ function makePanel(dialog,clicks){
   <select data-sort aria-label="記録の並べ方"><option value="slow">時間が長い順</option><option value="new">新しい順</option></select>
   <button type="button" data-clear>記録を消す</button>
  </div>
- <h3>クリックから画面に反映されるまで</h3>
- <p class="work-note">次の描画までの目安です。「95％」は、100回のうち95回がこの時間内に収まることを示します。</p>
- <div class="response-table" data-responses hidden><table>
+ <h3>操作から画面に反映されるまで</h3>
+ <p class="work-note">クリックは次の描画まで、ズーム・視点の回転・ドラッグは入力から描画処理が終わるまでの目安です。「95％」は、100回のうち95回がこの時間内に収まることを示します。</p>
+ <p data-motion-hint class="work-note" hidden></p>
+ <div class="response-table" tabindex="0" aria-label="操作別の画面反映時間" data-responses hidden><table>
   <thead><tr><th>操作</th><th>回数</th><th>中央値</th><th>95％</th><th>比較</th></tr></thead>
   <tbody data-clicks></tbody></table>
  </div>
- <p data-no-clicks class="work-note">部品を選んだり、コマンドを開いたりすると表示されます。</p>
+ <p data-no-clicks class="work-note">部品を選んだり、作図画面をズーム・回転したりすると表示されます。</p>
  <div class="work-options">
   <button type="button" data-baseline>今の速さを基準に保存</button>
   <button type="button" data-forget>基準を削除</button>
@@ -78,6 +80,10 @@ function makePanel(dialog,clicks){
  let release,refresh=0;
  function renderResponses(){
   const rows=clicks.rows();
+  const slow=rows.find(row=>row.motion&&row.count>=10&&(row.slower||row.median>=34));
+  q('motion-hint').hidden=!slow;
+  q('motion-hint').textContent=slow?slow.label+'（'+slow.range+'）'+(slow.slower?'が以前より遅くなっています。':'の描画に時間がかかっています。')+
+   '不要な部品を非表示にして、同じ操作で比べてみてください。':'';
   q('responses').hidden=!rows.length;q('no-clicks').hidden=!!rows.length;
   q('baseline').disabled=!rows.some(row=>row.count>=10);
   q('forget').hidden=!clicks.hasReference;
@@ -85,13 +91,14 @@ function makePanel(dialog,clicks){
    '同じ操作を10回以上行うと基準を保存できます。20回以上で直近10回とその前の10回を自動で比べます。';
   q('clicks').replaceChildren(...rows.map(row=>{
    const tr=document.createElement('tr');
+   tr.dataset.operation=row.key;
    tr.toggleAttribute('data-slower',row.slower);
    const diff=Math.round(row.comparisonMedian-row.reference);
    const result=!row.reference?'—':!diff?'同じ':(row.slower?'低下 ':'')+(diff>0?'+':'−')+duration(Math.abs(diff));
    for(const label of [row.label,row.count,duration(row.median),duration(row.p95),result]){
     const td=document.createElement('td');td.textContent=label;tr.append(td);
    }
-   const note=document.createElement('small');note.textContent=row.range;tr.firstChild.append(note);
+   const note=document.createElement('small');note.textContent=row.range+(row.motion?' ・描画ごと':'');tr.firstChild.append(note);
    if(row.reference){
     const base=document.createElement('small');base.textContent=(row.saved?'基準 ':'直近10回 '+duration(row.comparisonMedian)+' ／ 前10回 ')+duration(row.reference);
     tr.lastChild.append(base);

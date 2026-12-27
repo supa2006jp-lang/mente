@@ -245,7 +245,7 @@ function featureDimensionLinks(feature,hole=false){
  return Object.keys(links).length?links:undefined;
 }
 import {setTreeRows,forgetTreeRow,syncChildren,installTreeRendering,windowTreeRows} from './tree-rows.js';
-import {captureHistory,restoreHistory} from './document-history.js';
+import {captureHistory,restoreHistory,copyHistoryForEdit} from './document-history.js';
 function historySnapshot(previous=past.at(-1)){
  const snapshot=captureHistory(features,previous);
  dimensionHistory.set(snapshot,namedDimensions);formulaHistory.set(snapshot,dimensionRules());
@@ -465,7 +465,7 @@ import {mirrorSketchWorkflow,mirrorAxisReference,mirrorCopyTravel,mirrorCopyOffs
 import {createMirrorAxisDrag} from './mirror-axis-drag.js';
 import {mirrorSketchRange,mirrorGapOffset,faceMirrorOffset} from './mirror-placement.js';
 import {trimSketch} from './trim-sketch.js';
-import {sketchLine,updateSketchLine} from './sketch-line.js';
+import {sketchLine,updateSketchLine,reconcileSketchObjects} from './sketch-line.js';
 import {installSplineEditor} from './spline-editor.js';
 import {sketchMidpoints} from './sketch-midpoints.js';
 import {sketchEndpoints,endpointSketchPoint,existingEndpointPoint} from './sketch-endpoint.js';
@@ -810,7 +810,8 @@ if(measurementNavigation){
  measurementLayout.observe(measurementNavigation);
 }
 let viewCube=null,extrusionJoinInspection=null;
-installViewportFrames({canvas:renderer.domElement,scene,render:renderViewport,release:releaseViewportCaches});
+installViewportFrames({canvas:renderer.domElement,scene,render:renderViewport,release:releaseViewportCaches,
+ rotating:e=>!!(shiftOrbit?.id===e.pointerId||cubeOrbit)});
 prepareViewportShaders({renderer,camera,scene});
 subscribeKernelActivity(({state})=>{
  if(state==='completed'||state==='error'||state==='cancelled')requestViewportRender();
@@ -848,29 +849,36 @@ function renderViewport(motion='full',pointerOnly=false){
    !bodyDisplay?.exploded&&!motionQuality.moving){
   updateCenterMarkers();return;
  }
+ // A camera move with a command open needs the projected handles for that
+ // command, not a refresh of every settings panel. Opening, switching and
+ // closing commands, or adding geometry, still request a full frame.
+ const toolCamera=motion==='camera'&&stage==='model'&&!sketch&&!holeActive&&!pendingExtrude&&
+  !moveTool?.active&&!sketchMoveTool?.active&&$('tools-dialog').open;
+ const cameraCommand=toolCamera?$('cad-command').value:null;
+ const refreshMenus=!simple&&!toolCamera;
  motionQuality.frame();
  imageReferences?.update();
- if(!simple){
+ if(refreshMenus){
   sketchNumberTabs?.update({active:stage==='sketch'?enteredSketchNumber:null,enabled:canSwitchSketchNumber()});
   printQuality?.syncVisibility();
  }
  printDimensionsView?.sync();viewCube?.update();formTool?.update();
- if(!simple){
+ if(refreshMenus){
   updateSelectionUI();selectionLibrary?.update();
  }else if(motion==='camera'&&$('solid-actions')?.hidden===false)solidActions.update();
  faceSelectionFeedback?.sync();
- if(!simple){
+ if(refreshMenus){
   workspaceImprovements?.sync();historyReferenceRepair?.sync();layoutHistoryRepair?.sync();
   stlInspection?.sync();stlImport?.sync();syncPrintSupport();
  }
  assemblyController?.sync();
- if(!simple){
+ if(refreshMenus){
   sketchMoveTool?.update();sketchVertexRotation?.update();
  }
  if(!simple||features.some(f=>f.sketchMirrorLink&&!f.groupHidden))sketchConstraintsController?.update();
- if(!simple)textSketchController?.current?.update();
+ if(refreshMenus)textSketchController?.current?.update();
  threadDisplayTool?.sync();
- if(!simple)historyOrganizer?.sync();
+ if(refreshMenus)historyOrganizer?.sync();
  if(moveTool?.active)controls.enabled=false;
  // OrbitControls re-derives spherical coordinates on update. On a pure hover
  // even floating point drift would dismiss the highlighted face and invalidate
@@ -888,11 +896,19 @@ function renderViewport(motion='full',pointerOnly=false){
   sectionControl?.update();
  }
  crosshair.update();
+ if(refreshMenus){
+  splineEditor?.update();updateExtrusionOverlay();updateCircleInput();
+  updateSketchDimensions();updateSketchBannerPlacement();updateChannelVisual();
+ }
  if(!simple){
-  splineEditor?.update();updateExtrusionOverlay();sketchOffsetDrag?.update();rectangularPatternTool?.update();
-  circularPatternTool?.update();mirrorAxisDrag?.update();updateSplitPreview();offsetPlanePreview?.update();
-  updateCoilFilletOverlay();updateCoilSplitOverlay();updateCoilStopFaceOverlay();updateCircleInput();
-  updateSketchDimensions();updateSketchBannerPlacement();updateChannelVisual();sketchConnectionsView?.update();
+  if(refreshMenus||cameraCommand==='sketchOffset')sketchOffsetDrag?.update();
+  if(refreshMenus||cameraCommand==='rectangular')rectangularPatternTool?.update();
+  if(refreshMenus||cameraCommand==='circular')circularPatternTool?.update();
+  if(refreshMenus||cameraCommand==='mirror')mirrorAxisDrag?.update();
+  if(refreshMenus||cameraCommand==='split'||cameraCommand==='enclose')updateSplitPreview();
+  if(refreshMenus||cameraCommand==='offset')offsetPlanePreview?.update();
+  if(refreshMenus||cameraCommand==='coilJoint'){updateCoilFilletOverlay();updateCoilSplitOverlay();updateCoilStopFaceOverlay();}
+  sketchConnectionsView?.update();
  }
  selectionAssist?.sync();updateCenterMarkers();
  if(!simple||patternCenter||pointDistance.active)updateSelectedPoint();
@@ -901,8 +917,9 @@ function renderViewport(motion='full',pointerOnly=false){
  updateSketchNoticePosition();faceExtrudeShortcut?.update();offsetExtrusionDialog?.current?.update();
  if(!simple||aligningSketchId)updateHingeAlignMarkers();
  updateEdgeOverlay();
- if(!simple){updateEnclosureTools();enclosureHingeView?.sync();}
- if($('tools-dialog').open){updateBodyNames();if(loftMarkers.length)updateLoftMarkers();}
+ if(refreshMenus)updateEnclosureTools();
+ if(refreshMenus||cameraCommand==='enclose')enclosureHingeView?.sync();
+ if($('tools-dialog').open){updateBodyNames(toolCamera);if(loftMarkers.length)updateLoftMarkers();}
  else if(!bodyNames.hidden)bodyNames.hidden=true;
  const drawScene=()=>bodyBatches.render(()=>renderer.render(scene,camera));
  const renderSolids=()=>selectionAssist?selectionAssist.withDepth(drawScene):drawScene();
@@ -1102,13 +1119,22 @@ function syncHolesOnlyOptions(){
  }
  return problem;
 }
-function syncFields({reuseExtrusionPreview=false}={}){if(!needsAutoCut())cancelAutoCut();$('hole-edit-options').hidden=!(stage==='extrusion'&&features.find(f=>f.id===selected)?.hole);syncChannelControls();taperOptionsUI.sync();selectionPicker?.refresh();updateSketchEditingRows();if(stage!=='model')bodyDisplay?.stopExploded(true);
+function syncFields({reuseExtrusionPreview=false}={}){
+ // Reset the extrusion panel on exit, then leave it alone while clicking
+ // around the model. Re-entering the tool always syncs from current inputs.
+ const refreshExtrusion=stage!=='model'||pendingExtrude||!$('editor').classList.contains('model-stage');
+ if(!needsAutoCut())cancelAutoCut();
+ if(refreshExtrusion){
+  $('hole-edit-options').hidden=!(stage==='extrusion'&&features.find(f=>f.id===selected)?.hole);
+  taperOptionsUI.sync();
+ }
+ syncChannelControls();selectionPicker?.refresh();updateSketchEditingRows();if(stage!=='model')bodyDisplay?.stopExploded(true);
  let holesOnlyMessage='';
  if(stage==='extrusion'&&$('operation').value==='newHoles'){
   holesOnlyMessage=holesOnlySelectionProblem();
   if(holesOnlyMessage){$('operation').value='new';$('viewport-operation').value='new';}
  }
- syncHolesOnlyOptions();syncCutOptions();syncTargetSelectors();
+ if(refreshExtrusion){syncHolesOnlyOptions();syncCutOptions();syncTargetSelectors();}
  const allowGap=stage==='extrusion'&&!pendingExtrude&&!selected&&mode==='solid'&&$('profile').value==='region'&&
   ['new','join'].includes($('operation').value)&&!$('unextruded-only').checked&&!$('overlap-only').checked;
  gapFillControls.sync(selectedRegions,allowGap?regionPayload:null);
@@ -1116,30 +1142,35 @@ function syncFields({reuseExtrusionPreview=false}={}){if(!needsAutoCut())cancelA
  $('height-label').firstChild.textContent=profile==='ellipse'?'短径':'奥行き';
  $('width').min=$('height').min=profile==='ellipse'?'0':'0.1';
  $('draw').disabled=profile==='ellipse';
- $('solid-tool').classList.toggle('active',mode==='solid');$('thin-tool').classList.toggle('active',mode==='thin');
-document.querySelectorAll('[data-mode]').forEach(b=>{b.classList.toggle('active',b.dataset.mode===mode);b.disabled=stage==='extrusion'&&profile==='line'&&b.dataset.mode==='solid';});
- $('thin-fields').hidden=mode!=='thin';$('width-label').hidden=profile==='point'||profile==='circle'||profile==='spline';$('height-label').hidden=!['rect','ellipse'].includes(profile);$('diameter-label').hidden=profile!=='circle';
+ document.querySelectorAll('[data-mode]').forEach(b=>{b.classList.toggle('active',b.dataset.mode===mode);b.disabled=stage==='extrusion'&&profile==='line'&&b.dataset.mode==='solid';});
+ if(refreshExtrusion)$('thin-fields').hidden=mode!=='thin';
+ $('width-label').hidden=profile==='point'||profile==='circle'||profile==='spline';$('height-label').hidden=!['rect','ellipse'].includes(profile);$('diameter-label').hidden=profile!=='circle';
  $('target-label').hidden=['new','newHoles'].includes($('operation').value)&&!$('overlap-only').checked;
  if(profile==='line'){$('side').options[0].textContent='左側';$('side').options[1].textContent='右側';$('thin-hint').textContent='直線の左側・右側・中心に壁を作ります。幅は線の長さです。';}
  else{$('side').options[0].textContent='内側';$('side').options[1].textContent='外側';$('thin-hint').textContent='輪郭に沿って壁を作ります。';}
- $('editor-title').textContent=selected?'工程を編集':'新しい工程';$('apply').textContent=selected?'変更を適用':'作成';$('delete').hidden=!selected;
+ $('delete').hidden=!selected;
  const isSketch=stage==='sketch';if(!isSketch)cancelSketchEditView();sketchSectionSwitch?.sync({visible:isSketch,enabled:sketchSectionSetting===true});$('angle').disabled=profile==='spline';document.querySelector('.sketch-placement-fields').hidden=profile==='spline';document.querySelector('.sketch-instruction').textContent=profile==='ellipse'?'長径・短径と長軸の角度を変更できます。X、Y、Z は中心の座標です。':profile==='spline'?'フィット点をクリック・ドラッグで調整 → 始点で閉じる / Enterで確定':'線分はクリックごとにつながります。Escで作図終了 → スケッチを終了 → 領域を選択';
  $('editor').classList.toggle('sketch-stage',isSketch);$('editor').classList.toggle('model-stage',stage==='model');$('editor').classList.toggle('region-extrusion',!isSketch&&$('profile').value==='region');document.body.classList.toggle('sketch-selected',isSketch);$('workspace-mode').textContent=isSketch?'スケッチ':'ソリッド';$('finish-sketch-tool').hidden=!isSketch;
  $('editor-title').textContent=isSketch?'スケッチ':stage==='model'?(chosenRegion?'プロファイル選択':'デザイン'):$('operation').value==='cut'?'穴あけ（切り取り）':selected?'押し出しを編集':'押し出し';
  $('apply').textContent=isSketch?(selected?'変更を適用':'スケッチを終了'):selected?'変更を適用':'OK';$('apply').disabled=stage==='model'||(stage==='extrusion'&&pendingExtrude);
  $('solid-tool').classList.toggle('active',stage==='extrusion'&&mode==='solid'&&$('operation').value!=='cut');$('cut-tool').classList.toggle('active',stage==='extrusion'&&$('operation').value==='cut');$('thin-tool').classList.toggle('active',stage==='extrusion'&&mode==='thin');
  $('view-subtitle').textContent=isSketch?'スケッチ / 線で作図':'デザイン / ソリッド';
- const disableExtrusion=isSketch||stage==='model';
- for(const el of document.querySelectorAll('.extrusion-only input,.extrusion-only select')){
-  if(el.disabled!==disableExtrusion&&!el.closest('.unextruded-options,[id$="barrier-selection-options"]'))el.disabled=disableExtrusion;
+ if(refreshExtrusion){
+  const disableExtrusion=isSketch||stage==='model';
+  for(const el of document.querySelectorAll('.extrusion-only input,.extrusion-only select')){
+   if(el.disabled!==disableExtrusion&&!el.closest('.unextruded-options,[id$="barrier-selection-options"]'))el.disabled=disableExtrusion;
+  }
+  syncBarrierSelection();
  }
- syncBarrierSelection();
  const connected=gapFillControls.region||(stage==='extrusion'&&selected&&regionPayload?.gapFill?regionPayload:null);
  $('region-selection').textContent=connected?'隙間を含む1領域 · '+fmt(connected.area)+' mm²':chosenRegion?(selectedRegions.length||1)+' 領域を選択 · '+fmt(selectedRegions.length?selectedRegions.reduce((sum,r)=>sum+r.area,0):chosenRegion.area)+' mm²':regionPayload?'保存済みの領域':'閉じた領域をクリックして選択';
- if(regionPayload?.overlapSource||$('unextruded-only').checked)$('overlap-only').disabled=true;
- $('unextruded-only').disabled=stage!=='extrusion'||extrusionBusy||!!regionPayload?.overlapSource||mode!=='solid'||profile!=='region'||!['new','join'].includes($('operation').value)||!availableTargets().length;syncUnextrudedOptions();syncProfileOffsetControls();
- syncThinFloor();
- const fixedDepth=$('grid-extent').checked||($('operation').value==='cut'&&$('through-all').checked);$('depth').disabled=stage!=='extrusion'||fixedDepth;$('viewport-depth').disabled=fixedDepth;const keepPreview=holesOnlyMessage&&reuseExtrusionPreview&&preview?.userData.extrusionOperation==='new'&&!preview.userData.holesOnly;if(!keepPreview)updatePreview();extrusionLoadView.refresh();refreshGrid();
+ if(refreshExtrusion){
+  if(regionPayload?.overlapSource||$('unextruded-only').checked)$('overlap-only').disabled=true;
+  $('unextruded-only').disabled=stage!=='extrusion'||extrusionBusy||!!regionPayload?.overlapSource||mode!=='solid'||profile!=='region'||!['new','join'].includes($('operation').value)||!availableTargets().length;syncUnextrudedOptions();syncProfileOffsetControls();
+  syncThinFloor();
+  const fixedDepth=$('grid-extent').checked||($('operation').value==='cut'&&$('through-all').checked);$('depth').disabled=stage!=='extrusion'||fixedDepth;$('viewport-depth').disabled=fixedDepth;
+ }
+ const keepPreview=holesOnlyMessage&&reuseExtrusionPreview&&preview?.userData.extrusionOperation==='new'&&!preview.userData.holesOnly;if(!keepPreview)updatePreview();extrusionLoadView.refresh();refreshGrid();
  if(holesOnlyMessage){$('error').textContent=holesOnlyMessage;$('viewport-depth-error').textContent=holesOnlyMessage;notify(holesOnlyMessage);}
  splineEditor?.update();
 }
@@ -1587,17 +1618,13 @@ function renderTree(visibilityOnly=false){
  const splitStyles=sectionBodyStyles(editingSectionSplitId?features.slice(0,features.findIndex(f=>f.id===editingSectionSplitId)):features);
  const facePaintEntries=faceColorsByBody(features);
  renderSketchGroups();
- for(const child of [...sketchGroup.children])disposeObject(child);
- for(const feature of features.filter(f=>f.kind==='sketch'&&!f.groupHidden)){
-  const geometry=makeSketchGeometry(feature),isPoint=feature.profile==='point';
-  const object=isPoint
-   ?new THREE.Points(geometry,sketchPointMaterial())
-   :sketchLine(geometry,{color:feature.construction?0x8a65b5:feature.id===selected?0x00799f:0x245d99,construction:!!feature.construction,planeNormal:basisFor(feature).n});
+ reconcileSketchObjects(sketchGroup,features,selected,(feature,color)=>{
+  const geometry=makeSketchGeometry(feature);
+  if(feature.profile!=='point')return sketchLine(geometry,{color,construction:!!feature.construction,planeNormal:basisFor(feature).n});
   // Render points above the wide sketch strokes, including the selection highlight.
-  if(isPoint)object.renderOrder=9.5;
-  object.userData.featureId=feature.id;
-  sketchGroup.add(object);
- }
+  const point=new THREE.Points(geometry,sketchPointMaterial());
+  point.renderOrder=9.5;return point;
+ },disposeObject);
  const hasSectionColor=[...meshes.keys()].some(id=>splitStyles.get(id)?.color!==undefined),colorToggle=$('reset-section-colors');colorToggle.hidden=![...meshes.keys()].some(id=>splitStyles.has(id));colorToggle.textContent=hasSectionColor?'色分け ON':'色分け OFF';colorToggle.setAttribute('aria-pressed',String(hasSectionColor));colorToggle.title=hasSectionColor?'断面分離の色分けを通常のボディ色に戻す':'断面分離の青・オレンジの色分けを表示する';$('reset-section-colors').disabled=stage!=='model'||pendingExtrude||extrusionBusy||!!editingSectionSplitId;$('body-count').textContent=meshes.size;$('feature-count').textContent=features.length;
  reconcileBodyRows(splitStyles,facePaintEntries);
  reconcileTimeline();
@@ -1721,11 +1748,11 @@ function setProject(next,{record=true,extruded=[],inheritConstraints=true,keepTe
  validateSolidBoundaryLinks(next);guardSolidBoundaryEdits(next,features);partWorkshop?.close();if(inheritConstraints){next=inheritSketchConstraintSwitch(next,features);next=inheritBodyNames(inheritBodyColors(next,features),features);}next=reconcileSketchConstraints(next,features);const constrained=solveSketchConstraints(next,{before:features}),constraintStart=earliestSketchChange(next,constrained);if(constraintStart<next.length&&next.slice(constraintStart+1).some(f=>['cadop','extrusion'].includes(f.kind)))throw Error('拘束により他の線も変わります。スケッチ拘束の画面から変更するか、スケッチを再編集してください');next=constrained;for(const f of next)if(f.kind==='sketch')validateFeature(f);if(!keepTextEditor)textSketchController?.close();sketchMoveTool?.cancel();closeSolidFaceMenu();next=hideExtrudedSketches(inheritSketchHistoryGroups(assignSketchGroups(next)),extruded);selectedRegions=[];patternCenter=null;if(next.length>150)throw Error('工程数は150までです');selectedFace=null;selectedBody=null;selectedSurface=null;clearEdgeSelection();if(!needsBackgroundSketchAnalysis(next))findRegions(next);const added=next.at(-1),verifyCut=record&&next.length>features.length&&added?.operation==='cut'&&!added.cadResult;const generated=rebuildDisplay(next,record||inheritConstraints,verifyCut?added.target:undefined);if(verifyCut){const before=meshes.get(added.target),after=generated.get(added.target);if(before&&after&&volume(before.geometry)-volume(after.geometry)<=Math.max(1e-6,volume(before.geometry)*1e-8))throw Error('切り取り形状がボディと重なっていません。対象ボディ・方向・深さを確認してください');}if(record){past.push(historySnapshot());if(past.length>40)past.shift();future=[];}$('center-pattern').hidden=true;$('measurement').hidden=true;filletGridReference.clear();next=remapBodyFaceColors(next,generated,inheritConstraints?meshes:null);features=record?restoreHistory(next,features):clone(next);namedDimensions=dimensions;if(rules!==undefined)setDimensionRules(rules);renderBodies(generated,{progressive});modified=true;renderTree();
  solidContinuation?.committed(beforeProject,record);
 }
-function applyFeature(){assertExtrusionReady();resolveAutoCut();assertExtrusionReady();if(stage==='extrusion'&&!selected)return applyCADExtrusion();if(stage==='extrusion'&&!selected&&selectedRegions.length>1){const batch=regionExtrusions(current(),selectedRegions,$('viewport-combine').value==='join');for(const f of batch)validateFeature(f);setProject([...features,...batch],{extruded:batch});finishExtrusionCommand(batch[0]);return {ids:batch.map(f=>f.id),bodies:meshes.size};}if(selected&&features.slice(features.findIndex(f=>f.id===selected)+1).some(f=>f.kind==='cadop'))throw Error('後続のCAD操作があります。元に戻してから寸法を変更してください');if(stage==='model'||pendingExtrude)throw Error('閉じた領域を選択してください');const f=current();validateFeature(f);if(features.length>=150&&!selected)throw Error('工程数は150までです。');const next=clone(features);let boundaryFill=null;if(selected)next[next.findIndex(x=>x.id===selected)]=f;else{const copies=drawingLineCopies(f);for(const [index,item] of copies.entries()){if(index){item.id=crypto.randomUUID();validateFeature(item);}next.push(item);}if(f.kind==='sketch'){boundaryFill=solidBoundaryFill?.complete(f);if(boundaryFill)next.push(...boundaryFill.added);}}setProject(next,{extruded:f.kind==='extrusion'?[f]:[]});finishSketch(false);selected=f.id;draftTouched=false;renderTree();$('editor-title').textContent='工程を編集';$('apply').textContent='変更を適用';$('delete').hidden=false;dropPreview();syncFields();dropPreview();$('status').textContent=stage==='sketch'?'スケッチを確定しました。押し出しを選ぶと立体化できます。':'形状を更新しました';if(f.kind==='extrusion'){finishExtrusionCommand(f);}else notify($('status').textContent);return {id:f.id,bodies:meshes.size,boundaryFill};}
+function applyFeature(){assertExtrusionReady();resolveAutoCut();assertExtrusionReady();if(stage==='extrusion'&&!selected)return applyCADExtrusion();if(stage==='extrusion'&&!selected&&selectedRegions.length>1){const batch=regionExtrusions(current(),selectedRegions,$('viewport-combine').value==='join');for(const f of batch)validateFeature(f);setProject([...features,...batch],{extruded:batch});finishExtrusionCommand(batch[0]);return {ids:batch.map(f=>f.id),bodies:meshes.size};}if(selected&&features.slice(features.findIndex(f=>f.id===selected)+1).some(f=>f.kind==='cadop'))throw Error('後続のCAD操作があります。元に戻してから寸法を変更してください');if(stage==='model'||pendingExtrude)throw Error('閉じた領域を選択してください');const f=current();validateFeature(f);if(features.length>=150&&!selected)throw Error('工程数は150までです。');const next=copyHistoryForEdit(features);let boundaryFill=null;if(selected)next[next.findIndex(x=>x.id===selected)]=f;else{const copies=drawingLineCopies(f);for(const [index,item] of copies.entries()){if(index){item.id=crypto.randomUUID();validateFeature(item);}next.push(item);}if(f.kind==='sketch'){boundaryFill=solidBoundaryFill?.complete(f);if(boundaryFill)next.push(...boundaryFill.added);}}setProject(next,{extruded:f.kind==='extrusion'?[f]:[]});finishSketch(false);selected=f.id;draftTouched=false;renderTree();$('editor-title').textContent='工程を編集';$('apply').textContent='変更を適用';$('delete').hidden=false;dropPreview();syncFields();dropPreview();$('status').textContent=stage==='sketch'?'スケッチを確定しました。押し出しを選ぶと立体化できます。':'形状を更新しました';if(f.kind==='extrusion'){finishExtrusionCommand(f);}else notify($('status').textContent);return {id:f.id,bodies:meshes.size,boundaryFill};}
 $('editor').addEventListener('submit',async e=>{e.preventDefault();try{if(selected)await applyHistoryEdit();else if(stage==='sketch')await completeSketch();else await applyFeature();}catch(err){$('error').textContent=appErrorMessage(err);}});
 async function applyHistoryEdit({isCurrent=()=>true}={}){
  assertExtrusionReady();const original=features;let index=features.findIndex(f=>f.id===selected);if(index<0)return applyFeature();
- const f=current();validateFeature(f);let next=clone(features);next[index]=f;next=solveSketchConstraints(next,{before:original});index=Math.min(index,earliestSketchChange(original,next));
+ const f=current();validateFeature(f);let next=copyHistoryForEdit(features);next[index]=f;next=solveSketchConstraints(next,{before:original});index=Math.min(index,earliestSketchChange(original,next));
  $('apply').disabled=true;$('error').textContent='後続の工程を再計算しています…';
  try{const ready=f.kind==='extrusion'&&f.operation==='join'?await prepareExtrusionCommit(original,[f],{editingId:selected,input:original.slice(0,index),isCurrent}):extrusionResultCache.get(original,[f],selected);if(f.kind==='extrusion'&&f.operation==='join'&&!ready)return;if(ready)next[index]=ready.features[0];if(!(f.kind==='extrusion'&&f.operation==='join'))host.dataset.extrusionPreparedReused=String(!!ready);const result=ready?.projectFeatures?{features:ready.projectFeatures}:ready?(index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1,refreshStart:true}):{features:next}):next.slice(index).some(f=>f.solidBoundaryLink?.enabled||f.offsetLink||(f.kind==='cadop'&&f.spec)||(f.kind==='extrusion'&&(f.operation!=='new'||f.thinFloor||f.capHoles||f.holesOnly||f.barrier||f.untilSolid||f.overlapOnly||f.taperAngle||f.cadResult)))?await kernelClient.run(next,{type:'replay',before:original,start:index}):{features:replayHistory(original,next,index)};if(features!==original||!isCurrent())throw Error('計算中にモデルが変更されました。もう一度適用してください');setProject(result.features,{extruded:f.kind==='extrusion'?[f]:[]});selected=f.id;finishSketch(false);draftTouched=false;if(channelParameters(f))fillForm(features.find(item=>item.id===f.id));dropPreview();renderTree();syncFields();$('error').textContent='';if(f.kind==='extrusion'){finishExtrusionCommand(f);}else notify('スケッチ・立体・後続工程を更新しました');}finally{$('apply').disabled=stage==='model';syncExtrusionConfirm();}
 }
@@ -4105,7 +4132,7 @@ function openShellEdit(id){
 }
 async function applyMachiningEdit(spec,editingId=editingShellId,message='シェルの壁厚を更新しました'){
  const original=features,index=features.findIndex(f=>f.id===editingId);if(index<0)throw Error('編集する工程が見つかりません');
- spec.id=original[index].spec.id||editingId;const cached=machiningResultCache.get(original,spec,editingId),next=clone(original);
+ spec.id=original[index].spec.id||editingId;const cached=machiningResultCache.get(original,spec,editingId),next=copyHistoryForEdit(original);
  next[index]={...next[index],spec,...(cached||{})};
  if(spec.type==='shell'){delete next[index].dimensionLinks;const links=machiningDimensionLinks(spec);if(links)next[index].dimensionLinks=links;}cancelMachiningPreview(true);$('cad-apply').disabled=true;pendingKernelCancel=()=>kernelClient.reset();
  $('cad-error').textContent=cached?'確認済みの形状を適用しています…':'形状と後続工程を再計算しています…';
@@ -4360,7 +4387,7 @@ function renderCommand(){if($('cad-command').value==='reinforcementRibSupport'){
 $('advanced-tools').onclick=()=>{editingShellId=null;editingEncloseId=null;editingPipeId=null;editingCoilJointId=null;$('cad-command').disabled=false;finishSketch(false);if(renderCommand()===true)return;if(!['bossJoint','ballJoint','cylinderHinge'].includes($('cad-command').value))openToolsDialog();};$('cad-command').onchange=()=>{if(openScrewIfUnselected($('cad-command').value))return;renderCommand();const input=$('cad-fields').querySelector('input[type=number]:not(:disabled)');if(input){input.focus();input.select();}};$('tools-close').onclick=()=>{clearTrimArrow();$('tools-dialog').close();};$('cad-cancel').onclick=()=>{clearTrimArrow();$('tools-dialog').close();};
 $('tools-form').onsubmit=async e=>{e.preventDefault();if($('cad-apply').disabled)return;const type=$('cad-command').value,spec={type,id:crypto.randomUUID()},originalFeatures=features;for(const [key,value] of Object.entries(schemas[type]))spec[key]=value==='body'||value==='sketch'||Array.isArray(value)?$('cad-'+key).value:Number($('cad-'+key).value);try{if(type==='rectangular')Object.assign(spec,rectangularPatternTool.spec());if(type==='mirror'&&await applySketchMirror())return;if(type==='coilJoint'){
  Object.assign(spec,coilJointExtraSpec());if(editingCoilJointId){
-  const original=features,index=features.findIndex(f=>f.id===editingCoilJointId);if(index<0)throw Error('編集する接合部が見つかりません');spec.id=features[index].spec.id||editingCoilJointId;const next=clone(features);next[index]={...next[index],spec};
+  const original=features,index=features.findIndex(f=>f.id===editingCoilJointId);if(index<0)throw Error('編集する接合部が見つかりません');spec.id=features[index].spec.id||editingCoilJointId;const next=copyHistoryForEdit(features);next[index]={...next[index],spec};
   cancelMachiningPreview();$('cad-apply').disabled=true;$('cad-error').textContent='接合部と後続工程を再計算しています…';pendingKernelCancel=()=>kernelClient.reset();const result=await kernelClient.run(next,{type:'replay',before:original,start:index},{onProgress:coilJointProgress});if(features!==original)throw Error('モデルが変更されました。もう一度編集してください');pendingKernelCancel=null;setProject(result.features);selected=null;stage='model';syncFields();$('tools-dialog').close();notify('本体と蓋のコイル接合を更新しました');return;
  }
 }
@@ -5627,7 +5654,7 @@ assemblyController=appEditor('位置合わせ・固定',()=>import('./assembly-d
  onStart:()=>{cancelAllTools();finishSketch(false);cancelHole();clearEdgeSelection();clearFaceSelection();clearBodySelection();selected=null;selectedFace=null;selectedSurface=null;chosenRegion=null;pendingExtrude=false;stage='model';dropPreview();syncFields();$('measurement').hidden=true;},
  apply:async(spec,result,editing,original,isCurrent)=>{
   if(features!==original||!isCurrent())throw Error('モデルが変更されました。開き直してください');
-  let next;if(editing){const index=original.findIndex(f=>f.id===editing.id);if(index<0)throw Error('固定の工程がありません');next=clone(original);next[index]={...next[index],spec,...result};if(index+1<next.length){const replay=await kernelClient.run(next,{type:'replay',before:original,start:index+1});next=replay.features;}}
+  let next;if(editing){const index=original.findIndex(f=>f.id===editing.id);if(index<0)throw Error('固定の工程がありません');next=copyHistoryForEdit(original);next[index]={...next[index],spec,...result};if(index+1<next.length){const replay=await kernelClient.run(next,{type:'replay',before:original,start:index+1});next=replay.features;}}
   else next=[...original,{kind:'cadop',id:spec.id,name:spec.mode==='axis'?'同軸合わせ・固定':'面合わせ・固定',spec,...result}];
   if(features!==original||!isCurrent())throw Error('更新をキャンセルしました');setProject(next);stage='model';syncFields();
  },release:async(linkId,original)=>{const spec={type:'assemblyRelease',id:crypto.randomUUID(),linkId},result=await kernelClient.run(original,spec);if(features!==original)throw Error('モデルが変更されました');setProject([...original,{kind:'cadop',id:spec.id,name:'部品の固定を解除',spec,...result}]);syncFields();}
@@ -5654,8 +5681,40 @@ historyOrganizer=createHistoryOrganizer({timeline:document.querySelector('.timel
  past.push(historySnapshot());if(past.length>40)past.shift();future=[];features=next;modified=true;renderTree();notify(name?'履歴を「'+name+'」にまとめました':'履歴のグループを解除しました');
 }});
 const bodyNames=document.createElement('div');bodyNames.id='join-body-names';bodyNames.style.cssText='position:absolute;inset:0;pointer-events:none;z-index:7;overflow:hidden';host.append(bodyNames);
-function updateBodyNames(){const visible=$('tools-dialog').open&&$('cad-command').value!=='offset';bodyNames.hidden=!visible;if(visible){const entries=[...meshes].filter(([,m])=>m.visible);while(bodyNames.children.length>entries.length)bodyNames.lastChild.remove();entries.forEach(([id,m],i)=>{let el=bodyNames.children[i];if(!el){el=document.createElement('span');el.style.cssText='position:absolute;transform:translate(-50%,-50%);background:white;color:#16364d;border:1px solid #226a9a;border-radius:4px;padding:4px 7px;font:600 14px sans-serif;white-space:nowrap';bodyNames.append(el);}el.textContent=bodyDisplayName(id);const p=new THREE.Box3().setFromObject(m).getCenter(new THREE.Vector3()).project(camera);el.hidden=p.z< -1||p.z>1||id===splitStateCache?.target;el.style.left=(p.x+1)*host.clientWidth/2+'px';el.style.top=(1-p.y)*host.clientHeight/2+'px';});}}
-function bodyDisplayName(id){const renamed=customBodyName(features,id);if(renamed)return renamed;const printCopy=features.find(f=>f.spec?.type==='printLayout'&&f.spec.copy&&f.analysis?.placements?.some(p=>p.outputId===id));if(printCopy)return '印刷用コピー（'+([...meshes.keys()].indexOf(id)+1)+'）';const qrText=meshes.get(id)?.userData.qrText;if(qrText)return qrCodeBodyName(qrText,[...meshes.keys()].indexOf(id)+1);const hinge=features.findLast(f=>f.kind==='cadop'&&f.spec?.type==='cylinderHinge'&&f.outputs?.some(o=>o.id===id));if(hinge)return (id===hinge.spec.target?'円柱ヒンジ蓋 本体＋軸':'円柱ヒンジ蓋 蓋')+'（'+([...meshes.keys()].indexOf(id)+1)+'）';const slide=features.findLast(f=>f.kind==='cadop'&&f.spec?.type==='slideLid'&&f.outputs?.some(o=>o.id===id));if(slide)return (id===slide.spec.target?'スライド蓋 本体':'スライド蓋 蓋')+'（'+([...meshes.keys()].indexOf(id)+1)+'）';const snap=features.findLast(f=>f.kind==='cadop'&&f.spec?.type==='snapLid'&&f.outputs?.some(o=>o.id===id));if(snap)return (id===snap.spec.target?'被せ蓋 本体':'被せ蓋 蓋')+'（'+([...meshes.keys()].indexOf(id)+1)+'）';const joint=features.findLast(f=>f.kind==='cadop'&&f.spec?.type==='coilJoint'&&f.outputs?.some(o=>o.id===id));return (joint?(id===joint.spec.target?'コイル接合 本体':'コイル接合 蓋'):(features.find(f=>f.id===id)?.name||'ボディ'))+'（'+([...meshes.keys()].indexOf(id)+1)+'）';}
+const labelBox=new THREE.Box3(),labelPoint=new THREE.Vector3();
+function updateBodyNames(cameraOnly=false){
+ const visible=$('tools-dialog').open&&$('cad-command').value!=='offset';
+ if(!visible){if(!bodyNames.hidden)bodyNames.hidden=true;return;}
+ // Measure once before changing any label. Interleaving layout reads with
+ // text/position changes forces a fresh layout for every visible body.
+ const width=host.clientWidth,height=host.clientHeight;
+ if(bodyNames.hidden)bodyNames.hidden=false;
+ let count=0,ordinal=0;
+ for(const [id,mesh] of meshes){
+  ordinal++;
+  if(!mesh.visible)continue;
+  let el=bodyNames.children[count++];
+  if(!el){
+   el=document.createElement('span');
+   el.style.cssText='position:absolute;transform:translate(-50%,-50%);background:white;color:#16364d;border:1px solid #226a9a;border-radius:4px;padding:4px 7px;font:600 14px sans-serif;white-space:nowrap';
+   bodyNames.append(el);
+  }
+  if(!cameraOnly||el.labelId!==id||el.ordinal!==ordinal){
+   const name=bodyDisplayNameAt(id,ordinal);
+   if(el.textContent!==name)el.textContent=name;
+   el.labelId=id;el.ordinal=ordinal;
+  }
+  const p=labelBox.setFromObject(mesh).getCenter(labelPoint).project(camera);
+  const hidden=p.z< -1||p.z>1||id===splitStateCache?.target;
+  if(el.hidden!==hidden)el.hidden=hidden;
+  const left=(p.x+1)*width/2,top=(1-p.y)*height/2;
+  if(el.labelX!==left){el.style.left=left+'px';el.labelX=left;}
+  if(el.labelY!==top){el.style.top=top+'px';el.labelY=top;}
+ }
+ while(bodyNames.children.length>count)bodyNames.lastChild.remove();
+}
+function bodyDisplayName(id){return bodyDisplayNameAt(id);}
+function bodyDisplayNameAt(id,ordinal){const renamed=customBodyName(features,id);if(renamed)return renamed;ordinal??=[...meshes.keys()].indexOf(id)+1;const printCopy=features.find(f=>f.spec?.type==='printLayout'&&f.spec.copy&&f.analysis?.placements?.some(p=>p.outputId===id));if(printCopy)return '印刷用コピー（'+(ordinal)+'）';const qrText=meshes.get(id)?.userData.qrText;if(qrText)return qrCodeBodyName(qrText,ordinal);const hinge=features.findLast(f=>f.kind==='cadop'&&f.spec?.type==='cylinderHinge'&&f.outputs?.some(o=>o.id===id));if(hinge)return (id===hinge.spec.target?'円柱ヒンジ蓋 本体＋軸':'円柱ヒンジ蓋 蓋')+'（'+(ordinal)+'）';const slide=features.findLast(f=>f.kind==='cadop'&&f.spec?.type==='slideLid'&&f.outputs?.some(o=>o.id===id));if(slide)return (id===slide.spec.target?'スライド蓋 本体':'スライド蓋 蓋')+'（'+(ordinal)+'）';const snap=features.findLast(f=>f.kind==='cadop'&&f.spec?.type==='snapLid'&&f.outputs?.some(o=>o.id===id));if(snap)return (id===snap.spec.target?'被せ蓋 本体':'被せ蓋 蓋')+'（'+(ordinal)+'）';const joint=features.findLast(f=>f.kind==='cadop'&&f.spec?.type==='coilJoint'&&f.outputs?.some(o=>o.id===id));return (joint?(id===joint.spec.target?'コイル接合 本体':'コイル接合 蓋'):(features.find(f=>f.id===id)?.name||'ボディ'))+'（'+(ordinal)+'）';}
 
 const sketchMirrorButton=document.createElement('button');sketchMirrorButton.id='mirror-connected-sketch';sketchMirrorButton.type='button';sketchMirrorButton.hidden=true;sketchMirrorButton.textContent='ミラー（つながる線）';$('measurement').append(sketchMirrorButton);
 const sketchMirrorChoices=document.createElement('div');sketchMirrorChoices.id='connected-sketch-mirror-choices';sketchMirrorChoices.hidden=true;sketchMirrorChoices.setAttribute('role','group');sketchMirrorChoices.setAttribute('aria-label','つながる線のミラー方法');sketchMirrorChoices.innerHTML='<button type="button" id="mirror-connected-copy">隣にコピー</button><button type="button" id="mirror-connected-adjust">位置を調整してミラー</button>';$('measurement').append(sketchMirrorChoices);sketchMirrorButton.setAttribute('aria-controls',sketchMirrorChoices.id);sketchMirrorButton.setAttribute('aria-expanded','false');
@@ -6104,8 +6163,8 @@ function sketchMirrorSpec(source){
 function mirrorWorkflow(sources,spec){return mirrorSketchWorkflow(features,sources,spec,{move:$('cad-mirrorMode').value==='反転移動',selection:$('cad-target').value==='sketch-selection'?mirrorSourceSelection:null});}
 function previewSketchMirror(){
  if(!$('tools-dialog').open||$('cad-command').value!=='mirror')return;
- clearMachiningPreview();delete host.dataset.sketchMirrorPreview;
  const sources=mirrorSketchSources();
+ clearMachiningPreview(false,!sources.length);
  try{
   let spec,center;
   if(sources.length){
@@ -6124,7 +6183,7 @@ function previewSketchMirror(){
   }
   const distance=mirrorDialogOffset(),baseSpec=sources.length?{...spec,mirrorOrigin:new THREE.Vector3(...spec.mirrorOrigin).addScaledVector(new THREE.Vector3(...spec.mirrorNormal),-distance).toArray(),offset:distance}:spec;
   mirrorAxisDrag?.setReference(mirrorAxisReference(mirrorGridFrame(),baseSpec,center,{followCopy:!!sources.length,sourceCenter:sources.length?mirrorDistanceState.center:null}));$('cad-error').textContent='';
- }catch(error){$('cad-error').textContent=appErrorMessage(error);mirrorAxisDrag?.clear();}
+ }catch(error){solidMirrorPreview.clear();$('cad-error').textContent=appErrorMessage(error);mirrorAxisDrag?.clear();}
 }
 async function applySketchMirror(){
  const sources=mirrorSketchSources();if(!sources.length)return false;
@@ -6370,7 +6429,10 @@ function previewSketchOffset(){
  }catch(error){$('cad-error').textContent=appErrorMessage(error);sketchOffsetDrag?.clear();}
 }
 sketchOffsetDrag=createSketchOffsetDrag({host,controls,project:screenPoint,onConfirm:()=>{if($('tools-dialog').open&&$('cad-command').value==='sketchOffset'&&!$('cad-apply').disabled&&!$('cad-error').textContent)$('cad-apply').click();},active:()=>$('tools-dialog').open&&$('cad-command').value==='sketchOffset'&&!$('cad-error').textContent,getDistance:()=>Number($('cad-distance').value),setDistance:value=>{$('cad-distance').value=value;$('cad-distance').dispatchEvent(new Event('input',{bubbles:true}));},getOptions:()=>({allAround:$('cad-offsetMode').value==='全周囲',snap:$('snap-enabled').checked,step:gridStep}),getDialog:()=>$('tools-dialog')});
-function openToolsDialog(){bodyDisplay?.stopExploded();finishSketch(false);deletingSketch=false;cancelHole();pendingExtrude=false;dropPreview();$('tools-dialog').show();patternPreview?.update();if($('cad-command').value==='pipe')selectPipePath();previewSketchMirror();previewSketchOffset();offsetPlanePreview?.update();}
+// A docked sketch editor observes viewport resizes only up to the next
+// command. Its pending refit would rebuild every stroke's bounds and change
+// the user's zoom when opening or dismissing the machining dialog.
+function openToolsDialog(){cancelSketchEditView();bodyDisplay?.stopExploded();finishSketch(false);deletingSketch=false;cancelHole();pendingExtrude=false;dropPreview();$('tools-dialog').show();patternPreview?.update();if($('cad-command').value==='pipe')selectPipePath();previewSketchMirror();previewSketchOffset();offsetPlanePreview?.update();}
 let commandReferenceRevision=0;
 $('tools-dialog').addEventListener('close',()=>{++commandReferenceRevision;});
 $('cad-command').addEventListener('change',()=>{++commandReferenceRevision;});
@@ -6856,10 +6918,11 @@ async function exportCoilTestPiece(source,onProgress){
  const q=piece.analysis.testPiece;host.dataset.coilTestPiece=JSON.stringify(q);
  return '試し刷りSTLを保存しました。本体 '+fmt(q.bodyHeight)+' mm / 蓋 '+fmt(q.lidHeight)+' mm。'+(q.savedPercent>1?'体積を約 '+Math.round(q.savedPercent)+'%削減。':'収納部分はすでに短い寸法です。');
 }
-function clearMachiningPreview(keepFilletOverlay=false){enclosureAnglePreview?.clear();enclosureHingeView?.clearPreview();
+function clearMachiningPreview(keepFilletOverlay=false,keepSolidMirror=false){enclosureAnglePreview?.clear();enclosureHingeView?.clearPreview();
  operationDraft.clear();machiningPhase.textContent='';
  joinPreviewView?.clear();
- solidMirrorPreview.clear();faceMirrorPreviewFace=null;
+ if(!keepSolidMirror)solidMirrorPreview.clear();
+ faceMirrorPreviewFace=null;
  filletRadiusHighlight?.clear();
  coilPrintTools?.clear();delete host.dataset.coilTestPiece;
  if(!keepFilletOverlay){clearCoilFilletOverlay();clearCoilSplitOverlay();clearCoilStopFaceOverlay();}
@@ -7315,7 +7378,7 @@ sectionControl=sectionView({renderer,scene,meshes,raycaster,host,camera,getContr
 },onSplit:async input=>{
  const original=features,revision=toolCancelRevision,index=editingSectionSplitId?features.findIndex(f=>f.id===editingSectionSplitId):-1;
  if(editingSectionSplitId&&(index<0||original!==sectionEditOriginal))throw Error('モデルが変更されたため、履歴から編集を開き直してください。');
- const spec={...input,...(index>=0&&features[index].spec.colorize===false?{colorize:false}:{}),id:index>=0?(features[index].spec.id||features[index].id):crypto.randomUUID()},next=clone(original);
+ const spec={...input,...(index>=0&&features[index].spec.colorize===false?{colorize:false}:{}),id:index>=0?(features[index].spec.id||features[index].id):crypto.randomUUID()},next=copyHistoryForEdit(original);
  let result;if(index>=0){next[index]={...next[index],spec};result=await kernelClient.run(next,{type:'replay',before:original,start:index});}
  else{result=await kernelClient.run(original,spec);if(result.outputs.length!==(spec.keep==='both'?2:1))throw Error('この断面位置ではボディを分離できません。');next.push({kind:'cadop',id:spec.id,name:'断面で分離',spec,...result});}
  if(features!==original||revision!==toolCancelRevision||stage!=='model'||pendingExtrude||extrusionBusy||$('tools-dialog').open||moveTool?.active)throw Error('別の編集や操作が開始されたため分離を中止しました。');
@@ -7539,7 +7602,7 @@ partWorkshop=appEditor('部品の加工と組立',()=>import('./part-workshop-di
  if(features!==original||!isCurrent())throw Error('モデルが変更されました');
  const names={storageTray:'専用収納トレー',dovetail:'蟻継ぎ',offsetHinge:hingeCommandName,motionSetup:'動作確認の設定',ratchet:'ラチェット／クリック機構'};
  if(spec.type==='ratchet')result={...result,bodyNames:ratchetBodyNames(spec,editing)};
- if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=clone(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}
+ if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=copyHistoryForEdit(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}
  else{if(features.length>=150)throw Error('工程数は150までです');setProject([...features,{kind:'cadop',id:spec.id,name:names[spec.type],spec,...result}]);}
  selected=null;stage='model';dropPreview();clearEdgeSelection();clearFaceSelection();syncFields();renderTree();
 }}));
@@ -7563,7 +7626,7 @@ for(const [type,label]of [['motionSetup','動作確認'],['storageTray','収納�
 
 const honeycombController=onFirstOpen(()=>createHoneycombDialog({scene,meshes,host,getFeatures:()=>features,bodyName:bodyDisplayName,notify,apply:async(spec,result,editing,original,isCurrent)=>{
  if(features!==original||!isCurrent())throw Error('モデルが変更されました');
- if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=clone(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}
+ if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=copyHistoryForEdit(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}
  else setProject([...features,{kind:'cadop',id:spec.id,name:'ハニカム格子',spec,...result}]);
  selected=null;stage='model';dropPreview();clearEdgeSelection();clearFaceSelection();syncFields();renderTree();
 }}));
@@ -7573,7 +7636,7 @@ function openHoneycomb(){if(stage!=='model'||pendingExtrude||document.querySelec
 honeycombButton.onclick=openHoneycomb;
 
 const svgWrapController=appEditor('画像の凹凸・SVG巻き付け',()=>import('./svg-wrap-dialog.js'),({svgWrapDialog})=>svgWrapDialog({scene,meshes,host,kernel:kernelClient,getFeatures:()=>features,notify,apply:async(spec,result,editing,original,isCurrent)=>{
- if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0||features!==original||!isCurrent())throw Error('モデルが変更されました');const next=clone(features);next[index]={...next[index],spec,...result,name:spec.raster?'画像の凹凸':spec.generator?'模様生成：'+$('svg-wrap-kind').selectedOptions[0].textContent:'SVG巻き付け'};const rebuilt=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(rebuilt.features);}else{if(features!==original||!isCurrent())throw Error('モデルが変更されました');setProject([...features,{kind:'cadop',id:spec.id,name:spec.raster?'画像の凹凸':spec.generator?'模様生成：'+$('svg-wrap-kind').selectedOptions[0].textContent:'SVG巻き付け',spec,...result}]);}
+ if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0||features!==original||!isCurrent())throw Error('モデルが変更されました');const next=copyHistoryForEdit(features);next[index]={...next[index],spec,...result,name:spec.raster?'画像の凹凸':spec.generator?'模様生成：'+$('svg-wrap-kind').selectedOptions[0].textContent:'SVG巻き付け'};const rebuilt=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(rebuilt.features);}else{if(features!==original||!isCurrent())throw Error('モデルが変更されました');setProject([...features,{kind:'cadop',id:spec.id,name:spec.raster?'画像の凹凸':spec.generator?'模様生成：'+$('svg-wrap-kind').selectedOptions[0].textContent:'SVG巻き付け',spec,...result}]);}
  selected=null;stage='model';dropPreview();syncFields();renderTree();
 }}));
 function openSvgWrap(mode='svg'){if(stage!=='model'){notify('作図や押し出しを終了して、円柱の側面を選択してください');return;}const surface=selectedSurface?clone(selectedSurface):null;if(!surface){notify('先に円柱の側面をクリックしてください');return;}for(const child of [...regionGroup.children])disposeObject(child);selectedFace=null;selectedSurface=null;selectedBody=null;chosenRegion=null;clearEdgeSelection();$('measurement').hidden=true;svgWrapController.open(surface,null,mode);}
@@ -7584,7 +7647,7 @@ $('surface-pattern-tool').onclick=$('pattern-selected-cylinder').onclick=()=>ope
 
 const snapLidController=appEditor('被せ蓋',()=>import('./snap-lid-dialog.js'),({snapLidDialog})=>snapLidDialog({scene,meshes,camera,canvas:renderer.domElement,host,kernel:kernelClient,getFeatures:()=>features,getSelection:selectionBodyIds,bodyName:bodyDisplayName,download,checkedGeneratedStl,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},notify,apply:async(spec,result,editing,original,isCurrent)=>{
  if(features!==original||!isCurrent())throw Error('モデルが変更されました');
- if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=clone(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}
+ if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=copyHistoryForEdit(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}
  else setProject([...features,{kind:'cadop',id:spec.id,name:'被せ蓋',spec,...result}]);selected=null;stage='model';dropPreview();syncFields();renderTree();
 }}));
 const snapLidButton=document.createElement('button');snapLidButton.id='snap-lid-tool';snapLidButton.type='button';snapLidButton.title='上下に分割した2つのボディを、内側の山と溝で固定する本体・蓋に変換';snapLidButton.innerHTML='<svg class="cad-tool-icon" width="28" height="28" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 6 13-5 13 5-13 5Z" fill="currentColor" fill-opacity=".16"/><path d="M3 6v2l13 5 13-5V6M16 11v2"/><path d="m3 17 13-5 13 5-13 5Z"/><path d="M3 17v9l13 5 13-5v-9M16 22v9"/></svg>被せ蓋';$('shell-tool').after(snapLidButton);
@@ -7594,7 +7657,7 @@ snapLidButton.onclick=()=>{if(stage!=='model'||$('tools-dialog').open){notify('�
 
 const slideLidController=appEditor('スライド蓋',()=>import('./slide-lid-dialog.js'),({slideLidDialog})=>slideLidDialog({getControls:()=>controls,viewGrip:()=>setView('top'),getLidTransparent:()=>bodyDisplay?.lidTransparent??false,setLidTransparent:value=>bodyDisplay?.setLidTransparent(value),scene,meshes,camera,canvas:renderer.domElement,host,kernel:kernelClient,getFeatures:()=>features,getSelection:()=>[...selectedBodies,...selectedFaces.map(f=>f.bodyId),...selectedEdges.map(f=>f.bodyId),selectedBody].filter(Boolean),bodyName:bodyDisplayName,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},notify,download,apply:async(spec,result,editing,original,isCurrent)=>{
  if(features!==original||!isCurrent())throw Error('モデルが変更されました');
- if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=clone(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}
+ if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=copyHistoryForEdit(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}
  else setProject([...features,{kind:'cadop',id:spec.id,name:'スライド蓋',spec,...result}]);selected=null;stage='model';dropPreview();syncFields();renderTree();
 }}));
 const slideLidButton=document.createElement('button');slideLidButton.id='slide-lid-tool';slideLidButton.type='button';slideLidButton.title='直方体を自動で中空にして、横から差し込むスライド蓋を作成';slideLidButton.innerHTML='<svg class="cad-tool-icon" width="28" height="28" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 15 11-4 11 4-11 4Z M3 15v11l11 5 11-5V15M14 19v12"/><path d="m8 8 11-4 11 4-11 4Z" fill="currentColor" fill-opacity=".2"/><path d="M8 8v2l11 4 11-4V8M2 3h10M5 0 2 3l3 3"/></svg>スライド蓋';snapLidButton.after(slideLidButton);
@@ -7614,19 +7677,19 @@ async function exportBossFitTest(input,isCurrent,onProgress){
 }
 qrCodeController=onFirstOpen(()=>qrCodeDialog({scene,meshes,host,kernel:kernelClient,getFeatures:()=>features,notify,apply:async(spec,result,editing,original,isCurrent)=>{
  if(features!==original||!isCurrent())throw Error('モデルが変更されました');
- if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=clone(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}
+ if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=copyHistoryForEdit(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}
  else setProject([...features,{kind:'cadop',id:spec.id,name:'QRコード',spec,...result}]);
  selected=null;stage='model';dropPreview();syncFields();renderTree();commitBodySelection(new Set([spec.id]));
 }}));
 simpleBossController=onFirstOpen(()=>simpleBossDialog({scene,meshes,host,kernel:kernelClient,getFeatures:()=>features,bodyName:bodyDisplayName,notify,apply:async(spec,result,editing,original,isCurrent)=>{
  if(features!==original||!isCurrent())throw Error('モデルが変更されました');
- if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=clone(features);next[index]={...next[index],name:spec.role==='male'?'簡易ボス（オス）':'簡易ボス（メス穴）',spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}
+ if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=copyHistoryForEdit(features);next[index]={...next[index],name:spec.role==='male'?'簡易ボス（オス）':'簡易ボス（メス穴）',spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}
  else setProject([...features,{kind:'cadop',id:spec.id,name:spec.role==='male'?'簡易ボス（オス）':'簡易ボス（メス穴）',spec,...result}]);
  selected=null;stage='model';dropPreview();syncFields();renderTree();
 }}));
 const bossJointController=appEditor('ボス接合',()=>import('./boss-joint-dialog.js'),({bossJointDialog})=>bossJointDialog({exportTest:exportBossFitTest,scene,meshes,host,camera,getControls:()=>controls,kernel:kernelClient,getFeatures:()=>features,getSelection:()=>[...selectedBodies,...selectedFaces.map(f=>f.bodyId),selectedBody].filter(Boolean),bodyName:bodyDisplayName,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},notify,apply:async(spec,result,editing,original,isCurrent)=>{
  if(features!==original||!isCurrent())throw Error('モデルが変更されました');
- if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=clone(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}
+ if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=copyHistoryForEdit(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}
  else setProject([...features,{kind:'cadop',id:spec.id,name:'ボス接合',spec,...result}]);selected=null;stage='model';dropPreview();syncFields();renderTree();
 }}));
 const bossJointButton=document.createElement('button');bossJointButton.id='boss-joint-tool';bossJointButton.type='button';bossJointButton.title='ソリッドを2分割し、ボスと差し込み棒を自動で作成。分割済みの2パーツにも追加できます';bossJointButton.dataset.overflowPriority='1';bossJointButton.innerHTML='<svg class="cad-tool-icon" width="28" height="28" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 26h13v5H3Z M6 26V14h7v12 M8 14v8h3v-8" fill="currentColor" fill-opacity=".2"/><path d="M19 1h10v4H19Z M22 5v13h4V5 M19 22l-4 0m3-3-3 3 3 3" fill="currentColor" fill-opacity=".12"/></svg>ボス接合';$('split-tool').after(bossJointButton);
@@ -7635,7 +7698,7 @@ bossJointButton.onclick=openBossJoint;
 
 threadMateController=onFirstOpen(()=>threadMateDialog({scene,meshes,host,pickPoint:event=>holeSnapCandidate(event),kernel:kernelClient,getFeatures:()=>features,bodyName:bodyDisplayName,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},notify,apply:async(spec,result,editing,original,isCurrent)=>{
  if(features!==original||!isCurrent())throw Error('モデルが変更されました。開き直してください');
- if(editing){const next=clone(original),index=next.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');next[index]={...next[index],spec,...result};
+ if(editing){const next=copyHistoryForEdit(original),index=next.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');next[index]={...next[index],spec,...result};
   if(index<next.length-1){const replay=await kernelClient.run(next,{type:'replay',before:original,start:index});if(features!==original||!isCurrent())return;setProject(replay.features);}else setProject(next);
  }else setProject([...original,{kind:'cadop',id:spec.id,name:'相手ねじ',spec,...result}]);
  selected=null;stage='model';syncFields();renderTree();
@@ -7681,7 +7744,7 @@ nutPocketController=onFirstOpen(()=>createNutPocketDialog({
 }));
 threadActions=installThreadActions({getFeatures:()=>features,getSurface:selectedThreadSurface,getBodyId:()=>selectedBodies.size>1?null:selectedSurface?.bodyId||selectedBody||[...selectedBodies][0],canUse:()=>stage==='model'&&!pendingExtrude&&!extrusionBusy&&!sketch&&!moveTool?.active&&!document.querySelector('dialog[open]'),openThread:()=>openDirectCommand('thread'),openMate:bodyId=>{bodyDisplay?.stopExploded();finishSketch(false);cancelHole();dropPreview();closeSolidFaceMenu();threadMateController.open(bodyId);},openPocket:source=>openNutPocket(source)});
 const ballJointController=appEditor('ボール接合',()=>import('./ball-joint-dialog.js'),({ballJointDialog})=>ballJointDialog({scene,meshes,host,kernel:kernelClient,getFeatures:()=>features,getSelection:()=>[...selectedBodies,...selectedFaces.map(f=>f.bodyId),selectedBody].filter(Boolean),bodyName:bodyDisplayName,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},notify,apply:async(spec,result,editing,original,isCurrent)=>{
- if(features!==original||!isCurrent())throw Error('モデルが変更されました');if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=clone(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}else setProject([...features,{kind:'cadop',id:spec.id,name:'締め付け式ボールジョイント',spec,...result}]);selected=null;stage='model';dropPreview();syncFields();renderTree();
+ if(features!==original||!isCurrent())throw Error('モデルが変更されました');if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=copyHistoryForEdit(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}else setProject([...features,{kind:'cadop',id:spec.id,name:'締め付け式ボールジョイント',spec,...result}]);selected=null;stage='model';dropPreview();syncFields();renderTree();
 }}));
 const ballJointButton=document.createElement('button');ballJointButton.id='ball-joint-tool';ballJointButton.type='button';ballJointButton.title='円柱を球・切り込み付き受け・締め付けナットの3パーツに変換';ballJointButton.dataset.overflowPriority='1';ballJointButton.innerHTML='<svg class="cad-tool-icon" width="28" height="28" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 13h8v6H2M22 13h8v6h-8"/><circle cx="14" cy="16" r="6" fill="currentColor" fill-opacity=".2"/><path d="M15 7h8v18h-8M12 4h14v4H12m0 16h14v4H12M23 12h3m-3 4h3m-3 4h3"/></svg>ボール接合';bossJointButton.after(ballJointButton);$('cad-command').add(new Option('締め付け式ボールジョイント','ballJoint'));
 function openBallJoint(){if(stage!=='model'||document.querySelector('dialog[open]')||pendingExtrude||extrusionBusy||moveTool?.active){notify('編集中の操作を終了してからボールジョイントを作成してください');return;}bodyDisplay?.stopExploded();sectionControl?.cancel();printQuality?.close();finishSketch(false);$('measurement').hidden=true;ballJointController.open(null,[...selectedBodies,...selectedFaces.map(f=>f.bodyId),selectedBody].filter(Boolean));clearEdgeSelection();clearFaceSelection();}
@@ -7696,7 +7759,7 @@ async function exportCylinderHolderTest(history,input,isCurrent,onProgress){
  return '試着リングをSTL出力しました。外径 Ø'+a.outerDiameter.toFixed(2)+' ／ 内径 Ø'+a.innerDiameter.toFixed(2)+' ／ 上端開口 Ø'+a.mouthDiameter.toFixed(2)+' ／ 高さ '+a.height.toFixed(2)+' mm。'+(a.plateFits?'':'外径が180 mmを超えています。');
 }
 const cylinderHingeController=appEditor('円柱ヒンジ蓋',()=>import('./cylinder-hinge-dialog.js'),({cylinderHingeDialog})=>cylinderHingeDialog({exportTest:exportCylinderHolderTest,scene,meshes,host,kernel:kernelClient,getFeatures:()=>features,getSelection:()=>[...selectedBodies,...selectedFaces.map(f=>f.bodyId),selectedBody].filter(Boolean),bodyName:bodyDisplayName,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},notify,apply:async(spec,result,editing,original,isCurrent)=>{
- if(features!==original||!isCurrent())throw Error('モデルが変更されました');if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=clone(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}else setProject([...features,{kind:'cadop',id:spec.id,name:'円柱のヒンジ蓋',spec,...result}]);selected=null;stage='model';dropPreview();syncFields();renderTree();
+ if(features!==original||!isCurrent())throw Error('モデルが変更されました');if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=copyHistoryForEdit(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}else setProject([...features,{kind:'cadop',id:spec.id,name:'円柱のヒンジ蓋',spec,...result}]);selected=null;stage='model';dropPreview();syncFields();renderTree();
 }}));
 const cylinderHingeButton=document.createElement('button');cylinderHingeButton.id='cylinder-hinge-tool';cylinderHingeButton.type='button';cylinderHingeButton.title='円柱・円筒の上端に一体印刷で動く丸いヒンジ蓋を作成';cylinderHingeButton.dataset.overflowPriority='1';cylinderHingeButton.innerHTML='<svg class="cad-tool-icon" width="28" height="28" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="15" cy="15" rx="11" ry="4"/><path d="M4 15v11c0 5 22 5 22 0V15M26 12v8"/><ellipse cx="16" cy="6" rx="11" ry="4" transform="rotate(-18 16 6)" fill="currentColor" fill-opacity=".2"/><path d="M25 6v7M22 10h7"/></svg>円柱ヒンジ蓋';ballJointButton.after(cylinderHingeButton);$('cad-command').add(new Option('円柱のヒンジ蓋','cylinderHinge'));
 function openCylinderHinge(){if(stage!=='model'||document.querySelector('dialog[open]')||pendingExtrude||extrusionBusy||moveTool?.active){notify('編集中の操作を終了してから円柱のヒンジ蓋を作成してください');return;}bodyDisplay?.stopExploded();sectionControl?.cancel();printQuality?.close();finishSketch(false);$('measurement').hidden=true;cylinderHingeController.open(null,[...selectedBodies,...selectedFaces.map(f=>f.bodyId),selectedBody].filter(Boolean));clearEdgeSelection();clearFaceSelection();}
@@ -7817,7 +7880,7 @@ const printLayoutController=appEditor('印刷配置',()=>import('./print-layout-
   const entry={kind:'cadop',id:spec.id,name:'印刷配置プラン',spec,...result};
   setProject(editing?original.map(feature=>feature.id===editing.id?entry:feature):[...original,entry]);return;
  }
- if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=clone(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}else setProject([...features,{kind:'cadop',id:spec.id,name:spec.copy?'印刷用に複製':'印刷プレートに配置',spec,...result}]);selected=null;stage='model';dropPreview();syncFields();renderTree();
+ if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=copyHistoryForEdit(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}else setProject([...features,{kind:'cadop',id:spec.id,name:spec.copy?'印刷用に複製':'印刷プレートに配置',spec,...result}]);selected=null;stage='model';dropPreview();syncFields();renderTree();
 }}));
 const printLayoutButton=document.createElement('button');printLayoutButton.id='print-layout-tool';printLayoutButton.type='button';printLayoutButton.title='表示中のソリッドを180 × 180 mmの印刷プレート内に自動配置';printLayoutButton.dataset.overflowPriority='1';printLayoutButton.innerHTML='<svg class="cad-tool-icon" width="28" height="28" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h26v24H3Z"/><path d="M7 8h8v7H7Zm12 0h6v12h-6ZM7 19h8v5H7Z" fill="currentColor" fill-opacity=".2"/><path d="M1 31h30M1 29v2m30-2v2"/></svg>印刷配置';$('move-tool').after(printLayoutButton);
 printLayoutButton.onclick=()=>{if(stage!=='model'||document.querySelector('dialog[open]')||pendingExtrude||extrusionBusy||moveTool?.active){notify('編集中の操作を終了してから印刷配置してください');return;}moveTool?.cancel();sectionControl?.cancel();printQuality?.close();bodyDisplay?.stopExploded();finishSketch(false);clearEdgeSelection();clearFaceSelection();$('measurement').hidden=true;const latest=features.findLast(feature=>['printLayoutPlan','printLayout'].includes(feature.spec?.type));printLayoutController.open(latest?.spec.type==='printLayoutPlan'?latest:null);};
@@ -7848,7 +7911,7 @@ function initPrintSupport(createPrintSupportDialog){
  onStart:()=>{cancelAllTools();finishSketch(false);clearEdgeSelection();clearFaceSelection();clearBodySelection();selected=null;selectedFace=null;selectedSurface=null;chosenRegion=null;pendingExtrude=false;stage='model';dropPreview();syncFields();$('measurement').hidden=true;},
  fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},
  applyBatch(entries,original,isCurrent){if(features!==original||!isCurrent())throw Error('モデルが変更されました');setProject([...original,...entries.map(({input,result})=>supportHistoryFeature(input,result))]);selected=null;stage='model';syncFields();},
- apply:async(spec,result,editing,original,isCurrent)=>{if(features!==original||!isCurrent())throw Error('モデルが変更されました');let next;if(editing){const index=original.findIndex(f=>f.id===editing.id);if(index<0)throw Error('サポートの工程がありません');next=clone(original);next[index]={...next[index],spec,...result};if(index+1<next.length)next=(await kernelClient.run(next,{type:'replay',before:original,start:index+1})).features;}else next=[...original,{kind:'cadop',id:spec.id,name:'連結リブサポート',spec,...result}];if(features!==original||!isCurrent())throw Error('更新をキャンセルしました');setProject(next);selected=null;stage='model';syncFields();}
+ apply:async(spec,result,editing,original,isCurrent)=>{if(features!==original||!isCurrent())throw Error('モデルが変更されました');let next;if(editing){const index=original.findIndex(f=>f.id===editing.id);if(index<0)throw Error('サポートの工程がありません');next=copyHistoryForEdit(original);next[index]={...next[index],spec,...result};if(index+1<next.length)next=(await kernelClient.run(next,{type:'replay',before:original,start:index+1})).features;}else next=[...original,{kind:'cadop',id:spec.id,name:'連結リブサポート',spec,...result}];if(features!==original||!isCurrent())throw Error('更新をキャンセルしました');setProject(next);selected=null;stage='model';syncFields();}
 });
 }
 function clearRibEditingSelection(){clearBodySelection();clearFaceSelection();clearEdgeSelection();selected=selectedBody=selectedFace=selectedSurface=null;dropPreview();syncFields();}

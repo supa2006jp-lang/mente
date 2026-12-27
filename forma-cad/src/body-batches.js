@@ -105,27 +105,40 @@ function createBatch(batch){
  const first=batch[0],instance=new THREE.InstancedMesh(first.g,first.mesh.material,batch.length);
  instance.frustumCulled=false;
  instance.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
- const edges=edgesFor(batch),local=new THREE.Matrix4();
+ const edges=edgesFor(batch),active=[],slots=[];
  function enter(parent,hidden,temporary){
   if(!unchanged(first))return 0;
-  let key,drawn=0,previous=instance.count;
+  let key,drawn=0;
   for(const member of batch){
    const {mesh,matrix}=member;
    if(mesh.parent!==parent||!unchanged(member))continue;
    const style=materialKey(mesh);
    if(!style||key&&key!==style)continue;
    if(mesh.matrixAutoUpdate)mesh.updateMatrix();
-   local.multiplyMatrices(mesh.matrix,matrix);
-   if(local.determinant()<=0)continue;
+   // The camera and the common parent do not change local placements.
+   // Each new transform gets its own identity: a hidden member may return
+   // to a different slot after another member was selected or moved.
+   if(!member.sourceMatrix?.equals(mesh.matrix)){
+    (member.sourceMatrix??=new THREE.Matrix4()).copy(mesh.matrix);
+    const local=new THREE.Matrix4().multiplyMatrices(mesh.matrix,matrix);
+    member.placement=local.determinant()>0?local:null;
+   }
+   if(!member.placement)continue;
    if(!key){
     key=style;instance.material=mesh.material;
     instance.renderOrder=mesh.renderOrder;instance.layers.mask=mesh.layers.mask;
    }
-   instance.setMatrixAt(drawn++,local);
+   active[drawn++]=member;
+  }
+  if(drawn<2)return 0;
+  let dirty=false;
+  for(let i=0;i<drawn;i++){
+   const {mesh,placement}=active[i];
+   if(slots[i]!==placement){slots[i]=placement;instance.setMatrixAt(i,placement);dirty=true;}
    hidden.push([mesh,mesh.layers.mask]);
   }
-  if(drawn<2){if(drawn)hidden.pop();instance.count=previous;return 0;}
-  instance.count=drawn;instance.instanceMatrix.needsUpdate=true;
+  instance.count=drawn;
+  if(dirty)instance.instanceMatrix.needsUpdate=true;
   temporary.push(instance);
   if(edges&&drawn===batch.length&&alignedEdges(edges)){
    const {object,lines}=edges,{line}=lines[0];
