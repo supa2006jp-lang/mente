@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {worldPoint} from '../src/frames.js';
 import {holeReferences,snapHolePosition} from '../src/hole-position-snap.js';
 import {menuView,briefActions} from '../src/solid-brief.js';
-import {commandPreferences,recommend,selectionPriority} from '../src/solid-suggestions.js';
+import {commandPreferences,recommend,selectionPriority,mainCommands} from '../src/solid-suggestions.js';
 
 const project=([x,y])=>({x:320+10*x,y:260-10*y});
 const plate=(holes=[])=>({plane:'XY',outer:[[-30,-20],[30,-20],[30,20],[-30,20]],holes,offset:10});
@@ -127,7 +127,23 @@ function storage(){
  const data=new Map();
  return {getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)};
 }
-test('full list opens by default and all three menu views work with or without storage',()=>{
+test('The default list keeps everyday tools, pinned commands, frequent commands and a picked dovetail visible',()=>{
+ const s=storage(),prefs=commandPreferences(s),tools=['extrude','hole','body-quick-move','drawing-tool',
+  'export','direct-enclose','print-preflight-tool','delete'].map(id=>({id}));
+ const edge={id:'dovetail-tool',entryEdge:{}};
+ tools.push(edge);
+ const ids=()=>[...mainCommands(tools,commandPreferences(s))].map(a=>a.id);
+ assert.deepEqual(ids(),['extrude','hole','body-quick-move','dovetail-tool']);
+ prefs.used(tools[3]);assert.ok(!ids().includes('drawing-tool'));
+ prefs.used(tools[3]);assert.ok(ids().includes('drawing-tool'));
+ prefs.toggle(tools[4]);assert.ok(ids().includes('export'));
+ prefs.used(tools[7]);prefs.used(tools[7]);assert.ok(!ids().includes('delete'));
+ assert.deepEqual([...mainCommands(tools.slice(0,2),prefs)],tools.slice(0,2));
+ prefs.clearRecent();assert.ok(!ids().includes('drawing-tool')&&ids().includes('export'));
+ prefs.toggle(tools[4]);assert.ok(!ids().includes('export'));
+});
+
+test('list view opens by default and all three menu views work with or without storage',()=>{
  const s=storage();s.setItem('forma.solid.menu-view.v1','simple');
  const view=menuView(s);assert.equal(view.mode,'all');assert.equal(view.simple,false);
  for(const mode of ['simple','standard','all']){

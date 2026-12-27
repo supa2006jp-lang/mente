@@ -42,14 +42,37 @@ body:has(#canvas-host > .hole-snap-guide:not([hidden])):has(#canvas-host canvas:
 #measurement #solid-actions[data-brief] .solid-overview button[data-brief-action="1"] { background:#096879;color:white; }
 #measurement #solid-actions[data-brief] .solid-overview button[data-brief-action="1"]:is(:hover,:focus-visible) { background:#004f61;color:white; }
 #measurement #solid-actions[data-brief] .solid-more { order:7; }
-#measurement:has(> #solid-actions:not([hidden])):not([data-collapsed]) { width:min(342px,calc(100% - 32px)); z-index:8; }
+/* Scale the contents, keeping the draggable panel in canvas pixels so
+   docking, pointer offsets and the bottom toolbar still share coordinates. */
+#measurement:has(> #solid-actions:not([hidden])):not([data-collapsed]) {
+ --menu-scale:.75; width:min(calc(312px * var(--menu-scale)),100% - 32px);
+ max-height:min(48%,calc(100% - var(--measurement-bottom) - 12px));
+ padding:4.5px 6px; gap:2.25px; z-index:8;
+}
+#measurement:has(> #solid-actions:not([hidden])):not([data-collapsed]) > * { zoom:var(--menu-scale); }
 /* Keep the canvas visible and let the list use as many columns as fit.
    Inline editing keeps its compact layout and separate scrolling. */
 #measurement:has(> #solid-actions[data-flat]:not([hidden]) .solid-overview:not([hidden])):not([data-collapsed]) {
- width:clamp(304px,46%,580px); max-width:calc(100% - 26px); z-index:20!important;
- max-height:calc(100% - var(--measurement-bottom,60px) - 16px);
+ width:calc(clamp(304px,46%,580px) * var(--menu-scale)); max-width:calc(100% - 26px); z-index:20!important;
+ max-height:calc((100% - var(--measurement-bottom,60px) - 16px) * var(--menu-scale));
 }
-#measurement:has(> #solid-actions[data-overview]:not([hidden])) > :is(button,#selected-point-actions) { display:none!important; }
+/* The native controls remain the execution targets. Don't show the same
+   commands again underneath the list, including in the category view. */
+#measurement:has(> #solid-actions:not([hidden])) > :is(button,#selected-point-actions,#body-selection-actions,#face-photo-actions) { display:none!important; }
+#measurement:has(> #solid-actions[data-selection-scope=face]:not([hidden])) > div:has(#exterior-edge-axis) { display:none!important; }
+#measurement:has(> #solid-actions[data-overview]:not([hidden]) .solid-other-toggle[aria-expanded=false])
+ > :is(#interior-edge-selection-status,div:has(> #interior-edge-scope),div:has(#exterior-edge-axis)) { display:none!important; }
+#measurement:has(> #solid-actions:not([hidden])) > #interior-edge-selection-status:empty { display:none!important; }
+#measurement #solid-actions button.solid-other-toggle {
+ display:flex;align-items:center;justify-content:space-between;gap:6px;
+ padding:5px 9px;background:#eef6f8;color:#16586d;border-color:#a6c6d0;font-weight:600;
+}
+#measurement #solid-actions button.solid-other-toggle::after {
+ content:"";width:6px;height:6px;border:solid currentColor;border-width:0 2px 2px 0;transform:translateY(-2px) rotate(45deg);
+}
+#measurement #solid-actions button.solid-other-toggle[aria-expanded=true]::after { transform:translateY(2px) rotate(225deg); }
+#measurement #solid-actions button.solid-other-toggle:is(:hover,:focus-visible) { background:#d5edf2; }
+#measurement #solid-actions .solid-other-items { display:flex;flex-wrap:wrap;gap:4px;min-width:0; }
 #measurement #solid-actions[data-flat] { container-type:inline-size; }
 #measurement #solid-actions[data-flat] .solid-command-list {
  display:flex;flex-wrap:wrap;gap:4px;align-items:stretch;

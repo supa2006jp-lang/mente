@@ -4,7 +4,7 @@ import {afterPaint} from './after-paint.js';
 import {measureWork} from './work-timings.js';
 import {featureTools,copySettings} from './solid-feature-tools.js';
 import {machiningPresets,presetDescription,presetSettings} from './solid-presets.js';
-import {commandPreferences,recommend,selectionPriority,commandHint} from './solid-suggestions.js';
+import {commandPreferences,recommend,selectionPriority,mainCommands,selectionScope,commandHint} from './solid-suggestions.js';
 import {menuView,markBriefActions} from './solid-brief.js';
 import {quickEditor,dimensionId} from './solid-quick-edit.js';
 import {createInlineEditor} from './solid-inline-editor.js';
@@ -23,7 +23,7 @@ import {holeLayouts,layoutTool} from './solid-layout-edit.js';
 export function createSolidActionMenu({container,header,getContext,bodyName,unavailable,run,preview,workflow,describeError,selectRelated,placement,inspectHole,selectionSwitch,continuation,dock}){
  const doc=container.ownerDocument,prefs=commandPreferences(),presets=machiningPresets();
  const view=menuView();
- let expanded=false;
+ let expanded=false,otherOpen=false;
  const style=doc.createElement('style');
  style.textContent=solidActionStyle;doc.head.append(style);
  function make(tag,cls,text){
@@ -41,7 +41,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   <div class="solid-overview">
    <div class="solid-mode-row">
     <div class="solid-menu-mode" role="group" aria-label="選択メニューの表示">
-     <button type="button" data-menu-view="all" title="今使える操作をすべて表示">一覧</button>
+     <button type="button" data-menu-view="all" title="よく使う操作を表示し、残りは「その他」にまとめます">一覧</button>
      <button type="button" data-menu-view="simple" title="よく使う操作を最大6つ表示">簡易</button>
      <button type="button" data-menu-view="standard" title="分類を選んで操作を表示">分類</button>
     </div>
@@ -73,7 +73,10 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
  let pickedFeature=false;
  const lookup=id=>doc.getElementById(id),categoryButtons=new Map(),editors=new Map();
  function same(a,b){
-  return a&&b&&a.key===b.key&&a.history===b.history&&a.size===b.size&&a.count===b.count&&a.sketchReady===b.sketchReady&&
+  return a&&b&&a.key===b.key&&a.kind===b.kind&&a.faceCount===b.faceCount&&a.history===b.history&&a.size===b.size&&a.count===b.count&&
+   // The redraw hides the previous face grid after a switch to a body.
+   // That must not invalidate the first command on the new selection.
+   (a.kind!=='plane'||a.sketchReady===b.sketchReady)&&
    a.ids.length===b.ids.length&&a.ids.every((id,i)=>id===b.ids[i])&&
    a.available.length===b.available.length&&a.available.every((id,i)=>id===b.available[i]);
  }
@@ -89,7 +92,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   if(brief&&current)markBriefActions({quick,origin,shortcuts,top,actions,prefs,command,current,pickedFeature});
  }
  function changeView(name,open=false){
-  preview.clear();expanded=open;
+  preview.clear();expanded=open;otherOpen=false;
   if(view.mode!==name)view.mode=name;
   category='';search.value='';collect(current);recommendations();drawList();
  }
@@ -306,16 +309,23 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   el.dataset.edit=dimensionId(item);el.title='ここで寸法を変更　'+item.label;
   el.setAttribute('aria-label',el.title);annotate(el,item);return el;
  }
+ const hasDimensions=item=>item.op!=='chamfer'&&!!editor(item);
  function row(item){
   const wrapper=make('div','solid-row'),el=command(item);
   wrapper.append(el);
   if(dimensionId(item)||item.label.length>7)wrapper.dataset.wide='';
-  if(editor(item)&&item.op!=='chamfer')wrapper.append(dimensions(item));
+  if(hasDimensions(item))wrapper.append(dimensions(item));
   else if(prefs.pinnable(item)){
    const pin=button('',()=>{
     if(!prefs.toggle(item)){hint.textContent='固定は8件までです。使わない★を外してください。';return;}
     refreshPin();recommendations();
     if(category==='saved')drawList();
+    else if(view.mode==='all'&&!category&&!search.value.trim()){
+     drawList();
+     // Keep keyboard focus with a command that moved in or out of その他.
+     const moved=[...list.querySelectorAll('[data-pin]')].find(b=>b.dataset.pin===item.id);
+     (moved||q('other-toggle'))?.focus();
+    }
    });
    const refreshPin=()=>{
     const on=prefs.pinned(item);
@@ -406,6 +416,27 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   }
   list.append(block);
  }
+ // Build secondary buttons only on expansion. Searches and categories
+ // read the same selection-filtered actions without opening the disclosure.
+ function otherCommands(items){
+  const contents=make('div','solid-other-items');
+  contents.id='solid-other-items';
+  const count=items.length+items.filter(hasDimensions).length;
+  const toggle=button('その他（'+count+'件）',()=>{
+   preview.clear();setOpen(contents.hidden);
+   if(!contents.hidden)contents.firstElementChild.scrollIntoView({block:'nearest'});
+  });
+  toggle.className='solid-other-toggle';
+  toggle.title='使用頻度の低い操作です。☆で固定すると、一覧に表示されます。';
+  toggle.setAttribute('aria-controls',contents.id);
+  function setOpen(open){
+   if(open&&!contents.childElementCount)contents.append(...items.map(row));
+   otherOpen=open;contents.hidden=!open;
+   toggle.setAttribute('aria-expanded',String(open));
+  }
+  setOpen(otherOpen);
+  list.append(toggle,contents);
+ }
  function drawList(){
   const query=search.value.trim(),active=query?'search':category;
   const flat=flatView(),front=flat&&!active;
@@ -447,16 +478,24 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
     [...box.querySelectorAll('[data-command]')].map(el=>el.dataset.command)));
    const remaining=visible.filter(item=>!shown.has(item.id));
    const context=selectionPriority(remaining,current,prefs);
+   const main=view.mode==='all'?mainCommands(remaining,prefs,current):null,other=[];
+   let editCount=0;
+   function add(item,parent,priority=false){
+    if(shown.has(item.id))return;
+    shown.add(item.id);
+    if(hasDimensions(item))editCount++;
+    if(main&&!main.has(item)){other.push(item);return;}
+    const el=row(item);
+    if(priority)el.dataset.priority='';
+    parent.append(el);
+   }
    const leading=context?.primary||[...remaining.filter(item=>item.entryEdge),...recommend(remaining,current,prefs)];
    const first=context?make('div','solid-priority'):list;
    if(context){
     first.setAttribute('role','group');first.setAttribute('aria-label',context.label);
     first.append(make('strong','',context.label));list.append(first);
    }
-   for(const item of leading){
-    if(shown.has(item.id))continue;
-    const el=row(item);el.dataset.priority='';first.append(el);shown.add(item.id);
-   }
+   for(const item of leading)add(item,first,true);
    // Directly picked machining stays at the top. The original extrusion
    // and unrelated holes must not push the selected face/body tools down.
    if(context&&!pickedFeature){
@@ -465,12 +504,10 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
     (context.faces?first:list).append(shortcuts);
     list.append(origin);
    }
-   for(const item of context?.rest||remaining){
-    if(shown.has(item.id))continue;
-    list.append(row(item));shown.add(item.id);
-   }
+   for(const item of context?.rest||remaining)add(item,list);
+   if(other.length)otherCommands(other);
    shown.delete('existing-holes');
-   counter.textContent=(shown.size+local.length+list.querySelectorAll('.solid-row [data-edit]').length)+'件';
+   counter.textContent=(shown.size+local.length+editCount)+'件';
   }else if(active==='saved'||active==='recent'){
    for(const item of visible)list.append(row(item));
    if(!visible.length&&!savedItems.length)list.append(make('span','','操作名の右にある☆を押すと固定できます。ここには今使える操作だけが並びます。'));
@@ -512,7 +549,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
  }
  function close(){
   inline.clear();preview.clear();home.hidden=false;returnButton=null;
-  expanded=false;
+  expanded=false;otherOpen=false;
   category='';search.value='';list.replaceChildren();list.hidden=true;groups.hidden=false;
   container.removeAttribute('data-solid-submenu');
   for(const el of categoryButtons.values())el.setAttribute('aria-expanded','false');
@@ -521,6 +558,10 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
  function escape(){
   if(panel.hidden||container.hidden)return false;
   if(!root.hidden){if(!inline.escape())back();return true;}
+  if(otherOpen&&!category&&!search.value.trim()){
+   const toggle=q('other-toggle');
+   if(toggle){toggle.click();toggle.focus();return true;}
+  }
   if(expanded&&!category&&!search.value.trim()){changeView('simple');more.focus({preventScroll:true});return true;}
   if(!category&&!search.value&&doc.activeElement!==search)return false;
   const el=categoryButtons.get(category)||(flatView()?mode.querySelector('[aria-pressed=true]'):categoryButtons.get('all'));
@@ -540,6 +581,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   return item.op!=='chamfer'||!!editor(item);
  }
  function collect(c){
+  panel.dataset.selectionScope=selectionScope(c)||c.kind;
   const buttons=container.querySelectorAll(':scope > button, #selection-commands button, #selected-point-actions button, #select-interior-edges, #select-exterior-vertical-edges, #adjust-interior-edges, #toggle-face-photo, #remove-face-photo');
   actions=solidCommands({...c,holes,bodyName,buttons,lookup}).filter(appropriate);
   if(c.plane&&c.face?.bodyId&&c.ids.length===1){

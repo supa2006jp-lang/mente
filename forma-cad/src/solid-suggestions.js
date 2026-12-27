@@ -74,6 +74,45 @@ function selectionKind(ctx){
  if(ctx.faceCount>1&&(ctx.kind==='multi'||ctx.kind==='surface'))return 'plane';
  return ctx.kind;
 }
+
+// A whole-body tool can share a label (or a pin) with its face shortcut.
+// Resolve the actual command ID before ranking, searching or restoring pins.
+const faceCommands=new Set([...faceTools,...surfaceTools,'move-contact-selected-face','enclosure-pair-ground']);
+// Interior-edge selection can use a picked wall or floor as its seed.
+const sharedCommands=new Set(['fit-selection','dimension-measure-open','restore-isolation',
+ 'select-interior-edges','adjust-interior-edges']);
+export function selectionScope(ctx){
+ const kind=selectionKind(ctx);
+ if(kind==='plane'||kind==='surface')return 'face';
+ if(kind==='body'||kind==='multi'&&!ctx.edges?.length)return 'body';
+ return null;
+}
+
+export function commandInScope(id,scope){
+ if(!scope||sharedCommands.has(id))return true;
+ return scope==='face'?faceCommands.has(id):!faceCommands.has(id);
+}
+
+// Keep a small, predictable set on a fresh installation. Pins are permanent,
+// while frequent commands follow the same rolling history as the brief menu.
+const everyday=new Set([
+ 'extrude','hole','sketch-on-face-grid','direct-pull','pull','shell','offset-plane-tool',
+ 'mirror-selected-face','color-selected-faces','align','thread-selected-surface',
+ 'body-quick-move','body-quick-copy','direct-mirror','model-resize-tool','split-tool',
+ 'join','join-tool','body-quick-cut','body-quick-dimensions','body-selection-color',
+ 'direct-fillet','direct-chamfer','cut-tool','fillet','chamfer','point-hole',
+ 'dimension-measure-open','fit-selection'
+]);
+export function mainCommands(actions,prefs,ctx={}){
+ const kind=selectionKind(ctx);
+ const base=kind==='edge'||kind==='point'?new Set(priorities[kind]):everyday;
+ const main=new Set(actions.filter(a=>base.has(a.id)||a.entryEdge));
+ for(const pinned of prefs.favorites(actions))main.add(pinned);
+ const frequent=prefs.frequent(actions).filter(a=>!main.has(a));
+ for(const item of frequent.slice(0,6))main.add(item);
+ return main;
+}
+
 const headings={plane:'面の操作',surface:'面の操作',body:'ボディの操作',multi:'複数ボディの操作'};
 
 export function selectionPriority(actions,ctx,prefs){

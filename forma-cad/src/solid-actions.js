@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {basisFor} from './frames.js';
 import {commandAvailability} from './command-selection.js';
+import {commandInScope,selectionScope} from './solid-suggestions.js';
 import {solidActionTargets} from './solid-action-targets.js';
 import {pickedDovetailEdge,dovetailPartners} from './dovetail-edge.js';
 import {hasBodyFillet} from './body-selection-actions.js';
@@ -175,8 +176,11 @@ const controlGroup=id=>{
  return 'select';
 };
 
-export function solidCommands({ids,history,holes,bodyName,count,plane,pull,circle,buttons,lookup,meshes,available,edges}){
- const {excluded,snapPair}=solidActionTargets({ids,history,meshes,available});
+export function solidCommands(ctx){
+ const {ids,history,holes,bodyName,count,plane,pull,circle,buttons,lookup,meshes,available,edges}=ctx;
+ const scope=selectionScope(ctx);
+ // Face actions never need the solid-pair and stock-shape tests.
+ const {excluded,snapPair}=scope==='face'?{}:solidActionTargets({ids,history,meshes,available});
  const items=holes.filter(h=>!h.reason).map((h,i)=>holeCommand(h,i,bodyName,ids.length>1));
  const used=new Set(),one=ids.length===1;
  for(const f of history){
@@ -197,7 +201,7 @@ export function solidCommands({ids,history,holes,bodyName,count,plane,pull,circl
   join:'join-tool',shell:'shell-tool',boss:'boss-joint-tool'};
  for(const button of buttons){
   const id=button.dataset.selectionAction||button.id;
-  if(!id||button.disabled||button.getAttribute?.('aria-disabled')==='true'||button.closest('[hidden]')||button.style?.display==='none')continue;
+  if(!id||!commandInScope(id,scope)||button.disabled||button.getAttribute?.('aria-disabled')==='true'||button.closest('[hidden]')||button.style?.display==='none')continue;
   if((id==='join'||id==='align')&&count<2)continue;
   const label=button.textContent.trim();
   if(!label)continue;
@@ -206,7 +210,7 @@ export function solidCommands({ids,history,holes,bodyName,count,plane,pull,circl
  }
  const edits=solidHistory(history,ids);
  for(const [group,id,label,mode,keywords=''] of tools){
-  if(used.has(id)||excluded?.has(id))continue;
+  if(!commandInScope(id,scope)||used.has(id)||excluded?.has(id))continue;
   if((mode==='one'||mode==='single')&&!one)continue;
   if((mode==='pair'||mode==='pairSelect')&&count<2)continue;
   if(mode==='snapPair'&&(ids.length>2||!commandAvailability('snapLid',{bodies:count}).enabled))continue;
@@ -225,6 +229,7 @@ export function solidCommands({ids,history,holes,bodyName,count,plane,pull,circl
   const whole=['whole','single','fillets','pair','snapPair'].includes(mode);
   items.push({id,group,label,button,whole,mode,keywords,...(mode==='snapPair'&&snapPair?{pair:snapPair}:{})});
  }
+ if(scope==='face')return items.concat(edits);
  if(one)items.push({id:'rename',label:'名前を変更',group:'view'},{id:'hide',label:'非表示にする',group:'view'});
  items.push({id:'delete',label:'ボディを削除…',group:'view',keywords:'消去'});
  return items.concat(edits);
@@ -258,13 +263,15 @@ export function missingActionHint(ctx,query,actions){
  if(/同じ高さ|同一平面/.test(text))return '同じ高さ・向きの平面がほかにあるとき、平面を1枚選んでください。';
  if(!match||actions.some(i=>i.id===match.id||normalize(i.label)===normalize(match.label)))return '';
  const {id,label,mode}=match;
+ if(mode==='snapPair'&&ctx.count<2)return commandAvailability('snapLid',{bodies:ctx.count}).reason+' 相手が非表示・ロック中なら解除してください。';
+ if((mode==='pair'||mode==='pairSelect')&&ctx.count<2)return label+'には、表示中で選択できる部品が2個以上必要です。';
+ const scope=selectionScope(ctx);
+ if(!commandInScope(id,scope))return label+'を使うには「'+(scope==='face'?'ボディ':'面')+'」に切り替えてください。';
  if(mode==='snapPair'){
-  if(ctx.count<2)return commandAvailability('snapLid',{bodies:ctx.count}).reason+' 相手が非表示・ロック中なら解除してください。';
   if(ctx.ids.length>2)return '本体と蓋だけを選んでください。';
   return '被せ蓋は、外形の合う本体と蓋を上下に接触させて選びます。';
  }
  if(mode==='pair'||mode==='pairSelect'){
-  if(ctx.count<2)return label+'には、表示中で選択できる部品が2個以上必要です。';
   if(id==='dovetail-tool'&&ctx.edges?.length)return '2部品が面どうしで接する境目の直線辺を1本選んでください。辺の中央が入口になります。';
   if(id==='offsetHinge-tool'||id==='dovetail-tool')return label+'には、接している2つの部品を選んでください。';
  }

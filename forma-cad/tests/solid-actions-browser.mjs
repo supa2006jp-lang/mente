@@ -82,6 +82,10 @@ async function verify(scenario){
   await page.addInitScript(()=>window.showSaveFilePicker=undefined);
   // Preserve coverage of the grouped navigation alongside the default list.
   if(!/^(brief|flat|assist|scope)-/.test(scenario))await page.addInitScript(()=>localStorage.setItem('forma.solid.menu-view.v2','standard'));
+  if(scenario==='flat-frequency')await page.addInitScript(()=>localStorage.setItem('forma.solid-actions.v1',JSON.stringify({
+   pins:['photo-selected-face'],recent:['drawing-tool','photo-selected-face'],
+   usage:['form-tool','drawing-tool','mirror-join-selected-face','drawing-tool','mirror-join-selected-face']
+  })));
   if(remote)await page.route('https://**',route=>['GET','HEAD'].includes(route.request().method())&&new URL(route.request().url()).origin===new URL(remote).origin?route.continue():route.abort());
   await page.goto(remote||'http://127.0.0.1:'+server.address().port+'/');
   await q('#forma-manual-style').waitFor({state:'attached',timeout:70000});
@@ -182,21 +186,40 @@ async function verify(scenario){
   if(scenario==='flat-menu'){
    const view=name=>menu.locator('[data-menu-view="'+name+'"]');
    const ids=()=>menu.locator('.solid-overview button[data-command]:visible:not([data-pin])').evaluateAll(buttons=>buttons.map(b=>b.dataset.command));
+   const other=menu.locator('.solid-other-toggle');
    const checkList=async()=>{
     await menu.waitFor();assert.equal(await view('all').getAttribute('aria-pressed'),'true');
     assert.equal(await menu.locator('.solid-command-groups').isVisible(),false);
+    const initial=await ids();
+    assert.equal(await other.getAttribute('aria-expanded'),'false');
+    assert.equal(await menu.locator('.solid-other-items').isVisible(),false);
+    await other.click();
+    assert.equal(await other.getAttribute('aria-expanded'),'true');
     const commands=await ids();
     assert.equal(new Set(commands).size,commands.length,commands.join(','));
-    assert.ok(commands.length>=16,commands.join(','));
+    assert.ok(initial.length>0&&initial.length<commands.length,commands.join(','));
+    assert.equal(await other.textContent(),'その他（'+(commands.length-initial.length)+'件）');
     const shortcuts=await menu.locator('.solid-shortcuts button:visible:not([data-command])').count();
     assert.equal(await menu.locator('.solid-command-title span').textContent(),(commands.length+shortcuts)+'件');
     assert.ok(!commands.includes('snap-lid-tool')&&!commands.includes('dovetail-tool'));
     assert.ok(await menu.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await other.click();assert.deepEqual(await ids(),initial);
     return commands;
    };
    await loadPlate(sample(box));await topView();await q('#selection-mode').selectOption('body');
    await click([7,4,10]);const commands=await checkList();
    console.log('available body commands',commands.length);await capture('flat-body');
+   const width=await q('#canvas-host').evaluate(el=>el.clientWidth);
+   const frame=await q('#measurement').boundingBox(),btn=await action('body-quick-move').boundingBox();
+   assert.ok(Math.abs(frame.width-Math.min(580,Math.max(304,width*.46))*.75)<2,JSON.stringify({frame,width}));
+   assert.ok(btn.height>=21&&btn.height<=23,btn.height);
+   assert.equal(await action('form-tool').isVisible(),false);
+   await search.fill('フォーム');assert.ok(await action('form-tool').isVisible());
+   assert.equal(await other.count(),0);await escape();
+   await other.focus();await page.keyboard.press('Enter');assert.ok(await action('form-tool').isVisible());
+   await action('pin-form-tool').click();await other.click();assert.ok(await action('form-tool').isVisible());
+   await action('pin-form-tool').click();assert.equal(await action('form-tool').isVisible(),false);
+   await other.click();await escape();assert.equal(await other.getAttribute('aria-expanded'),'false');
    assert.deepEqual(commands.slice(0,4),['body-quick-move','body-quick-copy','direct-mirror','model-resize-tool']);
    await view('standard').click();await group('all').click();
    const grouped=await ids();
@@ -208,20 +231,51 @@ async function verify(scenario){
    await escape();await checkList();await escape();await q('#selection-mode').selectOption('face');
    await click([9,4,10]);const faceCommands=await checkList();assert.ok(await action('extrude').isVisible());await capture('flat-face');
    assert.deepEqual(faceCommands.slice(0,3),['extrude','hole','sketch-on-face-grid']);
-   assert.ok(faceCommands.indexOf('mirror-selected-face')<faceCommands.indexOf('split-tool'));
+   assert.ok(faceCommands.includes('mirror-selected-face'));
+   for(const id of ['split-tool','body-quick-move','direct-mirror','delete','export'])assert.ok(!faceCommands.includes(id),id);
+   await search.fill('分離');assert.equal(await action('split-tool').count(),0);
+   assert.match(await menu.locator('.solid-no-match').innerText(),/ボディ/);await escape();
    await escape();await q('#selection-mode').selectOption('edge');await click([4,-20,10]);
    await checkList();await capture('flat-edge');
    await page.setViewportSize({width:990,height:700});await page.waitForTimeout(350);
    await checkList();await capture('flat-narrow');
-   await action('delete').scrollIntoViewIfNeeded();assert.ok(await action('delete').isVisible());
-   await page.setViewportSize({width:1680,height:1030});await escape();
+   await other.click();await action('delete').scrollIntoViewIfNeeded();assert.ok(await action('delete').isVisible());
+   await other.click();await page.setViewportSize({width:1680,height:1030});await escape();
    await loadPlate(snapPlate());await topView();await q('#selection-mode').selectOption('body');
    await click([8,11,10]);await checkList();await capture('flat-hole');
-   assert.equal(await menu.locator('.solid-overview button[data-hole-id]:visible').count(),2);
+   const holes=menu.locator('.solid-overview button[data-hole-id]:visible');
+   assert.equal(await holes.count(),1);await other.click();assert.equal(await holes.count(),2);await other.click();
    await quick('position').click();await inlineEdit.waitFor();await escape();await checkList();
    await search.fill('転写');assert.ok(await action('selection-transfer').isVisible());
    await escape();await checkList();
    console.log('PASS direct list, grouped parity, no duplicates, favourites, search, narrow viewport and both holes');
+  }
+  if(scenario==='flat-frequency'){
+   const other=menu.locator('.solid-other-toggle');
+   const switchTo=async kind=>{
+    await menu.locator('[data-pick="'+kind+'"]').click();
+    await menu.locator('[data-pick="'+kind+'"][aria-pressed=true]').waitFor();
+    assert.equal(await other.getAttribute('aria-expanded'),'false');
+   };
+   await loadPlate(sample(box));await topView();await q('#selection-mode').selectOption('body');
+   await click([7,4,10]);await menu.waitFor();
+   assert.ok(await action('drawing-tool').isVisible());
+   assert.equal(await action('form-tool').isVisible(),false);
+   await other.click();
+   assert.ok(await action('form-tool').isVisible());
+   assert.equal(await action('photo-selected-face').count(),0);
+   await switchTo('face');
+   for(const id of ['photo-selected-face','mirror-join-selected-face'])assert.ok(await action(id).isVisible(),id);
+   await other.click();assert.equal(await action('drawing-tool').count(),0);
+   await group('recent').click();assert.ok(await action('photo-selected-face').isVisible());
+   assert.equal(await action('drawing-tool').count(),0);await escape();
+   await switchTo('body');await group('recent').click();
+   assert.ok(await action('drawing-tool').isVisible());
+   await action('clear-recent').click();assert.equal(await action('drawing-tool').isVisible(),false);
+   await other.click();assert.ok(await action('drawing-tool').isVisible());
+   await switchTo('face');assert.ok(await action('photo-selected-face').isVisible());
+   assert.equal(await action('mirror-join-selected-face').isVisible(),false);
+   console.log('PASS usage promotion, clear history, pinned face action, recent and その他 reset on selection switch');
   }
   if(scenario==='flat-priority'){
    const group=menu.locator('.solid-priority');
@@ -251,7 +305,9 @@ async function verify(scenario){
    await escape();await face();
    await change('body');await body();await capture('priority-body');
    await action('pin-body-quick-move').click();await change('face');await face();
-   assert.ok(await action('body-quick-move').isVisible());
+   assert.equal(await action('body-quick-move').count(),0);
+   await menu.locator('[data-category=saved]').click();assert.equal(await action('body-quick-move').count(),0);
+   await escape();await face();
    await menu.locator('[data-menu-view=standard]').click();
    assert.equal(await menu.locator('.solid-recommend button').first().getAttribute('data-command'),'extrude');
    await menu.locator('[data-menu-view=simple]').click();
@@ -281,7 +337,10 @@ async function verify(scenario){
    await q('[data-view=front]').first().dispatchEvent('keydown',{key:'Enter'});await page.waitForTimeout(600);
    await q('#selection-mode').selectOption('face');await click([0,-15,14]);
    await check('面の操作','thread-selected-surface','pull','color-selected-faces');
-   assert.equal(await group.locator('[data-command=pattern-selected-cylinder]').count(),1);
+   assert.equal(await action('pattern-selected-cylinder').isVisible(),false);
+   await menu.locator('.solid-other-toggle').click();assert.ok(await action('pattern-selected-cylinder').isVisible());
+   assert.equal(await action('body-quick-copy').count(),0);
+   await menu.locator('.solid-other-toggle').click();
    await capture('priority-cylinder');await escape();
    console.log('PASS face/body priority, pin boundaries, mirror search, inline pick switch, extrusion, move, cylinder and multi-select');
   }
@@ -411,7 +470,7 @@ async function verify(scenario){
    await escape();await q('#selection-mode').selectOption('face');await click([6,1,10]);
    console.log('plane actions',await selected());await capture('brief-face');
    assert.match(await menu.locator('[data-brief-action="1"]').innerText(),/押し出し/);
-   assert.ok(await menu.locator('[data-brief-action][data-command=split-tool]').isVisible());
+   assert.equal(await menu.locator('[data-brief-action][data-command=split-tool]').count(),0);
    await escape();await q('#selection-mode').selectOption('edge');await click([1,-20,10]);
    console.log('edge actions',await selected());await capture('brief-edge');
    assert.match(await menu.locator('[data-brief-action="1"]').innerText(),/フィレット/);
@@ -986,6 +1045,8 @@ async function verify(scenario){
    assert.ok((await recommended.count())>=3&&(await recommended.count())<=5);
    await hover(menu.locator('.solid-recommend [data-command=extrude]'),'example');
    await capture('recommended');
+   await menu.locator('[data-pick=body]').click();
+   await menu.locator('[data-pick=body][aria-pressed=true]').waitFor();
    await group('shape').click();
    const pin=menu.locator('[data-pin=split-tool]');
    await pin.click();assert.equal(await pin.getAttribute('aria-pressed'),'true');
@@ -1156,8 +1217,8 @@ async function verify(scenario){
    await group('all').click();
    const ids=await menu.locator('.solid-command-list button').evaluateAll(nodes=>nodes.map(el=>el.dataset.command));
    assert.equal(new Set(ids).size,ids.length);
-   for(const id of ['extrude','hole','body-quick-move','split-tool','export','hole-'+cap.id])assert.ok(ids.includes(id),id);
-   for(const id of ['join-tool','body-quick-cut','offsetHinge-tool'])assert.ok(!ids.includes(id),id);
+   for(const id of ['extrude','hole','hole-'+cap.id])assert.ok(ids.includes(id),id);
+   for(const id of ['body-quick-move','split-tool','export','join-tool','body-quick-cut','offsetHinge-tool'])assert.ok(!ids.includes(id),id);
    await search.fill('ネジ Ｍ３');await action('hole-'+screw.id).waitFor();await capture('search');
    await escape();await menu.waitFor();
    assert.equal(await search.inputValue(),'');
@@ -1193,14 +1254,20 @@ async function verify(scenario){
    const other={...box,x:-72,id:'other',name:'隣の板'};
    await loadPlate(sample(other,box));await q('#selection-mode').selectOption('face');
    await click([4,3,10]);await menu.waitFor();
-   await group('shape').click();await capture('face');
-   assert.ok(await action('join-tool').isVisible());
+   await group('all').click();await capture('face');
+   assert.equal(await action('body-quick-move').count(),0);assert.ok(await action('extrude').isVisible());
+   await menu.locator('[data-pick=body]').click();
+   await menu.locator('[data-pick=body][aria-pressed=true]').waitFor();
+   await group('shape').click();
+   await action('join-tool').waitFor({timeout:5000});
    await action('split-tool').click();await q('#tools-dialog').waitFor();
    assert.equal(await q('#cad-command').inputValue(),'split');
    assert.equal(await q('#cad-target').inputValue(),'b');
    await q('#cad-cancel').click();await escape();
    await q('#selection-mode').selectOption('face');
-   await click([0,3,10]);await group('shape').click();
+   await click([0,3,10]);await menu.locator('[data-pick=body]').click();
+   await menu.locator('[data-pick=body][aria-pressed=true]').waitFor();
+   await group('shape').click();
    await action('body-quick-move').click();await q('#move-panel').waitFor();
    assert.equal(await q('#selection-mode').inputValue(),'face');
    await q('#move-x').fill('8');await page.waitForTimeout(200);
@@ -1212,7 +1279,7 @@ async function verify(scenario){
    assert.equal(await q('#cad-command').inputValue(),'chamfer');
    assert.equal(await q('#cad-target').inputValue(),'b');
    await q('#cad-cancel').click();await escape();
-   console.log('PASS face → split and whole-body move, edge → chamfer, original selection mode kept');
+   console.log('PASS face → body switch → split and move, edge → chamfer, original selection mode kept');
    const row=id=>q('#bodies [data-body-id="'+id+'"] .row-label');
    await row('b').click();await row('other').click({modifiers:['Control']});
    await group('shape').click();await action('join').waitFor();
@@ -1307,7 +1374,7 @@ async function verify(scenario){
 try{
  const scenarios=['lids','selection','holes','thread','extras','edge-series','placement','related','copy-tap','copy-edge','manual','copy-grid','layout-copy','inspect-change','edge-loop','preset-copy','switch-bed','transfer-fit','hole-align','dock-shaft'];
  scenarios.push('brief-menu','brief-snap','brief-move','brief-drag');
-  scenarios.push('flat-menu','flat-priority','flat-dovetail','flat-stop','face-hit');
+  scenarios.push('flat-menu','flat-frequency','flat-priority','flat-dovetail','flat-stop','face-hit');
   scenarios.push('assist-input','assist-depth','assist-edges','assist-lens');
   scenarios.push('assist-session','assist-groups','assist-relations','assist-visibility','assist-shapes');
   scenarios.push('scope-faces','scope-rims','scope-target','scope-range','scope-repair','scope-bores','scope-circular');

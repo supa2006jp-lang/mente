@@ -73,6 +73,33 @@ test('Menu conditions preserve real controls, hide unavailable commands and avoi
  assert.ok(many.some(i=>i.id==='join-tool'));
  assert.ok(!many.some(i=>['rename','direct-fillet','split-tool'].includes(i.id)));
 });
+test('Face and body menus filter the actual command IDs before search and favourites',()=>{
+ const buttons=['extrude','shell','hole','mirror-selected-face','color-selected-faces','align',
+  'thread-selected-surface','pattern-selected-cylinder','move-contact-selected-face','select-whole-body',
+  'selection-library-save-selected','thread-mate-selected','select-interior-edges'].map(id=>({
+   id,dataset:{},style:{},textContent:id,closest:()=>null,title:''
+  }));
+ const own=ctx=>setup({...ctx,count:2,buttons,plane:true,pull:true}).map(a=>a.id);
+ const face=['extrude','hole','shell','align','mirror-selected-face','color-selected-faces',
+  'thread-selected-surface','pattern-selected-cylinder','offset-plane-tool','direct-pull','move-contact-selected-face'];
+ const body=['body-quick-move','split-tool','direct-mirror','model-resize-tool','body-selection-color',
+  'cut-tool','shell-tool','hide','delete','print-layout-tool','selection-library-save-selected',
+  'thread-mate-selected','export','drawing-tool'];
+ for(const [kind,faceCount] of [['plane',1],['surface',1],['multi',2],['surface',2]]){
+  const faces=own({kind,faceCount});
+  for(const id of face)assert.ok(faces.includes(id),kind+' '+id);
+  for(const id of body)assert.ok(!faces.includes(id),kind+' '+id);
+  assert.ok(faces.includes('dimension-measure-open')&&faces.includes('fit-selection')&&faces.includes('select-interior-edges')&&faces.includes('hole-s'));
+ }
+ for(const kind of ['body','multi']){
+  const ids=own({kind,faceCount:0});
+  for(const id of face)assert.ok(!ids.includes(id),kind+' '+id);
+  for(const id of body)assert.ok(ids.includes(id),kind+' '+id);
+ }
+ const edges=own({kind:'edge',edges:[{}]});
+ assert.ok(edges.includes('direct-mirror')&&edges.includes('select-whole-body'));
+});
+
 test('The selected solid has to be one half of a matching XY lid, in either selection order',()=>{
  const base={...defaults,id:'base',kind:'extrusion',depth:20,angle:15};
  const lid={...base,z:20,depth:9,id:'lid'};
