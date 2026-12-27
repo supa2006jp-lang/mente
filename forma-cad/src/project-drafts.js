@@ -1,3 +1,4 @@
+import {ownedProjectCopy} from './document-history.js';
 import {createProjectLibraryStore} from './project-library-store.js';
 import {encodeProjectDocument,prepareDraft,restoreDraft} from './document-jobs.js';
 
@@ -52,7 +53,7 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
  function flush(){
   clearTimeout(timer);timer=null;
   if(!latest)return;
-  const generation=last,snapshot={...latest,document:structuredClone(latest.document)};
+  const generation=last,snapshot={...latest,document:ownedProjectCopy(latest.document)};
   latest=null;
   enqueue(async()=>{
    const {document,name,compressed,id:entryId,replaceId}=snapshot;

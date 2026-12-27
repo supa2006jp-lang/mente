@@ -1,3 +1,4 @@
+import {sharedMeshKey} from './shared-mesh-checks.js';
 import {Vector3} from 'three';
 
 // Coordinates are already in world millimetres. Round at the same Float32
@@ -25,4 +26,13 @@ export function binaryTriangles(outputs){
   }
  }
  return data;
+}
+
+export async function binaryWithChecks(parts,native){
+ const proofs=[];
+ for(const [i,volume] of native){
+  const key=await sharedMeshKey(parts[i]);
+  if(key)proofs.push([key,volume]);
+ }
+ return {data:binaryTriangles(parts),proofs};
 }

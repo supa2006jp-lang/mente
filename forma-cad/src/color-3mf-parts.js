@@ -1,3 +1,5 @@
+import {exportRepairCache} from './export-repair-cache.js';
+import {rememberChecks} from './shared-mesh-checks.js';
 import {trianglePaintColors} from './body-face-paint.js';
 import {cadPosition} from './cad-coordinates.js';
 import {bodyColorHex,bodyColorValue} from './body-appearance.js';
@@ -64,18 +66,21 @@ function repairColorParts(entries,selection){
  }
 }
 
-export async function prepareColor3mfParts(parts,{remesh,repair,isCurrent=()=>true,onReuse}={}){
+export async function prepareColor3mfParts(parts,{remesh,repair,isCurrent=()=>true,onReuse,cache=exportRepairCache}={}){
  if(!parts.length)throw Error('表示中のソリッドがありません');
  const checkCurrent=()=>{if(!isCurrent())throw Error('モデルが変更されたため3MF出力を中止しました。');};
  const entries=[];
  let checks;
- if(canOffload(parts)){
+ const reuse=featureEnabled('exportReuse')&&!!cache&&!!globalThis.crypto?.subtle;
+ if(canOffload(parts)||reuse){
   checkCurrent();
   const inputs=parts.map(({vertices,triangles,colors})=>({vertices,triangles,colors}));
-  const reuse=featureEnabled('exportReuse');
-  const result=await exportWork('3MFの面の検査','index',{parts:inputs,reuse},()=>checkColorParts(inputs,reuse),isCurrent);
+  const known=reuse?cache.checks:null;
+  const result=await exportWork('3MFの面の検査','index',{parts:inputs,reuse,checks:known},()=>checkColorParts(inputs,reuse,known),isCurrent);
+  checkCurrent();
+  if(reuse)rememberChecks(cache,result.proofs);
   checks=result.results;
-  onReuse?.(result.reused);
+  onReuse?.(result.reused,result.sharedBodies);
  }
  let lastYield=performance.now();
  for(const [key,part] of parts.entries()){

@@ -1,3 +1,4 @@
+import {sharedMeshKey} from './shared-mesh-checks.js';
 import {fingerprint} from './display-store.js';
 async function numericKey(data){
  if(!data)return null;
@@ -9,6 +10,11 @@ async function numericKey(data){
  }
  if(ArrayBuffer.isView(data))return [data.constructor.name,data.byteLength,await fingerprint(data)];
  return ['other',data];
+}
+export async function exportLookup(body,options={}){
+ const shared=!body.brep&&(options.binaryStl||options.format==='indexed-3mf')?await sharedMeshKey(body):null;
+ const key=shared?await fingerprint(JSON.stringify({engine:4,...options,id:body.id,shared,colors:body.colors,color:body.color})):await exportGeometryKey(body,options);
+ return {key,shared};
 }
 export async function exportGeometryKey(body,options={}){
  const vertices=await numericKey(body.vertices),triangles=await numericKey(body.triangles);
@@ -45,10 +51,10 @@ function estimatedBytes(value,limit){
  return bytes;
 }
 export class ExportRepairCache{
- constructor(maxBytes=64*1024*1024){this.maxBytes=maxBytes;this.entries=new Map();this.bytes=0;}
+ constructor(maxBytes=64*1024*1024){this.maxBytes=maxBytes;this.entries=new Map();this.bytes=0;this.checks=maxBytes>=1024*1024?new Map():null;}
  get(key){const e=this.entries.get(key);if(!e)return null;this.entries.delete(key);this.entries.set(key,e);return structuredClone(e.value);}
  set(key,value){const bytes=estimatedBytes(value,this.maxBytes);if(bytes>this.maxBytes)return;this.delete(key);while(this.bytes+bytes>this.maxBytes||this.entries.size>=96)this.delete(this.entries.keys().next().value);this.entries.set(key,{value:structuredClone(value),bytes});this.bytes+=bytes;}
  delete(key){const old=this.entries.get(key);if(old){this.bytes-=old.bytes;this.entries.delete(key);}}
- clear(){this.entries.clear();this.bytes=0;}
+ clear(){this.entries.clear();this.bytes=0;this.checks?.clear();}
 }
 export const exportRepairCache=new ExportRepairCache();

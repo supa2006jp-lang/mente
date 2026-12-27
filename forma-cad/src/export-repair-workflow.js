@@ -1,7 +1,8 @@
+import {rememberChecks,sharedStlHit} from './shared-mesh-checks.js';
 import {featureEnabled} from './feature-switches.js';
 import {repairPolicy} from './export-repair-state.js';
 import {repairComparison,requiresRepairReview} from './export-repair-comparison.js';
-import {exportGeometryKey} from './export-repair-cache.js';
+import {exportLookup} from './export-repair-cache.js';
 import {exportWork} from './export-jobs.js';
 import {stlInspectionSummary} from './stl-mesh-health.js';
 
@@ -9,15 +10,22 @@ export async function prepareCheckedExport(bodies,run,{isCurrent=()=>true,onProg
  const ensure=()=>{if(!isCurrent())throw Object.assign(Error('モデルが変更されたため出力を中止しました。もう一度保存してください'),{code:'cancelled'});};ensure();
  const options={format,policy,autoRepair,binaryStl};
  if(!globalThis.crypto?.subtle)cache=null;
- const keys=cache?await exportWork('検査済み形状の照合','keys',{parts:bodies,options},async()=>{
+ const lookups=cache?await exportWork('検査済み形状の照合','keys',{parts:bodies,options},async()=>{
   const list=[];
-  for(const body of bodies){list.push(await exportGeometryKey(body,options));ensure();}
+  for(const body of bodies){list.push(await exportLookup(body,options));ensure();}
   return list;
  },isCurrent):[];
  ensure();
- const hits=[],missing=[];
+ const keys=lookups.map(item=>item.key),hits=[],missing=[];
+ const share=cache?.checks&&binaryStl&&!initial&&format==='stl';
+ let sharedBodies=0;
  for(const [i,body] of bodies.entries()){
-  const hit=cache?.get(keys[i]);hits.push(hit);
+  let hit=cache?.get(keys[i]);
+  if(!hit&&share&&lookups[i].shared){
+   hit=sharedStlHit(body,cache.checks.get(lookups[i].shared));
+   if(hit)sharedBodies++;
+  }
+  hits.push(hit);
   if(!hit)missing.push(body);
  }
  let result;
@@ -56,7 +64,7 @@ export async function prepareCheckedExport(bodies,run,{isCurrent=()=>true,onProg
   const before={id:output.id,vertices:[],triangles:[]};for(const s of sources){const offset=before.vertices.length/3;for(const n of s.vertices)before.vertices.push(n);for(const i of s.triangles)before.triangles.push(i+offset);}
   const c=repairComparison(before,output);result.comparisons.push(c);for(const r of result.inspection.rows)if(ids.includes(r.id))r.repairMetrics=c.metrics;
  }
- if(result.inspection){result.inspection.autoRepairedBodies=result.inspection.rows.filter(r=>r.autoRepair).length;result.inspection.reusedBodies=hits.filter(Boolean).length;result.inspection.policy=policy;result.inspection.format=format;}
+ if(result.inspection){result.inspection.autoRepairedBodies=result.inspection.rows.filter(r=>r.autoRepair).length;result.inspection.reusedBodies=hits.filter(Boolean).length;if(sharedBodies)result.inspection.sharedBodies=sharedBodies;result.inspection.policy=policy;result.inspection.format=format;}
  ensure();onInspection?.(result.inspection,result);ensure();
  const sourceIds=(result.outputs??[]).flatMap(o=>o.sourceIds||[o.id]),covered=new Set(sourceIds),rows=result.inspection?.rows||[];
  if(!result.inspection?.ok||!result.inspection.complete||result.inspection.checkedBodies!==bodies.length||sourceIds.length!==bodies.length||covered.size!==bodies.length||!bodies.every(b=>covered.has(b.id))||rows.length!==bodies.length||new Set(rows.map(r=>r.id)).size!==bodies.length||!bodies.every(b=>rows.some(r=>r.id===b.id))){throw Object.assign(Error('出力検査で未解決の問題が見つかったため保存を中止しました。問題箇所を確認してください'),{code:'stl-inspection',inspection:result.inspection});}
@@ -69,6 +77,7 @@ export async function prepareCheckedExport(bodies,run,{isCurrent=()=>true,onProg
  if(cache&&binaryStl&&!initial&&result.outputs.length===bodies.length&&
   !result.comparisons.length&&!result.inspection.removedOverlapFaces&&!result.inspection.autoRepairedBodies&&
   rows.every(r=>!r.repaired&&!r.autoRepair)&&result.outputs.every((o,i)=>o.id===bodies[i].id&&!o.sourceIds)){
+  if(share)rememberChecks(cache,lookups.map(({shared},i)=>[shared,rows[i]?.id===bodies[i].id?rows[i].volume:0]));
   onVerifiedKeys?.(keys);
  }
  onPrepared?.(result);return result;

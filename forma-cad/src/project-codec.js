@@ -1,7 +1,14 @@
 import {PROJECT_MAX_BYTES,utf8ByteLength,assertProjectBytes,projectByteLimit} from './project-limits.js';
 const compressedFormat='forma-cad-compressed';
 
+function decodeBase64(text){
+ if(typeof Uint8Array.fromBase64==='function')return Uint8Array.fromBase64(text);
+ const binary=atob(text),bytes=new Uint8Array(binary.length);
+ for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
+ return bytes;
+}
 function base64(bytes){
+ if(typeof bytes.toBase64==='function')return bytes.toBase64();
  const chunks=[];
  for(let i=0;i<bytes.length;i+=32768)chunks.push(String.fromCharCode(...bytes.subarray(i,i+32768)));
  return btoa(chunks.join(''));
@@ -44,7 +51,11 @@ export async function encodeProjectDocument(document,{compress=false,documentOnl
  }
  if(documentOnly)return {document};
  if(streamPreview)await yieldToUI();
- const limit=projectByteLimit(maxBytes),plain=JSON.stringify(document);
+ return encodeProjectText(JSON.stringify(document),{compress,download,pendingPreview,streamPreview,maxBytes});
+}
+
+export async function encodeProjectText(plain,{compress=false,download=false,pendingPreview,streamPreview=false,maxBytes=PROJECT_MAX_BYTES}={}){
+ const limit=projectByteLimit(maxBytes);
  if(download&&!compress){
   // The preview is the last property. Prepare one UTF-8 Blob for the model
   // while reading the GPU result, then append just the missing JSON suffix.
@@ -81,7 +92,7 @@ export async function decodeProjectDocument(text,{maxBytes=PROJECT_MAX_BYTES}={}
  if(typeof document.data!=='string'||!document.data.length||document.data.length%4!==0||!/^[A-Za-z0-9+/]*={0,2}$/.test(document.data))throw Error('軽量保存データが壊れています。');
  if(typeof DecompressionStream!=='function')throw Error('軽量保存データを開くには、最新のChrome / Edgeなどをご利用ください。');
  let bytes;
- try{const binary=atob(document.data),gzip=Uint8Array.from(binary,c=>c.charCodeAt(0));bytes=await readBytes(new Blob([gzip]).stream().pipeThrough(new DecompressionStream('gzip')),limit);}
+ try{const gzip=decodeBase64(document.data);bytes=await readBytes(new Blob([gzip]).stream().pipeThrough(new DecompressionStream('gzip')),limit);}
  catch(error){if(error.code==='PROJECT_SIZE_LIMIT')throw error;throw Error('軽量保存データを展開できません。ファイルが壊れていないか確認してください。');}
  let unpacked;
  try{unpacked=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}

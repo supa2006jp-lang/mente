@@ -1,6 +1,7 @@
+import {rememberChecks} from './shared-mesh-checks.js';
 import {cadPosition} from './cad-coordinates.js';
 import * as THREE from 'three';
-import {binaryTriangles} from './stl-binary.js';
+import {binaryTriangles,binaryWithChecks} from './stl-binary.js';
 import {exportWork} from './export-jobs.js';
 import {currentBodyMeshRecords} from './mesh-quality.js';
 import {prepareCheckedExport} from './export-repair-workflow.js';
@@ -28,7 +29,13 @@ export async function createPreciseStl(bodies,run,options={}){
   if(cached)return cached;
  }
  const parts=result.outputs.map(({vertices,triangles})=>({vertices,triangles}));
- const bytes=await exportWork('STLの変換','stl',{parts},()=>binaryTriangles(parts),options.isCurrent);
+ // A native BREP still needs its own kernel checks. Only its actual final
+ // tessellation may match a later colour export, never the BREP ID alone.
+ const native=verifiedKey&&cache?.checks?bodies.flatMap(({brep,id},i)=>
+  brep&&result.inspection.rows[i]?.id===id?[[i,result.inspection.rows[i].volume]]:[]):[];
+ const reply=await exportWork('STLの変換','stl',{parts,native},()=>native.length?binaryWithChecks(parts,native):binaryTriangles(parts),options.isCurrent);
+ const bytes=reply.data??reply;
+ if(native.length)rememberChecks(cache,reply.proofs);
  if(verifiedKey&&bytes.byteLength<=8*1024*1024)cache.set(verifiedKey,bytes);
  return bytes;
 }

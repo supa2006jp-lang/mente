@@ -71,6 +71,27 @@ export function refreshRegion(region,before,after){
  const match=matches[0];
  return copy(basisFor(region).n.dot(basisFor(old).n)<0?reverseRegionNormal(match):match);
 }
+// IDs stay stable across insertions and removals. Moving an existing step
+// across another one, or ambiguous IDs, keeps the conservative full replay.
+function alignHistory(before,next){
+ const prior=new Map(),survivors=new Set();
+ let ordered=true,last=-1;
+ for(const [i,f] of before.entries()){
+  if(!f.id||prior.has(f.id))ordered=false;
+  else prior.set(f.id,i);
+ }
+ for(const f of next){
+  const index=prior.get(f.id);
+  if(!f.id||survivors.has(f.id)||index!==undefined&&index<=last)ordered=false;
+  if(index!==undefined)last=index;
+  survivors.add(f.id);
+ }
+ return {prior,ordered};
+}
+function invalidate(changed,feature){
+ changed.add(feature.id);
+ for(const id of featureWrites(feature))changed.add(id);
+}
 export function replayHistory(...args){
  const run=args[3];args[3]=run?function*(...input){return run(...input);}:undefined;
  return finishCadSteps(replayHistorySteps(...args));
@@ -84,20 +105,30 @@ export function* replayHistorySteps(before,proposed,start,run,remap,resolveParti
  validateSolidBoundaryLinks(proposed);
  guardSolidBoundaryEdits(proposed,before);
  proposed=solveSketchConstraints(proposed,{before});start=Math.min(start,earliestSketchChange(before,proposed));
- const next=copyHistoryForEdit(proposed),prefix=[],changed=new Set(),ordered=before.length===next.length&&before.every((f,i)=>f.id===next[i].id);
+ const next=copyHistoryForEdit(proposed),prefix=[],changed=new Set(),{prior,ordered}=alignHistory(before,next);
+ let cursor=0;
  let reused=0,recalculated=0;const refreshedBoundaries=new Set();
  let verifySuppressionReferences=false;
  for(let i=0;i<next.length;i++){
-  let f=next[i],referenceFailed=false;const referenceIndex=before.findIndex(old=>old.id===f.id),referencePrefix=before.slice(0,referenceIndex<0?i:referenceIndex);try{
+  let f=next[i],referenceFailed=false;
+  const referenceIndex=prior.get(f.id)??-1,old=before[referenceIndex];
+  // A deletion affects reads only after its original position. Include
+  // removed outputs, cuts that wrote an existing ID, and indirect readers.
+  const afterRemoval=ordered&&referenceIndex>cursor;
+  if(ordered&&old){
+   while(cursor<referenceIndex)invalidate(changed,before[cursor++]);
+   cursor=referenceIndex+1;
+  }
+  try{
    const replacement=replacements.get(f.id);
    if(replacement){f={...f,spec:copy(replacement)};next[i]=f;}
    if(i>=start&&f.solidBoundaryLink?.enabled&&!refreshedBoundaries.has(f.solidBoundaryLink.bundleId)){
-    const previous=before.find(p=>p.id===f.id),needed=forceFull||JSON.stringify(previous?.solidBoundaryLink)!==JSON.stringify(f.solidBoundaryLink)||[...featureReads(f)].some(id=>changed.has(id));
+    const needed=forceFull||!ordered||JSON.stringify(old?.solidBoundaryLink)!==JSON.stringify(f.solidBoundaryLink)||[...featureReads(f)].some(id=>changed.has(id));
     if(needed){if(!run)throw Error('ソリッド境界の追従更新にはCADエンジンが必要です');const result=yield* run(prefix,{type:'refreshBoundaryLinks',features:[...prefix,...next.slice(i)],bundleId:f.solidBoundaryLink.bundleId});
      for(let j=0;j<result.features.length;j++)if(JSON.stringify(result.features[j])!==JSON.stringify(next[j])){next[j]=result.features[j];changed.add(next[j].id);if(j<i)prefix[j]=next[j];}}
     refreshedBoundaries.add(f.solidBoundaryLink.bundleId);f=next[i];
    }
-   const old=before[i],same=ordered&&sameInputs(old,f);
+   const same=ordered&&!!old&&sameInputs(old,f);
    const toggled=i>=start&&old?.id===f.id&&machiningSuppressed(old)!==machiningSuppressed(f);
    if(toggled)verifySuppressionReferences=true;
    if(i>=start&&machiningSuppressed(f)){
@@ -105,9 +136,13 @@ export function* replayHistorySteps(before,proposed,start,run,remap,resolveParti
     if(toggled){changed.add(f.id);for(const step of [old,f])for(const id of featureWrites(step))changed.add(id);}
     continue;
    }
-   const reuse=(i>start||i===start&&refreshStart)&&!forceFull&&same&&localHistoryFeature(f)&&reusableHistoryResult(f)&&![...featureReads(f)].some(id=>changed.has(id));
+   const reuse=(i>start||i===start&&(refreshStart||afterRemoval))&&!forceFull&&!replacement&&same&&
+    localHistoryFeature(f)&&reusableHistoryResult(f)&&![...featureReads(f),...featureWrites(f)].some(id=>changed.has(id));
    if(i>=start){if(reuse)reused++;else recalculated++;onStep?.({stage:(i+1)+'工程目「'+(f.name||f.spec?.type||'形状')+'」'+(reuse?'の保存済み結果を再利用しています':'を再計算しています'),current:i-start,total:next.length-start,featureId:f.id,reused,recalculated});}
    if(reuse){prefix.push(copyHistoryForEdit([old])[0]);continue;}
+   // Allocate a prefix only for a non-reused operation that needs references.
+   const referencePrefix=i>=start&&(f.spec||f.region||f.offsetLink||verifySuppressionReferences)
+    ?before.slice(0,referenceIndex<0?i:referenceIndex):null;
    // A prepared edited extrusion is already in the prefix. Its first successor
    // still needs its sketch/face references refreshed against that new shape.
    if(i>start||(i===start&&(refreshStart||f.kind==='cadop'&&f.spec))){
@@ -150,7 +185,7 @@ export function* replayHistorySteps(before,proposed,start,run,remap,resolveParti
       spec.legacyHinge=true;
       spec.printPose??=false;
      }
-     if(spec.type==='pipe'){const path=refreshPipePath(prefix,spec);if(path)spec.pathFeature=path;}if(spec.region)spec.region=refresh(spec.region);if(spec.sections)spec.sections=spec.sections.map(refresh);if(remap&&!replacement&&!(spec.type==='fillet'&&filletSuppressionState(spec)==='suppressed')){try{spec=spec.type==='fillet'?remapFillet(referencePrefix,prefix,spec,before.find(old=>old.id===f.id)?.spec,remap):remap(referencePrefix,prefix,spec,verifySuppressionReferences,before[referenceIndex]?.spec);}catch(error){referenceFailed=true;throw error;}}const result=yield* run(prefix,{...spec,id:spec.id||f.id});f={...f,spec,...result};}
+     if(spec.type==='pipe'){const path=refreshPipePath(prefix,spec);if(path)spec.pathFeature=path;}if(spec.region)spec.region=refresh(spec.region);if(spec.sections)spec.sections=spec.sections.map(refresh);if(remap&&!replacement&&!(spec.type==='fillet'&&filletSuppressionState(spec)==='suppressed')){try{spec=spec.type==='fillet'?remapFillet(referencePrefix,prefix,spec,old?.spec,remap):remap(referencePrefix,prefix,spec,verifySuppressionReferences,before[referenceIndex]?.spec);}catch(error){referenceFailed=true;throw error;}}const result=yield* run(prefix,{...spec,id:spec.id||f.id});f={...f,spec,...result};}
    }
    if(i>start&&verifySuppressionReferences&&f.kind==='extrusion'&&remap&&[...featureReads(f)].some(id=>changed.has(id))){
     remap(referencePrefix,prefix,{type:'extrusionReferences',feature:f});
@@ -159,7 +194,7 @@ export function* replayHistorySteps(before,proposed,start,run,remap,resolveParti
    if(i>=start&&f.kind==='extrusion'&&f.endPlane)f={...f,depth:depthToFacePlane(f,f.endPlane)};
    if(i>=start&&f.kind==='extrusion'&&(f.operation!=='new'||f.thinFloor||f.capHoles||f.holesOnly||f.barrier||f.untilSolid||f.overlapOnly||f.profileOffset||f.region?.overlapSource||f.taperAngle||f.cadResult)&&run){const {cadResult,...input}=f;f={...input,cadResult:yield* run(prefix,{type:'extrusion',target:f.target,feature:input})};}
    prefix.push(f);
-   if(!same||i>=start){changed.add(f.id);for(const id of featureWrites(f))changed.add(id);if(old)for(const id of featureWrites(old))changed.add(id);}
+   if(!same||i>=start){invalidate(changed,f);if(old)invalidate(changed,old);}
   }catch(e){throw Object.assign(Error((i+1)+'工程目「'+(f.name||f.spec?.type||'形状')+'」: '+(e.message||'形状を再計算できません。寸法を小さくしてください')+'。変更前の形状を保持しています'),{code:e.code,layoutRepair:e.layoutRepair?{...e.layoutRepair,prefix:copy(prefix)}:undefined,diagnostics:e.diagnostics,featureId:f.id,featureIndex:i,failedOperation:f.spec?.type||f.kind,...(referenceFailed&&['fillet','chamfer','shell','reinforcementRibSupport'].includes(f.spec?.type)?{referenceRepair:{prefix:copy(prefix),spec:copy(e.referenceSpec||f.spec),retained:e.retainedReferences}}:{})});}
  }
  onStep?.({stage:'履歴更新：再計算 '+recalculated+' 工程 ／ 再利用 '+reused+' 工程',current:Math.max(0,next.length-start),total:Math.max(0,next.length-start),reused,recalculated,complete:true});

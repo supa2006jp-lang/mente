@@ -1,9 +1,20 @@
-import {encodeProjectDocument,decodeProjectDocument} from './project-codec.js';
+import {restoreDocumentBuffers} from './document-transfer.js';
+import {createSaveFragments} from './save-fragments.js';
+import {readDisplayCheck,repairBuffers} from './display-repair-store.js';
+import {encodeProjectDocument,encodeProjectText,decodeProjectDocument} from './project-codec.js';
 import {fingerprint,optionalStore} from './display-store.js';
 import {createDraftEncoder,mergeDraft} from './draft-changes.js';
-const draftEncoder=createDraftEncoder();
+const draftEncoder=createDraftEncoder(),assemble=createSaveFragments();
 
-export async function processDocument({action,text,document,options},version){
+export async function processDocument({action,text,document,options,parts,chunks},version){
+ if(chunks)restoreDocumentBuffers(chunks);
+ if(action==='encode'&&parts){
+  const result=assemble(document,parts);
+  if(!result)return {needFull:true};
+  const {text:plain,...stats}=result;
+  return {...await encodeProjectText(plain,options),...stats};
+ }
+ if(action==='checkDisplay')return readDisplayCheck(text);
  if(action==='draft')return draftEncoder(document,options);
  if(action==='restoreDraft')return mergeDraft(options);
  if(action==='encode')return encodeProjectDocument(document,options);
@@ -18,6 +29,9 @@ export async function processDocument({action,text,document,options},version){
  return decoded;
 }
 if(typeof self!=='undefined'&&typeof document==='undefined')self.onmessage=async({data:{id,payload}})=>{
- try{self.postMessage({id,result:await processDocument(payload,self.location.search)});}
+ try{
+  const result=await processDocument(payload,self.location.search);
+  self.postMessage({id,result},payload.action==='checkDisplay'?repairBuffers(result?.packed):[]);
+ }
  catch(e){self.postMessage({id,error:e.message||String(e),code:e.code});}
 };

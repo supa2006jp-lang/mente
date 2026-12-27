@@ -12,15 +12,20 @@ function localVolume(p,a,b,c){
 // The 3MF indexer has already checked indices and exact triangle areas.
 // If rounding merges no vertices, one edge audit covers both precisions.
 // Return false for anything requiring the full diagnostics or repair path.
-export function closedIndexedMeshAtStlPrecision(vertices,triangles){
+export function closedIndexedMeshAtStlPrecision(vertices,triangles,verifiedVolume,confirmed){
  const rounded=indexMeshVertices(vertices,true);
- if(!rounded||rounded.map.some((id,i)=>id!==i)||!pairedMeshEdges(triangles))return false;
+ if(!rounded||rounded.map.some((id,i)=>id!==i))return false;
+ // STL may weld a gap that 3MF must preserve. Only a one-to-one rounding
+ // map permits use of the previously checked winding and triangle volumes.
+ if(verifiedVolume>0){confirmed?.(verifiedVolume,true);return true;}
+ if(!pairedMeshEdges(triangles))return false;
  let volume=0;
  for(let i=0;i<triangles.length;i+=3){
   const a=triangles[i],b=triangles[i+1],c=triangles[i+2];
   if(zeroArea(rounded.points,a,b,c))return false;
   volume+=localVolume(rounded.points,a,b,c);
  }
+ if(volume>0)confirmed?.(volume,false);
  return volume>0;
 }
 

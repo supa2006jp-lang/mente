@@ -3,7 +3,7 @@ import {inspectStlMesh,closedIndexedMeshAtStlPrecision} from './stl-mesh-health.
 
 // 3MF edges share vertex indices, unlike STL's independent triangles. Merge
 // identical positions only, per part. Never bridge a gap with a distance tolerance.
-export function inspectIndexed3mfMesh(mesh){
+export function inspectIndexed3mfMesh(mesh,{verifiedVolume,confirmed}={}){
  const v=mesh?.vertices,t=mesh?.triangles;
  const positions=Array.isArray(v)||v instanceof Float64Array||v instanceof Float32Array;
  const indices=Array.isArray(t)||t instanceof Uint32Array||t instanceof Uint16Array||t instanceof Uint8Array;
@@ -23,7 +23,8 @@ export function inspectIndexed3mfMesh(mesh){
  }
  triangles.length=kept;
  const indexed={vertices,triangles,...(colors?{colors}:{})};
- if(closedIndexedMeshAtStlPrecision(vertices,triangles))return {mesh:indexed};
+ const unchanged=kept===t.length;
+ if(closedIndexedMeshAtStlPrecision(vertices,triangles,unchanged?verifiedVolume:null,unchanged?confirmed:null))return {mesh:indexed};
  const edges=new MeshEdges(triangles.length);
  for(let i=0;i<triangles.length;i+=3){
   const a=triangles[i],b=triangles[i+1],c=triangles[i+2];

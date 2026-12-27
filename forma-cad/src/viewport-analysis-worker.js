@@ -1,3 +1,4 @@
+import {displayIndex} from './viewport-simplify.js';
 import * as THREE from 'three';
 import {analyzeRelated} from './related-analysis.js';
 import {cachedViewport} from './viewport-persistence.js';
@@ -57,7 +58,12 @@ export function analyzeViewport(payload){
 }
 if(typeof self!=='undefined'&&typeof document==='undefined')self.onmessage=async({data:{id,payload}})=>{
  try{
-  const result=payload.related?analyzeRelated(payload.related):await cachedViewport(payload,self.location.search,analyzeViewport);
-  self.postMessage({id,result},[result.positions,result.native].filter(Boolean).map(a=>a.buffer));
+  const result=payload.related?analyzeRelated(payload.related):payload.drawOnly?{level:await displayIndex(payload)}:
+   await cachedViewport(payload,self.location.search,async data=>{
+    const detail=analyzeViewport(data);
+    if(!data.warmOnly)detail.level=await displayIndex(data);
+    return detail;
+   });
+  self.postMessage({id,result},[result.positions,result.native,result.level?.index].filter(Boolean).map(a=>a.buffer));
  }catch(e){self.postMessage({id,error:e.message||String(e)});}
 };

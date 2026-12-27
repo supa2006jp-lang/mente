@@ -1,3 +1,4 @@
+import {prepareRepairTransfer,repairBuffers} from './display-repair-store.js';
 import {transferStlMeshes} from './kernel-transfer.js';
 import {restorePreview} from './preview-transfer.js';
 import {restoreLayoutGroupCache} from './rib-layout-cache.js';
@@ -76,6 +77,10 @@ self.onmessage=({data})=>{
   const result=job?await supportPreview(runOperationSteps(data.features,data.spec,progress),job,phases):
    (data.spec?.type==='coilJoint'||data.spec?.type==='replay'&&data.features.slice(data.spec.start||0).some(f=>f.spec?.type==='coilJoint'))?await coilOperation(runOperationSteps(data.features,data.spec,progress),phases,progress):
    data.spec?.type==='stepImport'?await importStepBodies(data.spec):withPhaseTimings(phases,compute);
+  if(data.spec?.type==='repairProjectDisplay'){
+   const reply=await prepareRepairTransfer(result,data.spec.displayTicket);
+   self.postMessage({id:data.id,result:reply},repairBuffers(reply.packed));return;
+  }
   const transfer=data.spec?.type==='stlMeshes'&&data.spec.binaryStl===true?transferStlMeshes(result):[];
   self.postMessage({id:data.id,result,...(data.previewTransfer?{acceptedPreviewId:data.id}:{}),...(timing?{timings:timing.report()}:{})},transfer);
  }catch(e){

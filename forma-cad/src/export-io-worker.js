@@ -1,18 +1,18 @@
 import {assemblePlateZip} from './plate-archive.js';
-import {binaryTriangles} from './stl-binary.js';
+import {binaryTriangles,binaryWithChecks} from './stl-binary.js';
 import {packColor3mfAsync} from './color-3mf.js';
 import {checkColorParts} from './export-mesh-check.js';
-import {exportGeometryKey} from './export-repair-cache.js';
+import {exportLookup} from './export-repair-cache.js';
 
-async function run({action,parts,options,reuse}){
+async function run({action,parts,options,reuse,checks,native}){
  switch(action){
-  case 'index':return checkColorParts(parts,reuse);
+  case 'index':return checkColorParts(parts,reuse,checks);
   case 'keys':{
    const keys=[];
-   for(const body of parts)keys.push(await exportGeometryKey(body,options));
+   for(const body of parts)keys.push(await exportLookup(body,options));
    return keys;
   }
-  case 'stl':return binaryTriangles(parts);
+  case 'stl':return native?.length?binaryWithChecks(parts,native):binaryTriangles(parts);
   case '3mf':return packColor3mfAsync(parts,options);
   case 'plate-zip':return assemblePlateZip(parts);
   default:throw Error('出力形式が不正です');

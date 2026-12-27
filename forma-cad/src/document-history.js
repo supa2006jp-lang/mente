@@ -47,7 +47,7 @@ export const restoreHistory=(snapshot,live)=>share(snapshot,live);
 // parameters, sketch points and face metadata. Do not use for snapshots,
 // export, mesh editing or any API that hands mutable data to callers.
 const meshFields=['vertices','normals','triangles','brep'];
-export function copyHistoryForEdit(features){
+export function separateMeshBuffers(features){
  const stripped=new Map(),buffers=[];
  function record(source){
   if(!source||typeof source!=='object')return source;
@@ -72,11 +72,36 @@ export function copyHistoryForEdit(features){
   }
   return item;
  }
- const plan=features.map(record);
+ return {features:features.map(record),buffers};
+}
+
+export function copyHistoryForEdit(features){
+ const {features:plan,buffers}=separateMeshBuffers(features);
  if(!buffers.length)return structuredClone(plan);
  // Clone the owner references in the same pass, including nested thread
  // sources. This keeps aliases intact without placeholder keys in the model.
  const [next,owners]=structuredClone([plan,buffers.map(([owner])=>owner)]);
  for(let i=0;i<buffers.length;i++)owners[i][buffers[i][1]]=buffers[i][2];
  return next;
+}
+
+// File loads and drafts need their own mutable data. Slice dense numeric
+// arrays directly instead of sending millions of numbers through the generic
+// structured clone algorithm. Duplicate body references stay aliases.
+export function ownedProjectCopy(input){
+ const list=Array.isArray(input),source=list?input:input.features;
+ if(!Array.isArray(source))return structuredClone(input);
+ const {features,buffers}=separateMeshBuffers(source);
+ const plan=list?features:{...input,features};
+ if(!buffers.length)return structuredClone(plan);
+ const [copy,owners]=structuredClone([plan,buffers.map(([owner])=>owner)]);
+ const seen=new Map();
+ for(const [i,[,field,value]] of buffers.entries()){
+  if(!seen.has(value)){
+   const simple=Array.isArray(value)&&value.every(n=>typeof n==='number');
+   seen.set(value,typeof value==='string'?value:simple?value.slice():structuredClone(value));
+  }
+  owners[i][field]=seen.get(value);
+ }
+ return copy;
 }

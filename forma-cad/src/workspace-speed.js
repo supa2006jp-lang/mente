@@ -72,7 +72,7 @@ function makePanel(dialog,clicks){
   <button type="button" data-remove disabled>計算結果を削除</button>
  </div>
  <p data-space class="work-note" role="status"></p>
- <p class="work-note">対応するモデルの表示用の形状や確認結果を再利用します。削除しても、保存したファイルと下書きはそのまま残ります。</p>`);
+ <p class="work-note">同じファイルでは、修復した面や辺・基準点の計算結果を再利用できます。上限は端末の空き容量に合わせて変わります。削除しても、作業ファイルと下書きは残ります。</p>`);
  view.id='workspace-speed';view.setAttribute('aria-label','処理時間');
  view.dataset.skipDraft='';
  const q=key=>view.querySelector('[data-'+key+']');
@@ -137,7 +137,7 @@ function makePanel(dialog,clicks){
    const result=await displayStore.status();
    if(request!==refresh)return;
    persist.checked=result.enabled;persist.disabled=false;remove.disabled=!result.count;
-   q('space').textContent=(action?.clear?'削除しました。':'')+result.count+' 件　'+(result.bytes/1048576).toFixed(1)+' / 64 MiB';
+   q('space').textContent=(action?.clear?'削除しました。':'')+result.count+' / '+result.limits.entries+' 件　'+(result.bytes/1048576).toFixed(1)+' / '+result.limits.bytes/1048576+' MiB'+(result.limits.bytes?'（上限は自動調整）':'（空き容量不足のため保存を休止）');
   }catch{q('space').textContent='保存領域を利用できません。必要なときに再計算します。';}
  }
  view.addEventListener('close',()=>{release?.();release=null;});

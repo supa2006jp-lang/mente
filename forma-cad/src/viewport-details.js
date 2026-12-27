@@ -8,7 +8,8 @@ import {beginWork} from './work-timings.js';
 import {relatedSnapshot,restoreRelated} from './related-analysis.js';
 import {parallelEdges,coplanarFaces} from './solid-selection-info.js';
 
-const analysis=jobWorker(()=>versionedWorker('viewport-analysis-worker.js'));
+const makeLane=()=>jobWorker(()=>versionedWorker('viewport-analysis-worker.js'));
+const analysis=makeLane(),lanes=[analysis];
 const warmed=new WeakMap();
 const count=g=>(g.index?.count??g.attributes.position.count)/3;
 export function denseBody(g){return count(g)>=2048;}
@@ -33,10 +34,10 @@ export function restoreOutline(record){
  g.userData.circularEdges=record.circles;g.userData.arcEdges=record.arcs;
  return g;
 }
-export async function prepareDetail(g,faceted,signal){
+export async function prepareDetail(g,faceted,signal,lane=0){
  const end=beginWork('辺と基準点の準備'),signature=key(g);
  try{
-  const result=await analysis.run(()=>({payload:viewportSnapshot(g,{faceted})}),{signal,priority:true});
+  const result=await (lanes[lane]??=makeLane()).run(()=>({payload:viewportSnapshot(g,{faceted})}),{signal,priority:true});
   if(signal.aborted||!matches(g,signature)){end('cancelled');return null;}
   end('done',result.reused?'辺と基準点を再利用':undefined);return result;
  }catch{
@@ -113,4 +114,20 @@ export function warmSelection(meshes,signal,detailsReady,getPriority){
    // A pick still computes the exact answer when the warm-up is unavailable.
   }
  }
+}
+
+export function prepareDrawIndex(mesh,signal,install){
+ const g=mesh.geometry;
+ if(typeof Worker==='undefined'||!denseBody(g)||g.attributes.color||g.groups.length)return;
+ const signature=key(g);
+ // New edits already have their precise outlines. Only the draw index is
+ // missing, so avoid recomputing all edges on a non-progressive rebuild.
+ afterPaint(async()=>{
+  if(signal.aborted||!matches(g,signature))return;
+  try{
+   const {level}=await analysis.run(()=>({payload:{drawOnly:true,positions:g.attributes.position.array,
+    indices:g.index?.array,normals:g.attributes.normal?.array}}),{signal});
+   if(level&&!signal.aborted&&mesh.geometry===g&&matches(g,signature))install(mesh,level);
+  }catch{/* Full resolution remains available. */}
+ });
 }

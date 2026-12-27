@@ -1,5 +1,29 @@
 // This store is disposable. Never put project files, paths or undo history in it.
 export const DISPLAY_BYTES=64*1024*1024;
+const MiB=1024*1024;
+const fallback={bytes:DISPLAY_BYTES,entries:48};
+
+// Use a small fraction of free origin space. These are ceilings, not
+// reservations. The value is shared across writes in a burst, never across
+// transactions that check the user's enable/clear revision.
+export function displayBudget(estimate,memory){
+ const {usage,quota}=estimate||{};
+ if(!Number.isFinite(usage)||!Number.isFinite(quota)||usage<0||quota<0)return fallback;
+ const free=Math.max(0,quota-usage);
+ const ceiling=memory<=2?64:memory<=4?128:256;
+ const mib=[256,192,128,96,64,32,16,8].find(n=>n<=ceiling&&n*MiB*16<=free)||0;
+ return {bytes:mib*MiB,entries:Math.min(320,Math.ceil(mib/16)*24)};
+}
+let budget,validUntil=0;
+async function currentBudget(refresh=false){
+ const now=Date.now();
+ if(refresh||!budget||now>=validUntil){
+  validUntil=now+30000;
+  budget=optionalStore(()=>globalThis.navigator?.storage?.estimate?.(),150)
+   .then(estimate=>displayBudget(estimate,globalThis.navigator?.deviceMemory));
+ }
+ return budget;
+}
 let connection;
 function open(){
  if(!globalThis.indexedDB)throw Error('この環境ではブラウザーに保存できません');
@@ -37,12 +61,12 @@ async function transact(mode,work){
 // yesterday's heavy project cannot keep today's files out indefinitely.
 const hour=3600000;
 const hitsAt=(row,now)=>Math.max(0,Math.min(8,row.hits||0)-Math.floor(Math.max(0,now-row.time)/hour));
-export function retainedDisplayRows(items,key,bytes,now){
- let capacity=DISPLAY_BYTES-bytes;
+export function retainedDisplayRows(items,key,bytes,now,limits=fallback){
+ let capacity=limits.bytes-bytes;
  const priority=row=>row.time+hour*hitsAt(row,now);
  const keep=new Set();
  for(const row of items.filter(r=>r.id!==key).sort((a,b)=>priority(b)-priority(a)||b.time-a.time)){
-  if(row.bytes<=capacity&&keep.size<47){
+  if(row.bytes<=capacity&&keep.size<limits.entries-1){
    capacity-=row.bytes;keep.add(row.id);
   }
  }
@@ -62,10 +86,13 @@ function reused(key,revision){
  }));
 }
 export const displayStore={
- status:()=>transact('readonly',({usage,settings,done})=>{
-  const all=usage.getAll();
-  all.onsuccess=()=>done({...settings,bytes:all.result.reduce((sum,row)=>sum+row.bytes,0),count:all.result.length});
- }),
+ status:async()=>{
+  const limits=await currentBudget(true);
+  return transact('readonly',({usage,settings,done})=>{
+   const all=usage.getAll();
+   all.onsuccess=()=>done({...settings,limits,bytes:all.result.reduce((sum,row)=>sum+row.bytes,0),count:all.result.length});
+  });
+ },
  // Invalidate pending saves in this tab, other tabs and background workers.
  change:({enabled,clear=false})=>transact('readwrite',({rows,usage,options,settings,done})=>{
   if(clear){rows.clear();usage.clear();}
@@ -77,18 +104,22 @@ export const displayStore={
   const get=rows.get(key);
   get.onsuccess=()=>done({revision:settings.revision,data:get.result,reused:()=>reused(key,settings.revision)});
  }),
- write:(key,revision,data,bytes)=>transact('readwrite',({rows,usage,settings,done})=>{
-  if(!settings.enabled||settings.revision!==revision||!(bytes>0&&bytes<=DISPLAY_BYTES/2))return;
-  const all=usage.getAll();
-  all.onsuccess=()=>{
-   const time=Date.now(),keep=retainedDisplayRows(all.result,key,bytes,time);
-   for(const old of all.result){
-    if(old.id!==key&&!keep.has(old.id)){usage.delete(old.id);rows.delete(old.id);}
-   }
-   usage.put({id:key,bytes,time,hits:0},key);
-   rows.put(data,key);done(true);
-  };
- })
+ write:async(key,revision,data,bytes)=>{
+  const limits=await currentBudget();
+  if(!(bytes>0&&bytes<=limits.bytes/2))return;
+  return transact('readwrite',({rows,usage,settings,done})=>{
+   if(!settings.enabled||settings.revision!==revision)return;
+   const all=usage.getAll();
+   all.onsuccess=()=>{
+    const time=Date.now(),keep=retainedDisplayRows(all.result,key,bytes,time,limits);
+    for(const old of all.result){
+     if(old.id!==key&&!keep.has(old.id)){usage.delete(old.id);rows.delete(old.id);}
+    }
+    usage.put({id:key,bytes,time,hits:0},key);
+    rows.put(data,key);done(true);
+   };
+  });
+ }
 };
 export async function optionalStore(work,ms=300){
  let timer;
