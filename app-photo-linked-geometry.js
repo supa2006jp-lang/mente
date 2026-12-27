@@ -99,9 +99,10 @@ P.photoMeasuredSymbols=function(wrap){
 
 // Keep named anchors in the object's own axes as it turns. For triangles and
     // edited polygons intersect the real edge rather than an empty bounding box.
-    P.photoLinkAnchor=function(m,key,b){
+    P.photoLinkAnchor=function(m,key,b,existing=false){
         const d=m?.dataset;
-        if(!d||!keys(d).includes(key))return null;
+        const diagonal=existing&&d?.mode==='circle'&&['nw','ne','sw','se'].includes(key);
+        if(!d||(!diagonal&&!keys(d).includes(key)))return null;
         if(line(d)){
             const pts=this.photoLinePixels(m,b);
             if(pts.length<2)return null;
@@ -122,6 +123,7 @@ P.photoMeasuredSymbols=function(wrap){
         const vectors={left:[-1,0],right:[1,0],top:[0,-1],bottom:[0,1],nw:[-1,-1],ne:[1,-1],sw:[-1,1],se:[1,1]};
         const [dx,dy]=vectors[key],theta=(+d.angle||0)*Math.PI/180,c=Math.cos(theta),s=Math.sin(theta);
         let u=dx/2,v=dy/2;
+        if(diagonal){u*=Math.SQRT1_2;v*=Math.SQRT1_2;}
         const ring=d.mode!=='circle'&&this.photoOutlineRings(d,true)?.[0];
         if(ring?.length){
             if(dx&&dy){
@@ -165,7 +167,17 @@ P.photoMeasuredSymbols=function(wrap){
     }
     function reflect(app,m,source,link,b,r){
         const data=source.dataset,k=link.axis;
-        if(m.dataset.mode!==data.mode)return false;
+        if(m.dataset.mode!==data.mode){
+            if(!shape(m.dataset)||!shape(data))return false;
+            // Change only the shape-specific content. Keep identity, independent
+            // colours, animation badges and any other follower references intact.
+            m.querySelector(':scope > .shift-photo-rect-dashes')?.remove();
+            m.querySelector('.shift-photo-triangle-main')?.closest('svg')?.remove();
+            m.classList.replace(m.dataset.mode,data.mode);
+            m.dataset.mode=data.mode;
+            if(data.mode==='triangle')m.insertAdjacentHTML('afterbegin',app.getShiftPhotoCompareTriangleHtml());
+            if(data.mode==='rect')m.insertAdjacentHTML('afterbegin',app.getShiftPhotoCompareRectDashHtml(+data.size,+data.stroke,+data.stretch,+data.stretchY));
+        }
         const at=(k?r.y+link.at*r.height:r.x+link.at*r.width)*100/(k?b.height:b.width);
         const pts=path(data)?app.parseShiftPhotoCompareFreehandPoints(data.points):null;
         const result=app.photoMirrorMark({...data,x:parseFloat(source.style.left)||0,y:parseFloat(source.style.top)||0,points:pts},k,at);
@@ -182,7 +194,7 @@ P.photoMeasuredSymbols=function(wrap){
         return true;
     }
     function measure(app,m,[a,b],link,bounds,r,wrap,scale){
-        const p=app.photoLinkAnchor(a,link.a[1],bounds),q=app.photoLinkAnchor(b,link.b[1],bounds);
+        const p=app.photoLinkAnchor(a,link.a[1],bounds,true),q=app.photoLinkAnchor(b,link.b[1],bounds,true);
         if(!p||!q)return false;
         const length=len(p,q);
         if(!Number.isFinite(length))return false;
@@ -193,7 +205,9 @@ P.photoMeasuredSymbols=function(wrap){
             if(node)node.textContent=text;
         }
         const size=+m.dataset.size||50;
-        pose(app,m,{x:50*(p[0]+q[0])/bounds.width,y:50*(p[1]+q[1])/bounds.height,
+        const direction=Math.atan2(q[1]-p[1],q[0]-p[0])*180/Math.PI;
+        const [dx,dy]=app.photoDimensionShift?.(m.dataset,r.width,direction)||[0,0];
+        pose(app,m,{x:50*(p[0]+q[0]+2*dx)/bounds.width,y:50*(p[1]+q[1]+2*dy)/bounds.height,
             angle:(Math.atan2(q[1]-p[1],q[0]-p[0])*180/Math.PI+360)%360,stretch:Math.max(.05,length/(size*.86))});
         return true;
     }
@@ -336,11 +350,12 @@ P.photoMeasuredSymbols=function(wrap){
             },dim?'寸法線の接続先を更新しました':'図形に追従する寸法線を追加しました',true);
         },'dim-attach');
         const dimension=()=>dims[+edit.value-1];
+        const portsFor=d=>d.mode==='circle'?[...keys(d),'nw','ne','sw','se']:keys(d);
         function assign(i,n,key='center'){
             const port=ports[i],d=items[n]?.dataset;
             port.obj.value=n;
-            port.key.replaceChildren(...(d?keys(d):[]).map(k=>new Option(named[k],k)));
-            if(d)port.key.value=keys(d).includes(key)?key:'center';
+            port.key.replaceChildren(...(d?portsFor(d):[]).map(k=>new Option(named[k]+(d.mode==='circle'&&k.length===2?'（円周）':''),k)));
+            if(d)port.key.value=portsFor(d).includes(key)?key:'center';
         }
         function choose(){
             const m=dimension(),v=m&&app.photoReadDependency(m.dataset),src=items.filter(m=>selected.includes(m));
@@ -371,8 +386,8 @@ P.photoMeasuredSymbols=function(wrap){
             result=null;apply.disabled=true;anchors=[];
             for(const [i,p] of ports.entries())p.btn.setAttribute('aria-pressed',String(i===active));
             if(!items.length)return say('先に丸・四角・三角・矢印・線などを描いてください。');
-            for(const [i,m] of items.entries())for(const key of keys(m.dataset)){
-                const point=app.photoLinkAnchor(m,key,b);
+            for(const [i,m] of items.entries())for(const key of portsFor(m.dataset)){
+                const point=app.photoLinkAnchor(m,key,b,true);
                 if(!point)continue;
                 anchors.push({i,key,point});
                 g.beginPath();g.arc(...point,(key==='center'?4.2:3)*unit,0,2*Math.PI);
@@ -381,8 +396,10 @@ P.photoMeasuredSymbols=function(wrap){
             const picks=ports.map(p=>anchors.find(q=>q.i===+p.obj.value&&q.key===p.key.value));
             if(!picks.every(Boolean))return say('始点と終点を指定してください。');
             const [p,q]=picks.map(v=>v.point),distance=len(p,q);
-            app.photoPathEditorStroke(g,[p,q],'#0f172a',4*unit);
-            app.photoPathEditorStroke(g,[p,q],color.value,2*unit);
+            const [dx,dy]=app.photoDimensionShift?.(dimension()?.dataset||{},r.width,Math.atan2(q[1]-p[1],q[0]-p[0])*180/Math.PI)||[0,0];
+            const linePts=dx||dy?[p,[p[0]+dx,p[1]+dy],[q[0]+dx,q[1]+dy],q]:[p,q];
+            app.photoPathEditorStroke(g,linePts,'#0f172a',4*unit);
+            app.photoPathEditorStroke(g,linePts,color.value,2*unit);
             for(const [i,pt] of [p,q].entries()){
                 g.beginPath();g.arc(...pt,(active===i?9:8)*unit,0,2*Math.PI);
                 g.fillStyle=i?'#fde047':'#5eead4';g.fill();g.strokeStyle='#0f172a';g.lineWidth=1.5*unit;g.stroke();

@@ -742,6 +742,7 @@
     P.refreshPhotoArrows = function (wrap, removeOrphans = false) {
         const layer = layerOf(wrap);
         this.refreshPhotoDependencies?.(layer,removeOrphans);
+        this.refreshPhotoConnectors?.(layer,removeOrphans);
         this.refreshPhotoPens?.(layer,removeOrphans);
         this.refreshPhotoLeaders?.(layer, removeOrphans);
         this.refreshPhotoWires?.(layer,removeOrphans);
@@ -949,10 +950,11 @@
         this.renderPhotoRegistration(layer);
         this.renderPhotoAnnotationMarks(layer);
         this.renderPhotoReadings?.(layer);
+        this.renderPhotoDimensionRises?.(layer);
         let canvas = layer.querySelector(':scope > .photo-drawing-effects');
         if (!canvas && !layer.querySelector('[data-lens-zoom],[data-spotlight],[data-highlighter]')) return;
         const marks = Array.from(layer.querySelectorAll(previewSelector)).filter(mark =>
-            mark.dataset.layerHidden !== '1' && !mark.matches('.shift-photo-compare-animation-hidden, .photo-appearance-source, .photo-cut-source') && mark.style.display !== 'none');
+            mark.dataset.layerHidden !== '1' && !mark.matches('.pw-peeled, .shift-photo-compare-animation-hidden, .photo-appearance-source, .photo-cut-source') && mark.style.display !== 'none');
         const first = marks.findIndex(hasEffect);
         if (first < 0) {
             canvas?.remove();
@@ -1990,6 +1992,7 @@
         this.initializePhotoQuickControls(overlay, context, listeners.signal);
         this.installPhotoStackPress(overlay, context, listeners.signal);
         this.installPhotoEditStudio?.(overlay, context, listeners.signal);
+        this.installPhotoWorkshop?.(overlay, context, listeners.signal);
         const grid = overlay.querySelector('.shift-photo-compare-grid');
         let frame = 0;
         const pending = new Set();
@@ -2041,6 +2044,7 @@
         context.drawingEffects = {
             ...panel, ...plus,
             linkedChanges: states => linkedChanges(this, states),
+            request:()=>grid?.querySelectorAll('.shift-photo-compare-mark-layer,.shift-photo-compare-global-layer').forEach(queue),
             dispose() {
                 listeners.abort();
                 observer.disconnect();

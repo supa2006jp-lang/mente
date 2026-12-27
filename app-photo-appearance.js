@@ -42,12 +42,20 @@
         if (!model) return false;
         const changes = this.photoAppearanceChanges(model, edits);
         if (!changes.changed) return false;
+        if(changes.rotation&&this.photoEditDenied?.(model.states,'a')){
+            if(!changes.styles.some(s=>Object.keys(s).length))return false;
+            changes.rotation=0;
+        }
         const action = Object.keys(edits).join(',');
         const previous = context.appearanceKeyStep;
         const grouped = repeat && previous?.action === action && marks.length === previous.marks.length &&
             marks.every((mark, i) => mark === previous.marks[i]) && previous.entry === this._shiftPhotoCompareUndoStack?.at(-1);
         const before = grouped ? null : this.getShiftPhotoCompareSnapshot();
         this.applyPhotoAppearance(model, changes);
+        if(!changes.rotation){
+            const color=changes.styles.find(s=>s.color)?.color,stroke=changes.styles.find(s=>s.stroke)?.stroke;
+            if(color||stroke)model.workshop={kind:'style',color,stroke};
+        }
         if (changes.styles.some(change => change.color)) this.rememberShiftPhotoComparePaletteColor(edits.color);
         this.syncPhotoSelectionSizes(model.states[0].mark);
         this.commitPhotoSelectionEdit(model, before);

@@ -128,7 +128,9 @@
     };
 
     P.translatePhotoSelection = function (model, dx, dy) {
+        if(this.photoEditDenied?.(model.states,'p'))return {dx:0,dy:0};
         const offset = this.limitPhotoSelectionMove(model.states, dx, dy);
+        model.workshop={kind:'move',...offset};
         for (const item of model.states) {
             const tx = offset.dx * 100 / item.layer.width, ty = offset.dy * 100 / item.layer.height;
             if (item.points.length) {
@@ -191,7 +193,9 @@
     };
 
     P.applyPhotoResize = function (model, plan) {
+        if(this.photoEditDenied?.(model.states,'s'))return false;
         const { ox, oy, sx, sy } = this.limitPhotoResizeFactors(model, plan);
+        model.workshop={kind:'resize',sx,sy};
         for (const state of model.states) {
             const { mark, layer, mode, points } = state;
             const x0 = (ox - layer.left) * 100 / layer.width, y0 = (oy - layer.top) * 100 / layer.height;
@@ -232,7 +236,7 @@
                 this.updateShiftPhotoCompareFreehandMark(mark, points.map(fit));
                 if (state.source) mark.dataset.freehandSourcePoints = JSON.stringify(this.parseShiftPhotoCompareFreehandPoints(state.source).map(fit));
             } else {
-                const pos = project(state);
+                const pos = this.photoPartFixed?.(mark,'p')?state:project(state);
                 mark.style.left = pos.x + '%';
                 mark.style.top = pos.y + '%';
             }
@@ -270,6 +274,7 @@
 
     P.commitPhotoSelectionEdit = function (model, before, resize = false) {
         if (before) this.pushShiftPhotoCompareUndo(before);
+        this.photoRememberEdit?.(model);
         if (resize) {
             for (const { mark, mode } of model.states) {
                 if (!this.isShiftPhotoComparePointPathMode(mode)) mark.dataset.fitPhoto = '1';
@@ -313,6 +318,8 @@
         const box = document.getElementById('shift-photo-compare-selection-bounds');
         const overlay = document.getElementById('shift-photo-compare-overlay');
         const readout = box?.querySelector('.shift-photo-compare-resize-readout');
+        const deny=operation==='move'?'p':operation==='rotate'?'a':operation==='resize'?'s':'';
+        if(deny&&this.photoEditDenied?.(model.states,deny))return;
         const threshold = event.pointerType === 'touch' ? 6 : 3;
         let before = null, changed = false;
         const update = e => {
@@ -321,6 +328,7 @@
             if (!before) {
                 before = this.getShiftPhotoCompareSnapshot();
                 overlay.dataset.manipulating = operation;
+                if(operation==='move')model.gaps=this.photoStartGapGuides?.(model);
             }
             const label = apply(e, dx, dy);
             changed = !!label;
@@ -332,6 +340,7 @@
             }
         };
         const stop = () => {
+            model.gaps?.dispose();
             delete overlay.dataset.manipulating;
             if (readout) readout.hidden = true;
             this.clearShiftPhotoCompareSnapGuides();
@@ -375,7 +384,9 @@
                 dx = (snapped.x - anchor.x) * layer.width / 100;
                 dy = (snapped.y - anchor.y) * layer.height / 100;
             } else this.clearShiftPhotoCompareSnapGuides();
+            if(model.gaps)({dx,dy}=model.gaps.snap(dx,dy,e,axis));
             const moved = this.translatePhotoSelection(model, axis === 'y' ? 0 : dx, axis === 'x' ? 0 : dy);
+            model.gaps?.paint(moved);
             if (Math.hypot(moved.dx, moved.dy) < 0.01) return '';
             return '横 ' + signed(moved.dx) + '　縦 ' + signed(moved.dy) + ' px';
         }, click);
@@ -427,6 +438,8 @@
     };
 
     P.rotatePhotoSelection = function (model, degrees) {
+        if(this.photoEditDenied?.(model.states,'a',model.preview))return;
+        model.workshop={kind:'rotate',degrees:degrees%360};
         model.pivot ||= this.getPhotoRotationPivot(model);
         const { cx, cy } = model.pivot;
         const radians = degrees * Math.PI / 180, cos = Math.cos(radians), sin = Math.sin(radians);
@@ -446,7 +459,7 @@
                 this.updateShiftPhotoCompareFreehandMark(mark, points.map(turn));
                 if (source) mark.dataset.freehandSourcePoints = JSON.stringify(this.parseShiftPhotoCompareFreehandPoints(source).map(turn));
             } else {
-                if (model.orbit || model.states.length > 1) {
+                if ((model.orbit || model.states.length > 1)&&!this.photoPartFixed?.(mark,'p')) {
                     const point = turn(state);
                     mark.style.left = point.x + '%';
                     mark.style.top = point.y + '%';
@@ -538,7 +551,7 @@
         let best = null, nearest = Infinity;
         for (const mark of only ? [only] : Array.from(wrap.querySelectorAll('.shift-photo-compare-mark')).reverse()) {
             const { mode, drawingPreview, animationGhost } = mark.dataset;
-            if (mark.classList.contains('photo-focus-muted') || !modes.has(mode) || drawingPreview || animationGhost === '1' || mark.hidden ||
+            if (mark.classList.contains('photo-focus-muted') || mark.classList.contains('pw-peeled') || !modes.has(mode) || drawingPreview || animationGhost === '1' || mark.hidden ||
                 mark.classList.contains('shift-photo-compare-animation-hidden')) continue;
             const box = mark.getBoundingClientRect();
             const bent = mode === 'arrow' && Number(mark.dataset.curve);

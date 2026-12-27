@@ -722,6 +722,7 @@
             this.rememberImageEditStart(current);
             this.setImageEditSaveStatus('changed', current);
             current.studio?.changed();
+            if(current.peel?.size())current.peel.restore();
             current.drawingDraft?.schedule();
             return this.trackImageEditSave(originalSync?.(current), current);
         };
@@ -732,6 +733,10 @@
         const group = node('div', null, overlay.querySelector('.shift-photo-compare-header-actions')); group.className = 'image-edit-workspace-tools';
         const compare = button(group, '編集前と比較', () => this.toggleImageEditComparison()); compare.id = 'image-edit-compare'; compare.setAttribute('aria-pressed', 'false');
         const versions = button(group, '保存した版', () => this.openImageEditVersions()); versions.id = 'image-edit-versions';
+        const checkOutput = button(group, '保存前チェック', () => context.openAnnotation?.('preflight'));
+        checkOutput.className='pw-output-check';
+        checkOutput.title='保存前チェック　文字・はみ出し・背景との見分けやすさ';
+        checkOutput.setAttribute('aria-label','保存前チェック');
         const status = node('span', null, group); status.id = 'image-edit-save-status'; status.setAttribute('role', 'status');
         this.setImageEditSaveStatus('ready', context); this.updateShiftPhotoCompareUndoButton();
         this.initializeImageEditToolbar();

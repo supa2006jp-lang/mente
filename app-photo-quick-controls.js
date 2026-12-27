@@ -15,7 +15,8 @@
         region:'範囲ペン', cut:'ハサミ', cross:'交差線', pivot:'支点回転', focus:'集中編集', lengths:'曲線・外周',checks:'点検記録',syncInk:'同期描画',joinPen:'線の結合',
         reselect:'再選択', syncEdit:'同期編集', section:'区間の色・太さ', edge:'自動縁取り', parallel:'平行コピー',
         mirror:'対称描画', sector:'扇形・ドーナツ', chain:'連続寸法',
-        temporary:'一時編集', layers:'レイヤー管理', similar:'同じ図形を選択', groupEdit:'個別編集', objectHistory:'図形の履歴', recovery:'下書き復旧', triplet:'3点円', attachDim:'寸法の追従', lensMarks:'窓に図形を反映', linked:'図形の連動'
+        temporary:'一時編集', layers:'レイヤー管理', similar:'同じ図形を選択', groupEdit:'個別編集', objectHistory:'図形の履歴', recovery:'下書き復旧', triplet:'3点円', attachDim:'寸法の追従', lensMarks:'窓に図形を反映', linked:'図形の連動',
+        convert:'図形を変換', peel:'めくって編集', protect:'部分ロック', repeatEdit:'操作を繰り返す', pull:'線をつまんで修正', pathCopies:'線に沿って複製', gaps:'間隔ガイド', connector:'接続線', rise:'寸法線の引き出し', replaceText:'文字を一括置換', preflight:'保存前チェック'
     };
     const defaults=['move','arrow','solidCircle','freeFill','lensDraw','measure','palette','precision'];
     const controls={
@@ -23,7 +24,7 @@
         solidCircle:'[data-solid-shape="circle"]',solidRect:'[data-solid-shape="rect"]',solidTriangle:'[data-solid-shape="triangle"]',
         highlight:'[data-highlighter="1"][data-mark-mode]',loupe:'[data-loupe]'
     };
-    const tabs=['ink','contour','vertices','leaders','repeat','measure','layout','align','copy','sets','style','notes','unify','combine','redraw','crop','sync','metrics','sheet','region','cut','cross','pivot','focus','lengths','checks','section','edge','parallel','mirror','sector','chain','layers','similar','groupEdit','objectHistory','recovery','triplet','attachDim','lensMarks','linked'];
+    const tabs=['ink','contour','vertices','leaders','repeat','measure','layout','align','copy','sets','style','notes','unify','combine','redraw','crop','sync','metrics','sheet','region','cut','cross','pivot','focus','lengths','checks','section','edge','parallel','mirror','sector','chain','layers','similar','groupEdit','objectHistory','recovery','triplet','attachDim','lensMarks','linked','convert','peel','protect','repeatEdit','pull','pathCopies','gaps','connector','rise','replaceText','preflight'];
     const offsetKey='photo-drawing-touch-offset';
     const storeGet=k=>{try{return localStorage.getItem(k);}catch{return null;}};
     const storeSet=(k,s)=>{try{localStorage.setItem(k,s);return true;}catch{return false;}};

@@ -409,7 +409,7 @@
     P.canLinkPhotoShape = function (d) { return canCopy(d) && !num(d.lensZoom); };
     const poses = new WeakMap();
     const pose = m => [m.style.left, m.style.top, ...['size', 'angle', 'stretch', 'stretchY', 'curve', 'points', 'shapeVertices','extraContours','cornerRound','arcSweep','polygon'].map(k => m.dataset[k])].join('/');
-    const remember = m => poses.set(m, pose(m));
+    const remember = m => poses.set(m, P.photoLinkSignatures?.(m)||pose(m));
     P.rememberPhotoRegistrationMarks = function (layer) {
         for(const mark of layer.querySelectorAll(markSelector+'[data-copy-group]'))remember(mark);
     };
@@ -428,8 +428,16 @@
         const ideal = num(d.size, 56) * factor, size = clamp(ideal, 24, app.getShiftPhotoCompareMarkSizeMax(d.mode));
         return { size, angle: num(d.angle), stretch: num(d.stretch, 1) * ideal / size, stretchY: num(d.stretchY, 1) * ideal / size };
     }
-    function setPose(app, source, target, from, to) {
+    P.photoTransferNow=function(source,target,parts){
+        const from=space(this,wrapOf(source)),to=space(this,wrapOf(target));
+        if(from&&to)setPose(this,source,target,from,to,parts);
+    };
+    function setPose(app, source, target, from, to, parts) {
         const d = source.dataset;
+        if(app.photoTransferParts){
+            app.photoTransferParts(source,target,from,to,scaled(app,d,to.unit/from.unit),parts||app.photoCopyParts(d));
+            remember(target);return;
+        }
         app.applyShiftPhotoCompareSettingsToMark(target, scaled(app, d, to.unit / from.unit));
         if (app.isShiftPhotoComparePointPathMode(d.mode)) {
             const points = app.parseShiftPhotoCompareFreehandPoints(d.points || '[]');
@@ -476,7 +484,7 @@
             const p = from.relative(item);
             if (this.isShiftPhotoComparePointPathMode(item.mode)) item.points = item.points.map(from.relative);
             for (const key of Object.keys(item)) {
-                if (/^(?:animation|image|wrap|mosaic)/.test(key) || ['copyGroup','lensGroup','lensPair','lensRecord','locked','groupIconHidden',
+                if (/^(?:animation|image|wrap|mosaic)/.test(key) || ['copyGroup','copyParts','fixedParts','lensGroup','lensPair','lensRecord','locked','groupIconHidden',
                     'freehandSourcePoints','speechEnabled','videoId','videoSrc','originalImageSrc','circleLibraryId'].includes(key)) delete item[key];
             }
             return { ...item, ...p, fitPhoto: true };
@@ -521,6 +529,7 @@
             const raw = bundle.marks[i];
             const peers=(this.photoWireLinks?.(d.wireLinks)||[]).filter(v=>wires.has(v.to)).map(v=>({...v,to:wires.get(v.to)}));
             const item = { ...d, ...convert(raw), ...scaled(this, d, factor),
+                connector:this.photoRemapConnector?.(d,edits)||'',
                 editId:edits.get(d.editId)||'', editLink:this.photoRemapDependency?.(d,edits,set?{
                     start:{x:clamp(cx,.05,.95)-cx*bundle.width*factor/to.width,y:clamp(cy,.05,.95)-cy*bundle.height*factor/to.height},
                     x:bundle.width*factor/to.width,y:bundle.height*factor/to.height
@@ -540,7 +549,7 @@
             return mark;
         });
     };
-    P.copyPhotoAnnotations = function (selected, targets, link) {
+    P.copyPhotoAnnotations = function (selected, targets, link, parts) {
         const bundle = this.photoDrawingBundle(selected);
         if (!bundle || !targets?.length || (link && selected.some(m => !this.canLinkPhotoShape(m.dataset)))) return [];
         const states = [], grid = selected[0].closest('.shift-photo-compare-grid');
@@ -556,6 +565,13 @@
                 if (link) {
                     const group = source.dataset.copyGroup || store.generateId();
                     source.dataset.copyGroup = copy.dataset.copyGroup = group;
+                    if(parts){
+                        for(const peer of grid.querySelectorAll(markSelector+'[data-copy-group]')){
+                            if(peer.dataset.copyGroup!==group)continue;
+                            peer.dataset.copyParts=this.photoCopyParts({copyParts:parts});
+                            if(peer!==source&&peer!==copy)states.push({mark:peer,wrap:wrapOf(peer)});
+                        }
+                    }
                     if (already[i]) setPose(this, source, copy, space(this, wrapOf(source)), space(this, target));
                     remember(source);
                     remember(copy);
@@ -572,6 +588,7 @@
         if (!grid || !groups.size) return [];
         return Array.from(grid.querySelectorAll(markSelector + '[data-copy-group]')).filter(m => groups.has(m.dataset.copyGroup)).map(mark => {
             delete mark.dataset.copyGroup;
+            delete mark.dataset.copyParts;
             poses.delete(mark);
             return { mark, wrap: wrapOf(mark) };
         });
@@ -591,13 +608,17 @@
             for (const m of linked) {
                 const previous = poses.get(m);
                 remember(m);
-                if (!previous || previous === poses.get(m) || this.isShiftPhotoCompareMarkLocked(m)) continue;
+                const next=poses.get(m);
+                if (!previous || previous === next || this.isShiftPhotoCompareMarkLocked(m)) continue;
+                const parts=typeof previous==='object'&&typeof next==='object'?
+                    [...this.photoCopyParts(m.dataset)].filter(k=>previous[k]!==next[k]).join(''):null;
+                if(parts==='')continue;
                 for (const peer of grid.querySelectorAll(markSelector + '[data-copy-group]')) {
                     const other = wrapOf(peer);
                     if (other === wrap || m.dataset.copyGroup !== peer.dataset.copyGroup || this.isShiftPhotoCompareMarkLocked(peer)) continue;
                     const to = space(this, other);
                     if (!to) continue;
-                    setPose(this, m, peer, from, to);
+                    setPose(this, m, peer, from, to, parts);
                     changed.add(other);
                 }
             }

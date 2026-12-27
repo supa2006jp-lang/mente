@@ -124,6 +124,7 @@
                     swatch(ui,info,m.dataset.color);
                     node(info,'strong',(i+1)+'. '+displayType(ui,m.dataset));
                     if(m.dataset.groupId)node(info,'small','グループ');
+                    if(m.dataset.fixedParts)node(info,'small',[...m.dataset.fixedParts].map(k=>({p:'位置',s:'サイズ',a:'回転'})[k]).join('・')+'固定');
                     const input=node(line,'input');input.type='text';input.maxLength=48;
                     input.placeholder=m.dataset.text?.slice(0,18)||'名前を付ける';input.value=v.name;
                     input.setAttribute('aria-label','図形名 '+scopeName(ui,m)+' '+(i+1));
@@ -148,6 +149,10 @@
                     if(m.dataset.groupId)jumpTo('個別編集',()=>{ui.close();ui.context.studio.startGroup(m);},'inside',v.hidden||disabled(m));
                     jumpTo('同じ図形',()=>inspect(ui,m,'similar'),'similar',v.hidden);
                     jumpTo('履歴',()=>inspect(ui,m,'objectHistory'),'history',v.hidden||disabled(m));
+                    const openTool=key=>{ui.context.workshopMark=m;ui.render(key);};
+                    if(app.canPartLockPhoto?.(m.dataset))jumpTo('部分ロック',()=>openTool('protect'),'protect',v.hidden||disabled(m));
+                    if(app.canConvertPhoto?.(m.dataset))jumpTo('形を変更',()=>openTool('convert'),'convert',v.hidden||disabled(m));
+                    if(m.dataset.mode!=='mosaic')jumpTo('めくる',()=>{ui.close();ui.context.peel.start([m]);},'peel',v.hidden);
                 });
             }
             if(!list.children.length)ui.hint(list,'該当する図形はありません。条件を変えてください。');

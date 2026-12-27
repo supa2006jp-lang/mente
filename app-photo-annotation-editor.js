@@ -15,7 +15,8 @@
         unify:'サイズ統一', combine:'合体・型抜き', redraw:'線の修正', crop:'自由切抜き', sync:'同期拡大', metrics:'寸法比較', sheet:'部位比較',
         region:'範囲ペン', cut:'ハサミ', cross:'交差線', pivot:'支点回転', focus:'集中編集', lengths:'曲線・外周', checks:'点検記録',
         section:'区間の色・太さ', edge:'自動縁取り', parallel:'平行コピー', mirror:'対称描画', sector:'扇形・ドーナツ', chain:'連続寸法',
-        layers:'レイヤー管理', similar:'同じ図形を選択', groupEdit:'個別編集', objectHistory:'図形の履歴', recovery:'下書き復旧', triplet:'3点円', attachDim:'寸法の追従', lensMarks:'窓に図形を反映', linked:'図形の連動' };
+        layers:'レイヤー管理', similar:'同じ図形を選択', groupEdit:'個別編集', objectHistory:'図形の履歴', recovery:'下書き復旧', triplet:'3点円', attachDim:'寸法の追従', lensMarks:'窓に図形を反映', linked:'図形の連動',
+        convert:'図形を変換', peel:'めくって編集', protect:'部分ロック', repeatEdit:'操作を繰り返す', pull:'線をつまんで修正', pathCopies:'線に沿って複製', gaps:'間隔ガイド', connector:'接続線', rise:'寸法線の引き出し', replaceText:'文字を一括置換', preflight:'保存前チェック' };
     function node(parent, tag, text, cls) {
         const el = document.createElement(tag);
         if (cls) el.className = cls;
@@ -216,7 +217,18 @@
                 mirror:app.photoMirrorEditor,sector:app.photoSectorEditor,chain:app.photoChainEditor,
                 layers:app.photoLayersEditor,similar:app.photoSimilarEditor,groupEdit:app.photoGroupEditor,
                 objectHistory:app.photoHistoryEditor,recovery:app.photoDraftEditor,triplet:app.photoThreePointEditor,
-                attachDim:app.photoDimensionLinkEditor,lensMarks:app.photoLensMarksEditor,linked:app.photoDependencyEditor })[key](ui);
+                attachDim:app.photoDimensionLinkEditor,lensMarks:app.photoLensMarksEditor,linked:app.photoDependencyEditor,
+                convert:app.photoConvertEditor,
+                peel:app.photoPeelEditor,
+                protect:app.photoProtectEditor,
+                repeatEdit:app.photoRepeatEditEditor,
+                pull:app.photoPullEditor,
+                pathCopies:app.photoPathPatternEditor,
+                gaps:app.photoGapEditor,
+                connector:app.photoConnectorEditor,
+                rise:app.photoDimensionRiseEditor,
+                replaceText:app.photoReplaceEditor,
+                preflight:app.photoOutputCheckEditor })[key](ui);
         };
         for (const [key, label] of Object.entries(tabs)) {
             buttons[key] = button(nav, label, () => { if (current !== key) render(key); });
@@ -272,7 +284,8 @@
 
     function hintOnly(parent, text) { hint(parent, text); }
 
-    function copyTools({ app, wraps, body, selected, actions, primary, commit, say }) {
+    function copyTools(ui) {
+        const { app, wraps, body, selected, actions, primary, commit, say } = ui;
         if (wraps.length < 2) return hintOnly(body, '写真を2枚以上開くと、選択した図形を別の写真の同じ位置にコピーできます。');
         if (!selected.length || !local(wrapOf(selected[0])) || !app.photoDrawingBundle(selected)) {
             return hintOnly(body, '1枚の写真でコピーしたい図形や文字を選択してから開いてください。「複数選択」や Shift＋クリックでまとめて選べます。');
@@ -283,7 +296,8 @@
         const link = check(bar, '移動・サイズ・回転を連動', false);
         link.disabled = selected.some(m => app.isShiftPhotoCompareMarkLocked(m) || !app.canLinkPhotoShape(m.dataset));
         hint(body, link.disabled ? 'ロック中の図形はコピーのみ可能です。拡大窓の連動は「図形と写真の効果」から設定できます。' :
-            '連動中はどちらを動かしても反映されます。色・線の太さ・透明度・文字の内容は写真ごとに変更できます。');
+            '上の連動をオンにすると、色だけ・位置だけなど、連動する項目を選べます。後からこの画面で変更できます。');
+        const parts=app.photoCopyOptions?.(ui,bar,link);
         const list = node(body, 'div', null, 'pa-selection');
         selected.forEach(m => {
             const d = m.dataset;
@@ -296,9 +310,10 @@
         const apply = primary('同じ位置にコピー', () => {
             const to = targets[+dest.value] ? [targets[+dest.value]] : targets;
             if (!to.length) return say('コピー先を選んでください。');
-            commit(() => app.copyPhotoAnnotations(selected, to, link.checked), link.checked ? '図形をコピーして連動しました' : 'ほかの写真にコピーしました');
+            commit(() => app.copyPhotoAnnotations(selected, to, link.checked,parts?.()), link.checked ? '図形をコピーして連動しました' : 'ほかの写真にコピーしました');
         });
         link.onchange = () => { apply.textContent = link.checked ? 'コピーして連動' : '同じ位置にコピー'; };
+        link.onchange();
     }
 
     const savedKey = 'photo-drawing-sets-v1';

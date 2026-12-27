@@ -18,6 +18,10 @@
     P.photoStudioFields = function (d) {
         const out = {};
         if (id(d.editId)) out.editId = d.editId;
+        const fixed=this.photoFixedParts?.(d);
+        if(fixed)out.fixedParts=fixed;
+        if(d.copyGroup&&d.copyParts&&this.photoCopyParts)out.copyParts=this.photoCopyParts(d);
+        Object.assign(out,this.photoConnectionFields?.(d));
         const fit = this.photoMeasureFit?.(d);
     if (fit) out.measureFit = fit;
     if (name(d.layerName)) out.layerName = name(d.layerName);

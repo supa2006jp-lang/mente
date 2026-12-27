@@ -6018,6 +6018,7 @@
 
     readShiftPhotoCompareMarksFromWrap(wrap) {
         this.ensurePhotoEditIds?.(wrap);
+        this.enforcePhotoProtection?.(wrap);
         this.refreshPhotoArrows?.(wrap, true);
         const wrapRect = this.getShiftPhotoCompareMarkLayerRect(wrap);
         const wrapWidth = Math.max(1, wrapRect?.width || Number(wrap?.dataset?.markWrapWidth) || 0);
@@ -6353,6 +6354,7 @@
             mark.dataset.imageDisplayHeight = String(imageRect.height);
         };
         wrap.querySelectorAll('.shift-photo-compare-mark').forEach(mark => apply(mark, wrapRect));
+        this.enforcePhotoProtection?.(wrap,true);
         const globalLayer = wrap.closest('.shift-photo-compare-grid')?.querySelector('.shift-photo-compare-global-layer');
         const photoIndex = Number(wrap.dataset.photoIndex);
         const sourceIndex = Number(photos?.[photoIndex]?.index ?? photoIndex);
@@ -6414,6 +6416,7 @@
         if (context?._imageComparison || context?._applyingImageSnapshot) return;
         if (!context || !Number.isFinite(photoIndex)) return;
         const photo = context.photos?.[photoIndex];
+        this.enforcePhotoProtection?.(wrap);
         this.refreshPhotoDependencies?.(wrap.querySelector?.('.shift-photo-compare-mark-layer'));
         this.updatePhotoMeasurements?.(wrap);
         this.syncPhotoAnnotations?.(wrap);
@@ -6445,6 +6448,7 @@
     syncShiftPhotoCompareGlobalMarks(layer = document.querySelector('.shift-photo-compare-global-layer'), afterCapture = null) {
         const context = this._shiftPhotoCompareContext;
         if (!context || !layer || context._imageComparison || context._applyingImageSnapshot) return;
+        this.enforcePhotoProtection?.(layer);
         this.syncPhotoAnnotations?.(layer);
         const marks = this.readShiftPhotoCompareMarksFromWrap(layer);
         if (marks.length) {
@@ -25793,7 +25797,7 @@
     }
 
     isShiftPhotoCompareMarkLocked(mark) {
-        return mark?.dataset?.locked === '1' || mark?.dataset?.layerHidden === '1' || !!mark?.classList?.contains('photo-focus-muted');
+        return mark?.dataset?.locked === '1' || mark?.dataset?.layerHidden === '1' || !!mark?.classList?.contains('pw-peeled') || !!mark?.classList?.contains('photo-focus-muted');
     }
 
     getShiftPhotoCompareUnlockedMarks(marks = []) {
@@ -26420,7 +26424,7 @@
     }
 
     selectShiftPhotoCompareMark(mark, additive = false, { followToolbar = true } = {}) {
-        if(mark?.classList?.contains('photo-focus-muted') || mark?.dataset?.layerHidden === '1')return;
+        if(mark?.classList?.contains('photo-focus-muted') || mark?.classList?.contains('pw-peeled') || mark?.dataset?.layerHidden === '1')return;
         const studio = this._shiftPhotoCompareContext?.studio;
         if (studio && !additive) {
             studio.partial = null;
@@ -27271,6 +27275,7 @@
         const handle = event.target?.closest?.('.shift-photo-compare-resize-handle');
         const rotateHandle = event.target?.closest?.('.shift-photo-compare-rotate-handle');
         const regionCommentOnly = selected.length > 0 && selected.every(mark => mark.dataset.mode === 'boxedText' && mark.dataset.regionComment === '1');
+        if(this.photoEditDenied?.(selected.map(mark=>({mark})),rotateHandle?'a':handle?'s':'p')){event.preventDefault();event.stopPropagation();return;}
         if (regionCommentOnly && (handle || rotateHandle)) {
             event.preventDefault();
             event.stopPropagation();
@@ -27786,6 +27791,7 @@
 
     applyShiftPhotoCompareSettingsToMark(mark, settings = {}) {
         if (!mark) return;
+        if(mark.dataset.fixedParts)settings=this.photoConstrainSettings(mark,settings);
         if (settings.size !== undefined) {
             const size = Math.max(24, Math.min(this.getShiftPhotoCompareMarkSizeMax(mark.dataset.mode), Number(settings.size) || 56));
             mark.dataset.size = String(size);
@@ -39292,6 +39298,7 @@
         });
         panel.appendChild(menu);
         this.photoOverlapPreviews?.(menu, choices);
+        this.photoAddPeelShortcut?.(menu, choices);
         const menuRect = menu.getBoundingClientRect();
         const requestedLeft = (Number(event?.clientX) || panelRect.left + 12) - panelRect.left + 8;
         const requestedTop = (Number(event?.clientY) || panelRect.top + 12) - panelRect.top + 8;
@@ -40862,6 +40869,7 @@
             delete copy.dataset.animationId;
             delete copy.dataset.editId;
             delete copy.dataset.editLink;
+                delete copy.dataset.connector;
             copy.querySelectorAll('.shift-photo-compare-animation-end-order-badge').forEach(badge => badge.remove());
             copy.classList.remove('selected');
             copy.classList.remove('locked');
@@ -44365,16 +44373,18 @@
         } else if (mode === 'dimension') {
             const length = size * (mark.dataset.editLink ? 0.86 * stretch : Math.max(0.7, 0.86 * stretch));
             const extension = size * 0.28 * stretchY;
+            const rise = (Number(mark.dataset.dimRise)||0) * (Number(mark.dataset.dimDisplayWidth)||Number(mark.dataset.imageDisplayWidth)||0) * (Number(sizeScale)||1);
+            const up = Math.max(extension,rise), down = Math.max(extension,-rise);
             const headLength = Math.min(length / 2, Math.max(8, size * 0.18));
             const headHeight = Math.max(5, size * 0.10 * stretchY);
             drawOutlinedStroke(() => {
                 ctx.beginPath();
                 ctx.moveTo(-length / 2, 0);
                 ctx.lineTo(length / 2, 0);
-                ctx.moveTo(-length / 2, -extension);
-                ctx.lineTo(-length / 2, extension);
-                ctx.moveTo(length / 2, -extension);
-                ctx.lineTo(length / 2, extension);
+                ctx.moveTo(-length / 2, -up);
+                ctx.lineTo(-length / 2, down);
+                ctx.moveTo(length / 2, -up);
+                ctx.lineTo(length / 2, down);
                 ctx.moveTo(-length / 2, 0);
                 ctx.lineTo(-length / 2 + headLength, -headHeight);
                 ctx.moveTo(-length / 2, 0);

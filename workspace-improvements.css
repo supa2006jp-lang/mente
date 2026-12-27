@@ -3590,9 +3590,128 @@ dialog.draft-manager button { height:auto; margin:0; font-size:.85rem; padding:.
     color:#fef3c7; background:#543711; border-color:#d8a94c; white-space:nowrap;
 }
 .image-edit-categorized .image-edit-workspace-tools button.pe-recover:hover { background:#7b4f15; }
-@media(max-width:930px) {
-    .image-edit-categorized .image-edit-workspace-tools .pe-recover + #image-edit-save-status[data-state="ready"] {
-        position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
+
+/* Photo comparison: object editing, alignment and final checks. */
+.photo-annotations :is(.pw-checks,.pw-types,.pw-convert,.pw-gap-demo,.pw-copy-parts,.pw-summary,.pw-card) {
+    display:flex;align-items:center;flex-wrap:wrap;min-width:0;max-width:100%;gap:10px;
+    padding:12px;background:#0d1b30;border:1px solid #344c67;border-radius:12px;
+}
+.photo-annotations .pw-copy-parts {flex-direction:column;align-items:stretch}
+.photo-annotations .pw-list {display:grid;gap:7px;grid-template-columns:minmax(0,1fr);min-width:0}
+.photo-annotations .pw-checks label,.photo-annotations .pw-list label,.photo-annotations .pw-copy-parts .pa-check {
+    min-height:40px;overflow-wrap:anywhere;padding:6px 10px;border-radius:9px;background:#1a2c43;
+    border:1px solid #37516e;line-height:1.45;
+}
+.photo-annotations :is(.pw-checks,.pw-list,.pw-copy-parts) .pa-check:has(input:checked) {background:#10454b;border-color:#38c9b3;color:#d5fff9}
+.photo-annotations .pw-types {padding:8px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.photo-annotations .pw-types button {display:flex;justify-content:center;align-items:center;gap:6px;min-height:48px;padding:6px}
+.photo-annotations .pw-summary {color:#8ef5e8;font-size:15px;font-weight:700;overflow-wrap:anywhere}
+.pw-glyph {box-sizing:border-box;display:inline-block;flex:none;width:20px;height:20px;border:2px solid currentColor;position:relative}
+.pw-glyph.solid {background:currentColor}
+.pw-glyph.circle {border-radius:50%}
+.pw-glyph.triangle {clip-path:polygon(50% 0,100% 100%,0 100%);background:currentColor;border:none}
+.pw-glyph.triangle:not(.solid)::before {content:'';position:absolute;inset:22% 15% 10%;background:#15253a;clip-path:polygon(50% 0,100% 100%,0 100%)}
+.photo-annotations .pw-convert {gap:20px;padding:20px 24px;min-height:88px}
+.photo-annotations .pw-convert .pw-glyph {height:40px;width:40px;border-width:3px;filter:drop-shadow(0 0 1px #ffffffca)}
+.photo-annotations .pw-convert strong {flex:1 1 12em;overflow-wrap:anywhere}
+.photo-annotations .pw-gap-demo {justify-content:center;gap:2px;padding:18px 8px}
+.pw-gap-demo i {width:clamp(20px,6vw,44px);height:34px;border:2px solid #77bfff;border-radius:5px}
+.pw-gap-demo span {padding:0 6px 3px;border-bottom:2px solid #5eead4;color:#5eead4;font-size:12px}
+#shift-photo-compare-overlay .pw-peeled,#shift-photo-compare-overlay .pw-peeled * {visibility:hidden!important;pointer-events:none!important}
+#shift-photo-compare-overlay .pw-return {position:absolute;right:12px;bottom:14px;z-index:242;cursor:pointer;min-height:42px;max-width:90%;border:1px solid #78efe0;
+    border-radius:24px;background:#0c525a;color:#eafffc;padding:8px 16px;font-weight:700;box-shadow:0 4px 16px #0006}
+#shift-photo-compare-overlay .pw-return[hidden],.pw-gaps [hidden] {display:none!important}
+.shift-photo-overlap-chooser .pw-peel-top {display:block;width:100%;min-height:40px;text-align:center;background:#114f55;color:#c8fff7;font-weight:700;border:1px solid #35cbb7;border-radius:8px;cursor:pointer}
+.pw-gaps {position:absolute;inset:0;z-index:205;pointer-events:none;overflow:hidden;contain:layout paint;user-select:none}
+.pw-gaps i {display:block;position:absolute;background:currentColor;color:#ffd479;box-shadow:0 0 0 1px #0b1422ad}
+.pw-gaps i.equal {color:#6bffe0}
+.pw-gaps i::before,.pw-gaps i::after {position:absolute;content:'';height:9px;width:2px;left:0;top:-4px;background:currentColor}
+.pw-gaps i::after {left:auto;right:0}
+.pw-gaps .vertical::before,.pw-gaps .vertical::after {width:9px;height:2px;left:-4px;top:0}
+.pw-gaps .vertical::after {bottom:0;top:auto}
+.pw-gaps span {position:absolute;top:-5px;left:50%;white-space:nowrap;transform:translate(-50%,-100%);border:1px solid currentColor;
+    background:#0e182cee;padding:2px 5px;border-radius:5px;font:700 11px/1.35 system-ui;box-shadow:0 1px 3px #0005}
+.pw-gaps .vertical span {top:50%;left:5px;transform:translateY(-50%)}
+@media(max-width:560px) {
+    .photo-annotations .pw-types {grid-template-columns:repeat(2,minmax(0,1fr))}
+    .photo-annotations .pw-checks {display:grid;grid-template-columns:minmax(0,1fr)}
+    .photo-annotations .pw-copy-parts {gap:6px;padding:8px}
+}
+
+.shift-photo-compare-mark.dimension[data-dim-rise] .shift-photo-dimension-extension {
+    top:calc(50% - max(28%,var(--pw-dim-up,0px)));
+    height:calc(max(28%,var(--pw-dim-up,0px)) + max(28%,var(--pw-dim-down,0px)));
+}
+
+.photo-annotations .pa-field.pw-query {flex:1 1 14em;min-width:0}
+.photo-annotations .pa-field.pw-query input {min-width:0;width:100%;box-sizing:border-box}
+.photo-annotations .pw-match {display:flex;gap:10px;align-items:center;cursor:pointer}
+.photo-annotations .pw-match div {display:grid;gap:3px;min-width:0}
+.photo-annotations .pw-match:has(:checked) {border-color:#31cbb5;background:#11373e}
+.photo-annotations .pw-match:has(:disabled) {cursor:default}
+.photo-annotations .pw-match input {flex:none;accent-color:#0d9488;width:20px;height:20px}
+.photo-annotations .pw-match strong {font-size:13px;color:#c6d9ec}
+.photo-annotations :is(.pw-before,.pw-after) {white-space:pre-wrap;font-size:15px;line-height:1.5}
+.photo-annotations .pw-after {color:#8ef5da;font-weight:700}
+.photo-annotations .pw-match small {color:#ffd38b;font-size:13px}
+.photo-annotations .pw-card>div {flex:1 1 18em;min-width:0;overflow-wrap:anywhere}
+.photo-annotations .pw-card h4 {color:#e6eef8;font-size:15px;line-height:1.4;margin:0 0 6px}
+.photo-annotations .pw-card p {color:#bed0e3;font-size:14px;line-height:1.5;margin:3px 0}
+.photo-annotations .pw-card strong {color:#ffd495}
+@media (max-width: 930px),(max-height: 540px) {
+    .image-edit-categorized .image-edit-workspace-tools button.pw-output-check {font-size:0;min-width:36px}
+    .image-edit-categorized .image-edit-workspace-tools button.pw-output-check::after {font-size:11px;content:"点検"}
+}
+
+/* Keep every common tool inside its grid track, including the layer shortcut. */
+@media(max-width: 500px), (min-width: 540px) and (max-width:1100px) and (max-height:540px) {
+    .image-edit-categorized .shift-photo-compare-header .image-edit-common-tools:has(.photo-annotation-trigger) {
+        min-width:0;width:100%;max-width:100%;gap:2px;justify-content:flex-start;
+    }
+    .image-edit-categorized .shift-photo-compare-header .image-edit-common-tools:has(.photo-annotation-trigger) button {
+        flex:0 1 34px;min-width:0;padding-inline:0;box-sizing:border-box;
+    }
+    .image-edit-categorized .shift-photo-compare-header .image-edit-common-tools:has(.photo-annotation-trigger) .shift-photo-compare-mode-chip {
+        display:none;
+    }
+    .photo-annotations .pa-tabs button {
+        height:auto;line-height:1.15;padding-block:3px;text-wrap:balance;scroll-margin-block:2px;
+    }
+}
+
+/* Keep the next point under the finger when the tool updates its hint. */
+@media (max-width: 620px) {
+    .photo-annotations:is([data-panel=connector],[data-panel=rise],[data-panel=pull]) footer {
+        flex-wrap: nowrap;
+    }
+    .photo-annotations:is([data-panel=connector],[data-panel=rise],[data-panel=pull]) footer .pa-actions {
+        flex: none;
+    }
+    .photo-annotations:is([data-panel=connector],[data-panel=rise],[data-panel=pull]) footer > span {
+        flex: 1; min-width: 0; max-height: 3lh; overflow-y: auto;
+    }
+}
+@media (max-width: 390px) {
+    .photo-annotations:is([data-panel=connector],[data-panel=rise],[data-panel=pull]) footer:has(.pa-actions button) {
+        min-height: calc(3lh + 20px);
+    }
+}
+
+/* Give the save message a steady share of the toolbar. If a shorter
+   message moves it up a row, the photo changes size while saving. */
+.image-edit-categorized .image-edit-workspace-tools #image-edit-save-status {
+    inline-size: 8em;
+    max-inline-size: 12em;
+    flex-grow: 1;
+    line-height: 1.15;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: end;
+}
+
+@media (min-width:540px) and (max-width:1100px) and (max-height:540px) {
+    .image-edit-categorized[data-editor-category="draw"] .image-edit-workspace-tools:has(.pe-recover) {
+        flex-wrap: wrap;
     }
 }
 
