@@ -1,5 +1,6 @@
 import {build} from 'esbuild';
 import path from 'node:path';
+import {createHash} from 'node:crypto';
 import fs from 'node:fs/promises';
 
 // Splitting each editor separately yields many tiny, eagerly loaded shared
@@ -72,6 +73,38 @@ async function linkStartup(page,outdir){
 // lazy command can share the live app's Three.js classes and session state.
 const workers=['kernel','sketch-analysis','model-rebuild','sculpt','print-inspection',
  'rib-gcode','rib-candidate-pack','coil-motion','viewport-analysis','document','export-io'];
+// A menu/CSS update still gets a new release URL, but does not change
+// these identities. Hash the actual compiled worker (including every static
+// dependency) and the native binaries used by the CAD kernel. Hash before
+// stamping so the embedded key never participates in its own calculation.
+const marker='__FORMA_COMPUTATION_KEY__'.padEnd(64,'_');
+export function computationKeys(entries,binaries){
+ const digest=files=>{
+  const hash=createHash('sha256');
+  for(const file of files)hash.update(String(file.byteLength)+':').update(file);
+  return hash.digest('hex');
+ };
+ const kernel=digest([entries.get('kernel-worker.js'),...binaries]);
+ return new Map([
+  ['kernel-worker.js',kernel],
+  ['document-worker.js',digest([Buffer.from(kernel),entries.get('document-worker.js')])],
+  ...['viewport-analysis-worker.js','model-rebuild-worker.js'].map(name=>[name,digest([entries.get(name)])])
+ ]);
+}
+async function stampWorkers(files){
+ const inputs=new Map(files.map(f=>[path.basename(f.path),f.contents]));
+ const bins=await Promise.all(['replicad-opencascadejs/dist/replicad_single.wasm','manifold-3d/manifold.wasm']
+  .map(file=>fs.readFile('node_modules/'+file)));
+ const keys=computationKeys(inputs,bins);
+ for(const f of files){
+  const key=keys.get(path.basename(f.path));
+  if(!key)continue;
+  const code=f.text;
+  if(!code.includes(marker))throw Error('Missing calculation key in '+f.path);
+  f.contents=Buffer.from(code.replaceAll(marker,key));
+ }
+}
+
 export async function bundleApplication(outdir='dist',options={}){
  const config={bundle:true,format:'esm',minify:true,outdir,metafile:true,external:['node:module'],...options};
  const page=await build({...config,write:false,entryPoints:['src/app.js'],splitting:true,chunkNames:'lazy-[name]-[hash]'});
@@ -81,8 +114,10 @@ export async function bundleApplication(outdir='dist',options={}){
   await Promise.all(ui.outputFiles.map(f=>fs.writeFile(f.path,f.contents)));
  }
  // Only jsPDF's HTML and rasterized SVG helpers import these optional packages.
- const jobs=await build({...config,entryPoints:[...workers.map(w=>'src/'+w+'-worker.js'),'src/drawing-pdf-engine.js'],
+ const jobs=await build({...config,write:false,define:{...config.define,__FORMA_COMPUTATION__:JSON.stringify(marker)},entryPoints:[...workers.map(w=>'src/'+w+'-worker.js'),'src/drawing-pdf-engine.js'],
   external:[...config.external,'html2canvas','dompurify','canvg']});
+ await stampWorkers(jobs.outputFiles);
+ if(config.write!==false)await Promise.all(jobs.outputFiles.map(f=>fs.writeFile(f.path,f.contents)));
  const outputs=ui.metafile.outputs;
  const initial=new Set();
  function follow(file){

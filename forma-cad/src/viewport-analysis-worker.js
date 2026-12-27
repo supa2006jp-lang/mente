@@ -1,3 +1,4 @@
+import {calculationVersion} from './calculation-version.js';
 import {buildPickingIndex} from './mesh-picking.js';
 import {displayIndex} from './viewport-simplify.js';
 import * as THREE from 'three';
@@ -61,7 +62,7 @@ export function analyzeViewport(payload){
 }
 if(typeof self!=='undefined'&&typeof document==='undefined')self.onmessage=async({data:{id,payload}})=>{
  try{
-  const result=payload.related?analyzeRelated(payload.related):await cachedViewport(payload,self.location.search,async data=>{
+  const result=payload.related?analyzeRelated(payload.related):await cachedViewport(payload,calculationVersion,async data=>{
     const detail=analyzeViewport(data);
     if(!data.warmOnly)detail.level=await displayIndex(data);
     return detail;

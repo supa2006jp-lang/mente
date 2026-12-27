@@ -25,7 +25,7 @@ function validMesh({vertices:v,triangles:t,normals:n,planarFaces:p,faceGroups:g}
    Number.isSafeInteger(faceId)&&Number.isSafeInteger(start)&&Number.isSafeInteger(count)&&
    start>=0&&count>=0&&start%3===0&&count%3===0&&start+count<=t.length);
 }
-function pack(records){
+export function displayPacket(records){
  const meshes=[],slots=[],seen=new Map();
  for(const {featureIndex,outputIndex,mesh} of records){
   if(!seen.has(mesh)){
@@ -172,7 +172,7 @@ async function restoreParts(key,data,revision,store){
 export async function prepareRepairTransfer(result,ticket,store=displayStore,plan){
  if(!result.records?.length&&!plan)return result;
  let packed;
- try{packed=pack(result.records);}catch{return result;}
+ try{packed=displayPacket(result.records);}catch{return result;}
  if(!packed)return result;
  packed.checked=result.checked;
  if(ticket&&result.warnings?.length===0){

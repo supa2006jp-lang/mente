@@ -820,14 +820,14 @@ function* computeOperation(features,spec,onProgress,context={}){
  if(spec.type==='encloseHingeInspect'){const bodies=kernelBodies(features);try{return inspectEnclosureHinge(bodies,spec.pair);}finally{bodies.forEach(shape=>shape.delete());}}
  if(spec.type==='orthographic'){
   const bodies=kernelBodies(features);
-  let simplified;
+  let simplified,drawingSession=context.drawingSession;
   try{
    const project=shapes=>orthographicProjection(shapes,spec.targets,spec.sections,spec.views,spec.frontFrame,spec.silhouettes,
     includeHoles=>({holes:includeHoles||features.some(f=>f.spec?.profile===pipeProfile||f.outputs?.some(o=>o.threadSource?.spec.profile===pipeProfile))?
      drawingThreadEntries(features,bodies,spec.targets,kernelBodies):[],
      shafts:drawingThreadShaftEntries(features,spec.targets,kernelBodies)}),onProgress,simplified,spec.progressive,{
       memo:drawingProjectionMemo,force:!!spec.refreshProjection,
-      session:context.drawingSession?.variant(shapes===bodies?null:simplified?.bodies),
+      session:drawingSession?.variant(shapes===bodies?null:simplified?.bodies),
       identity:shape=>bodyProjectionKey(shape)??null
      });
    if((spec.threadDisplay||spec.simplifyPipeThreads===true||spec.simplifyMetricThreads===true)&&spec.targets?.length){
@@ -837,7 +837,11 @@ function* computeOperation(features,spec,onProgress,context={}){
      const box=bodies.get(part.id).boundingBox;
      try{part.bounds=box.bounds;}finally{box.delete();}
     }
-    if(simplified.bodies.size){
+   }
+   // Only the worker opts into this yield. Synchronous callers still run the
+   // exact same projection and retain the normal native cleanup in finally.
+   if(context.openDrawingSession) drawingSession=yield context.openDrawingSession({bodies,simplified:simplified?.bodies});
+   if(simplified?.bodies.size){
      try{
       const projection=project(new Map([...bodies,...simplified.bodies]));
       if(simplified.pipe.length)projection.simplifiedPipeThreads=simplified.pipe;
@@ -853,7 +857,6 @@ function* computeOperation(features,spec,onProgress,context={}){
       for(const t of simplified.threads)t.mode='exact';
       onProgress?.({stage:'元のねじ形状で投影を再試行しています',threadParts:simplified.parts});
      }
-    }
    }
    return project(bodies);
   }finally{simplified?.bodies.forEach(body=>body.delete());for(const body of bodies.values())body.delete();}

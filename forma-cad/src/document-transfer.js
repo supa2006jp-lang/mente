@@ -3,7 +3,7 @@ import {separateMeshBuffers} from './document-history.js';
 // Fill the packet while checking its contents. Converting a large ordinary
 // array with a typed-array constructor can walk millions of boxed values
 // a second time. Keep invalid indices exact for the usual file validation.
-function meshPacket(values,indices){
+export function meshPacket(values,indices){
  let data=indices?new Uint32Array(values.length):new Float64Array(values.length);
  for(let i=0;i<values.length;i++){
   const v=values[i];

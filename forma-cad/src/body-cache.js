@@ -20,7 +20,8 @@ const memory=globalThis.navigator?.deviceMemory??4;
 const maxEntries=memory<=2?32:memory>=8?96:48;
 const maxBytes=(memory<=2?12:memory>=8?36:24)*1024*1024;
 export const bodyCacheStats={hits:0,misses:0};
-const projectionKeys=new WeakMap();
+const projectionKeys=new WeakMap(),projectionSources=new WeakMap();
+export const bodyProjectionSource=shape=>projectionSources.get(shape);
 export const bodyProjectionKey=shape=>projectionKeys.get(shape);
 export function bodyScan(features){
  if(features.length<10&&!features.some(f=>(f.cadResult||f).outputs?.length>=10))return null;
@@ -73,6 +74,7 @@ export function cachedBody(key,build,reserved=null){
  if(retained&&!reserved)touch(entry);
  const result={shape:retained?entry.shape.clone():entry.shape,token:entry.token};
  projectionKeys.set(result.shape,key.length<=65536?key:entry.token);
+ if(key.startsWith('brep:'))projectionSources.set(result.shape,key.slice(5));
  return result;
 }
 export function rememberBody(brep,shape){const result=cachedBody('brep:'+brep,()=>shape.clone());result.shape.delete();}

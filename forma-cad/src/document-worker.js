@@ -1,3 +1,4 @@
+import {calculationVersion} from './calculation-version.js';
 import {restoreDocumentBuffers,transferDocument} from './document-transfer.js';
 import {createSaveFragments} from './save-fragments.js';
 import {readDisplayCheck,repairBuffers} from './display-repair-store.js';
@@ -31,7 +32,7 @@ export async function processDocument({action,text,document,options,parts,chunks
 }
 if(typeof self!=='undefined'&&typeof document==='undefined')self.onmessage=async({data:{id,payload}})=>{
  try{
-  const result=await processDocument(payload,self.location.search);
+  const result=await processDocument(payload,calculationVersion);
   if(payload.action==='decode'){
    const wire=transferDocument(result);
    self.postMessage({id,result:wire.payload},wire.transfer||[]);

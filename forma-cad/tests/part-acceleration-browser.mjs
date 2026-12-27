@@ -66,11 +66,12 @@ async function open(name,doc){
    !h.dataset.projectDetail&&JSON.parse(h.dataset.projectDisplayRepair||'{}').count===n;
  },{name,n:doc.features.length});
  const data=await page.evaluate(()=>({
-  ...window.checks,...JSON.parse(document.getElementById('canvas-host').dataset.projectDisplayRepair),
+  modified:document.querySelector('#project-save-state').dataset.state,...window.checks,...JSON.parse(document.getElementById('canvas-host').dataset.projectDisplayRepair),
   triangles:document.getElementById('triangles').textContent,
   cores:navigator.hardwareConcurrency,memory:navigator.deviceMemory||4
  }));
  assert.equal(data.file,1);
+  assert.equal(data.modified,'loaded','display checks must not dirty a project');
  assert.ok(data.buffers>0);
  assert.deepEqual(data.warnings,[]);
  console.log(name,data);
@@ -116,6 +117,8 @@ try{
  assert.equal(first.repair,1);assert.equal(first.reusedParts,0);assert.equal(first.fallbacks,0);
  if(first.cores>=4&&first.memory>=4)assert.ok(first.lanes>=2);
  assert.ok(first.picking>0);
+  assert.equal(first.shown,12);
+  assert.ok(first.held>=10);
  const changed=structuredClone(doc);
  changed.features.reverse();
  const last=changed.features[0].outputs[0];
@@ -151,10 +154,31 @@ try{
  const forced=await draw(model,{refreshProjection:true});
  assert.ok(forced.stats.every(r=>r.rebuilt===1&&!r.stored));assert.deepEqual(a.views,forced.views);
  const multi=await draw(parts.slice(0,2)),hit=await draw(parts.slice(0,2));
- assert.ok(multi.stats.every(r=>r.rebuilt===2));
+ // The cylinders are 24 mm apart in X. Their right views overlap, so only
+ // the top and front paths of the first cylinder can survive the addition.
+ for(const view of multi.stats){
+  const common=view.name==='right';
+  assert.equal(view.rebuilt,common?2:1);
+  assert.equal(view.stored||0,common?0:1);
+ }
  assert.ok(hit.stats.every(r=>r.stored===2&&r.rebuilt===0));assert.deepEqual(multi.views,hit.views);
  const different=await draw(parts.slice(1,2));
- assert.ok(different.stats.every(r=>r.rebuilt===1));
+ for(const view of different.stats)assert.equal(view.stored||0,view.name==='right'?0:1);
+ // New page and worker for every call. Identical extents do not prove a
+ // projection match. Drill the first cylinder without changing its bounds.
+ const blank=R.makeCylinder(7,10),cut=R.makeCylinder(2,12,[0,0,-1]);
+ const drilled=blank.cut(cut),changedModel=structuredClone(parts.slice(0,2));
+ try{changedModel[0].outputs[0].brep=drilled.serialize();}
+ finally{drilled.delete();blank.delete();cut.delete();}
+ const partial=await draw(changedModel);
+ for(const view of partial.stats){
+  assert.equal(view.stored||0,view.name==='right'?0:1);
+  assert.equal(view.rebuilt,view.name==='right'?2:1);
+ }
+ assert.notDeepEqual(partial.views.top.visible,hit.views.top.visible);
+ const fresh=await draw(changedModel,{refreshProjection:true});
+ assert.deepEqual(partial.views,fresh.views);
+ console.log('PASS partial drawing after restart, including changed hidden lines',JSON.stringify(partial.stats));
  assert.deepEqual(errors,[]);
  console.log('PASS exact 3-view paths after reload, refreshed paths, 1 and 2 bodies',JSON.stringify(hit.stats));
 }finally{await browser.close();server.close();}

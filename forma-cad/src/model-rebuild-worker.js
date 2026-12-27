@@ -1,3 +1,4 @@
+import {calculationVersion} from './calculation-version.js';
 import {legacyTransfers} from './legacy-display-records.js';
 import {prepareDisplayJob} from './display-job.js';
 import {persistedJob} from './legacy-persistence.js';
@@ -19,7 +20,7 @@ function sendCheckpoints(id,queue){
 self.onmessage=async({data:{id,spec}})=>{
  latest=id;
  try{
-  const disk=spec.persist?await optionalStore(()=>persistedJob(spec.features,self.location.search)):null;
+  const disk=spec.persist?await optionalStore(()=>persistedJob(spec.features,calculationVersion)):null;
   const restored=disk&&await optionalStore(disk.restore);
   const {current,queue}=prepareDisplayJob(spec,restored);
   // Only the visible bodies go to disk. Prefixes never block presentation

@@ -1,3 +1,4 @@
+import {readExportPacket,inspectionPacket} from './export-transfer.js';
 import {assemblePlateZip} from './plate-archive.js';
 import {binaryTriangles,binaryWithChecks} from './stl-binary.js';
 import {packColor3mfAsync} from './color-3mf.js';
@@ -20,7 +21,12 @@ async function run({action,parts,options,reuse,checks,native}){
 }
 self.onmessage=async({data:{id,payload}})=>{
  try{
-  const result=await run(payload);
+  const result=await run(readExportPacket(payload));
+  if(payload.action==='index'){
+   const out=inspectionPacket(result);
+   self.postMessage({id,result:out.result},out.transfer);
+   return;
+  }
   const data=result?.data??result;
   self.postMessage({id,result},ArrayBuffer.isView(data)?[data.buffer]:[]);
  }catch(e){self.postMessage({id,error:e.message||String(e),code:e.code});}

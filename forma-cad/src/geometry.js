@@ -10,7 +10,7 @@ import {validateSketchMirrorLinkData,assertSketchMirrorLinks} from './sketch-mir
 import {preciseExtrusionGeometry,renderPreciseGeometry} from './precise-extrusion-geometry.js';
 import {validateConstraintData,assertSketchConstraints} from './sketch-constraints.js';
 import {historyGroupName} from './history-organizer.js';
-import {validateExtrusionOverlap} from './extrusion-overlap.js';
+import {validateExtrusionOverlap} from './extrusion-overlap-validation.js';
 import {validateProfileOffset,offsetExtrusionRegions} from './offset-extrusion.js';
 import {depthToFacePlane} from './extrusion-face-target.js';
 import {validateVolumeParts} from './volume-colors.js';
@@ -172,7 +172,7 @@ function meshAttribute(values,Attribute,size){
  for(let i=0;i<values.length;i++)data[i]=values[i];
  return attribute;
 }
-function cadGeometry(o){
+export function cadGeometry(o){
  const g=new THREE.BufferGeometry();
  g.setAttribute('position',meshAttribute(o.vertices,THREE.Float32BufferAttribute,3));
  retainCadCoordinates(g,o.vertices);

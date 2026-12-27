@@ -1,4 +1,5 @@
 import {jobWorker,versionedWorker} from './job-worker.js';
+import {exportPacket,readInspectionPacket} from './export-transfer.js';
 import {measureWork} from './work-timings.js';
 
 const client=jobWorker(()=>versionedWorker('export-io-worker.js'),{timeout:240000,idle:90000});
@@ -16,7 +17,8 @@ export function exportWork(label,action,payload,local,isCurrent=()=>true,backgro
   check();
   const timer=setInterval(()=>{if(!isCurrent())abort.abort();},100);
   try{
-   const result=await client.run(()=>({payload:{action,...payload}}),{signal:abort.signal});
+   const result=await client.run(()=>exportPacket({action,...payload}),{signal:abort.signal});
+   if(action==='index')await readInspectionPacket(result);
    check();
    return result;
   }catch(e){

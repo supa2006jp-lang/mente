@@ -32,7 +32,28 @@ export function prepareDisplaySave(entries,onProgress){
  onProgress?.({preparedSave:compacted});
 }
 
-export function repairDisplayEntries(entries,onProgress,{prepareSave=false}={}){
+export function repairDisplayEntries(...args){
+ const work=displaySteps(...args);
+ let step=work.next();
+ while(!step.done)step=work.next();
+ return step.value;
+}
+
+// Let finished child lanes report while the parent is still meshing. The
+// synchronous kernel entry above still drains exactly the same iterator.
+export async function streamDisplayEntries(entries,onProgress,options,send){
+ const work=displaySteps(entries,onProgress,options);
+ let start=performance.now(),step=work.next();
+ while(!step.done){
+  send?.(step.value);
+  if(performance.now()-start>60){
+   await new Promise(resolve=>setTimeout(resolve,0));start=performance.now();
+  }
+  step=work.next();
+ }
+ return step.value;
+}
+function* displaySteps(entries,onProgress,{prepareSave=false}={}){
  const records=[],warnings=[],cache=new Map(),compacted=[];
  let remaining=4*1024*1024;
  function remember(entry,brep){
@@ -45,6 +66,7 @@ export function repairDisplayEntries(entries,onProgress,{prepareSave=false}={}){
  for(const [i,entry]of entries.entries()){
   onProgress?.({stage:'保存された面の表示を確認しています',current:i+1,total:entries.length});
   const {output,featureIndex,outputIndex}=entry,key=JSON.stringify([output.brep,output.displayMesh||null]);
+  const before=records.length;
   try{
    let reference=cache.get(key);
    if(!reference){
@@ -65,6 +87,7 @@ export function repairDisplayEntries(entries,onProgress,{prepareSave=false}={}){
    const actual=entry.measures??displayMeasures(output),expected=reference.measures;
    if(!Number.isFinite(actual.area)||!Number.isFinite(actual.volume)||Math.abs(actual.area-expected.area)>Math.max(.001,expected.area*1e-5)||Math.abs(actual.volume-expected.volume)>Math.max(.001,Math.abs(expected.volume)*1e-5))records.push({featureIndex,outputIndex,mesh:reference.mesh});
   }catch(error){warnings.push({bodyId:output.id,message:error.message});}
+  yield records[before]||{featureIndex,outputIndex};
  }
  return {records,checked:entries.length,warnings,...(prepareSave==='reuse'?{compacted}:{})};
 }

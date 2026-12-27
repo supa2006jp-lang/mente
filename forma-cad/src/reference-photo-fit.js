@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import {KernelClient} from './kernel-client.js';
 import {draggableDialog} from './draggable-dialog.js';
-import {photoFitSettings} from './reference-photo-solid.js';
+import {photoFitSettings} from './reference-photo-settings.js';
 
 export function createReferencePhotoFit({scene,host,getFeatures,getBodyMesh,apply,onClose,notify}){
  const dialog=document.createElement('dialog');dialog.id='reference-photo-fit';dialog.setAttribute('aria-labelledby','reference-photo-fit-title');dialog.innerHTML='<h2 class="dialog-heading" id="reference-photo-fit-title">写真にソリッドを合わせる</h2><p>写真の表示範囲に幅・高さ・中心・向きを合わせ、厚みは保ちます。穴や輪郭も幅・高さの倍率で変わります。</p><p>同じ断面が厚み方向に続く板・角柱・円柱に対応します。</p><p data-status role="status" aria-live="polite"></p><div class="reference-photo-fit-actions"><button type="button" data-cancel>キャンセル</button><button type="button" data-apply disabled>このサイズに変更</button></div>';document.body.append(dialog);const style=document.createElement('style');style.textContent='#reference-photo-fit{position:fixed;margin:0;box-sizing:border-box;width:min(340px,calc(100vw - 24px));max-height:80dvh;overflow:auto;background:#f5fbff;color:#23465b;border:1px solid #87b3c5;border-radius:10px;padding:16px;box-shadow:0 4px 18px #172e3b33}#reference-photo-fit h2{font-size:17px;margin-top:0}#reference-photo-fit p{font-size:13px;line-height:1.6}#reference-photo-fit [data-status]{white-space:pre-line;font-weight:600}#reference-photo-fit .reference-photo-fit-actions{display:flex;justify-content:flex-end;gap:8px}#reference-photo-fit button{background:#e3f2f8;color:#23465b;border:1px solid #8ab5c6}#reference-photo-fit [data-apply]{background:#087fa0;color:white}';document.head.append(style);draggableDialog(dialog);

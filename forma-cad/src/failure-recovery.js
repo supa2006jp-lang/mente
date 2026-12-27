@@ -2,7 +2,7 @@ import {shrinkFailureRecord} from './failure-subset.js';
 import {encodeProjectDocument} from './project-codec.js';
 import {subscribeKernelActivity} from './kernel-client.js';
 import {createFailureRecoveryStore,failureRecord,failureDocument,recoverableMachiningSpec} from './failure-recovery-store.js';
-import {supportCalculationLabel,supportRetryLabel} from './print-support-failure.js';
+import {supportCalculationLabel,supportRetryLabel} from './support-calculation-labels.js';
 const commands=new Set(['exactExtrusionPreview','extrusionToolPreview','extrusionJoinInspect','extrusionBatch','extrusion','barrierPreparedPreview','join','fillet','chamfer','shell','move','pull','mirror','replay','pipe','loft','revolve','resize','split','thread','coil','enclose','svgWrap','geometryGapRepair','ballJoint','bossJoint','simpleBoss','snapLid','slideLid','cylinderHinge']);
 const operationNames={exactExtrusionPreview:'押し出しのプレビュー',extrusionToolPreview:'押し出しのプレビュー',extrusionJoinInspect:'結合の確認',extrusionBatch:'押し出し',extrusion:'押し出し',barrierPreparedPreview:'バリア押し出し',join:'結合・切り取り',fillet:'フィレット',chamfer:'面取り',shell:'シェル',move:'移動',pull:'プレス・プル',mirror:'ミラー',replay:'履歴の再計算',pipe:'パイプ',loft:'ロフト',revolve:'回転体',resize:'サイズ変更',split:'分離',thread:'ねじ',coil:'コイル',enclose:'囲み形成',svgWrap:'巻き付け',geometryGapRepair:'隙間の修正',ballJoint:'ボールジョイント',bossJoint:'ボス接合',simpleBoss:'ボス接合',snapLid:'被せ蓋',slideLid:'スライド蓋',cylinderHinge:'円柱ヒンジ蓋'};
 export function installFailureRecovery({getFeatures,getEditing,getDrawing,getNamedDimensions,onRestore,notify,store=createFailureRecoveryStore()}){

@@ -58,7 +58,7 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
   enqueue(async()=>{
    const {document,name,compressed,id:entryId,replaceId}=snapshot;
    const token=crypto.randomUUID(),prior=base?.id===entryId?base:null;
-   let encoded=await prepareDraft(document,{base:prior?.token,count:prior?.count,token});
+   let encoded=await prepareDraft(document,{base:prior?.token,count:prior?.count,receipt:prior?.receipt,token});
    const entry={id:entryId,name,compressed,savedAt:snapshot.savedAt,featureCount:document.features.length};
    let written=false;
    if(encoded.delta&&prior){
@@ -68,7 +68,7 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
    if(!written){
     if(encoded.delta)encoded=await encodeProjectDocument(document,{compress:true,draft:true});
     await store.write({...entry,base:token,bytes:encoded.bytes},encoded.text,{replaceId});
-    base={id:entryId,token,count:0,bytes:encoded.bytes};
+    base={id:entryId,token,count:0,bytes:encoded.bytes,receipt:encoded.receipt};
    }
    if(last===generation){
     indicator.dataset.saveRevision=token;

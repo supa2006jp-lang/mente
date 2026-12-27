@@ -7,9 +7,7 @@ const tuple=p=>{try{return p.toTuple();}finally{p.delete();}},vec=p=>new THREE.V
 // The default non-adaptive properties can differ by more than 0.01%.
 export function photoSolidVolume(shape){if(!(shape instanceof R.Solid)){const parts=shape.solids;try{if(!parts.length)return 0;}finally{parts.forEach(p=>p.delete());}}const oc=R.getOC(),p=new oc.GProp_GProps();try{const error=oc.BRepGProp.VolumePropertiesGK(shape.wrapped,p,1e-10,true,true,false,false,false);if(error<0||!Number.isFinite(p.Mass()))throw Error('ソリッドの体積を検証できませんでした');return Math.abs(p.Mass());}finally{p.delete();}}
 function photoFaceArea(face){const oc=R.getOC(),p=new oc.GProp_GProps();try{oc.BRepGProp.SurfaceProperties(face.wrapped,p,1e-10,false);return Math.abs(p.Mass());}finally{p.delete();}}
-export function photoFitSettings(photo){
- return {frame:structuredClone(photo.frame),offset:photo.offset,center:[...photo.center],width:photo.width,height:photo.height,angle:photo.angle,sourceAngle:photo.surface?.fittedAngle||0};
-}
+export {photoFitSettings,fittedPhotoSurface} from './reference-photo-settings.js';
 export function validatePhotoFit(p){
  validateFrame(p?.frame);
  if(![p.offset,p.width,p.height,p.angle,p.sourceAngle,...(p.center||[])].every(Number.isFinite)||p.center?.length!==2||p.width<.01||p.height<.01||p.width>10000||p.height>10000||Math.abs(p.offset)>10000||p.center.some(n=>Math.abs(n)>10000)||Math.abs(p.angle)>36000||Math.abs(p.sourceAngle)>36000)throw Error('写真の配置・サイズを確認してください');
@@ -51,8 +49,4 @@ export function fitPhotoSolid(base,settings,onProgress){
    const result={shape:next,info:{width:p.width,height:p.height,thickness,beforeWidth:width,beforeHeight:height,scale:[sx,sy],matrix,angle:p.angle}};next=null;return result;
   }finally{plane.delete();}
  }finally{next?.delete();extra?.delete();remainder?.delete();original?.delete();faces.forEach(f=>f.delete());}
-}
-export function fittedPhotoSurface(photo,info){
- const [a,b,c,d,x,y]=info.matrix,map=ring=>ring.map(([u,v])=>[a*u+b*v+x,c*u+d*v+y]);
- return {...photo,surface:{...photo.surface,outer:map(photo.surface.outer),holes:photo.surface.holes.map(map),fittedAngle:info.angle}};
 }
