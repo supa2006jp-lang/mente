@@ -1,5 +1,6 @@
 import {workLog} from './work-timings.js';
 import {displayStore} from './display-store.js';
+import {displayMemory} from './display-memory.js';
 import {monitorInteractions} from './interaction-timings.js';
 
 const duration=ms=>ms<1000?Math.round(ms)+' ms':(ms/1000).toFixed(2)+' 秒';
@@ -133,7 +134,10 @@ function makePanel(dialog,clicks){
   persist.disabled=remove.disabled=true;
   q('space').textContent='使用量を確認中…';
   try{
-   if(action)await displayStore.change(action);
+   if(action){
+    await displayStore.change(action);
+    if(action.clear||action.enabled===false)displayMemory.clear();
+   }
    const result=await displayStore.status();
    if(request!==refresh)return;
    persist.checked=result.enabled;persist.disabled=false;remove.disabled=!result.count;

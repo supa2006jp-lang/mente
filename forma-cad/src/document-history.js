@@ -104,7 +104,7 @@ function numericMeshArray(values){
 // File loads and drafts need their own mutable data. Slice dense numeric
 // arrays directly instead of sending millions of numbers through the generic
 // structured clone algorithm. Duplicate body references stay aliases.
-export function ownedProjectCopy(input){
+export function ownedProjectCopy(input,{adopt}={}){
  const list=Array.isArray(input),source=list?input:input.features;
  if(!Array.isArray(source))return structuredClone(input);
  const {features,buffers}=separateMeshBuffers(source);
@@ -113,6 +113,9 @@ export function ownedProjectCopy(input){
  const [copy,owners]=structuredClone([plan,buffers.map(([owner])=>owner)]);
  const seen=new Map();
  for(const [i,[,field,value]] of buffers.entries()){
+  // A verified, unshared opening buffer can change owners exactly once.
+  // Drafts, history, and ordinary copies always use the independent path.
+  if(!seen.has(value)&&adopt?.delete(value))seen.set(value,value);
   if(!seen.has(value)){
    const simple=numericMeshArray(value);
    seen.set(value,typeof value==='string'?value:simple?value.slice():structuredClone(value));

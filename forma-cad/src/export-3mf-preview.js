@@ -337,7 +337,7 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
    const material=mesh.material,vertexColors=!inspection&&(!!faceSlots||(!override&&!!d.shades));
    if(vertexColors)fillFaceColors(mesh.geometry.getAttribute('color'),d.shades,palette,d.base,override,faceSlots,paint?.filaments,{
     partial:!!material.vertexColors&&previousPalette===palette&&previousInspect===null&&d.override===override,
-    previous:d.faceSlots
+    previous:d.faceSlots,changes:paint?.faceChanges?.get(d.paintIndex)
    });
    if(material.vertexColors!==vertexColors){material.vertexColors=vertexColors;material.needsUpdate=true;}
    const faded=!!inspection&&!markFaces(mesh,inspection,bodySlot,faceSlots);

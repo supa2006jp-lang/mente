@@ -68,31 +68,76 @@ function savedPositions(values){
  }
  return values;
 }
-async function meshKey(native,v,t){
- const [vertices,triangles]=await Promise.all([
+async function meshKey(native,v,t,digests){
+ const [vertices,triangles]=digests||await Promise.all([
   fingerprint(v instanceof Float64Array?v:new Float64Array(v)),
   fingerprint(t instanceof Uint32Array?t:new Uint32Array(t))
  ]);
  return 'part:'+await fingerprint(JSON.stringify([native,vertices,triangles]));
 }
+async function nativeKey(version,output){
+ return fingerprint(JSON.stringify([version,await fingerprint(output.brep),output.displayMesh||null]));
+}
 async function bodyKeys(entries,ticket,current=()=>true){
  const version=ticket.key.slice(0,ticket.key.lastIndexOf(':'));
  const keys=[],shapes=new Map();
- for(let i=0;i<entries.length;i+=4){
+ const group=entries[0]?.digests?6:4;
+ for(let i=0;i<entries.length;i+=group){
   if(!current())return;
-  const items=await Promise.all(entries.slice(i,i+4).map(async({output:o,reference})=>{
+  const items=await Promise.all(entries.slice(i,i+group).map(async({output:o,reference,digests})=>{
    if(reference){
     shapes.set(reference.key,reference.native);
     return reference.key;
    }
-   const native=await fingerprint(JSON.stringify([version,await fingerprint(o.brep),o.displayMesh||null]));
-   const key=await meshKey(native,o.vertices,o.triangles);
+   const native=await nativeKey(version,o);
+   const key=await meshKey(native,o.vertices,o.triangles,digests);
    shapes.set(key,native);
    return key;
   }));
   keys.push(...items);
  }
  return {keys,shapes};
+}
+// The document worker owns the exact input packets before they are sent
+// to the editor. Reuse draft digests, when present, from those same packets.
+// A matching hint saves a send buffer. The kernel still verifies the row.
+export async function prepareDisplayInputs({document,chunks,draftSource},ticket,hints,seed){
+ if(!hints?.size||!chunks||!ticket)return;
+ const entries=liveCadOutputs(document.features);
+ if(entries.length<2||entries.length>2048)return;
+ const items=new Map(entries.map(e=>[e.output,{...e,output:{...e.output}}]));
+ for(const [o,k,data] of chunks){
+  if((k==='vertices'||k==='triangles')&&items.has(o))items.get(o).output[k]=data;
+ }
+ if(seed)draftSource=await seed;
+ for(const r of draftSource?.rows||[]){
+  const f=document.features[r.i],item=items.get((f.cadResult||f).outputs[r.j]);
+  if(item&&r.vertices&&r.triangles)item.digests=[r.vertices[1],r.triangles[1]];
+ }
+ // Small fields stayed in the JSON descriptor graph. Convert them here
+ // as well, so mixed-size models keep one consistent verification plan.
+ for(const {output:o} of items.values()){
+  if(Array.isArray(o.vertices))o.vertices=new Float64Array(o.vertices);
+  if(Array.isArray(o.triangles))o.triangles=new Uint32Array(o.triangles);
+ }
+ const pairs=[...items].filter(([,e])=>e.output.vertices instanceof Float64Array&&e.output.triangles instanceof Uint32Array);
+ // All data digests must finish before transfer. The second pass uses
+ // those digests only, never a buffer that postMessage may have detached.
+ const missing=pairs.map(([,e])=>e).filter(e=>!e.digests);
+ for(let i=0;i<missing.length;i+=6){
+  await Promise.all(missing.slice(i,i+6).map(async e=>{
+   e.digests=await Promise.all([fingerprint(e.output.vertices),fingerprint(e.output.triangles)]);
+  }));
+ }
+ const rows=pairs.map(([output,{output:{vertices,triangles}}],index)=>
+  ({output,vertices,triangles,index,file:ticket.key,revision:ticket.revision}));
+ // Only immutable strings and the finished digests are used from here.
+ // Start after posting the file so hashing cannot stall the draft or UI.
+ const inputKeys=()=>optionalStore(async()=>{
+  const {keys,shapes}=await bodyKeys(pairs.map(([,e])=>e),ticket);
+  return keys.map(key=>hints.has(key)?{key,native:shapes.get(key)}:null);
+ },1000);
+ return {rows,inputKeys};
 }
 // The UI has just made independent wire buffers. Hash that exact snapshot,
 // never live editor arrays. No mesh rows enter the UI just to check a hint.
@@ -177,7 +222,13 @@ async function writeParts(plan,ticket,packed,store){
  const info=JSON.stringify([key,parts]);
  const data=rows.length?{parts,check:await fingerprint(info)}:{verified:key};
  rows.push({key,bytes:2*(info.length+JSON.stringify(clean).length)+512,data,clean});
- return store.writeMany(rows,revision);
+ const saved=await store.writeMany(rows,revision);
+ if(saved&&packed.meshes.length){
+  const source=new Map(rows.filter(r=>r.data?.mesh).map(r=>[r.data.mesh,r]));
+  packed.checks=packed.meshes.map(m=>source.get(m)?.data.check);
+  packed.partKeys=packed.meshes.map(m=>source.get(m)?.key);
+ }
+ return saved;
 }
 async function restoreParts(key,data,revision,store){
  const {parts,check}=data;
@@ -185,16 +236,16 @@ async function restoreParts(key,data,revision,store){
     check!==await fingerprint(JSON.stringify([key,parts])))return;
  const keys=parts.map(row=>row[2]).filter(k=>k!==null),hits=await loadParts(keys,revision,store);
  if(!hits||keys.some(k=>!hits.has(k)))return;
- const meshes=[],slots=[],seen=new Map();
+ const meshes=[],slots=[],checks=[],seen=new Map();
  for(const [f,o,k] of parts){
   if(k===null)continue;
   const {mesh}=hits.get(k);
   if(!mesh)continue;
-  if(!seen.has(k)){seen.set(k,meshes.length);meshes.push(mesh);}
+  if(!seen.has(k)){seen.set(k,meshes.length);meshes.push(mesh);checks.push(hits.get(k).check);}
   slots.push([f,o,seen.get(k)]);
  }
  store.promoteMany?.([key,...keys],revision);
- return {verified:true,...(slots.length?{packed:{checked:parts.length,slots,meshes}}:{})};
+ return {verified:true,...(slots.length?{packed:{checked:parts.length,slots,meshes,checks,partKeys:[...seen.keys()]}}:{})};
 }
 
 // Pack and validate in the kernel worker. The same buffers go to IndexedDB
@@ -225,14 +276,19 @@ export async function readDisplayCheck(key,store=displayStore){
  if(!read)return null;
  const {data,revision}=read;
  const miss={ticket:{key,revision}};
- if(data?.parts)return (await optionalStore(()=>restoreParts(key,data,revision,store),2500))||miss;
- if(data?.verified===key&&!data.packed){read.reused?.();return {verified:true};}
+ if(data?.parts){
+  const restored=await optionalStore(()=>restoreParts(key,data,revision,store),2500);
+  return restored?{...restored,revision}:miss;
+ }
+ if(data?.verified===key&&!data.packed){read.reused?.();return {verified:true,revision};}
  if(!data?.packed||!data.check)return miss;
  try{
   const {packed}=data;
   if(!packed.slots.length||!packed.meshes.length||!packed.meshes.every(validMesh)||
      (await signature(key,packed)).check!==data.check)return miss;
-  read.reused?.();return {verified:true,packed};
+   // Older whole-file packets did not sign per-part cache metadata.
+   const {checked,slots,meshes}=packed;
+   read.reused?.();return {verified:true,packed:{checked,slots,meshes},revision};
  }catch{return miss;}
 }
 

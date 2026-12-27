@@ -52,6 +52,42 @@ export function prioritizeDetails(queue,first,camera,selected){
  rest.sort((a,b)=>a.priority-b.priority);
  for(let i=0;i<rest.length;i++)queue[first+i]=rest[i];
 }
+// Test the entire world box: a large face can fill the screen even when its
+// centre lies outside. Visibility changes only the order of verification.
+export function displayView(camera,meshes,selected=[],hiddenBodies=new Set()){
+ camera.updateMatrixWorld(true);
+ const matrix=new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
+ const frustum=new THREE.Frustum().setFromProjectionMatrix(matrix);
+ const bounds=new THREE.Box3(),outside=[],hidden=[];
+ for(const [id,mesh] of meshes){
+  if(hiddenBodies.has(id)||!mesh.visible){hidden.push(id);continue;}
+  const g=mesh.geometry;
+  if(!g?.boundingBox)continue;
+  mesh.updateWorldMatrix(true,false);
+  bounds.copy(g.boundingBox).applyMatrix4(mesh.matrixWorld);
+  if(!bounds.isEmpty()&&!frustum.intersectsBox(bounds))outside.push(id);
+ }
+ return {selected:[...selected],outside,hidden};
+}
+
+export function watchDisplayView(controls,read,send,events=globalThis){
+ const initial=read();
+ let signature=JSON.stringify(initial),timer;
+ function update(){
+  timer=null;
+  const view=read(),key=JSON.stringify(view);
+  if(key!==signature){signature=key;send(view);}
+ }
+ function change(){timer??=setTimeout(update,90);}
+ controls.addEventListener('change',change);
+ for(const type of ['click','change','keyup'])events.addEventListener(type,change,true);
+ return {initial,close(){
+  controls.removeEventListener('change',change);
+  for(const type of ['click','change','keyup'])events.removeEventListener(type,change,true);
+  clearTimeout(timer);
+ }};
+}
+
 export function detailOrder(camera,selected){
  return [...camera.position.toArray(),...camera.quaternion.toArray(),...camera.projectionMatrix.elements,...selected].join('|');
 }

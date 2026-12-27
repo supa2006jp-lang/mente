@@ -1,4 +1,5 @@
 import {PROJECT_MAX_BYTES,utf8ByteLength,assertProjectBytes,projectByteLimit} from './project-limits.js';
+import {projectJsonPieces} from './save-fragments.js';
 const compressedFormat='forma-cad-compressed';
 
 function decodeBase64(text){
@@ -70,9 +71,80 @@ async function downloadBlob(text,limit){
  return new Blob(parts,{type:'application/json'});
 }
 
+const blobThreshold=4*1024*1024;
+
+// Hold at most one input batch and one unfinished base64 group between
+// calls. TextEncoder encodes lone surrogates as U+FFFD, so carry the last
+// high surrogate to the next chunk even across fragment boundaries.
+function* utf8Chunks(pieces){
+ const encoder=new TextEncoder(),batch=256*1024;
+ let text='';
+ for(const piece of pieces){
+  for(let start=0;start<piece.length;){
+   const end=Math.min(start+batch-text.length,piece.length);
+   text+=piece.slice(start,end);start=end;
+   if(text.length<batch)continue;
+   const last=text.charCodeAt(batch-1),keep=last>=0xd800&&last<=0xdbff;
+   yield encoder.encode(keep?text.slice(0,-1):text);
+   text=keep?text.slice(-1):'';
+  }
+ }
+ if(text)yield encoder.encode(text);
+}
+
+async function gzipPieces(pieces,{maxBytes,allowBlobOnly}){
+ if(typeof CompressionStream!=='function'||typeof ReadableStream!=='function')return;
+ const limit=projectByteLimit(maxBytes),input=utf8Chunks(pieces);
+ let size=0,gzipSize=0,tail=new Uint8Array(0);
+ const source=new ReadableStream({
+  pull(controller){
+   const {value,done}=input.next();
+   if(done)return controller.close();
+   size+=value.byteLength;
+   assertProjectBytes(size,'作業データ（展開後）',limit);
+   controller.enqueue(value);
+  },
+  cancel(){input.return();}
+ });
+ const reader=source.pipeThrough(new CompressionStream('gzip')).getReader();
+ const parts=['{"format":"'+compressedFormat+'","version":1,"encoding":"gzip-base64","data":"'];
+ try{
+  while(true){
+   const {value,done}=await reader.read();
+   if(done)break;
+   gzipSize+=value.byteLength;
+   assertProjectBytes(gzipSize,'圧縮データ',limit+Math.ceil(limit/1000)+65536);
+   let chunk=value;
+   if(tail.length){
+    chunk=new Uint8Array(tail.length+value.length);
+    chunk.set(tail);chunk.set(value,tail.length);
+   }
+   const end=chunk.length-chunk.length%3;
+   if(end)parts.push(base64(chunk.subarray(0,end)));
+   tail=chunk.slice(end);
+  }
+ }catch(error){
+  try{await reader.cancel();}catch{}
+  throw error;
+ }finally{reader.releaseLock();}
+ if(tail.length)parts.push(base64(tail));
+ parts.push('"}');
+ const bytes=parts[0].length+4*Math.ceil(gzipSize/3)+2;
+ if(bytes>=size)return;
+ const data=allowBlobOnly&&size>=blobThreshold?{blob:new Blob(parts,{type:'application/json'})}:{text:parts.join('')};
+ return {...data,compressed:true,bytes,originalBytes:size};
+}
+
+// The worker owns this immutable job. It can regenerate the fragments for
+// the rare case where the ordinary file is smaller than the gzip envelope.
+export async function encodeWorkerProject(document,options,chunks){
+ const packed=await gzipPieces(projectJsonPieces(document,chunks),options);
+ return packed??encodeProjectParts([...projectJsonPieces(document,chunks)],{...options,compress:false});
+}
+
 // Ordinary saves remain version-1 JSON. Lightweight saves retain the complete
 // document, including native BREP, all history and the thumbnail, losslessly.
-export async function encodeProjectDocument(document,{compress=false,documentOnly=false,download=false,pendingPreview,maxBytes=PROJECT_MAX_BYTES}={}){
+export async function encodeProjectDocument(document,{compress=false,documentOnly=false,download=false,allowBlobOnly=false,pendingPreview,maxBytes=PROJECT_MAX_BYTES}={}){
  const streamPreview=download&&!documentOnly&&!compress&&pendingPreview&&!Object.hasOwn(document,'preview');
  if(pendingPreview&&!streamPreview){
   const preview=await pendingPreview;
@@ -80,6 +152,7 @@ export async function encodeProjectDocument(document,{compress=false,documentOnl
  }
  if(documentOnly)return {document};
  if(streamPreview)await yieldToUI();
+ if(compress)return encodeProjectParts([...projectJsonPieces(document)],{compress,download,allowBlobOnly,maxBytes});
  return encodeProjectText(JSON.stringify(document),{compress,download,pendingPreview,streamPreview,maxBytes});
 }
 
@@ -90,8 +163,13 @@ export async function encodeProjectParts(pieces,options={}){
  const limit=projectByteLimit(options.maxBytes);
  const chars=pieces.reduce((sum,piece)=>sum+piece.length,0);
  assertProjectBytes(chars,'作業データ（展開後）',limit);
- const chunkSize=4*1024*1024;
- if(!options.allowBlobOnly||options.compress||chars<chunkSize)return encodeProjectText(pieces.join(''),options);
+ if(options.compress){
+  const packed=await gzipPieces(pieces,options);
+  if(packed)return packed;
+  options={...options,compress:false};
+ }
+ const chunkSize=blobThreshold;
+ if(!options.allowBlobOnly||chars<chunkSize)return encodeProjectText(pieces.join(''),options);
  const blobs=[];
  let group=[],length=0,bytes=0;
  function flush(){
@@ -127,15 +205,13 @@ export async function encodeProjectText(plain,{compress=false,download=false,pen
   assertProjectBytes(blob.size,'作業データ（展開後）',limit);
   return {text,blob,compressed:false,bytes:blob.size,originalBytes:blob.size};
  }
+ if(compress){
+  const packed=await gzipPieces([plain],{maxBytes});
+  if(packed)return packed;
+ }
  const size=utf8ByteLength(plain,limit);
  assertProjectBytes(size,'作業データ（展開後）',limit);
- let text=plain,compressed=false;
- if(compress&&typeof CompressionStream==='function'){
-  const gzip=await readBytes(new Blob([plain]).stream().pipeThrough(new CompressionStream('gzip')),limit+Math.ceil(limit/1000)+65536);
-  const packed=JSON.stringify({format:compressedFormat,version:1,encoding:'gzip-base64',data:base64(gzip)});
-  if(packed.length<size){text=packed;compressed=true;}
- }
- return {text,compressed,bytes:compressed?text.length:size,originalBytes:size};
+ return {text:plain,compressed:false,bytes:size,originalBytes:size};
 }
 
 export async function decodeProjectDocument(text,{maxBytes=PROJECT_MAX_BYTES,draftSource=false}={}){

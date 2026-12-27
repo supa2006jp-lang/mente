@@ -1,5 +1,5 @@
 import {Matrix3,Vector2,Vector3,Raycaster} from 'three';
-import {mightHitBody,pickBodies} from './body-picking.js';
+import {bodyCandidates,pickBodies} from './body-picking.js';
 import {nearbyPoints} from './screen-locality.js';
 import {probeRect} from './hover-layout.js';
 import {allMeshHits,directEdgeHit,edgeCandidateKey,faceCandidateKey,faceCenterCandidate,screenEdgeCandidates} from './selection-candidates.js';
@@ -130,12 +130,8 @@ export function createSelectionProbe({canvas,camera,meshes,getFeatures,project,p
   if(!targets.length)return [];
   camera.updateMatrixWorld(true);
   const ray=rayAt(camera,x/width*2-1,1-y/height*2);
-  const underPointer=visible.length<16?visible:visible.filter(mesh=>{
-   if(mesh.userData.displayRaycast&&mesh.userData.displayMoved?.()!==false||mesh.isInstancedMesh||mesh.isSkinnedMesh)return true;
-   mesh.updateMatrixWorld(true);
-   return mightHitBody(ray.ray,mesh);
-  });
-  const features=getFeatures(),shown=p=>seenAt(camera,visible,p);
+  const underPointer=bodyCandidates(ray.ray,meshes,{update:true});
+  const features=getFeatures(),shown=p=>seenAt(camera,meshes,p);
   const edges=()=>screenEdgeCandidates(targets,camera,width,height,x,y,radii.edge,strokeCache);
   if(through){
    const hits=allMeshHits(ray,underPointer);

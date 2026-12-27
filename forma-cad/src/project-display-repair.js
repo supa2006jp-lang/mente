@@ -53,8 +53,8 @@ export async function streamDisplayEntries(entries,onProgress,options,send){
  }
  return step.value;
 }
-function* displaySteps(entries,onProgress,{prepareSave=false}={}){
- const records=[],warnings=[],cache=new Map(),compacted=[];
+function* displaySteps(entries,onProgress,{prepareSave=false,measure=false}={}){
+ const records=[],warnings=[],cache=new Map(),compacted=[],costs=[];
  let remaining=4*1024*1024;
  function remember(entry,brep){
   if(!brep||brep.length>=entry.output.brep.length||brep.length>remaining)return;
@@ -74,7 +74,8 @@ function* displaySteps(entries,onProgress,{prepareSave=false}={}){
    if(!shapes){shapes=new Map();cache.set(output.brep,shapes);}
    let reference=shapes.get(key);
    if(!reference){
-    const shape=R.deserializeShape(output.brep).asShape3D();
+     const started=measure?performance.now():0;
+     const shape=R.deserializeShape(output.brep).asShape3D();
     try{
      const summary={},mesh=verifiedCadMesh(shape,output.displayMesh||undefined,{summary});
      reference={mesh,measures:summary.measures??displayMeasures(mesh)};
@@ -82,7 +83,8 @@ function* displaySteps(entries,onProgress,{prepareSave=false}={}){
      if(prepareSave==='reuse'&&remaining&&!alreadyCompact(output.brep)){
       try{reference.compact=serializeWithoutMesh(shape);}catch{/* Optional save optimization. */}
      }
-    }finally{shape.delete();}
+     }finally{shape.delete();}
+     if(measure)costs.push([featureIndex,outputIndex,Math.max(.01,performance.now()-started)]);
    }
    if(reference.compact)remember(entry,reference.compact);
    const actual=entry.measures??displayMeasures(output),expected=reference.measures;
@@ -90,5 +92,5 @@ function* displaySteps(entries,onProgress,{prepareSave=false}={}){
   }catch(error){warnings.push({bodyId:output.id,message:error.message});}
   yield records[before]||{featureIndex,outputIndex};
  }
- return {records,checked:entries.length,warnings,...(prepareSave==='reuse'?{compacted}:{})};
+ return {records,checked:entries.length,warnings,...(measure?{costs}:{}),...(prepareSave==='reuse'?{compacted}:{})};
 }

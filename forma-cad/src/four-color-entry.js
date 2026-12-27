@@ -1,10 +1,11 @@
+import {createPaintTracker,countPaintedFaces,colorRuns} from './paint-ranges.js';
 import {color3mfPreviewParts} from './color-3mf-parts.js';
 import {colorChoiceLabel,colorChoiceRgb} from './color-choice.js';
 import {colorSurfaceAreas,matchFilamentSlots} from './filament-palette.js';
 import {createFourColorSettings} from './four-color-settings.js';
 import {createFilamentPresetControls} from './four-color-presets.js';
 import {createColorRegions,paintedRegionFaces} from './four-color-regions.js';
-import {createPaintSpatialIndex,printedFaceSlot} from './four-color-spatial.js';
+import {createPaintSpatialIndex} from './four-color-spatial.js';
 import {bambuModelPlacement} from './bambu-preview.js';
 import {brushStroke,mirrorBrushHit,namedMirrorPlane,plateCenter,refinedPrintSources} from './four-color-brush.js';
 import {createSurfacePaintTools} from './surface-paint-tools.js';
@@ -21,6 +22,8 @@ export function createFourColorPainter(parts,rows){
   for(const value of part.faceColors??[part.color])shades.add(value.toLowerCase());
  }
  const settings=createFourColorSettings(areas);
+ const trackPaint=createPaintTracker();
+ let lastCounts=new Map(),lastBases=new Map();
  let regions=createColorRegions(parts),refinedSources=new Map();
  const checked=new Set(),normalize=value=>value.normalize('NFKC').toLowerCase();
  const searchNames=new Map([...names].map(([id,label])=>[id,normalize(label)]));
@@ -94,21 +97,23 @@ export function createFourColorPainter(parts,rows){
    if(!hiddenColors.has(color))hiddenColors.set(color,matchFilamentSlots([color],filaments,settings.lockedSlots).get(color));
    return hiddenColors.get(color);
   }
-  const layers=paintedRegionFaces(parts,settings.regionSlots,limit,lowerSlot);
+  const track=trackPaint(parts,settings);
+  const layers=paintedRegionFaces(parts,settings.regionSlots,limit,lowerSlot,track);
+  const summaries=new Map(),bases=new Map();
   const bodyColors=new Map(),bodySlots=new Map(),rowColors=new Map(),used=new Set(),usedSlots=new Map();
   let changed=false;
-  const slotMap={faceSlots:layers.faceSlots,bodySlots,sourceSlots:assignments};
   for(const [id,shades] of sourceColors){
    const override=settings.bodySlots.has(id)?Math.min(settings.bodySlots.get(id),limit-1):undefined;
    if(override!==undefined){bodySlots.set(id,override);bodyColors.set(id,filaments[override]);}
    const colors=new Set(),slots=new Set();usedSlots.set(id,slots);
-   function include(shade,slot){
-    const color=filaments[slot];slots.add(slot);colors.add(color);used.add(color);if(color!==shade)changed=true;
-   }
-   if(!layers.paintedBodies.has(id))for(const shade of shades)include(shade,override??assignments.get(shade));
-   else for(const part of byBody.get(id)){
-    if(!part.faceColors&&!layers.faceSlots.has(part.paintIndex)){include(part.color.toLowerCase(),printedFaceSlot(part,0,slotMap));continue;}
-    for(let i=0;i<part.triangles.length/3;i++)include((part.faceColors?.[i]??part.color).toLowerCase(),printedFaceSlot(part,i,slotMap));
+   for(const part of byBody.get(id)){
+    const i=part.paintIndex,faces=layers.faceSlots.get(i);
+    const summary=countPaintedFaces(part,faces,override,assignments,filaments,lastCounts.get(i),track.ranges.get(i));
+    summaries.set(i,summary);
+    if(summary.changed)changed=true;
+    summary.counts.forEach((n,slot)=>{
+     if(n>0){const color=filaments[slot];slots.add(slot);colors.add(color);used.add(color);}
+    });
    }
    if(colors.size===1)rowColors.set(id,[...colors][0]);
   }
@@ -118,13 +123,19 @@ export function createFourColorPainter(parts,rows){
    const index=part.paintIndex,src=part.sourcePart??index,offset=refinedSources.get(src)?.offsets.get(index)??part.faceStart??0;
    if(!part.brushUnderlay&&!layers.brushMasks.has(index))continue;
    if(!brushBases.has(src))brushBases.set(src,[]);const runs=brushBases.get(src),mask=layers.brushMasks.get(index),lower=layers.under.get(index);
-   for(let i=0;i<part.triangles.length/3;i++){
-    if(mask?!mask[i]:!part.brushUnderlay?.[i]||bodySlots.has(part.id))continue;
+   const segments=colorRuns(part.triangles.length/3,i=>{
+    if(mask?!mask[i]:!part.brushUnderlay?.[i]||bodySlots.has(part.id))return;
     const slot=lower?.[i]>=0?lower[i]:part.brushUnderlay?.[i]?lowerSlot(part,part.brushUnderlay[i]):-1;
-    const color=filaments[slot>=0?slot:bodySlots.get(part.id)??assignments.get((part.faceColors?.[i]??part.color).toLowerCase())];
-    const last=runs.at(-1);if(last&&last.color===color&&last.start+last.count===offset+i)last.count++;else runs.push({start:offset+i,count:1,color});
+    return filaments[slot>=0?slot:bodySlots.get(part.id)??assignments.get((part.faceColors?.[i]??part.color).toLowerCase())];
+   },lastBases.get(index)??(part.brushUnderlay?undefined:[]),track.ranges.get(index));
+   bases.set(index,segments);
+   for(const {start,count,value:color} of segments){
+    const last=runs.at(-1);
+    if(last&&last.color===color&&last.start+last.count===offset+start)last.count+=count;
+    else runs.push({start:offset+start,count,color});
    }
   }
+  lastCounts=summaries;lastBases=bases;
   return cached={...layers,revision,palette,bodyColors,rowColors,bodySlots,sourceSlots:assignments,filaments,usedSlots,count:used.size,changed,refinedSources,brushBases,surfaceParts:parts};
  }
  function state(){

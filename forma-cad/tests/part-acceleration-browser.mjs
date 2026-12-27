@@ -28,11 +28,16 @@ const errors=[],q=s=>page.locator(s);
 page.on('pageerror',err=>errors.push(err.message));
 page.on('dialog',d=>d.accept(d.defaultValue()));
 await page.addInitScript(()=>{
- const Base=window.Worker,stats=window.checks={repair:0,file:0,buffers:0,picking:0,hits:0,sent:0,refs:0,requests:[]};
+ const Base=window.Worker,stats=window.checks={repair:0,file:0,buffers:0,picking:0,hits:0,sent:0,refs:0,requests:[],earlyMeshes:0};
  window.Worker=class extends Base{
   constructor(url,options){
    super(url,options);
-   this.addEventListener('message',({data})=>{
+   this.addEventListener('message',event=>{
+    const data=event.data,part=data.progress?.displayPart;
+    if(window.dropResident&&part?.resident){
+     window.dropResident=false;event.stopImmediatePropagation();return;
+    }
+    if(part?.mesh)stats.earlyMeshes++;
     if(data.result?.chunks?.length)stats.buffers+=data.result.chunks.length;
     for(const row of data.result?.viewportResults||[data.result])if(row?.picking?.indirectBuffer){
      stats.picking++;
@@ -72,9 +77,10 @@ const go=async()=>{
  if(process.env.VERSION)assert.ok(tag.endsWith('?v='+process.env.VERSION));
 };
 
-async function open(name,doc){
+async function open(name,doc,sameTab=false){
  const {text}=await encodeProjectDocument(doc,{compress:true});
- await go();
+ if(!sameTab)await go();
+ else await page.evaluate(()=>Object.assign(window.checks,{repair:0,file:0,buffers:0,picking:0,hits:0,sent:0,refs:0,requests:[],earlyMeshes:0}));
  const prioritize=name==='first.forma';
  if(prioritize)await page.evaluate(()=>window.pauseCheck=true);
  if(name==='eviction.forma')await page.evaluate(()=>window.loseOneEntry=true);
@@ -99,6 +105,7 @@ async function open(name,doc){
  const data=await page.evaluate(()=>({
   modified:document.querySelector('#project-save-state').dataset.state,...window.checks,...JSON.parse(document.getElementById('canvas-host').dataset.projectDisplayRepair),
   triangles:document.getElementById('triangles').textContent,
+  skipped:Number(document.getElementById('canvas-host').dataset.rebuildSkipped),
   cores:navigator.hardwareConcurrency,memory:navigator.deviceMemory||4
  }));
  assert.equal(data.file,1);
@@ -187,6 +194,31 @@ try{
  assert.equal(retry.refs,12);
  assert.equal(retry.triangles,first.triangles);
  assert.equal(retry.reusedParts,12);
+ // Reopen in this tab. The shape changed in one original saved tessellation
+ // only, so its native cost can be reused while its display cannot.
+ const warm=await open('same-tab.forma',changed,true);
+ assert.equal(warm.residentParts,12);
+ assert.equal(warm.repair,0);
+ assert.ok(warm.skipped>0,'compatible already-displayed bodies should survive a verified reopen');
+ const edited=structuredClone(changed);
+ const edit=edited.features[1].outputs[0];
+ edit.vertices=edit.vertices.map((v,i)=>i%3===2?v*1.15:v);
+ const delta=await open('same-tab-edit.forma',edited,true);
+ assert.equal(delta.reusedParts,11);assert.equal(delta.residentParts,11);
+ assert.equal(delta.learnedParts,1);
+ assert.equal(delta.sent,1);assert.equal(delta.earlyMeshes,1);
+ assert.equal(delta.shown+delta.alreadyShown,12);
+ assert.equal(delta.alreadyShown,11);assert.equal(delta.triangles,first.triangles);
+ assert.ok(delta.skipped>0,'the changed file must retain compatible verified mesh data');
+ // Lose one memory-only reply after the IDB lookup. The authoritative
+ // response must fall back to a full packet with the correct face count.
+ edited.features[0].name='cold retry';
+ await page.evaluate(()=>window.dropResident=true);
+ const lost=await open('lost-resident.forma',edited,true);
+ assert.equal(lost.repair,2);
+ assert.equal(lost.triangles,first.triangles);
+ assert.equal(await page.evaluate(()=>window.dropResident),false);
+ console.log('PASS cost history, same-tab residents, one changed mesh and recovery after a dropped packet');
  const model=parts.slice(0,1);
  const a=await draw(model),b=await draw(model);
  assert.equal(a.stats.length,3);assert.equal(b.stats.length,3);

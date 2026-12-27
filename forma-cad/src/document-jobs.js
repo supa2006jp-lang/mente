@@ -1,4 +1,7 @@
 import {transferDocument,restoreLoadedBuffers} from './document-transfer.js';
+import {bindDisplayInputs,takeDisplayInput} from './display-input.js';
+import {liveCadOutputs} from './project-display-data.js';
+import {displayMemory} from './display-memory.js';
 import {createSavePlanner} from './save-fragments.js';
 import {readDisplayCheck,queueRepairRecords} from './display-repair-store.js';
 import {encodeProjectDocument as encode,decodeProjectDocument as decode,projectText} from './project-codec.js';
@@ -27,6 +30,8 @@ export function decodeProjectDocument(text,options){
   if(result.chunks){
    await restoreLoadedBuffers(result.chunks);
    delete result.chunks;
+   bindDisplayInputs(result.displayInputs);
+   delete result.displayInputs;
   }
   return result;
  });
@@ -70,15 +75,36 @@ async function receiveRepairRecords(packed,features,fromStream){
  await restoreLoadedBuffers(chunks);
  return records;
 }
-export async function displayVerification(key,features){
+// If the same geometry is still resident, show the verified version from
+// the start. Preserve the unmodified source for the independent kernel check.
+async function residentDisplay(features,ticket){
+ const available=displayMemory.parts();
+ if(!available.size)return;
+ const outputs=liveCadOutputs(features),slots=[],meshes=[],checks=new Map();
+ for(const {featureIndex:f,outputIndex:o,output} of outputs){
+  const ref=takeDisplayInput(output,ticket,{peek:true});
+  const check=ref&&available.get(ref.key);
+  const prior=check&&displayMemory.get(check);
+  if(!prior)continue;
+  slots.push([f,o,meshes.length]);meshes.push(prior);checks.set(output.id,check);
+ }
+ if(!slots.length)return;
+ const records=await receiveRepairRecords({checked:outputs.length,slots,meshes},features);
+ if(records)return {records,checks};
+}
+export async function displayVerification(key,features,progressive=false){
  if(!key)return null;
- const read=await optionalStore(()=>supported()
-  ?perform(files,{action:'checkDisplay',text:key},()=>readDisplayCheck(key)):readDisplayCheck(key),3500);
+ const fetchCheck=available=>optionalStore(()=>supported()
+  ?perform(files,{action:'checkDisplay',text:key,available},()=>readDisplayCheck(key)):readDisplayCheck(key),3500);
+ let read=await fetchCheck(displayMemory.keys());
+ if(!displayMemory.restore(read))read=await fetchCheck([]);
+ displayMemory.remember(read?.packed);
  if(!read)return null;
  const {verified,packed,ticket}=read;
  const records=packed?await receiveRepairRecords(packed,features):[];
  if(!records)return null;
- return {verified,records,ticket,remember:result=>{
+ const resident=ticket&&progressive?await residentDisplay(features,ticket):null;
+ return {verified,records,ticket,resident,residentParts:read.residentParts||0,remember:result=>{
   // Repaired meshes are handled in the kernel. An empty, successful check
   // only needs a small marker. Never suppress warnings on subsequent opens.
   if(ticket&&!result.partCheck&&result.records?.length===0&&result.warnings?.length===0)

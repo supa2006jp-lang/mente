@@ -40,6 +40,17 @@ export function transferDocument(payload){
  return {payload:{...payload,document:{...payload.document,features},chunks},transfer};
 }
 
+// Keep hot loops specialized. Interleaving double coordinates, integer
+// indices and float normals at the same array access slows down large files.
+function copyDouble(data,values,start,end){
+ for(let i=start;i<end;i++)values[i]=data[i];
+}
+function copyIndex(data,values,start,end){
+ for(let i=start;i<end;i++)values[i]=data[i];
+}
+function copyNormal(data,values,start,end){
+ for(let i=start;i<end;i++)values[i]=data[i];
+}
 function* restoreChunks(chunks,consume){
  const arrays=new WeakMap();
  for(let k=0;k<chunks.length;k++){
@@ -50,9 +61,10 @@ function* restoreChunks(chunks,consume){
   let values=arrays.get(data);
   if(!values){
    values=new Array(data.length);
+   const copy=data instanceof Uint32Array?copyIndex:data instanceof Float32Array?copyNormal:copyDouble;
    for(let start=0;start<data.length;start+=262144){
     const end=Math.min(start+262144,data.length);
-    for(let i=start;i<end;i++)values[i]=data[i];
+    copy(data,values,start,end);
     if(consume)yield;
    }
    arrays.set(data,values);

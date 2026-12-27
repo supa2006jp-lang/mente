@@ -1,6 +1,10 @@
 import {displayReceipts} from './display-receipts.js';
+import {omitResidentMeshes} from './display-memory.js';
 import {displayMeasures,repairDisplayEntries,streamDisplayEntries,prepareDisplaySave} from './project-display-repair.js';
 import {matchDisplayParts,prepareRepairTransfer,displayPacket} from './display-repair-store.js';
+import {displayWorkCosts,scheduleDisplay} from './display-schedule.js';
+import {displayStore,optionalStore} from './display-store.js';
+export {partitionDisplay} from './display-schedule.js';
 
 // A lane has a full independent OpenCascade heap. Use measured input size
 // and the browser's hardware hints to avoid launching one for small files.
@@ -11,22 +15,6 @@ export function displayLanes(entries,hardware=globalThis.navigator){
  for(const {output} of entries){bytes+=output.brep.length;triangles+=output.triangles.length/3;}
  if(bytes<1_500_000&&triangles<60000)return 1;
  return Math.min(entries.length,cores>=8&&memory>=8&&(bytes>=5_000_000||triangles>=200000)?3:2);
-}
-export function partitionDisplay(entries,count){
- const byShape=new Map();
- for(const entry of entries){
-  const key=entry.output.brep;
-  if(!byShape.has(key))byShape.set(key,[]);
-  byShape.get(key).push(entry);
- }
- const lanes=Array.from({length:count},()=>({weight:0,batch:[]}));
- const cost=group=>group[0].output.brep.length+group[0].output.triangles.length*24;
- const groups=[...byShape.values()].sort((a,b)=>cost(b)-cost(a));
- for(const group of groups){
-  const lane=lanes.reduce((a,b)=>a.weight<=b.weight?a:b);
-  lane.batch.push(...group);lane.weight+=cost(group);
- }
- return lanes.filter(l=>l.batch.length).map(l=>l.batch);
 }
 // A progress packet owns no CAD objects. Keep the parent's buffers for
 // verification and persistence. Only the final receipt is authoritative.
@@ -68,7 +56,7 @@ function remoteLane(){
      const records=p?p.slots.map(([featureIndex,outputIndex,k])=>({featureIndex,outputIndex,mesh:p.meshes[k]})):result.records;
      const expected=new Set(rows.map(slot));
      if(!records||records.some(r=>!r.mesh||!expected.delete(slot(r))))throw Error('表示形状が不足しています');
-     resolve({records,warnings:result.warnings});
+     resolve({records,warnings:result.warnings,costs:result.costs});
     }catch(error){reject(error);}
    };
    // Each batch only needs one reply. The parent streams the returned
@@ -83,7 +71,7 @@ const slot=({featureIndex,outputIndex})=>featureIndex+':'+outputIndex;
 
 // A free lane takes the next weighted group. Never split identical BReps
 // across engines. On a helper failure requeue just that batch locally.
-export async function runDisplayBatches(batches,count,local,remote,makeLane=remoteLane){
+export async function runDisplayBatches(batches,count,local,remote,makeLane=remoteLane,refresh){
  let cursor=0,fallbacks=0;
  const results=new Array(batches.length),failed=[];
  const concurrency=Math.min(count,batches.length);
@@ -91,6 +79,7 @@ export async function runDisplayBatches(batches,count,local,remote,makeLane=remo
   let work;
   try{
    while(cursor<batches.length){
+    refresh?.(cursor);
     const i=cursor++,batch=batches[i];
     if(child){
      try{
@@ -112,8 +101,16 @@ export async function runDisplayBatches(batches,count,local,remote,makeLane=remo
  for(const i of failed)results[i]=await local(batches[i]);
  return {results,lanes:concurrency-fallbacks,fallbacks};
 }
-export async function verifyDisplay(entries,spec,progress,{store,hardware,delegate,ensureReady}={}){
- const plan=await matchDisplayParts(entries,spec.displayTicket,store);
+export async function verifyDisplay(entries,spec,progress,{store=displayStore,hardware,delegate,ensureReady,getView}={}){
+ const ticket=spec.displayTicket;
+ const prior=ticket&&store.readCosts?optionalStore(()=>store.readCosts(ticket.revision),150):null;
+ // A partial request has both cached and uncached shapes. Start loading
+ // the engine while checking its cached neighbours. Pure references never
+ // initialize OpenCascade and still retry in full on a missing receipt.
+ const partial=spec.prepareSave==='early'&&entries.some(e=>e.reference)&&entries.some(e=>!e.reference);
+ const loading=partial&&ensureReady?Promise.resolve().then(ensureReady):null;
+ loading?.catch(()=>{}); // It may be unnecessary if a retry supersedes this job.
+ const plan=await matchDisplayParts(entries,ticket,store);
  // Hints are not proof. Verify the stored checksums and revision before
  // reporting even one result, or request a complete retry from the client.
  if(entries.some((e,i)=>e.reference&&!plan?.hits.has(plan.keys[i])))return {needDisplayGeometry:true};
@@ -121,6 +118,8 @@ export async function verifyDisplay(entries,spec,progress,{store,hardware,delega
  const notify=spec.streamDisplay&&progress?progress:null;
  const receipts=notify&&spec.streamReceipts?displayReceipts():null;
  const emit=entry=>sendDisplayPart(notify,entry,receipts);
+ const available=new Set(spec.available);
+ let residentParts=0;
  for(const [i,entry] of entries.entries()){
   const {featureIndex,outputIndex}=entry;
   order.set(featureIndex+':'+outputIndex,i);
@@ -129,29 +128,33 @@ export async function verifyDisplay(entries,spec,progress,{store,hardware,delega
   else{
    const entry={featureIndex,outputIndex,mesh:hit.mesh};
    if(hit.mesh)records.push(entry);
-   if(notify)emit(entry);
+   if(receipts&&hit.mesh&&hit.check&&available.has(hit.check)){
+    receipts.send(entry,hit.mesh,notify,hit.check);
+    residentParts++;
+   }else if(notify)emit(entry);
   }
  }
  const reusedParts=entries.length-pending.length;
- if(pending.length&&ensureReady)await ensureReady();
  const early=spec.prepareSave==='early';
- if(early)prepareDisplaySave(pending,progress);
  const count=early?displayLanes(pending,hardware):1;
- const batches=!pending.length?[]:count===1?[pending]:partitionDisplay(pending,Math.min(pending.length,count*12));
- if(notify&&batches.length>count){
-  // Helpers take the largest jobs first. Let the already initialized
-  // parent return one inexpensive shape while those workers start up.
-  // Keep entries with identical CAD sources together.
-  const last=batches.pop(),key=last.at(-1).output.brep;
-  const quick=last.filter(e=>e.output.brep===key);
-  const others=last.filter(e=>e.output.brep!==key);
-  if(others.length)batches.push(others);
-  batches.splice(count-1,0,quick);
- }
+ const costs=displayWorkCosts(entries,plan,await prior);
+ const {batches,deferred,refresh}=early
+  ?scheduleDisplay(pending,count,costs.cost,getView||(()=>spec.view),!!notify)
+  :{batches:pending.length?[pending]:[],deferred:0};
  let current=reusedParts;
  const next=()=>progress?.({stage:'保存された面の表示を確認しています',current:++current,total:entries.length});
- const options={prepareSave:early?false:spec.prepareSave};
- const local=batch=>notify?streamDisplayEntries(batch,next,options,emit):repairDisplayEntries(batch,next,options);
+ const options={prepareSave:early?false:spec.prepareSave,measure:!!plan};
+ let ready=false;
+ const local=async batch=>{
+  if(!ready){
+   ready=true;
+   // Helpers start their independent engines while the parent initializes.
+   if(ensureReady)await (loading||ensureReady());
+   if(early)prepareDisplaySave(pending,progress);
+  }
+  return notify?streamDisplayEntries(batch,next,options,emit):repairDisplayEntries(batch,next,options);
+ };
+ if(early&&!pending.length)prepareDisplaySave([],progress);
  const receive=async(batch,run)=>{
   const result=await run(batch);
   if(notify){
@@ -164,7 +167,10 @@ export async function verifyDisplay(entries,spec,progress,{store,hardware,delega
   current+=batch.length-1;next();
   return result;
  };
- const {results,lanes,fallbacks}=await runDisplayBatches(batches,count,local,receive,delegate?()=>delegate:remoteLane);
+ const {results,lanes,fallbacks}=await runDisplayBatches(batches,count,local,receive,delegate?()=>delegate:remoteLane,refresh);
+ const observations=costs.observations(results);
+ const saveCosts=ticket&&store.updateCosts&&observations.length
+  ?optionalStore(()=>store.updateCosts(ticket.revision,observations),300):null;
  for(const result of results){
   records.push(...result.records);warnings.push(...result.warnings);
  }
@@ -176,7 +182,8 @@ export async function verifyDisplay(entries,spec,progress,{store,hardware,delega
  }
  const transferred=await prepareRepairTransfer({
   records,checked:entries.length,warnings,compacted:results[0]?.compacted,
-  reusedParts,lanes,batches:batches.length,fallbacks
- },spec.displayTicket,store,plan);
- return receipts?receipts.finish(transferred,records):transferred;
+  reusedParts,residentParts,lanes,batches:batches.length,fallbacks,learnedParts:costs.learned(),deferredParts:deferred
+ },ticket,store,plan);
+ await saveCosts;
+ return receipts?receipts.finish(transferred,records):omitResidentMeshes(transferred,spec.available);
 }

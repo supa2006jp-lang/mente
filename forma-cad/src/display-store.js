@@ -144,6 +144,29 @@ function promoteMany(keys,revision){
 }
 export const displayStore={
  readMany,writeMany,promoteMany,
+ revision:()=>transact('readonly',({settings,done})=>done(settings.enabled?settings.revision:null)),
+ // At most 512 native shape digests (including engine and precision) and
+ // elapsed milliseconds. Settings and clearing apply to these samples too.
+ readCosts:revision=>transact('readonly',({options,settings,done})=>{
+  if(!settings.enabled||settings.revision!==revision)return;
+  const get=options.get('display-costs');
+  get.onsuccess=()=>done(get.result);
+ }),
+ updateCosts:(revision,samples)=>transact('readwrite',({options,settings})=>{
+  if(!settings.enabled||settings.revision!==revision)return;
+  const get=options.get('display-costs');
+  get.onsuccess=()=>{
+   const prior=Array.isArray(get.result)?get.result.filter(v=>Array.isArray(v)&&v.length===2):[];
+   const values=new Map(prior);
+   for(const [k,ms] of samples){
+    if(!Number.isFinite(ms)||ms<=0||typeof k!=='string'||k.length!==64)continue;
+    const old=values.get(k);
+    values.delete(k);
+    values.set(k,old>0&&Number.isFinite(old)?old*.35+ms*.65:ms);
+   }
+   options.put([...values].slice(-512),'display-costs');
+  };
+ }),
  readViewportMany:keys=>transact('readonly',({rows,settings,done})=>{
   if(!settings.enabled)return;
   const contents=new Map();
@@ -181,7 +204,7 @@ export const displayStore={
  },
  // Invalidate pending saves in this tab, other tabs and background workers.
  change:({enabled,clear=false})=>transact('readwrite',({rows,usage,options,settings,done})=>{
-  if(clear){rows.clear();usage.clear();}
+  if(clear){rows.clear();usage.clear();options.delete('display-costs');}
   const next={revision:settings.revision+1,enabled:enabled??settings.enabled};
   options.put(next,'settings');done(next);
  }),

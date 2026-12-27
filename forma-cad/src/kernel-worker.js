@@ -38,7 +38,12 @@ async function supportPreview(steps,job,phases){
   throw cancelledCadJob();
  }finally{steps.return();}
 }
+let activeDisplay;
 self.onmessage=({data})=>{
+ if(data.type==='displayView'){
+  if(activeDisplay?.id===data.id)activeDisplay.view=data.view;
+  return;
+ }
  if(data.type==='supersedeSupportPreview'){
   if(activeSupport?.id===data.id)activeSupport.superseded=true;
   return;
@@ -76,12 +81,16 @@ self.onmessage=({data})=>{
   };
   if(data.spec?.type!=='repairProjectDisplay')await ensureReady();
   if(data.type==='displayShard'||data.spec?.type==='repairProjectDisplay'){
-   const result=data.type==='displayShard'
-    ?await prepareRepairTransfer(data.stream?
-     await streamDisplayEntries(data.displayEntries,null,{},entry=>sendDisplayPart(progress,entry)):
-     repairDisplayEntries(data.displayEntries))
-    :await verifyDisplay(data.displayEntries??liveCadOutputs(data.features),data.spec,progress,{ensureReady});
-   self.postMessage({id:data.id,result},repairBuffers(result.packed));return;
+   const job=activeDisplay={id:data.id,view:data.spec?.view};
+   try{
+    const result=data.type==='displayShard'
+     ?await prepareRepairTransfer(data.stream?
+      await streamDisplayEntries(data.displayEntries,null,{measure:true},entry=>sendDisplayPart(progress,entry)):
+      repairDisplayEntries(data.displayEntries,null,{measure:true}))
+     :await verifyDisplay(data.displayEntries??liveCadOutputs(data.features),data.spec,progress,{ensureReady,getView:()=>job.view});
+    self.postMessage({id:data.id,result},repairBuffers(result.packed));
+   }finally{activeDisplay=null;}
+   return;
   }
   if(data.layoutCache)restoreLayoutGroupCache(data.layoutCache);
   if(data.spec?.type==='stlImport'){self.postMessage({id:data.id,result:convertStlImport(stlSession,data.spec,progress)});return;}

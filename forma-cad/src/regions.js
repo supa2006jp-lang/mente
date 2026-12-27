@@ -1,3 +1,4 @@
+import {separateSketchBands} from './sketch-reuse.js';
 import {ellipseInFrame,ellipseSteps,validEllipse,wholeEllipse} from './sketch-ellipse.js';
 import {preciseExtrusionGeometry,renderPreciseGeometry} from './precise-extrusion-geometry.js';
 import {splineSamples} from './spline-curve.js';
@@ -78,10 +79,28 @@ export function sketchPlaneGroups(features,withPaths=false){
  }
  return groups;
 }
-export function findRegions(features){
+export function findRegions(features,reuse){
  const textHoles=new Set(features.filter(f=>f.textOutline?.hole===true&&typeof f.textOutline.id==='string').map(f=>f.id));
- const groups=sketchPlaneGroups(features,true);
- const regions=[];for(const [groupKey,g] of groups){if(g.segments.length>20000)throw Error('スケッチが複雑すぎます。線の数を減らしてください。');const rings=facesForSegments(g.segments);const entries=rings.map(outer=>({outer,holes:[],area:ringArea(outer),parent:null}));for(const child of entries){const p=interiorPoint(child.outer);const parents=entries.filter(r=>r.area>child.area+EPS&&pointInRing(p,r.outer));if(parents.length){child.parent=parents.sort((a,b)=>a.area-b.area)[0];child.parent.holes.push(child.outer);}}
+ const regions=[];
+ for(const [groupKey,g] of sketchPlaneGroups(features,true)){
+  if(g.segments.length>20000)throw Error('スケッチが複雑すぎます。線の数を減らしてください。');
+  if(!reuse){regions.push(...solveBand(groupKey,g,textHoles));continue;}
+  for(const segments of separateSketchBands(g.segments,EPS)){
+   const key=JSON.stringify([groupKey,g.plane,g.frame,g.offset,g.ellipses,segments,[...textHoles]]);
+   const band=reuse.memo('band',key,()=>solveBand(groupKey,{...g,segments},textHoles),
+    rows=>rows.reduce((n,r)=>n+regionWeight(r),0),true);
+   regions.push(...band);
+  }
+ }
+ return regions;
+}
+export function regionWeight(r){
+ return 512+96*(r.outer.length+r.holes.reduce((n,h)=>n+h.length,0))+
+  32*(r.sourceIds?.length||0)+32*(r.overlapTargets?.length||0)+(r.overlapSource?regionWeight(r.overlapSource):0);
+}
+function solveBand(groupKey,g,textHoles){
+ const regions=[];
+ const rings=facesForSegments(g.segments);const entries=rings.map(outer=>({outer,holes:[],area:ringArea(outer),parent:null}));for(const child of entries){const p=interiorPoint(child.outer);const parents=entries.filter(r=>r.area>child.area+EPS&&pointInRing(p,r.outer));if(parents.length){child.parent=parents.sort((a,b)=>a.area-b.area)[0];child.parent.holes.push(child.outer);}}
   for(const e of entries){e.holes=mergeAdjacentRegionHoles(e.holes);
    const ellipses=[];
    const boundaryArea=(points,fallback)=>{
@@ -95,7 +114,6 @@ export function findRegions(features){
    // A font counter is empty space, not another selectable/extrudable island.
    if(textHoles.size){const outerSources=boundarySources({outer:e.outer,holes:[]},g.segments);if(outerSources.length&&outerSources.every(id=>textHoles.has(id)))continue;}
    regions.push({id:groupKey+':'+hash(canonical(e.outer)+e.holes.map(canonical).sort().join('/')),plane:g.plane,frame:g.frame,offset:g.offset,outer:e.outer,holes:e.holes,area,...(ellipses.length?{ellipses}:{}),sourceIds:boundarySources(e,g.segments)});}
- }
  return regions;
 }
 export function validateRegion(r){if(!r||!['XY','XZ','YZ','CUSTOM'].includes(r.plane)||!Number.isFinite(r.offset)||Math.abs(r.offset)>10000||!Array.isArray(r.outer)||!Array.isArray(r.holes)||r.holes.length>150)throw Error('領域データが不正です。');if(r.ellipses!==undefined&&(!Array.isArray(r.ellipses)||r.ellipses.length>151||!r.ellipses.every(validEllipse)))throw Error('楕円の輪郭データが不正です。');if(r.plane==='CUSTOM')validateFrame(r.frame);let total=0;for(const ring of [r.outer,...r.holes]){if(!Array.isArray(ring)||ring.length<3||(total+=ring.length)>20000||ring.some(p=>!Array.isArray(p)||p.length!==2||p.some(x=>!Number.isFinite(x)||Math.abs(x)>25000)))throw Error('輪郭データが不正です。');}return r;}

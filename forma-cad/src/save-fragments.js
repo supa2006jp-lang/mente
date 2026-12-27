@@ -99,6 +99,66 @@ function objectParts(object,encode){
  return result;
 }
 
+// Yield the same JSON as JSON.stringify for a version-1 project. Only walk
+// the mesh-bearing paths used by separateMeshBuffers. Other values retain
+// JSON's normal escaping, key order and undefined / null behaviour.
+export function* projectJsonPieces(document,chunks){
+ const fields=new WeakMap(),path=new Set();
+ for(const [owner,key,values] of chunks||[]){
+  if(!fields.has(owner))fields.set(owner,new Map());
+  fields.get(owner).set(key,values);
+ }
+ function* numbers(values,transferred){
+  yield '[';
+  const batch=16384;
+  for(let i=0;i<values.length;i+=batch){
+   if(i)yield ',';
+   let row;
+   if(transferred){
+    // A wire array originally was ordinary JSON. Avoid restoring millions
+    // of numbers just to serialize the document and discard the arrays.
+    row=new Array(Math.min(batch,values.length-i));
+    for(let j=0;j<row.length;j++)row[j]=values[i+j];
+   }else row=values.slice(i,i+batch);
+   yield JSON.stringify(row).slice(1,-1);
+  }
+  yield ']';
+ }
+ function* record(obj){
+  if(!obj||typeof obj!=='object'||Array.isArray(obj)||typeof obj.toJSON==='function'){
+   yield JSON.stringify(obj)??'null';return;
+  }
+  if(path.has(obj))throw TypeError('Converting circular structure to JSON');
+  path.add(obj);
+  yield '{';
+  let first=true;
+  for(const key of Object.keys(obj)){
+   const wire=fields.get(obj)?.get(key),value=wire??obj[key];
+   const list=(key==='features'||key==='outputs')&&Array.isArray(value);
+   const nested=(key==='cadResult'||key==='threadSource')&&value&&typeof value==='object';
+   const numeric=wire||(['vertices','normals','triangles'].includes(key)&&Array.isArray(value)&&value.length>=16384);
+   const literal=list||nested||numeric?null:JSON.stringify(value);
+   if(literal===undefined)continue;
+   if(!first)yield ',';
+   first=false;
+   yield JSON.stringify(key)+':';
+   if(list){
+    yield '[';
+    for(let i=0;i<value.length;i++){
+     if(i)yield ',';
+     yield* record(value[i]);
+    }
+    yield ']';
+   }else if(nested)yield* record(value);
+   else if(numeric)yield* numbers(value,wire);
+   else yield literal;
+  }
+  yield '}';
+  path.delete(obj);
+ }
+ yield* record(document);
+}
+
 // Worker lifetime is independent of the editor. A missing base must always
 // ask the caller for a complete document, never write an incomplete file.
 export function createSaveFragments({maxChars=160*1024*1024}={}){

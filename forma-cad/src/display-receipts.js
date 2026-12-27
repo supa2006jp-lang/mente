@@ -4,9 +4,9 @@ export function displayReceipts(){
  const posted=new WeakMap();
  let serial=0;
  return {
-  send(entry,mesh,progress){
+  send(entry,mesh,progress,resident){
    const {featureIndex,outputIndex}=entry,receipt=++serial;
-   progress({displayPart:{featureIndex,outputIndex,mesh,receipt}});
+   progress({displayPart:{featureIndex,outputIndex,...(resident?{resident}:{mesh}),receipt}});
    // If postMessage failed, or the batch was retried with a different mesh,
    // the final reply must still contain the complete data.
    posted.set(entry.mesh,[receipt,featureIndex,outputIndex]);

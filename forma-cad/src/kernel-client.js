@@ -1,4 +1,5 @@
 import {compactDisplayRequest} from './display-repair-store.js';
+import {displayMemory} from './display-memory.js';
 import {displayInbox} from './display-receipts.js';
 import {assetUrl} from './asset-url.js';
 import {LayoutCheckpoints} from './rib-layout-checkpoints.js';
@@ -107,6 +108,12 @@ export class KernelClient {
  cancelPreviews(){for(const [id,p] of [...this.pending])if(p.payload.spec?.type==='preview')this.cancel(id);}
  cancelExtrusionPreviews(){for(const [id,p] of [...this.pending])if(p.payload.spec?.type==='exactExtrusionPreview'||p.payload.spec?.type==='extrusionToolPreview'||p.payload.spec?.type==='extrusionJoinInspect'||p.payload.spec?.type==='barrierPreparedPreview'||p.payload.spec?.type==='preview'&&p.payload.spec.operation?.type==='extrusion')this.cancel(id);}
  cancelQueuedExtrusions(){for(const [id,p] of [...this.pending])if(id!==this.active&&(p.payload.spec?.type==='exactExtrusionPreview'||p.payload.spec?.type==='extrusionToolPreview'||p.payload.spec?.type==='extrusionJoinInspect'||p.payload.spec?.type==='barrierPreparedPreview'||p.payload.spec?.type==='preview'&&p.payload.spec.operation?.type==='extrusion'))this.cancel(id);}
+ updateDisplayView(view){
+  const id=this.active,p=this.pending.get(id);
+  if(p?.payload.spec?.type!=='repairProjectDisplay')return;
+  p.latestView=view;
+  if(p.postedDisplay)this.worker?.postMessage({type:'displayView',id,view});
+ }
  canCommitPreview(features,spec){
   return this.active===null&&this.pending.size===0&&ownsPreview(this.worker,features,spec);
  }
@@ -141,18 +148,23 @@ export class KernelClient {
    p.inputReuse=payload.commitInputs?.reused||((payload.previewTransfer?.reused||0)+(payload.previewTransfer?.deltaBytesSaved||0));
    if(payload.spec?.type==='sketchRegionAnalysis'&&payload.spec.ownedBuffers){
     // The caller provided disposable copies. Never detach viewport attributes.
-    const transfer=payload.spec.bodies.flatMap(b=>b.indices?[b.positions.buffer,b.indices.buffer]:[b.positions.buffer]);
+    const transfer=payload.spec.bodies.flatMap(b=>b.reference?[]:b.indices?[b.positions.buffer,b.indices.buffer]:[b.positions.buffer]);
     worker.postMessage({...payload,id},transfer);
     return;
    }
    if(payload.spec?.type==='repairProjectDisplay'){
-    const wire=displayRepairRequest(p.payload.features);
+    const wire=displayRepairRequest(p.payload.features,!p.fullGeometry&&payload.spec.displayTicket);
     if(wire){
      const receipts=payload.spec.streamDisplay&&!p.fullDisplay;
      p.display=receipts?displayInbox():null;
-     const post=packet=>worker.postMessage({id,spec:{...payload.spec,streamReceipts:!!receipts,streamDisplay:!!receipts},displayEntries:packet.entries},packet.transfer);
+     p.postedDisplay=false;
+     const post=packet=>{
+      worker.postMessage({id,spec:{...payload.spec,view:p.latestView||payload.spec.view,streamReceipts:!!receipts,streamDisplay:!!receipts,
+       available:p.fullDisplay||!payload.spec.displayTicket?[]:displayMemory.keys()},displayEntries:packet.entries},packet.transfer);
+      p.postedDisplay=true;
+     };
      const ticket=payload.spec.displayTicket;
-     if(ticket&&!p.fullGeometry&&wire.entries.length>1){
+     if(ticket&&!p.fullGeometry&&wire.entries.length>1&&!wire.entries.some(e=>e.reference)){
       const current=()=>this.active===id&&this.worker===worker&&this.pending.get(id)===p;
       compactDisplayRequest(wire,ticket,{current}).then(packet=>{
        if(current())post(packet);
@@ -172,7 +184,15 @@ export class KernelClient {
   if(data.layoutCheckpoint){this.layoutCheckpoints.add(data.layoutCheckpoint);return;}
   if(data.progress){
    if(pending.supportSuperseded)return;
-   if(data.progress.displayPart)pending.display?.accept(data.progress.displayPart);
+   const part=data.progress.displayPart;
+   if(part){
+    if(part.resident){
+     part.mesh=displayMemory.get(part.resident);
+     // A lost progress packet forces the final receipt to request a full response.
+     if(!part.mesh)return;
+    }else if(part.receipt&&pending.payload.spec.displayTicket)displayMemory.capture(part.mesh,pending);
+    pending.display?.accept(part);
+   }
    if(data.progress.preparedSave||data.progress.displayPart){pending.onProgress?.(data.progress);return;}
    const progress=pending.filletGuard.progress(data.progress);
    activity(this,data.id,pending,'progress',{progress});pending.onProgress?.(progress);return;
@@ -182,13 +202,14 @@ export class KernelClient {
    if(pending.fullGeometry){this.reset(Error('表示用の形状を再確認できませんでした'));return;}
    pending.fullGeometry=true;this.active=null;this.dispatch();return;
   }
-  if(data.result?.packed?.early&&!pending.display?.restore(data.result)){
+  if((data.result?.packed?.early&&!pending.display?.restore(data.result))||!displayMemory.restore(data.result)){
    // A dropped/invalid progress message must not produce a partial model.
    if(!pending.fullDisplay){
     pending.fullDisplay=true;this.active=null;this.dispatch();return;
    }
    this.reset(Error('表示結果が不足しています'));return;
   }
+  if(pending.payload.spec?.type==='repairProjectDisplay')displayMemory.remember(data.result?.packed);
   if(data.details?.code==='missing-preview-inputs'&&!pending.resent&&!pending.supportSuperseded){
    // The worker rejected the reference before the kernel ran. Retry exactly
    // once with the original full request, without discarding queued work.
@@ -204,6 +225,12 @@ export class KernelClient {
    }
    worker.terminate();this.worker=null;this.active=null;
    if(!pending.retry&&!pending.supportSuperseded){
+    if(pending.payload.spec?.type==='sketchRegionAnalysis'&&pending.payload.spec.ownedBuffers){
+     // The first transfer detached these snapshots. Ask the caller for
+     // fresh copies instead of retrying byte arrays owned by the old worker.
+     this.pending.delete(data.id);
+     pending.resolve({needBodies:true});this.dispatch();return;
+    }
     pending.retry={message:data.error,calculation:calculationState(pending)};
     pending.onProgress?.({stage:'計算エンジンを再起動しています',current:0,total:1});
     this.dispatch();return;

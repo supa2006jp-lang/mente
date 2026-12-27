@@ -1,3 +1,5 @@
+import {sketchMeshStamp} from './sketch-reuse.js';
+import {regionWeight} from './regions.js';
 import * as THREE from 'three';
 import Clipper from 'clipper-lib';
 import {basisFor,orderTrianglePaths} from './frames.js';
@@ -9,11 +11,37 @@ function path(ring,outer=true){const p=ring.map(([x,y])=>({X:Math.round(x*SCALE)
 
 // Shared by region partitioning and drawing snaps. Internal tessellation edges
 // disappear in the union; only the outline and hole contours remain.
-export function solidSketchSection(meshes,b,offset,{nativeSegments=null,heal=true,targets}={}){
- const coverage=[];
+export function solidSketchSection(meshes,b,offset,{nativeSegments=null,heal=true,targets,reuse,sectionKeys}={}){
+ const coverage=[],keys=sectionKeys||[],candidates=[];
  for(const mesh of meshes){
   if(!mesh.visible||!touchesSketchPlane(sketchSectionBounds(mesh),b.n,offset))continue;
   targets?.add(mesh.userData.bodyId);
+  if(!reuse||nativeSegments){collectCoverage(mesh,b,offset,nativeSegments,coverage);continue;}
+  const key=JSON.stringify([sketchMeshStamp(mesh),b.n.toArray(),b.u.toArray(),b.v.toArray(),offset]);
+  keys.push(key);candidates.push({mesh,key});
+ }
+ if(!reuse||nativeSegments)return combineCoverage(coverage,heal);
+ // An unchanged set of intersecting bodies shares the complete planar union.
+ // On a body edit retain the individual sections of unchanged neighbours.
+ return reuse.memo('union',JSON.stringify([keys,heal]),()=>{
+  for(const {mesh,key} of candidates){
+   const rows=reuse.memo('section',key,()=>{
+    const local=[];
+    collectCoverage(mesh,b,offset,null,local);
+    return local;
+   },paths=>paths.length*320);
+   for(const row of rows)coverage.push(row);
+  }
+  return combineCoverage(coverage,heal);
+ },paths=>paths.reduce((n,p)=>n+128+p.length*80,0));
+}
+function combineCoverage(coverage,heal){
+ const union=new Clipper.Clipper();union.AddPaths(orderTrianglePaths(coverage),Clipper.PolyType.ptSubject,true);let merged=[];
+ union.Execute(Clipper.ClipType.ctUnion,merged,Clipper.PolyFillType.pftNonZero,Clipper.PolyFillType.pftNonZero);
+ if(heal)for(const delta of [20,-20]){const expand=new Clipper.ClipperOffset(2),next=[];expand.AddPaths(merged,Clipper.JoinType.jtMiter,Clipper.EndType.etClosedPolygon);expand.Execute(next,delta);merged=next;}
+ return merged;
+}
+function collectCoverage(mesh,b,offset,nativeSegments,coverage){
   const g=preciseGeometry(mesh.geometry).applyMatrix4(mesh.matrixWorld),plane=new THREE.Plane(b.n,-offset);
   const segments=sectionSegments(g,plane),cap=sectionCap(segments,plane,{precision:g.attributes.position.array instanceof Float64Array});
   if(nativeSegments)for(let i=0;i<segments.length;i+=6){const a=new THREE.Vector3(...segments.slice(i,i+3)),c=new THREE.Vector3(...segments.slice(i+3,i+6));nativeSegments.push([[a.dot(b.u),a.dot(b.v)],[c.dot(b.u),c.dot(b.v)]]);}
@@ -26,11 +54,6 @@ export function solidSketchSection(meshes,b,offset,{nativeSegments=null,heal=tru
     if(Math.abs(Clipper.Clipper.Area(triangle))>1)coverage.push(triangle);
    }
   }}finally{cap.dispose();g.dispose();}
- }
- const union=new Clipper.Clipper();union.AddPaths(orderTrianglePaths(coverage),Clipper.PolyType.ptSubject,true);let merged=[];
- union.Execute(Clipper.ClipType.ctUnion,merged,Clipper.PolyFillType.pftNonZero,Clipper.PolyFillType.pftNonZero);
- if(heal)for(const delta of [20,-20]){const expand=new Clipper.ClipperOffset(2),next=[];expand.AddPaths(merged,Clipper.JoinType.jtMiter,Clipper.EndType.etClosedPolygon);expand.Execute(next,delta);merged=next;}
- return merged;
 }
 
 // Native section segments restore the precision lost by the polygon union.
@@ -60,15 +83,24 @@ export function sketchRegionHit(hits,bodyHit,{whole=false,throughBody=false}={})
 
 // Display/picking uses the solid's section on the sketch plane, never its
 // camera silhouette. The original profile is retained for exact BREP extrusion.
-export function sketchSolidOverlapRegions(regions,meshes,{includeOutside=false,includeUnsplit=false}={}){
+export function sketchSolidOverlapRegions(regions,meshes,{includeOutside=false,includeUnsplit=false,reuse}={}){
  const result=[],sections=new Map();
  for(const r of regions){
   const b=basisFor(r),key=[...b.n.toArray(),r.offset,...b.u.toArray(),...b.v.toArray()].join(',');
   if(!sections.has(key)){
-   const targets=new Set(),coverage=solidSketchSection(meshes,b,r.offset,{targets});
-   sections.set(key,{coverage,targets});
+   const targets=new Set(),sectionKeys=[],coverage=solidSketchSection(meshes,b,r.offset,{targets,reuse,sectionKeys});
+   sections.set(key,{coverage,targets,sectionKeys});
   }
-  const {coverage,targets}=sections.get(key);if(!coverage.length&&!includeUnsplit)continue;
+  const {coverage,targets,sectionKeys}=sections.get(key);if(!coverage.length&&!includeUnsplit)continue;
+  const build=()=>partitionSketchRegion(r,b,coverage,targets,includeOutside,includeUnsplit);
+  const patches=reuse?reuse.memo('partition',JSON.stringify([r,sectionKeys,includeOutside,includeUnsplit]),build,
+   list=>list.reduce((n,v)=>n+regionWeight(v),0),true):build();
+  result.push(...patches);
+ }
+ return result;
+}
+function partitionSketchRegion(r,b,coverage,targets,includeOutside,includeUnsplit){
+  const result=[];
   const trees=['inside',...(includeOutside?['outside']:[])].map(side=>{
    const clip=new Clipper.Clipper(),tree=new Clipper.PolyTree();
    clip.AddPaths([path(r.outer),...r.holes.map(h=>path(h,false))],Clipper.PolyType.ptSubject,true);
@@ -93,6 +125,5 @@ export function sketchSolidOverlapRegions(regions,meshes,{includeOutside=false,i
   }
   }
   for(const patch of patches)result.push({...patch,partitionCount:patches.filter(p=>p.partitionSide===patch.partitionSide).length});
- }
  return result;
 }

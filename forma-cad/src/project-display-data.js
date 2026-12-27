@@ -1,3 +1,21 @@
+import {takeDisplayInput} from './display-input.js';
+// Only the disposable, freshly restored repair records of a confirmed
+// opening can be handed over. They are independent from the saved input,
+// the previous editor, and the private typed arrays in display memory.
+export function openingDisplayMeshes(features,records){
+ if(!records?.length)return;
+ const ids=new Set(),adopt=new WeakSet();
+ for(const {featureIndex,outputIndex,mesh} of records){
+  const f=features[featureIndex],o=(f?.cadResult||f)?.outputs?.[outputIndex];
+  if(!o||o.vertices!==mesh.vertices||o.triangles!==mesh.triangles)continue;
+  ids.add(o.id);
+  for(const field of ['vertices','triangles','normals']){
+   if(Array.isArray(mesh[field])&&o[field]===mesh[field])adopt.add(o[field]);
+  }
+ }
+ return {ids,adopt};
+}
+
 export function bodyOutputIds(feature){
  const result=feature.cadResult||(feature.kind==='cadop'?feature:null);
  return result?result.outputs.map(output=>output.id):
@@ -38,10 +56,15 @@ export function needsProgressiveProjectDisplay(features){
 
 // Never detach editor arrays or send an entire undo history to the verifier.
 // Indices continue to name the original outputs, including superseded ones.
-export function displayRepairRequest(features){
+export function displayRepairRequest(features,ticket){
  const transfer=[],entries=[];
  for(const {featureIndex,outputIndex,output:o} of liveCadOutputs(features)){
   if(!o.vertices||!o.triangles)return;
+  const reference=takeDisplayInput(o,ticket);
+  if(reference){
+   entries.push({featureIndex,outputIndex,output:{id:o.id},reference});
+   continue;
+  }
   const vertices=new Float64Array(o.vertices),triangles=new Uint32Array(o.triangles);
   transfer.push(vertices.buffer,triangles.buffer);
   entries.push({featureIndex,outputIndex,output:{id:o.id,brep:o.brep,displayMesh:o.displayMesh,vertices,triangles}});

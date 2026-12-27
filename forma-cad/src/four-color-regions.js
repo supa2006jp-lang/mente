@@ -1,3 +1,4 @@
+import {colorRuns} from './paint-ranges.js';
 // One topology per body. Weld duplicated display vertices at CAD seams, then
 // connect triangles across a shared edge. A vertex contact alone is insufficient.
 function bodyTopology(parts){
@@ -151,15 +152,27 @@ export function createColorRegions(parts){
   details:(id,paint)=>topology(id).details(paint)};
 }
 
-export function paintedRegionFaces(parts,regions,limit,lowerSlot=()=>-1){
+export function paintedRegionFaces(parts,regions,limit,lowerSlot=()=>-1,track){
  const faceSlots=new Map(),partPaint=new Map(),paintedBodies=new Set(),under=new Map(),brushMasks=new Map();
+ const prior=track?.previous;
+ let order=0;
  for(const [region,rawSlot] of regions){
+  const shared=order++<track?.shared;
   paintedBodies.add(region.id);
   const slot=Math.min(rawSlot,limit-1);
   const targets=new Map();
   for(const run of region.runs){if(!targets.has(run.index))targets.set(run.index,[]);targets.get(run.index).push(run);}
   for(const [index,runs] of targets){
-   const part=parts[index];
+   const part=parts[index],ranges=track?.ranges.get(index),before=prior?.faceSlots.get(index);
+   if(before&&ranges&&(!ranges.length||track.append)){
+    if(!faceSlots.has(index)){
+     const copy=a=>ranges.length?a.slice():a;
+     faceSlots.set(index,copy(before));
+     under.set(index,copy(prior.under.get(index)));
+     brushMasks.set(index,copy(prior.brushMasks.get(index)));
+    }
+    if(!ranges.length||shared)continue;
+   }
    if(!faceSlots.has(index))faceSlots.set(index,new Int8Array(part.triangles.length/3).fill(-1));
    const values=faceSlots.get(index);
    if(!under.has(index)){
@@ -184,14 +197,23 @@ export function paintedRegionFaces(parts,regions,limit,lowerSlot=()=>-1){
  // exactly the last stroke on each face in both the native and 3MF paths.
  const offsets=new Map(),totals=new Map(),refined=new Set(parts.filter(p=>p.brushSteps?.length).map(p=>p.sourcePart??p.paintIndex));
  for(const [i,p] of parts.entries()){const src=p.sourcePart??i;if(!refined.has(src))continue;const start=totals.get(src)??0;offsets.set(i,start);totals.set(src,start+p.triangles.length/3);}
+ const encoded=new Map();
  for(const [index,slots] of faceSlots){
   const part=parts[index],source=part.sourcePart??index;
   if(!partPaint.has(source))partPaint.set(source,[]);
-  const runs=partPaint.get(source);
-  for(let i=0;i<slots.length;){
-   const start=i,slot=slots[i++];while(i<slots.length&&slots[i]===slot)i++;
-   if(slot>=0)runs.push({start:(offsets.get(index)??part.faceStart??0)+start,count:i-start,slot});
-  }
+  const runs=partPaint.get(source),base=offsets.get(index)??part.faceStart??0;
+  const segments=colorRuns(slots.length,i=>slots[i],prior?.encoded.get(index)??[],track?.ranges.get(index));
+  encoded.set(index,segments);
+  for(const {start,count,value} of segments)runs.push({start:base+start,count,slot:value});
  }
- return {faceSlots,partPaint,paintedBodies,brushMasks,under};
+ const layers={faceSlots,partPaint,paintedBodies,brushMasks,under};
+ if(track){
+  const faceChanges=new Map();
+  for(const [index,ranges] of track.ranges){
+   faceChanges.set(index,{from:prior.faceSlots.get(index),to:faceSlots.get(index),ranges});
+  }
+  layers.faceChanges=faceChanges;
+  track.commit({...layers,encoded});
+ }
+ return layers;
 }
