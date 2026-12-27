@@ -4,7 +4,7 @@ export const solidActionStyle=`
 #canvas-host:has(> .hole-snap-guide:not([hidden])) #center-markers.sketching { visibility:hidden; }
 /* The manual dimension popover lives above the canvas. Keep the snap
    target and its label visible while the pointer is positioning a hole. */
-body:has(#canvas-host > .hole-snap-guide:not([hidden])):has(#canvas-host canvas:hover) > .dimension-aid { visibility:hidden; }
+body:has(#canvas-host > .hole-snap-guide[data-snap-visible]):has(#canvas-host canvas:hover) > .dimension-aid { visibility:hidden; }
 .hole-snap-guide svg { position:absolute;inset:0;width:100%;height:100%; }
 .hole-snap-guide path { fill:none;stroke:white;stroke-width:3.5;stroke-opacity:.94; }
 .hole-snap-guide path+path { stroke:#057260;stroke-width:2;stroke-dasharray:6 4; }

@@ -1,8 +1,9 @@
 import {createProjectLibraryStore} from './project-library-store.js';
-import {encodeProjectDocument} from './document-jobs.js';
+import {encodeProjectDocument,prepareDraft,restoreDraft} from './document-jobs.js';
 
 export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
- const store=createProjectLibraryStore({databaseName:'forma-cad-project-drafts-v1'});
+ const store=createProjectLibraryStore({databaseName:'forma-cad-project-drafts-v1',drafts:true});
+ let base=null;
  const button=document.createElement('button');
  button.id='project-draft-open';button.type='button';button.textContent='前回の作業を復元';button.hidden=true;
  const indicator=document.createElement('small');
@@ -30,9 +31,10 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
     if(restoring)return;
     restoring=true;load.disabled=remove.disabled=true;
     try{
-     const text=await store.read(entry.id);
+     const snapshot=await store.readDraft(entry.id);
+     const text=await restoreDraft(snapshot);
      if(!text)throw Error('下書きが見つかりません');
-     await restore(entry,text,()=>dialog.open);
+     await restore(snapshot.entry,text,()=>dialog.open);
      dialog.close();notify('下書きから作業を復元しました');
     }catch(error){status.textContent=error.message;}
     finally{restoring=false;load.disabled=remove.disabled=false;}
@@ -50,13 +52,27 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
  function flush(){
   clearTimeout(timer);timer=null;
   if(!latest)return;
-  const snapshot={...latest,document:structuredClone(latest.document)};
+  const generation=last,snapshot={...latest,document:structuredClone(latest.document)};
   latest=null;
   enqueue(async()=>{
    const {document,name,compressed,id:entryId,replaceId}=snapshot;
-   const encoded=await encodeProjectDocument(document,{compress:true,draft:true});
-   await store.write({id:entryId,name,compressed,savedAt:snapshot.savedAt,featureCount:document.features.length,bytes:encoded.bytes},encoded.text,{replaceId});
-   if(last?.snapshot?.savedAt===snapshot.savedAt){
+   const token=crypto.randomUUID(),prior=base?.id===entryId?base:null;
+   let encoded=await prepareDraft(document,{base:prior?.token,count:prior?.count,token});
+   const entry={id:entryId,name,compressed,savedAt:snapshot.savedAt,featureCount:document.features.length};
+   let written=false;
+   if(encoded.delta&&prior){
+    written=await store.writeChanges({...entry,base:prior.token,patch:token,bytes:prior.bytes+encoded.bytes},encoded.text);
+    if(written)base={...prior,count:prior.count+1};
+   }
+   if(!written){
+    if(encoded.delta)encoded=await encodeProjectDocument(document,{compress:true,draft:true});
+    await store.write({...entry,base:token,bytes:encoded.bytes},encoded.text,{replaceId});
+    base={id:entryId,token,count:0,bytes:encoded.bytes};
+   }
+   if(last===generation){
+    indicator.dataset.saveRevision=token;
+    indicator.dataset.saveMode=written?'changes':'full';
+    indicator.dataset.writtenBytes=String(encoded.bytes);
     indicator.hidden=false;
     indicator.textContent='下書き保存済み';
     indicator.title=new Date(snapshot.savedAt).toLocaleString('ja-JP');
@@ -65,7 +81,7 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
    for(const row of older)await store.remove(row.id);
   }).catch(error=>{
    status.textContent='下書きを保存できません：'+error.message;
-   if(last?.snapshot?.savedAt===snapshot.savedAt){last=null;indicator.hidden=false;indicator.textContent='下書き保存失敗';indicator.title=error.message;}
+   if(last===generation){last=null;indicator.hidden=false;indicator.textContent='下書き保存失敗';indicator.title=error.message;}
   });
  }
  function observe(){
@@ -78,7 +94,7 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
   const key=JSON.stringify([next.document.drawing,next.document.measurements,next.document.printProfile,next.document.recoveryRevision,next.name]);
   if(last?.id===id&&last.features===next.document.features&&last.values===next.document.namedDimensions&&last.sculpt===next.document.sculptDraft&&last.workspace===next.document.chatWorkspace&&last.key===key)return;
   latest={...next,id,replaceId,savedAt:Date.now()};
-  last={id,features:next.document.features,values:next.document.namedDimensions,sculpt:next.document.sculptDraft,workspace:next.document.chatWorkspace,key,snapshot:latest};
+  last={id,features:next.document.features,values:next.document.namedDimensions,sculpt:next.document.sculptDraft,workspace:next.document.chatWorkspace,key};
   indicator.hidden=false;
   indicator.textContent='下書き保存中…';
   indicator.removeAttribute('title');
@@ -87,10 +103,12 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
  }
  function leave(previousId=null){
   flush();
+  base=null;
   id=crypto.randomUUID();replaceId=previousId;indicator.hidden=true;
   queue.then(refresh).catch(()=>{});
  }
  function saved(){
+  base=null;
   clearTimeout(timer);timer=null;latest=null;last=null;
   indicator.hidden=true;
   const current=id,previous=replaceId;

@@ -7,7 +7,6 @@ import {stlMeshSnapshot,createPreciseStl} from './stl-export-mesh.js';
 import {refreshLinkedExportBodies} from './linked-copies.js';
 import {variantColorParts} from './variant-colors.js';
 import {readPrintProfile} from './project-session.js';
-import {packColor3mf} from './color-3mf.js';
 import {zipSync,strToU8} from 'three/addons/libs/fflate.module.js';
 const filename=s=>String(s).replace(/[<>:"/\\|?*\u0000-\u001f]/g,'_').replace(/[. ]+$/,'').slice(0,70)||'サイズ';
 export function variantArchive(rows,files,format,printProfile){const packed={...files,'結果.json':strToU8(JSON.stringify({units:'mm',format,printProfile:readPrintProfile(printProfile),rows},null,2))};return {rows,files,bytes:zipSync(packed,{level:1})};}
@@ -24,7 +23,7 @@ export async function generateVariants({features,dimensions,rules,sets,format,ru
   try{
    const candidate=prepared.get(set.id)||await prepareVariant({features,dimensions,rules,set,run}),values=candidate.values,next=candidate.features;current();meshes=rebuild(next);let bytes;
    if(format==='stl'){let bodies=stlMeshSnapshot(next,meshes,new Set(meshes.keys()));bodies=await refreshLinkedExportBodies(next,bodies,run);current();const data=await createPreciseStl(bodies,run,{isCurrent});bytes=new Uint8Array(data.buffer,data.byteOffset,data.byteLength);}
-   else{const parts=await variantColorParts(next,meshes,run,isCurrent);current();bytes=packColor3mf(parts,{assemblyName:set.name,printProfile:readPrintProfile(printProfile)}).data;}
+   else{const parts=await variantColorParts(next,meshes,run,isCurrent);const {packColor3mf}=await import('./color-3mf.js');current();bytes=packColor3mf(parts,{assemblyName:set.name,printProfile:readPrintProfile(printProfile)}).data;}
    current();if(total+bytes.byteLength>256*1024*1024)throw Error('一括出力の合計が256 MBを超えます。セット数を減らしてください。');total+=bytes.byteLength;
    const name=String(i+1).padStart(2,'0')+'_'+filename(set.name)+'.'+format;files[name]=bytes;rows[i]={name:set.name,status:'ok',file:name,bytes:bytes.byteLength,values};
   }catch(e){current();rows[i]={name:set.name,status:'error',error:e.message};}finally{meshes?.forEach(b=>b.geometry.dispose());}

@@ -1,11 +1,11 @@
-import {color3mfPreviewParts} from './color-3mf.js';
+import {color3mfPreviewParts} from './color-3mf-parts.js';
 import {colorChoiceLabel,colorChoiceRgb} from './color-choice.js';
 import {colorSurfaceAreas,matchFilamentSlots} from './filament-palette.js';
 import {createFourColorSettings} from './four-color-settings.js';
 import {createFilamentPresetControls} from './four-color-presets.js';
 import {createColorRegions,paintedRegionFaces} from './four-color-regions.js';
 import {createPaintSpatialIndex,printedFaceSlot} from './four-color-spatial.js';
-import {bambuModelPlacement} from './bambu-a1-mini-project.js';
+import {bambuModelPlacement} from './bambu-preview.js';
 import {brushStroke,mirrorBrushHit,namedMirrorPlane,plateCenter,refinedPrintSources} from './four-color-brush.js';
 import {createSurfacePaintTools} from './surface-paint-tools.js';
 

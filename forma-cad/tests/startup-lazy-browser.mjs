@@ -3,6 +3,7 @@ import {readFile} from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import {chromium} from 'playwright';
+import {KernelClient} from '../src/kernel-client.js';
 import * as R from 'replicad';
 import init from '../node_modules/replicad-opencascadejs/dist/replicad_single.js';
 
@@ -10,7 +11,11 @@ R.setOC(await init({wasmBinary:await readFile('node_modules/replicad-opencascade
 const shape=R.makeBox([0,0,0],[60,40,20]);
 const box={id:'box',brep:shape.serialize(),...shape.mesh({tolerance:.1,angularTolerance:.2})};
 shape.delete();
-const project={format:'forma-cad',version:1,units:'mm',features:[{kind:'cadop',id:'fixture',name:'Test box',remove:[],outputs:[box]}]};
+// A single body deliberately disables the snap-lid entry point.
+const top=R.makeBox([0,0,20],[60,40,30]);
+const lid={id:'lid',brep:top.serialize(),...top.mesh({tolerance:.1,angularTolerance:.2})};
+top.delete();
+const project={format:'forma-cad',version:1,units:'mm',features:[{kind:'cadop',id:'fixture',name:'Test box',remove:[],outputs:[box,lid]}]};
 
 const dist=path.resolve(process.argv[2]||'dist');
 const types={'.html':'text/html;charset=utf-8','.js':'text/javascript','.css':'text/css','.wasm':'application/wasm','.json':'application/json'};
@@ -52,7 +57,7 @@ try{
   throw e;
  });
  assert.deepEqual(await present(),[]);
- for(const id of ['drawing','print-support','rib-auto-layout','snap-lid','slide-lid','ball-joint','boss-joint','cylinder-hinge']){
+ for(const id of ['drawing','print-support','rib-auto-layout','snap-lid','slide-lid','ball-joint','boss-joint','cylinder-hinge','print-layout']){
   const dialog=page.locator('#'+id+'-dialog');
   for(let pass=0;pass<2;pass++){
    await click(id+'-tool');
@@ -75,5 +80,46 @@ try{
  assert.match(await page.locator('#toast').textContent(),/サンプルです/);
  assert.equal(await page.locator('#body-count').textContent(),'1');
  console.log('Built-in example prepared after request');
+ // Use the shipped worker with real BREP geometry. A changed radius must
+ // still be evaluated by the kernel when only the input has been reused.
+ const messages=[];
+ await page.evaluate(src=>{
+  window.testKernel=new Worker('kernel-worker.js'+new URL(src,location.href).search,{type:'module'});
+ },version);
+ const kernel=new KernelClient(()=>({
+  terminate(){},
+  postMessage(data){
+   messages.push(data);
+   page.evaluate(data=>new Promise((resolve,reject)=>{
+    const worker=window.testKernel;
+    worker.onerror=e=>reject(Error(e.message));
+    worker.onmessage=e=>{
+     if(!e.data.progress&&!e.data.layoutCheckpoint)resolve(e.data);
+    };
+    worker.postMessage(data);
+   }),data).then(reply=>this.onmessage({data:reply}),error=>this.onerror(error));
+  }
+ }));
+ try{
+  const spec={id:'rounded',type:'fillet',target:'box',radius:1};
+  const first=await kernel.run(project.features,{type:'preview',operation:spec});
+  assert.ok(kernel.canCommitPreview(project.features,spec));
+  const revised={...spec,radius:2};
+  const result=await kernel.run(project.features,revised);
+  assert.ok(messages[1].commitInputs.reused>0);
+  assert.equal(messages[1].features[0].outputs[0].brep,null);
+  kernel.reset();
+  const normal=await kernel.run(project.features,revised);
+  assert.equal(messages.at(-1).commitInputs,undefined);
+  assert.equal(messages.at(-1).features[0].outputs[0].brep,box.brep);
+  assert.ok(result.outputs[0].brep);
+  assert.notDeepEqual(result.outputs[0].vertices,first.outputs[0].vertices);
+  assert.deepEqual(result.outputs[0].vertices,normal.outputs[0].vertices);
+  assert.equal(result.outputs[0].brep,normal.outputs[0].brep);
+  console.log('PASS verified BREP reuse for a changed fillet radius',messages[1].commitInputs.reused,'bytes');
+ }finally{
+  kernel.reset();
+  await page.evaluate(()=>window.testKernel.terminate());
+ }
  assert.deepEqual(errors,[]);
 }finally{await browser.close();server.closeAllConnections();server.close();}

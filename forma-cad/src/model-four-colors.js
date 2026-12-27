@@ -1,6 +1,6 @@
 import {bodyColorHex,bodyColorValue,faceColorsByBody} from './body-appearance.js';
 import {bodyPaint,facePaintReference} from './body-face-paint.js';
-import {colorMeshSnapshot} from './color-3mf.js';
+import {colorMeshSnapshot} from './color-3mf-parts.js';
 import {mappedColor} from './filament-palette.js';
 import {currentBodyMeshRecords} from './mesh-quality.js';
 import {bodyOutputIds} from './project-display-data.js';

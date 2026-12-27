@@ -28,6 +28,16 @@ export function encodeProjectDocument(document,{draft=false,...options}={}){
   return perform(draft?drafts:files,{action:'encode',document:data,options:settings},()=>encode(data,settings));
  });
 }
+export function prepareDraft(document,options){
+ const fallback=()=>encode(document,{compress:true});
+ return measureWork('下書きの自動保存',()=>supported()
+  ?perform(drafts,{action:'draft',document,options},fallback):fallback());
+}
+export async function restoreDraft(snapshot){
+ if(!snapshot?.entry.patch)return snapshot?.text;
+ const fallback=async()=>(await import('./draft-changes.js')).mergeDraft(snapshot);
+ return supported()?perform(drafts,{action:'restoreDraft',options:snapshot},fallback):fallback();
+}
 export async function displayVerification(key){
  if(!key)return null;
  const read=await optionalStore(()=>displayStore.read(key));

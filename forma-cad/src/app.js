@@ -15,10 +15,7 @@ import {selectedRibFeature} from './rib-context-feature.js';
 import {addRibContextOptions} from './rib-context-options.js';
 import {createRibSupportEntry} from './rib-support-entry.js';
 import {layoutGeometrySpec} from './rib-layout-review-store.js';
-import {packLayoutProduction} from './rib-layout-print-pack.js';
 import {installLayoutHistoryRepair} from './rib-layout-history-repair.js';
-import {packRibPlateFiles,prepareRibLayoutExport} from './rib-layout-export.js';
-import {createRibAutoLayoutDialog} from './rib-auto-layout-dialog.js';
 import {readRibTrials} from './reinforcement-rib-trials.js';
 import {readRibPresets} from './reinforcement-rib-presets.js';
 import {ribGeometryKey} from './reinforcement-rib-refresh.js';
@@ -85,8 +82,11 @@ import {createAutoColorDialog,createBodyColorDialog} from './body-color-dialog.j
 import {automaticColorPlan} from './automatic-body-colors.js';
 import {colorChoiceLabel,colorChoiceRgb,isClearColor} from './color-choice.js';
 import {setSlideLidTransparency} from './slide-lid-transparency.js';
-import {colorMeshSnapshot,color3mfPreviewParts,color3mfRepairMessage,packColor3mf,packColor3mfAsync,prepareColor3mfParts} from './color-3mf.js';
-import {bambuModelPlacement,bambuPreviewParts,bambuOuterLineWidth} from './bambu-a1-mini-project.js';
+import {colorMeshSnapshot,color3mfPreviewParts,color3mfRepairMessage,prepareColor3mfParts} from './color-3mf-parts.js';
+const packColor3mfAsync=async(...args)=>(await import('./color-3mf.js')).packColor3mfAsync(...args);
+const packRibPlateFiles=async(...args)=>(await import('./rib-layout-export.js')).packRibPlateFiles(...args);
+const prepareRibLayoutExport=async(...args)=>(await import('./rib-layout-export.js')).prepareRibLayoutExport(...args);
+import {bambuModelPlacement,bambuPreviewParts,bambuOuterLineWidth} from './bambu-preview.js';
 import {installProjectDrafts} from './project-drafts.js';
 import {readNamedDimensions,namedDimensionBinding,linkedDimensionFields,planNamedDimensionChange} from './named-dimensions.js';
 import {installFavoriteCommands} from './favorite-commands.js';
@@ -144,7 +144,6 @@ import {createExport3mfPreview} from './export-3mf-preview.js';
 import {supportAutoFaceColor,supportAutoFaceLabel,supportAutoFaceMessage} from './print-support-auto-faces.js';
 import {createCadWorkflow} from './cad-workflow.js';
 const outputDialog=onFirstOpen(()=>createExportDialog({createPreview:createExport3mfPreview}));
-import {createReinforcementRibDialog} from './reinforcement-rib-dialog.js';
 let reinforcementRibController,ribRemovalController;
 import {faceShortcut} from './print-support-shortcut.js';
 import {deferredTool,lazyEditor,cancelEditorOpen} from './deferred-tool.js';
@@ -245,7 +244,7 @@ function featureDimensionLinks(feature,hole=false){
  }
  return Object.keys(links).length?links:undefined;
 }
-import {setTreeRows,forgetTreeRow,syncChildren} from './tree-rows.js';
+import {setTreeRows,forgetTreeRow,syncChildren,installTreeRendering,windowTreeRows} from './tree-rows.js';
 import {captureHistory,restoreHistory} from './document-history.js';
 function historySnapshot(previous=past.at(-1)){
  const snapshot=captureHistory(features,previous);
@@ -270,8 +269,6 @@ import {installThreadActions} from './thread-actions.js';
 import {threadMateDialog} from './thread-mate-dialog.js';
 import {createNutPocketDialog} from './nut-pocket-dialog.js';
 let threadActions=null,threadMateController=null,nutPocketController=null;
-import {ballJointDialog} from './ball-joint-dialog.js';
-import {cylinderHingeDialog} from './cylinder-hinge-dialog.js';
 import {cadErrorAdvice} from './cad-error-advice.js';
 import {createSelectedPointMarker,pointReferenceLabel} from './selected-point.js';
 import {createFaceExtrudeShortcut} from './face-extrude-shortcut.js';
@@ -286,14 +283,10 @@ import {screenVertexCandidates} from './vertex-points.js';
 import {createPointDistance} from './point-distance.js';
 import {allMeshHits,screenEdgeCandidates,screenMidpointCandidates,selectionCandidates,edgeCandidateKey} from './selection-candidates.js';
 import {createSelectionPicker} from './selection-picker.js';
-import {printLayoutDialog} from './print-layout-dialog.js';
 import {PRINT_PLATE_SIZE,printPlacementMatrix} from './print-layout.js';
 import {installHistoryReferenceRepair} from './history-reference-repair.js';
 import {createPrintDimensionsView} from './print-dimensions-view.js';
 let printDimensionsView=null;
-import {snapLidDialog} from './snap-lid-dialog.js';
-import {slideLidDialog} from './slide-lid-dialog.js';
-import {bossJointDialog} from './boss-joint-dialog.js';
 import {simpleBossDialog} from './simple-boss-dialog.js';
 let simpleBossController=null;
 import {qrCodeDialog} from './qr-code-dialog.js';
@@ -361,6 +354,7 @@ import {createCoilSection} from './coil-section.js';
 import {createCoilPrintTools} from './coil-print-tools.js';
 import {coilOpeningLimit,coilOpeningTransform} from './coil-opening.js';
 import {accelerateMeshPicking} from './mesh-picking.js';
+import {pickBodies} from './body-picking.js';
 import {nearbyPoints} from './screen-locality.js';
 import {denseBody,prepareDetail,restoreOutline,warmSelection,queryRelated} from './viewport-details.js';
 import {beginWork,measureWork,workOutcome} from './work-timings.js';
@@ -608,8 +602,10 @@ function applyPreviousUnextrudedSettings(){
  if($('operation').value==='join')updateTargets(ALL_BODIES_TARGET);
 }
 function syncUnextrudedOptions(){
- const targets=availableTargets();unextrudedTargetIds=unextrudedTargetIds.filter(id=>targets.some(target=>target.id===id));
- unextrudedOptionsUI.sync({active:stage==='extrusion'&&$('unextruded-only').checked&&!regionPayload?.overlapSource,busy:extrusionBusy||stage!=='extrusion',mode:unextrudedTargetMode,ids:unextrudedTargetIds,targets,remember:unextrudedPreferences.enabled});
+ const active=stage==='extrusion'&&$('unextruded-only').checked&&!regionPayload?.overlapSource;
+ if(!active){unextrudedOptionsUI.sync({active:false});return;}
+ const targets=availableTargets(),available=new Set(targets.map(t=>t.id));unextrudedTargetIds=unextrudedTargetIds.filter(id=>available.has(id));
+ unextrudedOptionsUI.sync({active,busy:extrusionBusy||stage!=='extrusion',mode:unextrudedTargetMode,ids:unextrudedTargetIds,targets,remember:unextrudedPreferences.enabled});
 }
 function showUnextrudedDimensions(batch,{results,checking=false}={}){
  if(!batch.every(feature=>feature.unextrudedOnly))return;
@@ -690,8 +686,8 @@ function setExtrusionAssessment(state,message,ids=[]){
 function syncExtrusionConfirm(){if(stage!=='extrusion'||pendingExtrude)return;const disabled=extrusionBusy||autoCutPending||!['valid','draft'].includes(extrusionAssessment);$('apply').disabled=disabled;$('extrude-distance').querySelector('[type=submit]').disabled=disabled;}
 function assertExtrusionReady(){if(stage==='extrusion'&&autoCutPending)throw Error('重なりを確認しています。操作を手動で選択することもできます');if(stage==='extrusion'&&!['valid','draft'].includes(extrusionAssessment))throw Error($('extrusion-target-status').textContent||'加工できるか確認しています。');}
 function syncExtrusionTargetChecks(){
- const active=stage==='extrusion'&&(!['new','newHoles'].includes($('operation').value)||$('overlap-only').checked)&&$('target').value===SELECTED_BODIES_TARGET,targets=availableTargets();
- for(const prefix of ['','viewport-']){const box=$(prefix+'target-bodies');box.hidden=!active;if(!active)continue;const container=box.querySelector('div');const signature=JSON.stringify(targets.map(t=>[t.id,t.name]));if(container.dataset.signature!==signature){container.replaceChildren();for(const body of targets){const label=document.createElement('label'),input=document.createElement('input');input.type='checkbox';input.value=body.id;input.setAttribute('aria-label',body.name+'を加工対象にする');label.append(input,document.createTextNode(body.name));container.append(label);}container.dataset.signature=signature;}for(const input of container.querySelectorAll('input'))input.checked=extrusionTargetBodies.includes(input.value);}
+ const active=stage==='extrusion'&&(!['new','newHoles'].includes($('operation').value)||$('overlap-only').checked)&&$('target').value===SELECTED_BODIES_TARGET,targets=active?availableTargets():[];
+ for(const prefix of ['','viewport-']){const box=$(prefix+'target-bodies');if(box.hidden===active)box.hidden=!active;if(!active)continue;const container=box.querySelector('div');const signature=JSON.stringify(targets.map(t=>[t.id,t.name]));if(container.dataset.signature!==signature){container.replaceChildren();for(const body of targets){const label=document.createElement('label'),input=document.createElement('input');input.type='checkbox';input.value=body.id;input.setAttribute('aria-label',body.name+'を加工対象にする');label.append(input,document.createTextNode(body.name));container.append(label);}container.dataset.signature=signature;}for(const input of container.querySelectorAll('input'))input.checked=extrusionTargetBodies.includes(input.value);}
 }
 
 let preview=null,sketchMarker=null,toastTimer,extrusionDrag=null,taperDrag=null;
@@ -1126,7 +1122,11 @@ document.querySelectorAll('[data-mode]').forEach(b=>{b.classList.toggle('active'
  $('apply').textContent=isSketch?(selected?'変更を適用':'スケッチを終了'):selected?'変更を適用':'OK';$('apply').disabled=stage==='model'||(stage==='extrusion'&&pendingExtrude);
  $('solid-tool').classList.toggle('active',stage==='extrusion'&&mode==='solid'&&$('operation').value!=='cut');$('cut-tool').classList.toggle('active',stage==='extrusion'&&$('operation').value==='cut');$('thin-tool').classList.toggle('active',stage==='extrusion'&&mode==='thin');
  $('view-subtitle').textContent=isSketch?'スケッチ / 線で作図':'デザイン / ソリッド';
- for(const el of document.querySelectorAll('.extrusion-only input,.extrusion-only select'))el.disabled=isSketch||stage==='model';syncBarrierSelection();$('region-selection').textContent=chosenRegion?(selectedRegions.length||1)+' 領域を選択 · '+fmt(selectedRegions.length?selectedRegions.reduce((sum,r)=>sum+r.area,0):chosenRegion.area)+' mm²':regionPayload?'保存済みの領域':'閉じた領域をクリックして選択';
+ const disableExtrusion=isSketch||stage==='model';
+ for(const el of document.querySelectorAll('.extrusion-only input,.extrusion-only select')){
+  if(el.disabled!==disableExtrusion&&!el.closest('.unextruded-options,[id$="barrier-selection-options"]'))el.disabled=disableExtrusion;
+ }
+ syncBarrierSelection();$('region-selection').textContent=chosenRegion?(selectedRegions.length||1)+' 領域を選択 · '+fmt(selectedRegions.length?selectedRegions.reduce((sum,r)=>sum+r.area,0):chosenRegion.area)+' mm²':regionPayload?'保存済みの領域':'閉じた領域をクリックして選択';
  if(regionPayload?.overlapSource||$('unextruded-only').checked)$('overlap-only').disabled=true;
  $('unextruded-only').disabled=stage!=='extrusion'||extrusionBusy||!!regionPayload?.overlapSource||mode!=='solid'||profile!=='region'||!['new','join'].includes($('operation').value)||!availableTargets().length;syncUnextrudedOptions();syncProfileOffsetControls();
  syncThinFloor();
@@ -1445,6 +1445,7 @@ function bodyRenameButton(id){
  };
  return button;
 }
+installTreeRendering(document);
 let bodyRowCache=new Map(),timelineRowCache=new Map();
 function refreshTreeEye(eye,shown,label='ソリッド'){
  if(eye.getAttribute('aria-pressed')===String(shown))return;
@@ -1511,6 +1512,7 @@ function reconcileBodyRows(splitStyles,facePaintEntries){
   next.set(id,cached);
  }
  bodyRowCache=next;
+ windowTreeRows($('bodies'),next.size);
  setTreeRows($('bodies'),[...next.values()].map(item=>item.row));
 }
 function reconcileTimeline(){
@@ -1559,6 +1561,7 @@ function reconcileTimeline(){
   next.set(id,cached);timeline.set(id,cached.row);
  });
  timelineRowCache=next;
+ windowTreeRows($('features'),next.size);
  if(historyOrganizer)historyOrganizer.refresh(timeline);else syncChildren($('features'),[...timeline.values()]);
 }
 function syncTreeActions(){
@@ -1772,7 +1775,7 @@ function pickingSolidExtrusionProfile(){return stage==='model'&&pendingExtrude&&
 function pickProfileRegion(event){
  if(!regionGroup.children.some(m=>m.userData.region))return null;
  const rect=renderer.domElement.getBoundingClientRect();pointer.set((event.clientX-rect.left)/rect.width*2-1,1-(event.clientY-rect.top)/rect.height*2);raycaster.setFromCamera(pointer,camera);
- return sketchRegionHit(raycaster.intersectObjects(regionGroup.children.filter(m=>m.userData.region),false),raycaster.intersectObjects([...meshes.values()].filter(m=>m.visible),false)[0],{whole:event.altKey,throughBody:pickingSolidExtrusionProfile()});
+ return sketchRegionHit(raycaster.intersectObjects(regionGroup.children.filter(m=>m.userData.region),false),pickBodies(raycaster,meshes)[0],{whole:event.altKey,throughBody:pickingSolidExtrusionProfile()});
 }
 let hoveredRegionMesh=null,regionHoverStyle=null,regionHoverTime=0;
 const regionHoverLabel=document.createElement('div');regionHoverLabel.id='region-hover-label';regionHoverLabel.hidden=true;regionHoverLabel.setAttribute('role','status');regionHoverLabel.style.cssText='position:absolute;z-index:12;pointer-events:none;padding:6px 10px;border-radius:6px;background:#173447;color:#fff;font-size:12px;box-shadow:0 2px 8px #0003';host.append(regionHoverLabel);
@@ -2611,7 +2614,7 @@ renderer.domElement.addEventListener('pointerup',e=>{
  raycaster.params.Line.threshold=viewHeight()/r.height*7;
  const explicitProfile=pickingSolidExtrusionProfile()||(e.altKey&&!e.shiftKey&&!edgeSelectionMode&&selectionMode==='auto');
  if(explicitProfile){const hit=pickProfileRegion(e);if(hit){chooseRegion(hit.region,e.ctrlKey||e.metaKey,hit.point);return;}}
- let bodyHit=raycaster.intersectObjects([...meshes.values()].filter(m=>m.visible),false)[0];if(stage==='model'&&['auto','face'].includes(selectionMode)&&faceSelectionFeedback?.preferPlane&&bodyHit)bodyHit=preferNearbyPlanarFace(bodyHit,{project:screenPoint,cameraDirection:camera.getWorldDirection(new THREE.Vector3()),isVisible:hit=>{const q=hit.point.clone().project(camera),test=new THREE.Raycaster();test.setFromCamera(new THREE.Vector2(q.x,q.y),camera);const front=test.intersectObjects([...meshes.values()].filter(m=>m.visible),false)[0];return front?.object===hit.object&&front.point.distanceTo(hit.point)<.001;}});
+ let bodyHit=pickBodies(raycaster,meshes)[0];if(stage==='model'&&['auto','face'].includes(selectionMode)&&faceSelectionFeedback?.preferPlane&&bodyHit)bodyHit=preferNearbyPlanarFace(bodyHit,{project:screenPoint,cameraDirection:camera.getWorldDirection(new THREE.Vector3()),isVisible:hit=>{const q=hit.point.clone().project(camera),test=new THREE.Raycaster();test.setFromCamera(new THREE.Vector2(q.x,q.y),camera);const front=pickBodies(test,meshes)[0];return front?.object===hit.object&&front.point.distanceTo(hit.point)<.001;}});
  if(stage==='extrusion'&&!pendingExtrude&&!extrusionBusy&&bodyHit&&!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.altKey){const profileHit=pickProfileRegion(e);if(!profileHit){snapExtrusionToFace(bodyHit);return;}}
  if(!e.ctrlKey&&!e.metaKey&&!e.shiftKey&&!e.altKey&&pickMeasuredFaceOpening(e.clientX-r.left,e.clientY-r.top))return;
   selectionSwitch.remember(null);solidContinuation?.cancel();
@@ -3411,7 +3414,16 @@ function chooseBody(id,add=false,toggle=true){if(bodySelectionLocked(id)){notify
 function chooseBodyRange(ids,add){const selected=add?new Set(selectedBodies):new Set();for(const id of ids)selected.add(id);commitBodySelection(selected);}
 function commitBodySelection(previous){previous=new Set([...previous].filter(id=>!bodySelectionLocked(id)));patternCenter=null;clearRegionHover();selectionPicker?.close();
  clearEdgeSelection();clearFaceSelection();selectedSurface=null;selectedFace=null;chosenRegion=null;fragmentSelection=null;selected=null;stage='model';selectedBodies=previous;selectedBody=[...previous].at(-1)||null;dropPreview();syncFields();
- bodySelectionHighlight=new THREE.Group();for(const key of previous){const original=meshes.get(key);if(!original?.visible)continue;const m=new THREE.Mesh(original.geometry.clone(),new THREE.MeshBasicMaterial({color:0x3868ad,transparent:!!original.userData.qrColors,opacity:original.userData.qrColors?.12:1,side:THREE.DoubleSide,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2}));m.userData.displayBodyId=key;m.renderOrder=5;bodySelectionHighlight.add(m);}scene.add(bodySelectionHighlight);
+ bodySelectionHighlight=new THREE.Group();
+ for(const key of previous){
+  const original=meshes.get(key);
+  if(!original?.visible)continue;
+  // Selection changes only the material. The original owns the buffers.
+  const m=new THREE.Mesh(original.geometry,new THREE.MeshBasicMaterial({color:0x3868ad,transparent:!!original.userData.qrColors,opacity:original.userData.qrColors?.12:1,side:THREE.DoubleSide,depthWrite:false,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2}));
+  m.userData.sharedGeometry=true;m.userData.displayBodyId=key;m.renderOrder=5;
+  bodySelectionHighlight.add(m);
+ }
+ scene.add(bodySelectionHighlight);
  if($('tools-dialog').open&&['fillet','chamfer'].includes($('cad-command').value)){$('cad-target').value=selectedBody||$('cad-target').value;renderEdgeTreatmentScope();$('cad-fields').dispatchEvent(new Event('input',{bubbles:true}));}
  host.dataset.selectedBodyCount=String(previous.size);$('measurement').hidden=!previous.size;$('measurement-title').textContent=previous.size+' ボディを選択';$('measurement-length').textContent=previous.size===1?bodyDisplayName(selectedBody):'ボディ全体';$('measurement-angle').textContent='Ctrl＋クリックで追加・解除 / Deleteで削除';$('status').textContent=previous.size+' ボディを選択';
 }
@@ -3726,7 +3738,7 @@ function pickMeasuredFaceOpening(x,y){
  if(!closest)return false;
  const ray=visibilityRay(closest.world);
  ray.far=ray.ray.origin.distanceTo(closest.world)-.001;
- if(ray.intersectObjects([...meshes.values()].filter(mesh=>mesh.visible),false).length)return false;
+ if(pickBodies(ray,meshes).length)return false;
  selectionPicker?.close();
  if(measurementPanel.hasAttribute('data-collapsed'))measurementToggle.click();
  closest.entry.copy.focus({preventScroll:true});
@@ -4304,7 +4316,8 @@ $('tools-form').onsubmit=async e=>{e.preventDefault();if($('cad-apply').disabled
   }
   Object.assign(spec,threadDialogSpec(selectedThreadSurface()));
  }
- if(type==='sketchOffset'){applySketchOffset(spec);return;}if(type==='circular'){Object.assign(spec,patternSpec());if(editingCircularId){await applyMachiningEdit(spec,editingCircularId,'円形状パターンと後続工程を更新しました');return;}}if(['circular','rectangular'].includes(type)){const source=features.find(f=>f.id===spec.target&&f.kind==='sketch');if(source){const copies=patternSketch(source,spec);setProject([...features,...copies]);selected=null;stage='model';syncFields();$('tools-dialog').close();notify('スケッチのパターンを作成しました');return;}}if(type==='mirror'){spec.targets=solidMirrorTargets();if(!spec.targets.length)throw Error('ミラーするボディを1個以上選択してください');spec.target=spec.targets[0];if(['FACE','LINE','GRID','POINTS'].includes(spec.plane))Object.assign(spec,dialogMirrorPlane(spec.plane));}if(type==='loft')spec.sections=loftSections.map(s=>clone(s.region));const dimensionLinks=machiningDimensionLinks(spec);const cached=(type==='revolve'?revolveResultCache:machiningResultCache).get(features,spec);cancelMachiningPreview(true);$('cad-apply').disabled=true;$('cad-error').textContent=cached?'確認済みの形状を適用しています…':'形状を計算中… 初回はCADエンジンを読み込みます';pendingKernelCancel=()=>kernelClient.reset();const result=cached||await kernelClient.run(features,spec,{onProgress:progress=>{if(type==='coilJoint')coilJointProgress(progress);else if(['join','fillet','chamfer','thread'].includes(type)&&$('tools-dialog').open&&$('cad-command').value===type&&$('cad-apply').disabled)$('cad-error').textContent=(progress.stage||'結合を計算中…')+' ／ キャンセルで中止できます';}});host.dataset.machiningCacheApplied=String(!!cached);pendingKernelCancel=null;if(type==='join'&&spec.combineMode==='結合'){displayMachiningPreview(result,spec,originalFeatures);const accepted=await joinPreviewView.confirm(result,spec,()=>features===originalFeatures&&$('tools-dialog').open&&$('cad-command').value==='join');if(!accepted){$('cad-error').textContent='確定していません。位置や対象を調整できます';return;}if(result.analysis?.connectionCheck?.bodies.some(b=>b.count>1))result.analysis.connectionCheck.userAcceptedDisconnected=true;cancelMachiningPreview();}if(type==='fillet'&&result.analysis?.partialFillet){const accepted=await confirmPartialFillet(result,spec,{scene,meshes,host,toolsDialog:$('tools-dialog'),fields:$('cad-fields'),isCurrent:()=>features===originalFeatures&&$('tools-dialog').open});if(!accepted){if(features===originalFeatures&&$('tools-dialog').open)machiningResultCache.store(features,spec,result);$('cad-error').textContent='適用をキャンセルしました。元のボディは変更していません';return;}const confirmed=acceptedFilletSpec(spec,result.analysis.partialFillet);for(const key of Object.keys(spec))delete spec[key];Object.assign(spec,confirmed);}if(type==='mirror'&&(features!==originalFeatures||!$('tools-dialog').open))throw Error('操作が変更されました。もう一度実行してください');if(type==='mirror'&&result.analysis?.mirrorPlane){Object.assign(spec,result.analysis.mirrorPlane);delete spec.mirrorFace;}if(type==='fillet')delete spec.partialMode;const f={kind:'cadop',id:spec.id,name:$('cad-command').selectedOptions[0].textContent,spec,...result,...(machiningDimensionLinks(spec)?{dimensionLinks:machiningDimensionLinks(spec)}:{})};setProject([...(type==='shell'?hideShellProfiles(features,spec.target):features),f]);selectedFace=null;chosenRegion=null;selected=null;stage='model';syncFields();$('tools-dialog').close();fit();notify(f.name+'を作成しました');}catch(err){$('cad-error').textContent=appErrorMessage(err);}finally{pendingKernelCancel=null;$('cad-apply').disabled=false;}};
+ if(type==='sketchOffset'){applySketchOffset(spec);return;}if(type==='circular'){Object.assign(spec,patternSpec());if(editingCircularId){await applyMachiningEdit(spec,editingCircularId,'円形状パターンと後続工程を更新しました');return;}}if(['circular','rectangular'].includes(type)){const source=features.find(f=>f.id===spec.target&&f.kind==='sketch');if(source){const copies=patternSketch(source,spec);setProject([...features,...copies]);selected=null;stage='model';syncFields();$('tools-dialog').close();notify('スケッチのパターンを作成しました');return;}}if(type==='mirror'){spec.targets=solidMirrorTargets();if(!spec.targets.length)throw Error('ミラーするボディを1個以上選択してください');spec.target=spec.targets[0];if(['FACE','LINE','GRID','POINTS'].includes(spec.plane))Object.assign(spec,dialogMirrorPlane(spec.plane));}if(type==='loft')spec.sections=loftSections.map(s=>clone(s.region));const dimensionLinks=machiningDimensionLinks(spec);const cached=(type==='revolve'?revolveResultCache:machiningResultCache).get(features,spec);cancelMachiningPreview(true);$('cad-apply').disabled=true;$('cad-error').textContent=cached?'確認済みの形状を適用しています…':'形状を計算中… 初回はCADエンジンを読み込みます';const commitClient=machiningPreviewClient.canCommitPreview(features,spec)?machiningPreviewClient:kernelClient;
+ pendingKernelCancel=()=>commitClient.reset();const result=cached||await commitClient.run(features,spec,{onProgress:progress=>{if(type==='coilJoint')coilJointProgress(progress);else if(['join','fillet','chamfer','thread'].includes(type)&&$('tools-dialog').open&&$('cad-command').value===type&&$('cad-apply').disabled)$('cad-error').textContent=(progress.stage||'結合を計算中…')+' ／ キャンセルで中止できます';}});host.dataset.machiningCacheApplied=String(!!cached);pendingKernelCancel=null;if(type==='join'&&spec.combineMode==='結合'){displayMachiningPreview(result,spec,originalFeatures);const accepted=await joinPreviewView.confirm(result,spec,()=>features===originalFeatures&&$('tools-dialog').open&&$('cad-command').value==='join');if(!accepted){$('cad-error').textContent='確定していません。位置や対象を調整できます';return;}if(result.analysis?.connectionCheck?.bodies.some(b=>b.count>1))result.analysis.connectionCheck.userAcceptedDisconnected=true;cancelMachiningPreview();}if(type==='fillet'&&result.analysis?.partialFillet){const accepted=await confirmPartialFillet(result,spec,{scene,meshes,host,toolsDialog:$('tools-dialog'),fields:$('cad-fields'),isCurrent:()=>features===originalFeatures&&$('tools-dialog').open});if(!accepted){if(features===originalFeatures&&$('tools-dialog').open)machiningResultCache.store(features,spec,result);$('cad-error').textContent='適用をキャンセルしました。元のボディは変更していません';return;}const confirmed=acceptedFilletSpec(spec,result.analysis.partialFillet);for(const key of Object.keys(spec))delete spec[key];Object.assign(spec,confirmed);}if(type==='mirror'&&(features!==originalFeatures||!$('tools-dialog').open))throw Error('操作が変更されました。もう一度実行してください');if(type==='mirror'&&result.analysis?.mirrorPlane){Object.assign(spec,result.analysis.mirrorPlane);delete spec.mirrorFace;}if(type==='fillet')delete spec.partialMode;const f={kind:'cadop',id:spec.id,name:$('cad-command').selectedOptions[0].textContent,spec,...result,...(machiningDimensionLinks(spec)?{dimensionLinks:machiningDimensionLinks(spec)}:{})};setProject([...(type==='shell'?hideShellProfiles(features,spec.target):features),f]);selectedFace=null;chosenRegion=null;selected=null;stage='model';syncFields();$('tools-dialog').close();fit();notify(f.name+'を作成しました');}catch(err){$('cad-error').textContent=appErrorMessage(err);}finally{pendingKernelCancel=null;$('cad-apply').disabled=false;}};
 
 $('tools-dialog').addEventListener('close',()=>{pendingKernelCancel?.();});
 
@@ -4671,7 +4684,7 @@ for(const type of ['pointerup','pointercancel','lostpointercapture'])renderer.do
 renderer.domElement.addEventListener('contextmenu',e=>{if(sketch)e.preventDefault();});
 renderer.domElement.addEventListener('pointerdown',e=>{if(moveTool?.active)controls.enabled=false;if((!e.shiftKey&&!filletInspectionOpen())||![0,1].includes(e.button)||(sketch&&!host.dataset.projecting&&e.button===0&&$('profile').value!=='point'))return;e.preventDefault();e.stopImmediatePropagation();shiftOrbit={id:e.pointerId,button:e.button,origin:e.button===1,x:e.clientX,y:e.clientY,position:camera.position.clone(),target:controls.target.clone(),up:camera.up.clone(),enabled:controls.enabled};controls.enabled=false;renderer.domElement.setPointerCapture(e.pointerId);},{capture:true});
 renderer.domElement.addEventListener('pointermove',e=>{if(!shiftOrbit||e.pointerId!==shiftOrbit.id)return;e.preventDefault();e.stopImmediatePropagation();if(Math.hypot(e.clientX-shiftOrbit.x,e.clientY-shiftOrbit.y)>=5)shiftOrbit.dragged=true;const view=orbitView(shiftOrbit,e.clientX-shiftOrbit.x,e.clientY-shiftOrbit.y);camera.position.copy(view.position);camera.up.copy(view.up);controls.target.copy(view.target);camera.lookAt(view.target);camera.updateMatrixWorld(true);host.dataset.cameraHeight=String(camera.position.z);},{capture:true});
-function endShiftOrbit(e){if(!shiftOrbit||e.pointerId!==shiftOrbit.id)return;e.stopImmediatePropagation();const click=shiftOrbit.button===0&&!shiftOrbit.dragged&&e.type==='pointerup'&&Math.hypot(e.clientX-shiftOrbit.x,e.clientY-shiftOrbit.y)<5;if(click&&extrusionJoinInspection){controls.enabled=shiftOrbit.enabled;shiftOrbit=null;down=null;if(renderer.domElement.hasPointerCapture(e.pointerId))renderer.domElement.releasePointerCapture(e.pointerId);extrusionJoinInspection.toggleAt(e.clientX,e.clientY);return;}resetViewControls(controls.target.clone(),shiftOrbit.enabled);shiftOrbit=null;down=null;if(renderer.domElement.hasPointerCapture(e.pointerId))renderer.domElement.releasePointerCapture(e.pointerId);if(click&&!host.dataset.projecting&&!sketch&&!filletInspectionOpen()&&!nutPocketController?.active){const r=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);raycaster.setFromCamera(pointer,camera);const hit=raycaster.intersectObjects([...meshes.values()].filter(m=>m.visible),false)[0];if(hit){if(selectionMode==='body'&&!$('tools-dialog').open)chooseBody(hit.object.userData.bodyId,true);else if(selectionMode==='edge'&&!$('tools-dialog').open)pickBodyEdge({...e,clientX:e.clientX,clientY:e.clientY,ctrlKey:true});else chooseFace(hit,true);}}}
+function endShiftOrbit(e){if(!shiftOrbit||e.pointerId!==shiftOrbit.id)return;e.stopImmediatePropagation();const click=shiftOrbit.button===0&&!shiftOrbit.dragged&&e.type==='pointerup'&&Math.hypot(e.clientX-shiftOrbit.x,e.clientY-shiftOrbit.y)<5;if(click&&extrusionJoinInspection){controls.enabled=shiftOrbit.enabled;shiftOrbit=null;down=null;if(renderer.domElement.hasPointerCapture(e.pointerId))renderer.domElement.releasePointerCapture(e.pointerId);extrusionJoinInspection.toggleAt(e.clientX,e.clientY);return;}resetViewControls(controls.target.clone(),shiftOrbit.enabled);shiftOrbit=null;down=null;if(renderer.domElement.hasPointerCapture(e.pointerId))renderer.domElement.releasePointerCapture(e.pointerId);if(click&&!host.dataset.projecting&&!sketch&&!filletInspectionOpen()&&!nutPocketController?.active){const r=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);raycaster.setFromCamera(pointer,camera);const hit=pickBodies(raycaster,meshes)[0];if(hit){if(selectionMode==='body'&&!$('tools-dialog').open)chooseBody(hit.object.userData.bodyId,true);else if(selectionMode==='edge'&&!$('tools-dialog').open)pickBodyEdge({...e,clientX:e.clientX,clientY:e.clientY,ctrlKey:true});else chooseFace(hit,true);}}}
 renderer.domElement.addEventListener('pointerup',endShiftOrbit,{capture:true});renderer.domElement.addEventListener('pointercancel',endShiftOrbit,{capture:true});renderer.domElement.addEventListener('lostpointercapture',endShiftOrbit,{capture:true});
 
 const edgeOverlaySize=new THREE.Vector2(),edgeOverlayPoint=new THREE.Vector3();
@@ -4889,7 +4902,7 @@ function updateCenterMarkers(){
    if(!meshes.get(candidate.bodyId)?.visible)continue;
    const ray=visibilityRay(world);
    ray.far=ray.ray.origin.distanceTo(world)-.001;
-   if(ray.intersectObjects(visibleMeshes,false).length)continue;
+   if(pickBodies(ray,visibleMeshes).length)continue;
   }
   hits.push({candidate,x,y,z,distance});
  }
@@ -5636,7 +5649,7 @@ sketchVertexRotation=createSketchVertexRotation({container:$('measurement'),scen
 }});
 function pickSketchVertex(event){
  const rect=renderer.domElement.getBoundingClientRect(),x=event.clientX-rect.left,y=event.clientY-rect.top;let selectedVertex=null,distance=8;
- for(const candidate of sketchVertexRotationCandidates(features)){const p=screenPoint(candidate.point);if(p.z< -1||p.z>1)continue;const d=Math.hypot(p.x-x,p.y-y);if(d>=distance)continue;const ray=visibilityRay(candidate.point);ray.far=ray.ray.origin.distanceTo(candidate.point)-.001;if(ray.intersectObjects([...meshes.values()].filter(m=>m.visible),false).length)continue;selectedVertex=candidate;distance=d;}
+ for(const candidate of sketchVertexRotationCandidates(features)){const p=screenPoint(candidate.point);if(p.z< -1||p.z>1)continue;const d=Math.hypot(p.x-x,p.y-y);if(d>=distance)continue;const ray=visibilityRay(candidate.point);ray.far=ray.ray.origin.distanceTo(candidate.point)-.001;if(pickBodies(ray,meshes).length)continue;selectedVertex=candidate;distance=d;}
  if(!selectedVertex)return false;clearEdgeSelection();clearFaceSelection();selected=null;selectedFace=null;selectedSurface=null;chosenRegion=null;dropPreview();for(const f of selectedVertex.sources)selectedSketchSegments.set(f.id,new Set(sketchSegments(f).map(e=>e.index)));showSketchSelection();$('measurement-title').textContent='選択したスケッチの頂点';$('measurement-length').textContent='閉じた枠（'+selectedVertex.sources.length+'要素）';$('measurement-angle').textContent='この頂点を中心に枠全体を回転';sketchVertexRotation.open(selectedVertex);return true;
 }
 
@@ -5670,6 +5683,7 @@ const extrusionWheel=createExtrusionWheel(host.parentElement,chooseExtrusionOper
 const thinExtrusionControls=createThinExtrusionControls({panel:$('extrude-distance'),side:$('side'),wall:$('wall'),hint:$('thin-hint'),sourceFill:$('thin-source-fill')});
 thinFloorControls.mount($('viewport-thin-hint'),'viewport-');
 function syncTargetSelectors(){
+ if(stage!=='extrusion'){syncExtrusionTargetChecks();return $('target').options.length>2;}
  const source=$('target'),target=$('viewport-target'),hasTarget=[...source.options].some(o=>![ALL_BODIES_TARGET,SELECTED_BODIES_TARGET].includes(o.value));
  if(target.innerHTML!==source.innerHTML)target.innerHTML=source.innerHTML;
  if(target.value!==source.value)target.value=source.value;
@@ -5836,14 +5850,14 @@ function openQrGridMenu(event){
  if(canResumeSelectedSketch()&&selectedSketchAt(event))return false;
  const face=referenceFaceGrid(sketch?sketchWorkingFace:selectedFace),basis=face?basisFor(face):sketch?sketchBasis:basisFor({plane:gridPlane});if(!(sketchGrid?.visible||grid.visible))return false;
  const offset=face?face.offset:sketch?sketchOrigin.dot(basis.n):0,rect=renderer.domElement.getBoundingClientRect(),shift=face?.bodyId&&!sketch?bodyDisplay?.offset(face.bodyId)||new THREE.Vector3():new THREE.Vector3();pointer.set((event.clientX-rect.left)/rect.width*2-1,1-(event.clientY-rect.top)/rect.height*2);raycaster.setFromCamera(pointer,camera);const point=raycaster.ray.intersectPlane(new THREE.Plane(basis.n,-offset-shift.dot(basis.n)),new THREE.Vector3());if(!point)return false;
- const hit=raycaster.intersectObjects([...meshes.values()].filter(m=>m.visible),false)[0];if(hit&&hit.distance<point.distanceTo(raycaster.ray.origin)-.05)return false;point.sub(shift);if(face?.kind==='plane'&&!faceGridContains(face,[point.dot(basis.u),point.dot(basis.v)],'face'))return false;
+ const hit=pickBodies(raycaster,meshes)[0];if(hit&&hit.distance<point.distanceTo(raycaster.ray.origin)-.05)return false;point.sub(shift);if(face?.kind==='plane'&&!faceGridContains(face,[point.dot(basis.u),point.dot(basis.v)],'face'))return false;
  closeSolidFaceMenu();$('sketch-group-menu')?.remove();selectionPicker?.close();const menu=document.createElement('div');menu.id='solid-face-menu';menu.setAttribute('role','menu');menu.setAttribute('aria-label','グリッド位置の操作');const button=addQrGridMenuButton(menu,point,basis);document.body.append(menu);const box=menu.getBoundingClientRect();menu.style.left=Math.max(8,Math.min(event.clientX,innerWidth-box.width-8))+'px';menu.style.top=Math.max(8,Math.min(event.clientY,innerHeight-box.height-8))+'px';button.focus();return true;
 }
 function openGridCellMenu(event){
  if(!sketchGrid?.visible||stage==='extrusion'||pendingExtrude||holeActive||moveTool?.active||imageReferences?.picking||extrusionBusy||document.querySelector('dialog[open]')||event.target!==renderer.domElement)return false;
  const face=referenceFaceGrid(sketch?sketchWorkingFace:selectedFace);if(!face)return false;const basis=basisFor(face),shift=sketch?new THREE.Vector3():bodyDisplay?.offset(face.bodyId)||new THREE.Vector3(),offset=sketch?sketchOrigin.dot(basis.n):face.offset;
  const rect=renderer.domElement.getBoundingClientRect();pointer.set((event.clientX-rect.left)/rect.width*2-1,1-(event.clientY-rect.top)/rect.height*2);raycaster.setFromCamera(pointer,camera);const point=raycaster.ray.intersectPlane(new THREE.Plane(basis.n,-offset-shift.dot(basis.n)),new THREE.Vector3());if(!point)return false;
- const hit=raycaster.intersectObjects([...meshes.values()].filter(m=>m.visible),false)[0];if(hit&&hit.distance<point.distanceTo(raycaster.ray.origin)-.05)return false;
+ const hit=pickBodies(raycaster,meshes)[0];if(hit&&hit.distance<point.distanceTo(raycaster.ray.origin)-.05)return false;
  point.sub(shift);const step=Number(host.dataset.sketchGridDisplayStep)||gridStep,scope=face.kind==='plane'?'face':face.bodyId&&face.outer?$('face-grid-scope').value:'unlimited',patches=JSON.parse(host.dataset.sketchGridExtensions||'[]'),cellPoint=[point.dot(basis.u),point.dot(basis.v)],occluders=gridCellOccluders({...face,offset},cellPoint,step,[...meshes.values()],{shift,displayOffset:id=>bodyDisplay?.offset(id)||new THREE.Vector3()}),regions=faceGridCellRegions({...face,offset},cellPoint,step,{mode:scope,patches,occluders});if(!regions.length)return false;
  closeSolidFaceMenu();$('sketch-group-menu')?.remove();selectionPicker?.close();gridCellHighlight=new THREE.Group();for(const r of regions){const mesh=new THREE.Mesh(regionFaceGeometry(r),new THREE.MeshBasicMaterial({color:0x087eac,transparent:true,opacity:.45,depthWrite:false,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-3,polygonOffsetUnits:-3}));mesh.renderOrder=6;gridCellHighlight.add(mesh);}scene.add(gridCellHighlight);
  const menu=document.createElement('div');menu.id='solid-face-menu';menu.setAttribute('role','menu');menu.setAttribute('aria-label','紫グリッドの1マスの操作');const title=document.createElement('div');title.className='solid-face-menu-title';title.textContent='紫グリッド '+fmt(step)+' × '+fmt(step)+' mm（'+fmt(regions.reduce((s,r)=>s+r.area,0))+' mm²）';
@@ -5865,7 +5879,7 @@ function openSolidFaceMenu(event){
  closeSolidFaceMenu();$('sketch-group-menu')?.remove();
  if(!canResumeSelectedSketch()||stage==='extrusion'||oppositePlaneBusy)return false;
  const r=renderer.domElement.getBoundingClientRect();pointer.set((event.clientX-r.left)/r.width*2-1,1-(event.clientY-r.top)/r.height*2);raycaster.setFromCamera(pointer,camera);
- const hit=raycaster.intersectObjects([...meshes.values()].filter(mesh=>mesh.visible),false)[0];if(!hit)return false;
+ const hit=pickBodies(raycaster,meshes)[0];if(!hit)return false;
  clearBodySelection();chooseFace(hit);if(!selectedFace?.bodyId)return false;
  const menu=document.createElement('div');menu.id='solid-face-menu';menu.setAttribute('role','menu');menu.setAttribute('aria-label','選択したソリッド平面の操作');
  const title=document.createElement('div');title.className='solid-face-menu-title';title.textContent='選択したソリッドの平面';
@@ -6295,7 +6309,7 @@ $('tools-dialog').addEventListener('close',()=>{++commandReferenceRevision;});
 $('cad-command').addEventListener('change',()=>{++commandReferenceRevision;});
 async function pickCommandReference(e){
  if(editingThread&&$('cad-command').value==='thread')return;
- const revision=++commandReferenceRevision,original=features,command=$('cad-command').value,referencePlane=$('cad-plane')?.value,canChoose=()=>revision===commandReferenceRevision&&features===original&&$('tools-dialog').open&&$('cad-command').value===command&&$('cad-plane')?.value===referencePlane;if($('partial-fillet-confirm')?.open)return;if(command==='fillet'){const edge=filletRadiusHighlight?.pick(e);if(edge){filletRadiusTool.exclude(edge);return;}}if(rectangularPatternTool?.pick(e))return;if(circularPatternTool?.pick(e))return;if($('cad-command').value==='sketchOffset'){const hit=pickProfileRegion(e);if(hit){clearEdgeSelection();chooseRegion(hit.region);previewSketchOffset();}else if(pickSketchEdge(e))previewSketchOffset();return;}if($('cad-command').value==='mirror'&&['GRID','POINTS'].includes($('cad-plane').value)){mirrorGridAxis.pick(e);return;}if($('cad-command').value!=='mirror')clearMachiningPreview();if($('cad-command').value==='enclose'){pickEncloseFace(e);return;}if($('cad-command').value==='trimSurface'){if($('cad-apply').disabled)return;const r=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2);raycaster.setFromCamera(pointer,camera);const hit=raycaster.intersectObjects([...meshes.values()].filter(m=>m.visible),false)[0];if(hit){const target=$('cad-target').value;chooseFace(hit);trimWall={bodyId:hit.object.userData.bodyId,point:hit.point.toArray(),normal:hit.face.normal.toArray()};$('cad-target').value=target;trimWallStatus();updateTrimArrow();$('cad-error').textContent='';scheduleMachiningPreview();}return;}if($('cad-command').value==='pipe'){if(pickSketchEdge(e)){const id=[...selectedSketchSegments.keys()].at(-1);const path=pipeSketchSources().find(f=>pipePathIncludes(f,id));if(path){$('cad-path').value=path.id;$('cad-path').dispatchEvent(new Event('input',{bubbles:true}));}}return;}if($('cad-command').value==='loft'){pickLoftSection(e);return;}
+ const revision=++commandReferenceRevision,original=features,command=$('cad-command').value,referencePlane=$('cad-plane')?.value,canChoose=()=>revision===commandReferenceRevision&&features===original&&$('tools-dialog').open&&$('cad-command').value===command&&$('cad-plane')?.value===referencePlane;if($('partial-fillet-confirm')?.open)return;if(command==='fillet'){const edge=filletRadiusHighlight?.pick(e);if(edge){filletRadiusTool.exclude(edge);return;}}if(rectangularPatternTool?.pick(e))return;if(circularPatternTool?.pick(e))return;if($('cad-command').value==='sketchOffset'){const hit=pickProfileRegion(e);if(hit){clearEdgeSelection();chooseRegion(hit.region);previewSketchOffset();}else if(pickSketchEdge(e))previewSketchOffset();return;}if($('cad-command').value==='mirror'&&['GRID','POINTS'].includes($('cad-plane').value)){mirrorGridAxis.pick(e);return;}if($('cad-command').value!=='mirror')clearMachiningPreview();if($('cad-command').value==='enclose'){pickEncloseFace(e);return;}if($('cad-command').value==='trimSurface'){if($('cad-apply').disabled)return;const r=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2);raycaster.setFromCamera(pointer,camera);const hit=pickBodies(raycaster,meshes)[0];if(hit){const target=$('cad-target').value;chooseFace(hit);trimWall={bodyId:hit.object.userData.bodyId,point:hit.point.toArray(),normal:hit.face.normal.toArray()};$('cad-target').value=target;trimWallStatus();updateTrimArrow();$('cad-error').textContent='';scheduleMachiningPreview();}return;}if($('cad-command').value==='pipe'){if(pickSketchEdge(e)){const id=[...selectedSketchSegments.keys()].at(-1);const path=pipeSketchSources().find(f=>pipePathIncludes(f,id));if(path){$('cad-path').value=path.id;$('cad-path').dispatchEvent(new Event('input',{bubbles:true}));}}return;}if($('cad-command').value==='loft'){pickLoftSection(e);return;}
  if($('cad-command').value==='revolve'){pickRevolveReference(e);return;}
  if($('cad-apply').disabled)return;
  const hit=commandBodyHit(e);
@@ -6426,10 +6440,10 @@ function revolveSpec(){
 function pickRevolveReference(e){
  if($('cad-apply').disabled)return;const r=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2);raycaster.setFromCamera(pointer,camera);
  if(recoveredMachining)recoveredMachining.paused=false;
- if(revolvePicking==='profile'&&$('revolve-kind').value==='body'){const hit=raycaster.intersectObjects([...meshes.values()].filter(m=>m.visible),false)[0];if(!hit)return;$('revolve-body').value=hit.object.userData.bodyId;revolvePicking='axis';$('cad-help').textContent=bodyDisplayName(hit.object.userData.bodyId)+' を選択しました。回転軸を指定してください';scheduleRevolve();return;}
+ if(revolvePicking==='profile'&&$('revolve-kind').value==='body'){const hit=pickBodies(raycaster,meshes)[0];if(!hit)return;$('revolve-body').value=hit.object.userData.bodyId;revolvePicking='axis';$('cad-help').textContent=bodyDisplayName(hit.object.userData.bodyId)+' を選択しました。回転軸を指定してください';scheduleRevolve();return;}
  if(revolvePicking==='profile'){
  const hit=pickProfileRegion(e);
- if(hit){revolveRegion=clone(hit.region);clearEdgeSelection();chooseRegion(hit.region);}else{const solid=raycaster.intersectObjects([...meshes.values()].filter(m=>m.visible),false)[0];if(!solid)return;try{revolveRegion={...planarFace(solid.object.geometry,solid.faceIndex),bodyId:solid.object.userData.bodyId,id:'solid-profile'};}catch{notify('閉じた領域または平面を選択してください');return;}}
+ if(hit){revolveRegion=clone(hit.region);clearEdgeSelection();chooseRegion(hit.region);}else{const solid=pickBodies(raycaster,meshes)[0];if(!solid)return;try{revolveRegion={...planarFace(solid.object.geometry,solid.faceIndex),bodyId:solid.object.userData.bodyId,id:'solid-profile'};}catch{notify('閉じた領域または平面を選択してください');return;}}
  const select=$('revolve-profile');if(![...select.options].some(o=>o.value===revolveRegion.id))select.add(new Option('選択した平面',revolveRegion.id));select.value=revolveRegion.id;revolvePicking='axis';$('cad-help').textContent='領域を選択しました。軸の直線をクリックするか、X・Y・Zを指定してください';
  }else{
  const edge=findScreenEdge(e,revolveBodies());if(edge&&!edge.circle&&!edge.arc&&!edge.curve)revolveEdge={a:edge.a.toArray(),b:edge.b.toArray()};else{let best=null,distance=8;for(const f of (editingRevolve?.prefix||features).filter(f=>f.kind==='sketch'&&!f.groupHidden&&!f.arc&&['line','rect','polyline'].includes(f.profile)))for(const edge of sketchSegments(f)){const a=screenPoint(edge.a),b=screenPoint(edge.b),x=e.clientX-r.left,y=e.clientY-r.top,dx=b.x-a.x,dy=b.y-a.y,t=Math.max(0,Math.min(1,((x-a.x)*dx+(y-a.y)*dy)/(dx*dx+dy*dy||1))),d=Math.hypot(x-a.x-t*dx,y-a.y-t*dy);if(d<distance){distance=d;best=edge;}}if(!best){notify('直線の辺をクリックしてください');return;}revolveEdge={a:best.a.toArray(),b:best.b.toArray()};}
@@ -6541,7 +6555,7 @@ function renderLoftSelection(){
 }
 function pickLoftSection(e){
  if($('cad-apply').disabled)return;const r=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2);raycaster.setFromCamera(pointer,camera);
- const sketchHit=pickProfileRegion(e),bodyHit=raycaster.intersectObjects([...meshes.values()].filter(m=>m.visible),false)[0];let section;
+ const sketchHit=pickProfileRegion(e),bodyHit=pickBodies(raycaster,meshes)[0];let section;
  if(sketchHit){const region=sketchHit.region;section={key:region.id,region:clone(region),name:(region.overlapSource?partitionLabel(region):'スケッチ領域')+' / '+fmt(region.area)+' mm²'};}
  else if(bodyHit){try{const region=planarFace(bodyHit.object.geometry,bodyHit.faceIndex),n=basisFor(region).n;section={key:bodyHit.object.userData.bodyId+':'+[...n.toArray(),region.offset,...region.outer.flat()].map(v=>v.toFixed(4)).join(','),region:{...region,bodyId:bodyHit.object.userData.bodyId},name:bodyDisplayName(bodyHit.object.userData.bodyId)+' の面'};}catch{notify('ロフトには平面を選択してください');return;}}
  else return;
@@ -6622,7 +6636,7 @@ async function pickEncloseFace(e){
  if($('cad-apply').disabled)return;
  if(!enclosurePicking){enclosurePicking=true;enclosureStatus();}
  const r=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2);raycaster.setFromCamera(pointer,camera);
- const hit=raycaster.intersectObjects([...meshes.values()].filter(m=>m.visible),false)[0];
+ const hit=pickBodies(raycaster,meshes)[0];
  if(!hit||hit.object.userData.bodyId!==$('cad-target').value){$('cad-error').textContent='対象ボディの開口にする面をクリックしてください';scheduleMachiningPreview();return;}
  const revision=enclosureSelectionRevision,target=$('cad-target').value,canChoose=()=>enclosureSelectionRevision===revision&&$('tools-dialog').open&&$('cad-command').value==='enclose'&&$('cad-target').value===target;
  if(await chooseFace(hit,true,canChoose)===false||!canChoose())return;
@@ -6920,7 +6934,7 @@ function commandBodyHit(event){
  const rect=renderer.domElement.getBoundingClientRect();
  pointer.set((event.clientX-rect.left)/rect.width*2-1,1-(event.clientY-rect.top)/rect.height*2);
  raycaster.setFromCamera(pointer,camera);
- return raycaster.intersectObjects([...meshes.values()].filter(mesh=>mesh.visible),false)[0];
+ return pickBodies(raycaster,meshes)[0];
 }
 function highlightWorkflowCandidate(candidate){
  const key=candidate?.key??candidate?.face;
@@ -7103,9 +7117,11 @@ function suggestContactLimit(){
  displayDepth(sign*Math.min(10000,Math.max(Math.abs(f.depth),far+.1)));
 }
 function syncBarrierSelection(){
+ const active=stage==='extrusion'&&$('barrier').checked&&!['cut','newHoles'].includes($('operation').value);
+ if(!active){barrierSelectionUI.sync({active:false});return;}
  const barrierSource=regionPayload?.cadFace?.bodyId||regionPayload?.bodyId||regionPayload?.gridSourceBodyId;
  const barrierTargets=availableTargets(),joinTargets=$('operation').value!=='join'?[]:$('target').value===SELECTED_BODIES_TARGET?extrusionTargetBodies:[$('target').value===ALL_BODIES_TARGET?barrierSource||barrierTargets[0]?.id:$('target').value];
- barrierSelectionUI.sync({active:stage==='extrusion'&&$('barrier').checked&&!['cut','newHoles'].includes($('operation').value),enabled:!extrusionBusy,bodies:barrierTargets.map(body=>({...body,name:meshes.has(body.id)?bodyDisplayName(body.id):body.name})),excluded:[barrierSource,...joinTargets]});
+ barrierSelectionUI.sync({active,enabled:!extrusionBusy,bodies:barrierTargets.map(body=>({...body,name:meshes.has(body.id)?bodyDisplayName(body.id):body.name})),excluded:[barrierSource,...joinTargets]});
 }
 
 function syncCutOptions(){
@@ -7288,7 +7304,7 @@ function updateHingeAlignMarkers(){
  for(const {button,point,bodyId} of hingeAlignButtons){
   const world=new THREE.Vector3(...point),screen=screenPoint(world),mesh=meshes.get(bodyId);
   let hidden=!mesh?.visible||screen.z<-1||screen.z>1||screen.x<0||screen.x>host.clientWidth||screen.y<0||screen.y>host.clientHeight;
-  if(!hidden){const ray=visibilityRay(world);ray.far=ray.ray.origin.distanceTo(world)-.02;hidden=ray.far>0&&ray.intersectObjects(visible,false).length>0;}
+  if(!hidden){const ray=visibilityRay(world);ray.far=ray.ray.origin.distanceTo(world)-.02;hidden=ray.far>0&&pickBodies(ray,visible).length>0;}
   button.hidden=hidden;button.style.left=screen.x+'px';button.style.top=screen.y+'px';
  }
 }
@@ -7354,11 +7370,11 @@ function updateSelectionUI(){syncCadWorkflows();updateOpeningHighlight();updateM
 }
 renderer.domElement.addEventListener('dblclick',e=>{
  if(solidWorkflow.active||e.button!==0||e.shiftKey||e.ctrlKey||e.metaKey||sketch||deletingSketch||holeActive||moveTool?.active||pendingExtrude||stage==='extrusion'||document.querySelector('dialog[open]'))return;
- const r=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2);raycaster.setFromCamera(pointer,camera);const hit=raycaster.intersectObjects([...meshes.values()].filter(m=>m.visible),false)[0];if(!hit)return;e.preventDefault();chooseBody(hit.object.userData.bodyId,false,false);
+ const r=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2);raycaster.setFromCamera(pointer,camera);const hit=pickBodies(raycaster,meshes)[0];if(!hit)return;e.preventDefault();chooseBody(hit.object.userData.bodyId,false,false);
 });
 renderer.domElement.addEventListener('dblclick',e=>{
  if(e.button!==0||e.shiftKey||e.ctrlKey||e.metaKey||sketch||deletingSketch||holeActive||moveTool?.active||extrusionBusy||document.querySelector('dialog[open]'))return;
- const r=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2);raycaster.setFromCamera(pointer,camera);const hit=raycaster.intersectObjects([...meshes.values()].filter(mesh=>mesh.visible),false)[0],group=textGroupAtRay(features,raycaster.ray,hit);if(!group)return;e.preventDefault();e.stopImmediatePropagation();backgroundUI(()=>openTextEdit(group.id));
+ const r=renderer.domElement.getBoundingClientRect();pointer.set((e.clientX-r.left)/r.width*2-1,1-(e.clientY-r.top)/r.height*2);raycaster.setFromCamera(pointer,camera);const hit=pickBodies(raycaster,meshes)[0],group=textGroupAtRay(features,raycaster.ray,hit);if(!group)return;e.preventDefault();e.stopImmediatePropagation();backgroundUI(()=>openTextEdit(group.id));
 },true);
 
 // Keep the editor out of the initial DOM. A project containing drawing
@@ -7499,7 +7515,7 @@ $('image-relief-tool')?.addEventListener('click',()=>openSvgWrap('image'));
 $('image-relief-selected-cylinder')?.addEventListener('click',()=>openSvgWrap('image'));
 $('surface-pattern-tool').onclick=$('pattern-selected-cylinder').onclick=()=>openSvgWrap('generated');
 
-const snapLidController=onFirstOpen(()=>snapLidDialog({scene,meshes,camera,canvas:renderer.domElement,host,kernel:kernelClient,getFeatures:()=>features,getSelection:selectionBodyIds,bodyName:bodyDisplayName,download,checkedGeneratedStl,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},notify,apply:async(spec,result,editing,original,isCurrent)=>{
+const snapLidController=appEditor('被せ蓋',()=>import('./snap-lid-dialog.js'),({snapLidDialog})=>snapLidDialog({scene,meshes,camera,canvas:renderer.domElement,host,kernel:kernelClient,getFeatures:()=>features,getSelection:selectionBodyIds,bodyName:bodyDisplayName,download,checkedGeneratedStl,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},notify,apply:async(spec,result,editing,original,isCurrent)=>{
  if(features!==original||!isCurrent())throw Error('モデルが変更されました');
  if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=clone(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}
  else setProject([...features,{kind:'cadop',id:spec.id,name:'被せ蓋',spec,...result}]);selected=null;stage='model';dropPreview();syncFields();renderTree();
@@ -7507,15 +7523,15 @@ const snapLidController=onFirstOpen(()=>snapLidDialog({scene,meshes,camera,canva
 const snapLidButton=document.createElement('button');snapLidButton.id='snap-lid-tool';snapLidButton.type='button';snapLidButton.title='上下に分割した2つのボディを、内側の山と溝で固定する本体・蓋に変換';snapLidButton.innerHTML='<svg class="cad-tool-icon" width="28" height="28" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 6 13-5 13 5-13 5Z" fill="currentColor" fill-opacity=".16"/><path d="M3 6v2l13 5 13-5V6M16 11v2"/><path d="m3 17 13-5 13 5-13 5Z"/><path d="M3 17v9l13 5 13-5v-9M16 22v9"/></svg>被せ蓋';$('shell-tool').after(snapLidButton);
 snapLidButton.onclick=()=>{if(stage!=='model'||$('tools-dialog').open){notify('編集中の操作を終了してから被せ蓋を作成してください');return;}bodyDisplay?.stopExploded();finishSketch(false);$('measurement').hidden=true;
  // The edge reset also clears body selection. Let the editor read the pair first.
- snapLidController.open();clearEdgeSelection();clearFaceSelection();};
+ snapLidController.open(null,selectionBodyIds());clearEdgeSelection();clearFaceSelection();};
 
-const slideLidController=onFirstOpen(()=>slideLidDialog({getControls:()=>controls,viewGrip:()=>setView('top'),getLidTransparent:()=>bodyDisplay?.lidTransparent??false,setLidTransparent:value=>bodyDisplay?.setLidTransparent(value),scene,meshes,camera,canvas:renderer.domElement,host,kernel:kernelClient,getFeatures:()=>features,getSelection:()=>[...selectedBodies,...selectedFaces.map(f=>f.bodyId),...selectedEdges.map(f=>f.bodyId),selectedBody].filter(Boolean),bodyName:bodyDisplayName,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},notify,download,apply:async(spec,result,editing,original,isCurrent)=>{
+const slideLidController=appEditor('スライド蓋',()=>import('./slide-lid-dialog.js'),({slideLidDialog})=>slideLidDialog({getControls:()=>controls,viewGrip:()=>setView('top'),getLidTransparent:()=>bodyDisplay?.lidTransparent??false,setLidTransparent:value=>bodyDisplay?.setLidTransparent(value),scene,meshes,camera,canvas:renderer.domElement,host,kernel:kernelClient,getFeatures:()=>features,getSelection:()=>[...selectedBodies,...selectedFaces.map(f=>f.bodyId),...selectedEdges.map(f=>f.bodyId),selectedBody].filter(Boolean),bodyName:bodyDisplayName,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},notify,download,apply:async(spec,result,editing,original,isCurrent)=>{
  if(features!==original||!isCurrent())throw Error('モデルが変更されました');
  if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=clone(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}
  else setProject([...features,{kind:'cadop',id:spec.id,name:'スライド蓋',spec,...result}]);selected=null;stage='model';dropPreview();syncFields();renderTree();
 }}));
 const slideLidButton=document.createElement('button');slideLidButton.id='slide-lid-tool';slideLidButton.type='button';slideLidButton.title='直方体を自動で中空にして、横から差し込むスライド蓋を作成';slideLidButton.innerHTML='<svg class="cad-tool-icon" width="28" height="28" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 15 11-4 11 4-11 4Z M3 15v11l11 5 11-5V15M14 19v12"/><path d="m8 8 11-4 11 4-11 4Z" fill="currentColor" fill-opacity=".2"/><path d="M8 8v2l11 4 11-4V8M2 3h10M5 0 2 3l3 3"/></svg>スライド蓋';snapLidButton.after(slideLidButton);
-slideLidButton.onclick=()=>{if(stage!=='model'||document.querySelector('dialog[open]')||pendingExtrude||extrusionBusy||moveTool?.active){notify('編集中の操作を終了してからスライド蓋を作成してください');return;}bodyDisplay?.stopExploded();sectionControl?.cancel();printQuality?.close();finishSketch(false);$('measurement').hidden=true;slideLidController.open();clearEdgeSelection();clearFaceSelection();};
+slideLidButton.onclick=()=>{if(stage!=='model'||document.querySelector('dialog[open]')||pendingExtrude||extrusionBusy||moveTool?.active){notify('編集中の操作を終了してからスライド蓋を作成してください');return;}bodyDisplay?.stopExploded();sectionControl?.cancel();printQuality?.close();finishSketch(false);$('measurement').hidden=true;slideLidController.open(null,[...selectedBodies,...selectedFaces.map(f=>f.bodyId),...selectedEdges.map(f=>f.bodyId),selectedBody].filter(Boolean));clearEdgeSelection();clearFaceSelection();};
 
 async function exportBossFitTest(input,isCurrent,onProgress){
  const compare=input.testMode==='engagement';
@@ -7541,13 +7557,13 @@ simpleBossController=onFirstOpen(()=>simpleBossDialog({scene,meshes,host,kernel:
  else setProject([...features,{kind:'cadop',id:spec.id,name:spec.role==='male'?'簡易ボス（オス）':'簡易ボス（メス穴）',spec,...result}]);
  selected=null;stage='model';dropPreview();syncFields();renderTree();
 }}));
-const bossJointController=onFirstOpen(()=>bossJointDialog({exportTest:exportBossFitTest,scene,meshes,host,camera,getControls:()=>controls,kernel:kernelClient,getFeatures:()=>features,getSelection:()=>[...selectedBodies,...selectedFaces.map(f=>f.bodyId),selectedBody].filter(Boolean),bodyName:bodyDisplayName,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},notify,apply:async(spec,result,editing,original,isCurrent)=>{
+const bossJointController=appEditor('ボス接合',()=>import('./boss-joint-dialog.js'),({bossJointDialog})=>bossJointDialog({exportTest:exportBossFitTest,scene,meshes,host,camera,getControls:()=>controls,kernel:kernelClient,getFeatures:()=>features,getSelection:()=>[...selectedBodies,...selectedFaces.map(f=>f.bodyId),selectedBody].filter(Boolean),bodyName:bodyDisplayName,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},notify,apply:async(spec,result,editing,original,isCurrent)=>{
  if(features!==original||!isCurrent())throw Error('モデルが変更されました');
  if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=clone(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}
  else setProject([...features,{kind:'cadop',id:spec.id,name:'ボス接合',spec,...result}]);selected=null;stage='model';dropPreview();syncFields();renderTree();
 }}));
 const bossJointButton=document.createElement('button');bossJointButton.id='boss-joint-tool';bossJointButton.type='button';bossJointButton.title='ソリッドを2分割し、ボスと差し込み棒を自動で作成。分割済みの2パーツにも追加できます';bossJointButton.dataset.overflowPriority='1';bossJointButton.innerHTML='<svg class="cad-tool-icon" width="28" height="28" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 26h13v5H3Z M6 26V14h7v12 M8 14v8h3v-8" fill="currentColor" fill-opacity=".2"/><path d="M19 1h10v4H19Z M22 5v13h4V5 M19 22l-4 0m3-3-3 3 3 3" fill="currentColor" fill-opacity=".12"/></svg>ボス接合';$('split-tool').after(bossJointButton);
-function openBossJoint(){if(stage!=='model'||document.querySelector('dialog[open]')||pendingExtrude||extrusionBusy||moveTool?.active){notify('編集中の操作を終了してからボス接合を作成してください');return;}bodyDisplay?.stopExploded();sectionControl?.cancel();printQuality?.close();finishSketch(false);$('measurement').hidden=true;bossJointController.open();clearEdgeSelection();clearFaceSelection();}
+function openBossJoint(){if(stage!=='model'||document.querySelector('dialog[open]')||pendingExtrude||extrusionBusy||moveTool?.active){notify('編集中の操作を終了してからボス接合を作成してください');return;}bodyDisplay?.stopExploded();sectionControl?.cancel();printQuality?.close();finishSketch(false);$('measurement').hidden=true;bossJointController.open(null,[...selectedBodies,...selectedFaces.map(f=>f.bodyId),selectedBody].filter(Boolean));clearEdgeSelection();clearFaceSelection();}
 bossJointButton.onclick=openBossJoint;
 
 threadMateController=onFirstOpen(()=>threadMateDialog({scene,meshes,host,pickPoint:event=>holeSnapCandidate(event),kernel:kernelClient,getFeatures:()=>features,bodyName:bodyDisplayName,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},notify,apply:async(spec,result,editing,original,isCurrent)=>{
@@ -7597,11 +7613,11 @@ nutPocketController=onFirstOpen(()=>createNutPocketDialog({
  },
 }));
 threadActions=installThreadActions({getFeatures:()=>features,getSurface:selectedThreadSurface,getBodyId:()=>selectedBodies.size>1?null:selectedSurface?.bodyId||selectedBody||[...selectedBodies][0],canUse:()=>stage==='model'&&!pendingExtrude&&!extrusionBusy&&!sketch&&!moveTool?.active&&!document.querySelector('dialog[open]'),openThread:()=>openDirectCommand('thread'),openMate:bodyId=>{bodyDisplay?.stopExploded();finishSketch(false);cancelHole();dropPreview();closeSolidFaceMenu();threadMateController.open(bodyId);},openPocket:source=>openNutPocket(source)});
-const ballJointController=onFirstOpen(()=>ballJointDialog({scene,meshes,host,kernel:kernelClient,getFeatures:()=>features,getSelection:()=>[...selectedBodies,...selectedFaces.map(f=>f.bodyId),selectedBody].filter(Boolean),bodyName:bodyDisplayName,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},notify,apply:async(spec,result,editing,original,isCurrent)=>{
+const ballJointController=appEditor('ボール接合',()=>import('./ball-joint-dialog.js'),({ballJointDialog})=>ballJointDialog({scene,meshes,host,kernel:kernelClient,getFeatures:()=>features,getSelection:()=>[...selectedBodies,...selectedFaces.map(f=>f.bodyId),selectedBody].filter(Boolean),bodyName:bodyDisplayName,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},notify,apply:async(spec,result,editing,original,isCurrent)=>{
  if(features!==original||!isCurrent())throw Error('モデルが変更されました');if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=clone(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}else setProject([...features,{kind:'cadop',id:spec.id,name:'締め付け式ボールジョイント',spec,...result}]);selected=null;stage='model';dropPreview();syncFields();renderTree();
 }}));
 const ballJointButton=document.createElement('button');ballJointButton.id='ball-joint-tool';ballJointButton.type='button';ballJointButton.title='円柱を球・切り込み付き受け・締め付けナットの3パーツに変換';ballJointButton.dataset.overflowPriority='1';ballJointButton.innerHTML='<svg class="cad-tool-icon" width="28" height="28" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 13h8v6H2M22 13h8v6h-8"/><circle cx="14" cy="16" r="6" fill="currentColor" fill-opacity=".2"/><path d="M15 7h8v18h-8M12 4h14v4H12m0 16h14v4H12M23 12h3m-3 4h3m-3 4h3"/></svg>ボール接合';bossJointButton.after(ballJointButton);$('cad-command').add(new Option('締め付け式ボールジョイント','ballJoint'));
-function openBallJoint(){if(stage!=='model'||document.querySelector('dialog[open]')||pendingExtrude||extrusionBusy||moveTool?.active){notify('編集中の操作を終了してからボールジョイントを作成してください');return;}bodyDisplay?.stopExploded();sectionControl?.cancel();printQuality?.close();finishSketch(false);$('measurement').hidden=true;ballJointController.open();clearEdgeSelection();clearFaceSelection();}
+function openBallJoint(){if(stage!=='model'||document.querySelector('dialog[open]')||pendingExtrude||extrusionBusy||moveTool?.active){notify('編集中の操作を終了してからボールジョイントを作成してください');return;}bodyDisplay?.stopExploded();sectionControl?.cancel();printQuality?.close();finishSketch(false);$('measurement').hidden=true;ballJointController.open(null,[...selectedBodies,...selectedFaces.map(f=>f.bodyId),selectedBody].filter(Boolean));clearEdgeSelection();clearFaceSelection();}
 ballJointButton.onclick=openBallJoint;
 
 async function exportCylinderHolderTest(history,input,isCurrent,onProgress){
@@ -7612,11 +7628,11 @@ async function exportCylinderHolderTest(history,input,isCurrent,onProgress){
  if(!message)return null;ensure();const a=result.analysis;host.dataset.cylinderHolderTest=JSON.stringify(a);
  return '試着リングをSTL出力しました。外径 Ø'+a.outerDiameter.toFixed(2)+' ／ 内径 Ø'+a.innerDiameter.toFixed(2)+' ／ 上端開口 Ø'+a.mouthDiameter.toFixed(2)+' ／ 高さ '+a.height.toFixed(2)+' mm。'+(a.plateFits?'':'外径が180 mmを超えています。');
 }
-const cylinderHingeController=onFirstOpen(()=>cylinderHingeDialog({exportTest:exportCylinderHolderTest,scene,meshes,host,kernel:kernelClient,getFeatures:()=>features,getSelection:()=>[...selectedBodies,...selectedFaces.map(f=>f.bodyId),selectedBody].filter(Boolean),bodyName:bodyDisplayName,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},notify,apply:async(spec,result,editing,original,isCurrent)=>{
+const cylinderHingeController=appEditor('円柱ヒンジ蓋',()=>import('./cylinder-hinge-dialog.js'),({cylinderHingeDialog})=>cylinderHingeDialog({exportTest:exportCylinderHolderTest,scene,meshes,host,kernel:kernelClient,getFeatures:()=>features,getSelection:()=>[...selectedBodies,...selectedFaces.map(f=>f.bodyId),selectedBody].filter(Boolean),bodyName:bodyDisplayName,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},notify,apply:async(spec,result,editing,original,isCurrent)=>{
  if(features!==original||!isCurrent())throw Error('モデルが変更されました');if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=clone(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}else setProject([...features,{kind:'cadop',id:spec.id,name:'円柱のヒンジ蓋',spec,...result}]);selected=null;stage='model';dropPreview();syncFields();renderTree();
 }}));
 const cylinderHingeButton=document.createElement('button');cylinderHingeButton.id='cylinder-hinge-tool';cylinderHingeButton.type='button';cylinderHingeButton.title='円柱・円筒の上端に一体印刷で動く丸いヒンジ蓋を作成';cylinderHingeButton.dataset.overflowPriority='1';cylinderHingeButton.innerHTML='<svg class="cad-tool-icon" width="28" height="28" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><ellipse cx="15" cy="15" rx="11" ry="4"/><path d="M4 15v11c0 5 22 5 22 0V15M26 12v8"/><ellipse cx="16" cy="6" rx="11" ry="4" transform="rotate(-18 16 6)" fill="currentColor" fill-opacity=".2"/><path d="M25 6v7M22 10h7"/></svg>円柱ヒンジ蓋';ballJointButton.after(cylinderHingeButton);$('cad-command').add(new Option('円柱のヒンジ蓋','cylinderHinge'));
-function openCylinderHinge(){if(stage!=='model'||document.querySelector('dialog[open]')||pendingExtrude||extrusionBusy||moveTool?.active){notify('編集中の操作を終了してから円柱のヒンジ蓋を作成してください');return;}bodyDisplay?.stopExploded();sectionControl?.cancel();printQuality?.close();finishSketch(false);$('measurement').hidden=true;cylinderHingeController.open();clearEdgeSelection();clearFaceSelection();}
+function openCylinderHinge(){if(stage!=='model'||document.querySelector('dialog[open]')||pendingExtrude||extrusionBusy||moveTool?.active){notify('編集中の操作を終了してから円柱のヒンジ蓋を作成してください');return;}bodyDisplay?.stopExploded();sectionControl?.cancel();printQuality?.close();finishSketch(false);$('measurement').hidden=true;cylinderHingeController.open(null,[...selectedBodies,...selectedFaces.map(f=>f.bodyId),selectedBody].filter(Boolean));clearEdgeSelection();clearFaceSelection();}
 cylinderHingeButton.onclick=openCylinderHinge;
 
 
@@ -7716,7 +7732,7 @@ historyReferenceRepair=installHistoryReferenceRepair({
  onApply(next,original,dimensions){if(features!==original)throw Error('モデルが変更されました');setProject(next,{dimensions:dimensions??namedDimensions});selected=null;stage='model';syncFields();}
 });
 layoutHistoryRepair=installLayoutHistoryRepair({scene,host,meshes,getFeatures:()=>features,notify,fit:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},onStart(){cancelAllTools();finishSketch(false);selected=null;stage='model';dropPreview();syncFields();},onApply(next,original,dimensions){if(features!==original)throw Error('モデルが変更されました');setProject(next,{dimensions:dimensions??namedDimensions});selected=null;stage='model';syncFields();}});
-const printLayoutController=onFirstOpen(()=>printLayoutDialog({scene,host,canvas:renderer.domElement,camera,meshes,kernel:kernelClient,getFeatures:()=>features,bodyName:bodyDisplayName,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},notify,exportPlates:exportLayoutPlates,reviewPlates:reviewLayout3mf,openRibAutoLayout,
+const printLayoutController=appEditor('印刷配置',()=>import('./print-layout-dialog.js'),({printLayoutDialog})=>printLayoutDialog({scene,host,canvas:renderer.domElement,camera,meshes,kernel:kernelClient,getFeatures:()=>features,bodyName:bodyDisplayName,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},notify,exportPlates:exportLayoutPlates,reviewPlates:reviewLayout3mf,openRibAutoLayout,
  openSupport(bodyId){
   $('print-layout-dialog').addEventListener('close',()=>{
    const before=features;
@@ -7774,22 +7790,22 @@ function newRibEditView(){return ribEditView({camera,controls:ribViewportControl
 ribRemovalController=onFirstOpen(()=>createRibRemovalDialog({viewState:newRibEditView(),onStart:()=>{clearBodySelection();clearFaceSelection();clearEdgeSelection();selected=selectedBody=selectedFace=selectedSurface=null;dropPreview();syncFields();},scene,meshes,kernel:new KernelClient(),getFeatures:()=>features,bodyName:bodyDisplayName,notify,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},apply(next,before){if(features!==before)throw Error('モデルが変更されました。');setProject(next);clearBodySelection();clearFaceSelection();selected=null;stage='model';dropPreview();syncFields();renderTree();}}));
 let ribAutoLayoutController;
 function getRibAutoLayout(){
- return ribAutoLayoutController??=createRibAutoLayoutDialog({viewState:newRibEditView(),onStart:clearRibEditingSelection,scene,meshes,canvas:renderer.domElement,camera,controls:ribViewportControls,kernel:new KernelClient(),getFeatures:()=>features,getPrintProfile,bodyName:bodyDisplayName,notify,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},
- async exportPacket(result,input,animation,reviews,isCurrent,client){const parts=await prepareRibLayoutExport(result,{getName:bodyDisplayName,getColor:id=>meshes.has(id)?colorMeshSnapshot(meshes.get(id),id).color:'#a3a197',run:client.run.bind(client),isCurrent});const file=await packLayoutProduction(parts,{analysis:result.analysis,input,animation,reviews,names:Object.fromEntries(input.targets.map(id=>[id,bodyDisplayName(id)])),printProfile:{...getPrintProfile(),material:input.rib.material,nozzleDiameter:input.rib.nozzleDiameter,layerHeight:input.rib.layerHeight},isCurrent,name:projectExportStem()});if(isCurrent())download(file.data,file.name,file.type);},
+ return ribAutoLayoutController??=appEditor('補強リブの自動配置',()=>import('./rib-auto-layout-dialog.js'),({createRibAutoLayoutDialog})=>createRibAutoLayoutDialog({viewState:newRibEditView(),onStart:clearRibEditingSelection,scene,meshes,canvas:renderer.domElement,camera,controls:ribViewportControls,kernel:new KernelClient(),getFeatures:()=>features,getPrintProfile,bodyName:bodyDisplayName,notify,fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},
+ async exportPacket(result,input,animation,reviews,isCurrent,client){const parts=await prepareRibLayoutExport(result,{getName:bodyDisplayName,getColor:id=>meshes.has(id)?colorMeshSnapshot(meshes.get(id),id).color:'#a3a197',run:client.run.bind(client),isCurrent});const {packLayoutProduction}=await import('./rib-layout-print-pack.js');const file=await packLayoutProduction(parts,{analysis:result.analysis,input,animation,reviews,names:Object.fromEntries(input.targets.map(id=>[id,bodyDisplayName(id)])),printProfile:{...getPrintProfile(),material:input.rib.material,nozzleDiameter:input.rib.nozzleDiameter,layerHeight:input.rib.layerHeight},isCurrent,name:projectExportStem()});if(isCurrent())download(file.data,file.name,file.type);},
  saveReprint(data){const document={format:'forma-cad',version:1,units:'mm',features:[...data.sources,{kind:'cadop',id:data.input.id,name:'再印刷用の補強リブ配置',spec:data.input,...data.result}],printProfile:{...getPrintProfile(),bed:data.input.bed,material:data.input.rib.material,nozzleDiameter:data.input.rib.nozzleDiameter,layerHeight:data.input.rib.layerHeight}};download(JSON.stringify(document),projectExportStem()+'-再印刷.forma.json','application/json');},
  async exportResult(result,input,plateIndex,isCurrent,client,prepareOnly=false){const parts=await prepareRibLayoutExport(result,{getName:bodyDisplayName,getColor:id=>meshes.has(id)?colorMeshSnapshot(meshes.get(id),id).color:'#a3a197',run:client.run.bind(client),isCurrent,plateIndex});const file=await packRibPlateFiles(parts,{name:projectExportStem(),printProfile:{...getPrintProfile(),material:input.rib.material,nozzleDiameter:input.rib.nozzleDiameter,layerHeight:input.rib.layerHeight},isCurrent});if(prepareOnly)return file;if(isCurrent())download(file.data,file.name,file.type);},
  deliverExport:file=>download(file.data,file.name,file.type),
  async apply(spec,result,editing,original,current){if(!current())throw Error('モデルが変更されました。');let next;if(editing){const index=original.indexOf(editing);if(index<0)throw Error('配置の工程がありません。');next=original.slice();next[index]={...editing,spec,...result};const sameGeometry=JSON.stringify(layoutGeometrySpec(editing.spec))===JSON.stringify(layoutGeometrySpec(spec))&&editing.outputs?.length===result.outputs?.length&&result.outputs.every((o,i)=>o.id===editing.outputs[i].id&&o.brep===editing.outputs[i].brep);if(index+1<next.length&&!sameGeometry)next=(await kernelClient.run(next,{type:'replay',before:original,start:index+1})).features;}else next=[...original,{kind:'cadop',id:spec.id,name:'補強リブ向け自動配置',spec,...result}];if(!current())throw Error('計算をキャンセルしました。');setProject(next);selected=null;stage='model';dropPreview();syncFields();renderTree();}
-});
+}));
 }
 function openRibAutoLayout(options={}){if(options.mode==='inPlace'){if(selectionBodyIds().length<1||selectionBodyIds().length>20){notify('その場で補強するソリッドを1～20個選択してください。');return;}openIndividualRib(options);return;}if(stage!=='model'||pendingExtrude||extrusionBusy||machiningBusy||moveTool?.active||document.querySelector('dialog[open]')){notify('編集中の操作を終了してから自動配置してください。');return;}bodyDisplay?.stopExploded();sectionControl?.cancel();printQuality?.close();getRibAutoLayout().open(null,selectionBodyIds(),options);}
 const ribAutoLayoutButton=document.createElement('button');ribAutoLayoutButton.id='rib-auto-layout-tool';ribAutoLayoutButton.type='button';ribAutoLayoutButton.textContent='リブ向け自動配置';ribAutoLayoutButton.title='細長い部品を中央寄りにまとめ、共有壁を含めて印刷範囲内に配置';ribAutoLayoutButton.onclick=openRibAutoLayout;printLayoutButton.after(ribAutoLayoutButton);
 function getReinforcementRib(){
- return reinforcementRibController??=createReinforcementRibDialog({
+ return reinforcementRibController??=appEditor('補強リブサポート',()=>import('./reinforcement-rib-dialog.js'),({createReinforcementRibDialog})=>createReinforcementRibDialog({
  viewState:newRibEditView(),onStart:clearRibEditingSelection,scene,meshes,kernel:new KernelClient(),getFeatures:()=>features,bodyName:bodyDisplayName,notify,canvas:renderer.domElement,camera,controls:ribViewportControls,getPrintProfile,openAutoLayout:openRibAutoLayout,
  fitPreview:box=>{const center=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(center)controls.target.copy(center);controls.update();},
  deliverExport:file=>download(file.data,file.name,file.type),
- async prepareExport(result,spec,current,client){if(result.analysis.checks?.errors)throw Error('要修正の項目を直してから3MFを保存してください。');const parts=await prepareRibLayoutExport(result,{getName:bodyDisplayName,getColor:id=>meshes.has(id)?colorMeshSnapshot(meshes.get(id),id).color:'#a3a197',run:client.run.bind(client),isCurrent:current});const file=packColor3mf(parts,{printProfile:{...getPrintProfile(),bed:spec.bed,material:spec.material,nozzleDiameter:spec.nozzleDiameter,layerHeight:spec.layerHeight}});return {data:file.data,name:projectExportStem()+'-補強リブ.3mf',type:'model/3mf'};},
+ async prepareExport(result,spec,current,client){if(result.analysis.checks?.errors)throw Error('要修正の項目を直してから3MFを保存してください。');const parts=await prepareRibLayoutExport(result,{getName:bodyDisplayName,getColor:id=>meshes.has(id)?colorMeshSnapshot(meshes.get(id),id).color:'#a3a197',run:client.run.bind(client),isCurrent:current});const {packColor3mf}=await import('./color-3mf.js');const file=packColor3mf(parts,{printProfile:{...getPrintProfile(),bed:spec.bed,material:spec.material,nozzleDiameter:spec.nozzleDiameter,layerHeight:spec.layerHeight}});return {data:file.data,name:projectExportStem()+'-補強リブ.3mf',type:'model/3mf'};},
  async apply(spec,result,editing,original,current){
   if(!current())throw Error('モデルが変更されました。');
   let next;
@@ -7803,11 +7819,11 @@ function getReinforcementRib(){
   if(!current())throw Error('計算をキャンセルしました。');
   setProject(next);selected=null;stage='model';dropPreview();syncFields();renderTree();
  }
-});
+}));
 }
 let ribContactCache=null;
 const ribContactMenu=ribContactContext({scene,canvas:renderer.domElement,camera,notify,context:()=>{
- const active=ribAutoLayoutController?.contactContext?.()||reinforcementRibController?.contactContext?.();if(active)return active;if(stage!=='model'||extrusionBusy||machiningBusy||document.querySelector('dialog[open]'))return null;
+ const active=ribAutoLayoutController?.current?.contactContext?.()||reinforcementRibController?.current?.contactContext?.();if(active)return active;if(stage!=='model'||extrusionBusy||machiningBusy||document.querySelector('dialog[open]'))return null;
  const objects=[...meshes.values()].filter(m=>m.visible);if(ribContactCache?.original===features&&objects.length===ribContactCache.objects.length&&objects.every((m,i)=>m===ribContactCache.objects[i]))return ribContactCache.state;
  const owners=new Map(objects.map(m=>{const f=selectedRibFeature(features,[m.userData.bodyId]);return [f?.id,f];}).filter(([id,f])=>id&&f.analysis)),original=features,contacts=[...owners.values()].flatMap(f=>ribHeightRows(f.analysis,f.spec,{layout:f.spec.type==='reinforcementRibLayout'}).flatMap(r=>r.contacts).filter(c=>meshes.get(c.target)?.visible).map(c=>({...c,ribFeatureId:f.id})));
  if(!contacts.length)return null;

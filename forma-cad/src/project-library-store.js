@@ -1,5 +1,5 @@
 export const projectLibraryDatabase='forma-cad-project-library-v1';
-export function createProjectLibraryStore({indexedDB=globalThis.indexedDB,databaseName=projectLibraryDatabase}={}){
+export function createProjectLibraryStore({indexedDB=globalThis.indexedDB,databaseName=projectLibraryDatabase,drafts=false}={}){
  let pending=null;
  function database(){
   if(!pending)pending=new Promise((resolve,reject)=>{
@@ -19,11 +19,51 @@ export function createProjectLibraryStore({indexedDB=globalThis.indexedDB,databa
   const result=request?new Promise((resolve,reject)=>{request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);}):Promise.resolve();
   const [value]=await Promise.all([result,complete]);return value;
  }
+ const patchKey=id=>[id,'changes'];
+ function remove(tx,id){
+  tx.objectStore('entries').delete(id);
+  tx.objectStore('projects').delete(id);
+  if(drafts)tx.objectStore('projects').delete(patchKey(id));
+ }
  return {
   list:()=>transaction(['entries'],'readonly',tx=>tx.objectStore('entries').getAll()),
   read:id=>transaction(['projects'],'readonly',tx=>tx.objectStore('projects').get(id)).then(item=>item?.text??null),
-  write:(entry,text,{replaceId}={})=>transaction(['entries','projects'],'readwrite',tx=>{tx.objectStore('projects').put({id:entry.id,text});tx.objectStore('entries').put(entry);if(replaceId&&replaceId!==entry.id){tx.objectStore('projects').delete(replaceId);tx.objectStore('entries').delete(replaceId);}}),
-  remove:id=>transaction(['entries','projects'],'readwrite',tx=>{tx.objectStore('entries').delete(id);tx.objectStore('projects').delete(id);})
+  write:(entry,text,{replaceId}={})=>transaction(['entries','projects'],'readwrite',tx=>{
+   const projects=tx.objectStore('projects');
+   projects.put({id:entry.id,text,...(drafts?{base:entry.base}:{})});
+   if(drafts)projects.delete(patchKey(entry.id));
+   tx.objectStore('entries').put(entry);
+   if(replaceId&&replaceId!==entry.id)remove(tx,replaceId);
+  }),
+  remove:id=>transaction(['entries','projects'],'readwrite',tx=>remove(tx,id)),
+  ...(drafts?{
+   // Use the existing database without an upgrade. A complete autosave and
+   // at most one cumulative patch are read in one consistent transaction.
+   async readDraft(id){
+    let base,changes;
+    const entry=await transaction(['entries','projects'],'readonly',tx=>{
+     const projects=tx.objectStore('projects');
+     base=projects.get(id);changes=projects.get(patchKey(id));
+     return tx.objectStore('entries').get(id);
+    });
+    if(!entry||!base.result)return null;
+    if(entry.base!==base.result.base||entry.patch!==changes.result?.patch||
+       (entry.patch&&entry.base!==changes.result.base))throw Error('下書きの変更記録を確認できません');
+    return {entry,text:base.result.text,changes:changes.result?.text};
+   },
+   async writeChanges(entry,text){
+    let applied=false;
+    await transaction(['entries','projects'],'readwrite',tx=>{
+     const entries=tx.objectStore('entries'),read=entries.get(entry.id);
+     read.onsuccess=()=>{
+      if(!entry.base||read.result?.base!==entry.base)return;
+      tx.objectStore('projects').put({id:patchKey(entry.id),base:entry.base,patch:entry.patch,text});
+      entries.put(entry);applied=true;
+     };
+    });
+    return applied;
+   }
+  }:{})
  };
 }
 export async function projectLibraryEntry({name,text,blob=new Blob([text]),preview,featureCount,savedAt=Date.now(),relativePath=''}){

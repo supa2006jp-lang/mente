@@ -1,4 +1,4 @@
-import {syncChildren} from './tree-rows.js';
+import {syncChildren,windowTreeRows} from './tree-rows.js';
 import {historyCatalog,filterHistory,historyBuckets,historyGroupName} from './history-organizer.js';
 import {draggableDialog} from './draggable-dialog.js';
 
@@ -42,6 +42,7 @@ export function createHistoryOrganizer({timeline,container,getFeatures,getBodies
    if(empty.textContent!==label)empty.textContent=label;
    children.push(empty);
   }
+  windowTreeRows(container,visible.length);
   syncChildren(container,children);
   const active=filters();count.hidden=!active.query&&!active.body&&!active.type&&active.group===null;count.textContent=visible.reduce((n,e)=>n+e.ids.length,0)+' / '+getFeatures().length;
  }
@@ -53,6 +54,7 @@ export function createHistoryOrganizer({timeline,container,getFeatures,getBodies
  }
  function renderList(){
   const list=q('organizer-list'),scroll=list.scrollTop;list.replaceChildren();
+  windowTreeRows(list,visible.length);
   for(const bucket of historyBuckets(visible)){
    const parent=document.createElement('div');parent.className='history-list-group';
    if(bucket.group){const toggle=document.createElement('button');toggle.type='button';toggle.className='history-list-group-title';toggle.textContent=(collapsed.has(bucket.group)?'▶ ':'▼ ')+bucket.group;toggle.setAttribute('aria-expanded',String(!collapsed.has(bucket.group)));toggle.onclick=()=>setCollapsed(bucket.group);parent.append(toggle);}

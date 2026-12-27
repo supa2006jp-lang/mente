@@ -327,7 +327,7 @@ try{
  await click('#workspace-print-profile [data-preset="PETG"]');await click('#workspace-print-profile button[type=submit]');
  await q('#workspace-print-profile').waitFor({state:'hidden'});
  await page.waitForFunction(()=>document.querySelector('#project-draft-status')?.textContent.includes('下書き保存済み'));
- assert.ok((await page.evaluate(()=>window.jobLog)).filter(([file,action])=>file.includes('document-worker')&&action==='encode').length>=2);
+ assert.ok((await page.evaluate(()=>window.jobLog)).some(([file,action])=>file.includes('document-worker')&&action==='draft'));
  console.log('manual, profile and autosave OK');
  await click('#drawing-tool');await q('#drawing-dialog[open]').waitFor();assert.ok(used('drawing-dialog'));
  await click('#drawing-close');await q('#drawing-dialog').waitFor({state:'hidden'});

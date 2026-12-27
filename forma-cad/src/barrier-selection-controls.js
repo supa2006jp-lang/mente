@@ -21,11 +21,29 @@ export function createBarrierSelectionControls({onChange}){
   reset.onclick=()=>{delete settings.barrierFragments;render();onChange();};
   return {prefix,root,mode,list,side,parts,reset,partList};
  });
- function render(){for(const view of views){
-  view.root.hidden=!active;view.mode.value=settings.barrierBodies?'selected':'all';view.mode.disabled=!enabled;view.side.value=settings.barrierSide||'both';view.side.disabled=!enabled;
-  view.list.hidden=!settings.barrierBodies;view.list.replaceChildren();
-  for(const body of bodies){const label=document.createElement('label'),input=document.createElement('input');label.style.cssText='display:flex;gap:6px;align-items:center;margin:5px 0';input.type='checkbox';input.checked=settings.barrierBodies?.includes(body.id)&&!excluded.has(body.id);input.disabled=!enabled||excluded.has(body.id);input.dataset.bodyId=body.id;label.append(input,document.createTextNode(body.name+(excluded.has(body.id)?'（押し出し元・結合先）':'')));view.list.append(label);
-   input.onchange=()=>{settings.barrierBodies=bodies.filter(b=>b.id===body.id?input.checked:settings.barrierBodies.includes(b.id)).map(b=>b.id);delete settings.barrierFragments;results=[];render();onChange();};
+ function render(){
+ const selected=active&&settings.barrierBodies?new Set(settings.barrierBodies):null;
+ const signature=selected?JSON.stringify(bodies.map(b=>[b.id,b.name,excluded.has(b.id)])):null;
+ for(const view of views){
+  if(view.root.hidden===active)view.root.hidden=!active;
+  if(!active)continue;
+  view.mode.value=selected?'selected':'all';view.mode.disabled=!enabled;view.side.value=settings.barrierSide||'both';view.side.disabled=!enabled;
+  view.list.hidden=!selected;
+  if(selected&&view.signature!==signature){
+   view.signature=signature;
+   view.list.replaceChildren(...bodies.map(({id,name})=>{
+    const label=document.createElement('label'),input=document.createElement('input');
+    label.style.cssText='display:flex;gap:6px;align-items:center;margin:5px 0';
+    input.type='checkbox';input.dataset.bodyId=id;
+    label.append(input,document.createTextNode(name+(excluded.has(id)?'（押し出し元・結合先）':'')));
+    input.onchange=()=>{settings.barrierBodies=bodies.filter(b=>b.id===id?input.checked:settings.barrierBodies.includes(b.id)).map(b=>b.id);delete settings.barrierFragments;results=[];render();onChange();};
+    return label;
+   }));
+  }
+  if(selected)for(const input of view.list.querySelectorAll('input')){
+   const id=input.dataset.bodyId,blocked=excluded.has(id);
+   input.checked=!blocked&&selected.has(id);
+   if(input.disabled!==(!enabled||blocked))input.disabled=!enabled||blocked;
   }
   view.reset.disabled=!enabled;view.partList.replaceChildren();
   if(!results.length){const empty=document.createElement('small');empty.textContent='プレビュー更新後に塊を選べます。';view.partList.append(empty);}
@@ -39,7 +57,12 @@ export function createBarrierSelectionControls({onChange}){
  return {
   settings(){return structuredClone(settings);},
   load(feature={}){settings={};for(const key of ['barrierBodies','barrierSide','barrierFragments'])if(feature[key]!==undefined)settings[key]=structuredClone(feature[key]);results=[];render();},
-  sync(options){({bodies,enabled,active}=options);excluded=new Set(options.excluded);render();},
+  sync(options){
+   active=!!options.active;
+   if(active){({bodies,enabled}=options);excluded=new Set(options.excluded);}
+   else{bodies=[];excluded.clear();}
+   render();
+  },
   showResults(previews){results=previews;render();}
  };
 }

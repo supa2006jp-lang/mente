@@ -3,7 +3,7 @@ import {prepareBodyPaint} from './body-face-paint.js';
 import {customBodyName} from './body-names.js';
 import {currentBodyMeshRecords} from './mesh-quality.js';
 import {volumeParts} from './volume-colors.js';
-import {colorMeshSnapshot,prepareColor3mfParts} from './color-3mf.js';
+import {colorMeshSnapshot,prepareColor3mfParts} from './color-3mf-parts.js';
 import {refreshLinkedExportBodies} from './linked-copies.js';
 import {prepareCheckedExport} from './export-repair-workflow.js';
 import {inspectStlMesh,stlInspectionSummary} from './stl-mesh-health.js';

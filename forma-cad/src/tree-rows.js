@@ -1,3 +1,29 @@
+// Native row virtualization keeps keyboard traversal, drag targets, browser
+// find and history search intact. The browser remembers actual row sizes and
+// draws a buffer ahead of scrolling in both directions. Small lists stay cheap.
+export function installTreeRendering(doc){
+ const style=doc.createElement('style');
+ style.textContent=`
+ @supports (content-visibility:auto) and (contain-intrinsic-size:auto 32px){
+  @media screen{
+   #bodies[data-windowed] .tree-row[data-body-id],
+   #features[data-windowed] .tree-row[data-history-feature],
+   #history-organizer-list[data-windowed] > * {
+    content-visibility:auto;
+    contain-intrinsic-block-size:auto 26px;
+   }
+   #features[data-windowed] .tree-row[data-history-feature] {
+    contain-intrinsic-inline-size:auto 115px;
+    contain-intrinsic-block-size:auto 35px;
+   }
+  }
+ }`;
+ doc.head.append(style);
+}
+export function windowTreeRows(root,count){
+ root.toggleAttribute('data-windowed',count>=40);
+}
+
 // Reconcile by node identity. Keep focus, expanded groups and scroll positions
 // in place when only one row, or one of its controls, changes.
 export function syncChildren(root,desired){

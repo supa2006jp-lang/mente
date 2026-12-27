@@ -2,7 +2,7 @@ import {assetUrl} from './asset-url.js';
 import {LayoutCheckpoints} from './rib-layout-checkpoints.js';
 import {cadErrorAdvice} from './cad-error-advice.js';
 import {compactExtrusionRequest} from './kernel-transfer.js';
-import {encodePreview} from './preview-transfer.js';
+import {encodePreview,encodeCommit,acknowledgePreview,forgetPreview,ownsPreview} from './preview-transfer.js';
 import {createFilletInspectionGuard} from './fillet-inspection-guard.js';
 import {previewResultGuard} from './preview-result-guard.js';
 import {previewTimeoutCache,previewTimeoutKey,isAutomaticPreview} from './preview-timeout-cache.js';
@@ -103,6 +103,9 @@ export class KernelClient {
  cancelPreviews(){for(const [id,p] of [...this.pending])if(p.payload.spec?.type==='preview')this.cancel(id);}
  cancelExtrusionPreviews(){for(const [id,p] of [...this.pending])if(p.payload.spec?.type==='exactExtrusionPreview'||p.payload.spec?.type==='extrusionToolPreview'||p.payload.spec?.type==='extrusionJoinInspect'||p.payload.spec?.type==='barrierPreparedPreview'||p.payload.spec?.type==='preview'&&p.payload.spec.operation?.type==='extrusion')this.cancel(id);}
  cancelQueuedExtrusions(){for(const [id,p] of [...this.pending])if(id!==this.active&&(p.payload.spec?.type==='exactExtrusionPreview'||p.payload.spec?.type==='extrusionToolPreview'||p.payload.spec?.type==='extrusionJoinInspect'||p.payload.spec?.type==='barrierPreparedPreview'||p.payload.spec?.type==='preview'&&p.payload.spec.operation?.type==='extrusion'))this.cancel(id);}
+ canCommitPreview(features,spec){
+  return this.active===null&&this.pending.size===0&&ownsPreview(this.worker,features,spec);
+ }
  dispatch(){
   if(this.active!==null)return;const entry=this.pending.entries().next().value;
   if(!entry){this.scheduleRelease();return;}
@@ -130,7 +133,8 @@ export class KernelClient {
    const preview=p.automaticPreview||isAutomaticPreview(p.payload.spec);
    // Encode at dispatch so cancellation, timeout and worker replacement
    // cannot leave a queued request referring to a discarded input.
-   const payload=preview?encodePreview(worker,id,p.payload):p.payload;
+   const payload=preview?encodePreview(worker,id,p.payload):encodeCommit(worker,p.payload);
+   p.inputReuse=payload.commitInputs?.reused||0;
    worker.postMessage({...payload,id,...(restoring?{layoutCache:this.layoutCheckpoints.snapshot()}:{} )});
    if(restoring)this.layoutCacheRestored=true;
   }catch(e){this.reset(e);}
@@ -147,6 +151,12 @@ export class KernelClient {
    activity(this,data.id,pending,'progress',{progress});pending.onProgress?.(progress);return;
   }
   clearTimeout(pending.timer);pending.filletGuard?.clear();
+  if(data.details?.code==='missing-preview-inputs'&&!pending.resent&&!pending.supportSuperseded){
+   // The worker rejected the reference before the kernel ran. Retry exactly
+   // once with the original full request, without discarding queued work.
+   forgetPreview(worker);pending.resent=true;this.active=null;this.dispatch();return;
+  }
+  if(!data.error&&data.acceptedPreviewId===data.id)acknowledgePreview(worker,data.id);
   if(data.timings){
    try{pending.onTiming?.(data.timings);}catch(error){console.warn('計算時間を表示できませんでした',error);}
   }
@@ -186,7 +196,7 @@ export class KernelClient {
       activity(this,id,p,'error',{error});p.reject(error);return;
      }
      reportCalculation(p,onCalculation,'succeeded');
-     activity(this,id,p,'completed');resolve(result);
+     activity(this,id,p,'completed',{reusedInputBytes:p.inputReuse||0});resolve(result);
     },
     reject(error){reportCalculation(p,onCalculation,error.code==='cancelled'?'cancelled':'failed');reject(error);},
    };

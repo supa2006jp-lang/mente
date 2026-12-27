@@ -1,5 +1,6 @@
 import {workLog} from './work-timings.js';
 import {displayStore} from './display-store.js';
+import {monitorInteractions} from './interaction-timings.js';
 
 const duration=ms=>ms<1000?Math.round(ms)+' ms':(ms/1000).toFixed(2)+' 秒';
 export function installSpeedPanel(bar,dialog){
@@ -7,13 +8,14 @@ export function installSpeedPanel(bar,dialog){
  open.id='workspace-speed-open';open.type='button';
  open.textContent='処理時間';open.title='遅い操作の確認と計算結果の保存設定';
  bar.append(open);
+ const clicks=monitorInteractions(workLog);
  let panel;
  open.onclick=()=>{
-  panel??=makePanel(dialog);
+  panel??=makePanel(dialog,clicks);
   panel.open();
  };
 }
-function makePanel(dialog){
+function makePanel(dialog,clicks){
  const view=dialog('処理時間',`
  <style>
  #workspace-speed{width:min(630px,92vw);line-height:1.55}
@@ -32,15 +34,36 @@ function makePanel(dialog){
  #workspace-speed .work-slow .work-rail i{background:#df8c26}
  #workspace-speed h3{font-size:14px;margin:14px 0 0}
  #workspace-speed [data-empty]{padding:16px 0;text-align:center;font-size:13px}
+ #workspace-speed .response-table{max-height:180px;overflow:auto}
+ #workspace-speed table{width:100%;font-size:12px;border-collapse:collapse;font-variant-numeric:tabular-nums}
+ #workspace-speed :is(th,td){text-align:right;padding:5px 4px;border-bottom:1px solid #879ca744}
+ #workspace-speed :is(th,td):first-child{text-align:left}
+ #workspace-speed .response-table small{display:block;opacity:.8}
+ #workspace-speed tr[data-slower] td:last-child{color:#9b4500;background:#ffe0bd;font-weight:700}
  </style>
  <div class="work-options">
   <label><input type="checkbox" data-record>処理時間を記録</label>
   <select data-sort aria-label="記録の並べ方"><option value="slow">時間が長い順</option><option value="new">新しい順</option></select>
   <button type="button" data-clear>記録を消す</button>
  </div>
+ <h3>クリックから画面に反映されるまで</h3>
+ <p class="work-note">次の描画までの目安です。「95％」は、100回のうち95回がこの時間内に収まることを示します。</p>
+ <div class="response-table" data-responses hidden><table>
+  <thead><tr><th>操作</th><th>回数</th><th>中央値</th><th>95％</th><th>比較</th></tr></thead>
+  <tbody data-clicks></tbody></table>
+ </div>
+ <p data-no-clicks class="work-note">部品を選んだり、コマンドを開いたりすると表示されます。</p>
+ <div class="work-options">
+  <button type="button" data-baseline>今の速さを基準に保存</button>
+  <button type="button" data-forget>基準を削除</button>
+ </div>
+ <p data-comparison class="work-note" role="status"></p>
+ <details><summary>比較方法と記録の保存先</summary>
+ <p class="work-note">同じ操作・部品数の範囲で10回以上測ると、中央値をこのブラウザーに保存できます。更新後も比較できます。保存した基準がない場合は直近10回とその前の10回を比べます。35％以上かつ12 ms以上遅くなると「低下」と表示します。</p></details>
+ <h3>処理ごとの時間</h3>
  <p class="work-note">オレンジの棒は0.2秒以上の処理です。裏で動く計算も含むため、時間が重なることがあります。</p>
  <div class="work-list" tabindex="0" aria-label="操作ごとの処理時間"><div data-items></div><div data-empty></div></div>
- <p class="work-note">記録はこのタブだけに残ります。ファイル名や形状は記録せず、再読込で消えます。</p>
+ <p class="work-note">保存した基準以外の記録は再読み込みで消えます。ファイル名や形状は記録しません。</p>
  <h3>次に開くときの高速化</h3>
  <div class="work-options">
   <label><input type="checkbox" data-persist disabled>計算結果をこのブラウザーに保存</label>
@@ -53,11 +76,37 @@ function makePanel(dialog){
  const q=key=>view.querySelector('[data-'+key+']');
  const record=q('record'),sort=q('sort'),clear=q('clear'),persist=q('persist'),remove=q('remove');
  let release,refresh=0;
+ function renderResponses(){
+  const rows=clicks.rows();
+  q('responses').hidden=!rows.length;q('no-clicks').hidden=!!rows.length;
+  q('baseline').disabled=!rows.some(row=>row.count>=10);
+  q('forget').hidden=!clicks.hasReference;
+  q('comparison').textContent=clicks.hasReference?'保存した基準 '+clicks.savedVersion+' ／ 同じ部品数の範囲で、同じ操作を10回以上行うと比較できます。':
+   '同じ操作を10回以上行うと基準を保存できます。20回以上で直近10回とその前の10回を自動で比べます。';
+  q('clicks').replaceChildren(...rows.map(row=>{
+   const tr=document.createElement('tr');
+   tr.toggleAttribute('data-slower',row.slower);
+   const diff=Math.round(row.comparisonMedian-row.reference);
+   const result=!row.reference?'—':!diff?'同じ':(row.slower?'低下 ':'')+(diff>0?'+':'−')+duration(Math.abs(diff));
+   for(const label of [row.label,row.count,duration(row.median),duration(row.p95),result]){
+    const td=document.createElement('td');td.textContent=label;tr.append(td);
+   }
+   const note=document.createElement('small');note.textContent=row.range;tr.firstChild.append(note);
+   if(row.reference){
+    const base=document.createElement('small');base.textContent=(row.saved?'基準 ':'直近10回 '+duration(row.comparisonMedian)+' ／ 前10回 ')+duration(row.reference);
+    tr.lastChild.append(base);
+   }
+   return tr;
+  }));
+  clear.disabled=!rows.length&&!workLog.list().length;
+ }
+ q('baseline').onclick=()=>{if(!clicks.save())q('comparison').textContent='このブラウザーに基準を保存できません。';};
+ q('forget').onclick=()=>{if(!clicks.forget())q('comparison').textContent='基準を削除できません。';};
  const render=()=>{
   const rows=workLog.list(),max=Math.max(1,...rows.map(r=>r.ms));
   if(sort.value==='slow')rows.sort((a,b)=>b.ms-a.ms);
   record.checked=workLog.enabled;
-  clear.disabled=!rows.length;
+  clear.disabled=!rows.length&&!clicks.rows().length;
   q('empty').hidden=!!rows.length;
   q('empty').textContent=workLog.enabled?'モデルを開いたり加工したりすると、ここに時間が表示されます。':'記録を停止しています。';
   const list=document.createDocumentFragment();
@@ -85,11 +134,13 @@ function makePanel(dialog){
   }catch{q('space').textContent='保存領域を利用できません。必要なときに再計算します。';}
  }
  view.addEventListener('close',()=>{release?.();release=null;});
- record.onchange=()=>workLog.setEnabled(record.checked);
- sort.onchange=render;clear.onclick=()=>workLog.clear();
+ record.onchange=()=>{clicks.invalidate();workLog.setEnabled(record.checked);};
+ sort.onchange=render;clear.onclick=()=>{workLog.clear();clicks.clear();};
  persist.onchange=()=>storage({enabled:persist.checked});
  remove.onclick=()=>storage({clear:true});
  return {open(){
-  release?.();release=workLog.subscribe(render);render();view.showModal();void storage();
+  release?.();
+  const off=workLog.subscribe(render),stop=clicks.subscribe(renderResponses);
+  release=()=>{off();stop();};render();renderResponses();view.showModal();void storage();
  }};
 }

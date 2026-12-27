@@ -50,6 +50,8 @@ try{
  },expected);}
  await fs.mkdir('.sites-runtime/extrusion-options',{recursive:true});
  await load([sketch,right,left]);await remaining();await depth.fill('6');await ready();await dimensions([20,40,6]);
+ // The target list lives in 詳細. Use the same route as the visible UI.
+ await panel.locator('[data-guide-view=detail]').click();
  await page.locator('#viewport-unextruded-target-mode').selectOption('selected');
  const masks=page.locator('#viewport-unextruded-target-bodies');
  await masks.locator('input[value=L]').uncheck();await ready();await dimensions([30,40,6]);

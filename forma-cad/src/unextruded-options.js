@@ -18,18 +18,27 @@ export function createUnextrudedOptions({getElement,onModeChange,onTargetChange,
  }
  return {
   sync({active,busy,mode,ids,targets,remember}){
+   const selecting=active&&mode==='selected',checked=selecting?new Set(ids):null;
+   const signature=selecting?JSON.stringify(targets.map(target=>[target.id,target.name])):null;
    for(const controls of panels){
-    controls.panel.hidden=!active;controls.mode.value=mode;controls.mode.disabled=busy;
+    if(controls.panel.hidden===active)controls.panel.hidden=!active;
+    if(!active)continue;
+    controls.mode.value=mode;controls.mode.disabled=busy;
     controls.remember.checked=remember;controls.remember.disabled=busy;controls.box.hidden=mode!=='selected';
-    const signature=JSON.stringify(targets.map(target=>[target.id,target.name]));
+    if(!selecting)continue;
     if(controls.list.dataset.signature!==signature){controls.list.replaceChildren();controls.list.dataset.signature=signature;
      for(const target of targets){const label=document.createElement('label'),check=document.createElement('input');check.type='checkbox';check.value=target.id;check.setAttribute('aria-label',target.name+'を重なり判定に使う');label.append(check,target.name);controls.list.append(label);}
     }
-    for(const check of controls.list.querySelectorAll('input')){check.checked=ids.includes(check.value);check.disabled=busy;}
+    for(const check of controls.list.querySelectorAll('input')){
+     if(check.checked!==checked.has(check.value))check.checked=checked.has(check.value);
+     if(check.disabled!==busy)check.disabled=busy;
+    }
    }
   },
   dimensions(rows,checking=false){
-   for(const controls of panels){controls.dimensions.hidden=!rows;
+   for(const controls of panels){
+    if(!rows&&controls.dimensions.hidden)continue;
+    controls.dimensions.hidden=!rows;
     controls.dimensions.textContent=rows?(formatUnextrudedDimensions(rows)+(checking?'（確認中）':'')):'';
     if(rows){controls.dimensions.dataset.dimensions=JSON.stringify(rows);controls.dimensions.dataset.state=checking?'pending':'exact';}
     else{delete controls.dimensions.dataset.dimensions;delete controls.dimensions.dataset.state;}

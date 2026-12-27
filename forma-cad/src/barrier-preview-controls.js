@@ -25,13 +25,18 @@ export function createBarrierPreviewControls({host,onModeChange,onUpdate,onGapCh
   return {options,select,button,note,details,summary,body,gapToggle};
  });
  function render(){
-  host.dataset.barrierPreviewMode=mode;host.dataset.barrierPreviewState=state;host.dataset.barrierShowGap=String(showGap);
+  if(host.dataset.barrierPreviewMode!==mode)host.dataset.barrierPreviewMode=mode;
+  if(host.dataset.barrierPreviewState!==state)host.dataset.barrierPreviewState=state;
+  if(host.dataset.barrierShowGap!==String(showGap))host.dataset.barrierShowGap=String(showGap);
   for(const view of views){
-   view.options.hidden=!active;if(view.select.value!==mode)view.select.value=mode;
+   if(view.options.hidden!==!active)view.options.hidden=!active;
+   const hideDetails=!active||!last&&!run;
+   if(view.details.hidden!==hideDetails)view.details.hidden=hideDetails;
+   if(!active)continue;
+   if(view.select.value!==mode)view.select.value=mode;
    view.select.disabled=!enabled;view.button.disabled=!enabled||state==='pending';
    view.gapToggle.checked=showGap;view.gapToggle.disabled=!enabled;
    view.note.textContent=state==='pending'?'プレビューを計算しています。':state==='range'?'範囲を表示中。ドラッグを離すと形状を確認します。':mode==='manual'?'範囲を調整後に「プレビュー更新」を押してください。':'入力した条件で自動更新します。';
-   view.details.hidden=!active||!last&&!run;
    const report=run&&!run.done?summarizeBarrierTimings(run.reports,now()-run.started):last;
    if(!report){view.body.replaceChildren();continue;}
    const pending=run&&!run.done;
@@ -43,7 +48,10 @@ export function createBarrierPreviewControls({host,onModeChange,onUpdate,onGapCh
     value.style.textAlign='right';value.textContent=((key==='waiting'?report.waitingMs:report.phases[key]||0)/1000).toFixed(2)+' 秒';row.append(title,value);view.body.append(row);
    }
   }
-  if(last)host.dataset.barrierTimings=JSON.stringify(last);
+  if(last&&active){
+   const value=JSON.stringify(last);
+   if(host.dataset.barrierTimings!==value)host.dataset.barrierTimings=value;
+  }
  }
  return {
   get manual(){return mode==='manual';},

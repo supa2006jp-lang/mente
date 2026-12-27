@@ -31,7 +31,7 @@ const tools=page.locator('#tools-dialog');
 async function openValues(){await page.locator('#named-dimensions-open').click();await box.waitFor({state:'visible'});}
 async function valueField(name){
  const rows=box.locator('[data-rows]>div');
- for(const row of await rows.all())if(await row.locator('input').first().inputValue()===name)return row.locator('input[type=number]');
+ for(const row of await rows.all())if(await row.locator('input').first().inputValue()===name)return row.getByLabel('寸法値 (mm)',{exact:true});
  throw Error('Missing named value '+name);
 }
 async function changeValue(name,value){
@@ -120,6 +120,11 @@ try{
  assert.ok(Math.abs(saved.features.at(-1).spec.thickness-1.8)<1e-10);
  console.log('PASS undo, redo and invalid dimension rollback');
  await restoreShell({...doc,features:[{...base,depth:14}],namedDimensions:{...namedDimensions,高さ:14}},12);
+ await page.getByRole('button',{name:'入力条件のまま調整'}).click();
+ assert.equal(await page.evaluate(()=>document.activeElement.id),'cad-thickness');
+ assert.equal(await page.locator('#cad-thickness').inputValue(),'12');
+ await page.getByRole('button',{name:'現在の設定で再プレビュー'}).click();
+ await page.waitForFunction(()=>document.querySelector('#canvas-host').dataset.machiningPreviewPhase==='error');
  await page.getByRole('button',{name:'加工できる寸法を探す'}).click();
  const candidate=page.locator('#cad-failure-actions').getByRole('button',{name:/mm をプレビュー/}).first();
  await candidate.waitFor({state:'visible'});

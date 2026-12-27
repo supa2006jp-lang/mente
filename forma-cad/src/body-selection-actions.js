@@ -35,14 +35,17 @@ export function createBodySelectionActions({container,canCut=()=>true,canEditFil
  container.append(group);
  return {update(visible,{mirrorVisible=visible,selectedCount=0}={}){
   const shown=visible||mirrorVisible;
-  group.hidden=!shown;group.style.display=shown?'grid':'none';
+  if(group.hidden===!!shown)group.hidden=!shown;
+  const display=shown?'grid':'none';
+  if(group.style.display!==display)group.style.display=display;
   for(const button of group.children){
    const mirror=button.id==='body-quick-mirror';
-   button.hidden=mirror?!mirrorVisible:!visible||
+   const hide=mirror?!mirrorVisible:!visible||
     button.id==='body-quick-rib-minimum'&&selectedCount<1||
     button.id==='body-quick-cut'&&!canCut()||
     button.id==='body-quick-fillet'&&!canEditFillet();
-   if(mirror)button.style.gridColumn=visible?'auto':'1 / -1';
+   if(button.hidden!==hide)button.hidden=hide;
+   if(mirror&&button.style.gridColumn!==(visible?'auto':'1 / -1'))button.style.gridColumn=visible?'auto':'1 / -1';
   }
  }};
 }

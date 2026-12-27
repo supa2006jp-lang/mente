@@ -79,6 +79,21 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
  let current=null,actions=[],holes=[],category='',aimed=null,source=null,focus=null,returnButton=null;
  let pickedFeature=false;
  const lookup=id=>doc.getElementById(id),categoryButtons=new Map(),editors=new Map();
+ const keepLabel=make('label'),keep=make('input');
+ keep.type='checkbox';keep.dataset.keepBody='';keep.onchange=()=>{continuation.enabled=keep.checked;};
+ keepLabel.append(keep,'加工後も選択');keepLabel.title='加工した部品をもう一度選択し、次の操作を続けます';
+ modeRow.append(keepLabel);
+ const priorityGroup=make('div','solid-priority'),priorityLabel=make('strong');
+ priorityGroup.setAttribute('role','group');
+ let overviewRows=new Map();
+ function syncChildren(parent,nodes){
+  const wanted=new Set(nodes);
+  for(const child of [...parent.children])if(!wanted.has(child))child.remove();
+  for(let i=0;i<nodes.length;i++)if(parent.children[i]!==nodes[i])parent.insertBefore(nodes[i],parent.children[i]||null);
+ }
+ function setText(el,value){if(el.textContent!==value)el.textContent=value;}
+ function setHidden(el,hidden){if(el.hidden!==hidden)el.hidden=hidden;}
+ function setAria(el,key,value){if(el.getAttribute(key)!==String(value))el.setAttribute(key,String(value));}
  const scale=make('select','solid-scale'),edit=button('編集',organize);
  scale.setAttribute('aria-label','選択メニューの表示倍率');scale.title='選択メニューの表示倍率';
  for(const percent of menuScales){
@@ -125,10 +140,10 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
  function syncView(){
   const brief=view.simple&&!expanded&&!category&&!search.value.trim();
   panel.toggleAttribute('data-brief',brief);
-  for(const b of mode.children)b.setAttribute('aria-pressed',String(b.dataset.menuView===view.mode));
-  more.hidden=!view.simple;
-  more.setAttribute('aria-expanded',String(!brief));
-  more.textContent=brief?'その他の操作　⌄':'簡易表示に戻る　⌃';
+  for(const b of mode.children)setAria(b,'aria-pressed',b.dataset.menuView===view.mode);
+  setHidden(more,!view.simple);
+  setAria(more,'aria-expanded',!brief);
+  setText(more,brief?'その他の操作　⌄':'簡易表示に戻る　⌃');
   if(brief&&current)markBriefActions({quick,origin,shortcuts,top,actions,prefs,command,current,pickedFeature});
  }
  function changeView(name,open=false){
@@ -318,17 +333,18 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   if(['shape','assemble','holes','history','select'].includes(item.group)||item.id==='selection-print-bed')continuation.remember(item.pair||ids);
   run(item,ids,holeIds);
  }
- function annotate(el,item){
+ function annotate(el,resolve){
   const leave=()=>{if(!home.hidden){preview.clear();hint.textContent=defaultHint();}};
   const show=()=>{
    if(home.hidden||!isCurrent(current))return;
+   const item=resolve();
    hint.textContent=commandHint(item,current);
    preview.hover(current,item,holes);
   };
   el.addEventListener('pointerenter',show);el.addEventListener('pointerleave',leave);
   el.addEventListener('focus',show);el.addEventListener('blur',leave);
  }
- function command(item,primary=false){
+ function command(item,primary=false,resolve=()=>item){
   const el=button(primary?(item.threaded?'ねじ穴を変更':'既存の穴を変更'):item.label);
   el.dataset.command=item.id;commandIcon(el,item);
   const extra=item.reason||(primary?item.short:item.detail);
@@ -339,23 +355,34 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   if(item.holeId)el.dataset.holeId=item.holeId;
   if(item.reason)el.disabled=true;
   el.title=item.reason||(item.entryEdge?commandHint(item,current):null)||item.button?.title||[item.label,item.detail].filter(Boolean).join('　');
-  el.onclick=()=>item.op==='chamfer'?openEditor(item,el):execute(item);
-  annotate(el,item);
+  el.onclick=()=>{const latest=resolve();latest.op==='chamfer'?openEditor(latest,el):execute(latest);};
+  annotate(el,resolve);
   return el;
  }
- function dimensions(item){
-  const el=button('寸法変更',()=>openEditor(item,el));
+ function dimensions(item,resolve=()=>item){
+  const el=button('寸法変更',()=>openEditor(resolve(),el));
   el.className='solid-dimensions';el.dataset.command='dimensions-'+item.id;
   el.dataset.edit=dimensionId(item);el.title='ここで寸法を変更　'+item.label;
-  el.setAttribute('aria-label',el.title);annotate(el,item);return el;
+  el.setAttribute('aria-label',el.title);annotate(el,resolve);return el;
  }
  const hasDimensions=item=>item.op!=='chamfer'&&!!editor(item);
- function row(item){
-  const wrapper=make('div','solid-row'),el=command(item);
+ function row(item,cache=null){
+  // Only the latest overview owns reusable rows. Always rebind the live
+  // action, including body pairs and the entry edge, even for identical labels.
+  const edit=hasDimensions(item),pinnable=!edit&&prefs.pinnable(item);
+  const signature=cache&&JSON.stringify([item.label,item.reason,item.detail,item.button?.title,item.op,item.holeId,
+   item.entryEdge&&commandHint(item,current),dimensionId(item),edit,pinnable,pinnable&&prefs.pinned(item)]);
+  const old=cache&&overviewRows.get(item.id);
+  if(old&&old.signature===signature){
+   old.bind(item);cache.set(item.id,old);return old.wrapper;
+  }
+  const resolve=()=>item;
+  const wrapper=make('div','solid-row'),el=command(item,false,resolve);
+  if(cache)cache.set(item.id,{wrapper,signature,bind:next=>{item=next;}});
   wrapper.append(el);
   if(dimensionId(item)||item.label.length>7)wrapper.dataset.wide='';
-  if(hasDimensions(item))wrapper.append(dimensions(item));
-  else if(prefs.pinnable(item)){
+  if(edit)wrapper.append(dimensions(item,resolve));
+  else if(pinnable){
    const pin=button('',()=>{
     if(!prefs.toggle(item)){hint.textContent='固定は8件までです。使わない★を外してください。';return;}
     if(prefs.pinned(item)){
@@ -384,17 +411,22 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   return wrapper;
  }
  function recommendations(){
-  top.replaceChildren(make('strong','','おすすめ'));
-  const shown=new Set([...quick.querySelectorAll('[data-command]')].map(el=>el.dataset.command));
-  for(const item of recommend(actions.filter(a=>!shown.has(a.id)),current,prefs)){
+  if(flatView()){if(top.childElementCount)top.replaceChildren();}
+  else{
+   top.replaceChildren(make('strong','','おすすめ'));
+   const shown=new Set([...quick.querySelectorAll('[data-command]')].map(el=>el.dataset.command));
+   for(const item of recommend(actions.filter(a=>!shown.has(a.id)),current,prefs)){
    const el=command({...item,label:item.label.replace(/^この面にスケッチ$/,'スケッチ')});
    if(prefs.pinned(item))el.dataset.pinned='';
-   top.append(el);
+    top.append(el);
+   }
   }
-  saved.textContent='★ 固定 '+(prefs.favorites(actions).length+presets.list().length);
-  recent.textContent='最近 '+prefs.recent(actions).length;
-  recent.disabled=!prefs.recent(actions).length;
-  recent.title=recent.disabled?'操作を使うと、ここからもう一度選べます。':'最近使った操作';
+  setText(saved,'★ 固定 '+(prefs.favorites(actions).length+presets.list().length));
+  const count=prefs.recent(actions).length;
+  setText(recent,'最近 '+count);
+  if(recent.disabled!==!count)recent.disabled=!count;
+  const title=recent.disabled?'操作を使うと、ここからもう一度選べます。':'最近使った操作';
+  if(recent.title!==title)recent.title=title;
  }
  const saved=button('★ 固定',()=>toggle('saved')),recent=button('最近',()=>toggle('recent'));
  saved.title='操作と加工条件のお気に入り。穴や辺の寸法を保存して別の図面でも使えます。';
@@ -464,7 +496,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
  }
  // Build secondary buttons only on expansion. Searches and categories
  // read the same selection-filtered actions without opening the disclosure.
- function otherCommands(items){
+ function otherCommands(items,nodes){
   const contents=make('div','solid-other-items');
   contents.id='solid-other-items';
   const count=items.length+items.filter(hasDimensions).length;
@@ -479,14 +511,14 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
    stopFlyout();
    if(open&&!contents.childElementCount){
     const bar=make('div','solid-other-head'),close=button('閉じる',()=>{setOpen(false);toggle.focus();});
-    bar.append(make('strong','','その他'),close);contents.append(bar,...items.map(row));
+    bar.append(make('strong','','その他'),close);contents.append(bar,...items.map(item=>row(item)));
    }
    otherOpen=open;contents.hidden=!open;
    toggle.setAttribute('aria-expanded',String(open));
    if(open)detach=attachOtherMenu(container,contents,toggle,()=>setOpen(false));
   }
-  list.append(toggle,contents);
-  setOpen(otherOpen);
+  nodes.push(toggle,contents);
+  return ()=>setOpen(otherOpen);
  }
  function drawList(){
   stopFlyout();
@@ -494,7 +526,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   const flat=flatView(),front=flat&&!active;
   panel.toggleAttribute('data-flat',flat);
   panel.toggleAttribute('data-overview',front);
-  edit.hidden=view.mode!=='all'||!front;
+  setHidden(edit,view.mode!=='all'||!front);
   if(flat&&targets.parentElement!==modeRow)mode.after(targets);
   if(!flat&&targets.parentElement===modeRow)modeRow.after(targets);
   const local=[...shortcuts.querySelectorAll('button:not([data-command])')].map(el=>({
@@ -511,17 +543,20 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
    front||category==='all'?actions:actions.filter(a=>a.group===category);
   // Restore the live controls before redrawing or switching views. They
   // retain their own listeners, keyboard focus targets and inline editors.
-  if(origin.parentElement!==home)title.before(quick,origin,shortcuts);
-  list.replaceChildren();list.hidden=!active&&!front;top.hidden=!!active||front;
-  quick.hidden=!!active||!quick.childElementCount;origin.hidden=!!active||!origin.childElementCount;
-  shortcuts.hidden=!!active||!shortcuts.childElementCount;
-  groups.hidden=flat||!!query||active==='saved';
-  fast.hidden=!!query;
+  if(!front){
+   if(origin.parentElement!==home)title.before(quick,origin,shortcuts);
+   list.replaceChildren();overviewRows.clear();
+  }
+  setHidden(list,!active&&!front);setHidden(top,!!active||front);
+  setHidden(quick,!!active||!quick.childElementCount);setHidden(origin,!!active||!origin.childElementCount);
+  setHidden(shortcuts,!!active||!shortcuts.childElementCount);
+  setHidden(groups,flat||!!query||active==='saved');
+  setHidden(fast,!!query);
   container.toggleAttribute('data-solid-submenu',!!active);
-  counter.textContent=(active?visible.length+extras.length+savedItems.length:actions.length+local.length)+'件';
+  if(!front)setText(counter,(active?visible.length+extras.length+savedItems.length:actions.length+local.length)+'件');
   for(const [key,el] of categoryButtons){
-   el.hidden=!['saved','recent','all'].includes(key)&&!(key==='select'&&local.length)&&!actions.some(a=>a.group===key);
-   el.setAttribute('aria-expanded',String(active===key));
+   setHidden(el,!['saved','recent','all'].includes(key)&&!(key==='select'&&local.length)&&!actions.some(a=>a.group===key));
+   setAria(el,'aria-expanded',active===key);
   }
   if(active==='saved'||savedItems.length)showPresets(savedItems,active==='saved');
   if(front){
@@ -530,38 +565,44 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
    const shown=shownCommands(),remaining=visible.filter(item=>!shown.has(item.id));
    const all=view.mode==='all',settings=all?layout.read(current):null;
    const {context,leading,main,other,custom}=menuSections(remaining,current,prefs,settings);
-   let editCount=0;
+   const nextRows=new Map(),nodes=[],priorityNodes=[priorityLabel];
+   let editCount=0,openOther;
    function add(item,parent,priority=false){
     if(shown.has(item.id))return;
     shown.add(item.id);
     if(hasDimensions(item))editCount++;
-    const el=row(item);
-    if(priority)el.dataset.priority='';
-    parent.append(el);
+    const el=row(item,nextRows);
+    el.toggleAttribute('data-priority',priority);
+    if(parent===list)nodes.push(el);
+    else if(parent===priorityGroup)priorityNodes.push(el);
+    else parent.append(el);
    }
-   const first=context?make('div','solid-priority'):list;
-   const suggested=all&&showNext(current,main,add);
+   const first=context?priorityGroup:list;
+   const suggested=all&&showNext(current,main,add,nodes);
    if(context){
-    first.setAttribute('role','group');first.setAttribute('aria-label',context.label);
-    first.append(make('strong','',context.label));list.append(first);
+    setAria(first,'aria-label',context.label);setText(priorityLabel,context.label);
+    nodes.push(first);
    }
    if(!all)for(const item of leading)add(item,first,true);
    else for(const item of main)if(custom||leading.includes(item))add(item,first,leading.includes(item));
    // Directly picked machining stays at the top. The original extrusion
    // and unrelated holes must not push the selected face/body tools down.
    if(context&&!pickedFeature){
-    if(!quick.querySelector('[data-command=thread-selected-surface]'))list.append(quick);
+    if(!quick.querySelector('[data-command=thread-selected-surface]'))nodes.push(quick);
+    else if(quick.parentElement!==home)title.before(quick);
     // Print-bed, coplanar-face and fit tools use the selected face too.
-    (context.faces?first:list).append(shortcuts);
-    list.append(origin);
-   }
+    (context.faces?priorityNodes:nodes).push(shortcuts);
+    nodes.push(origin);
+   }else if(origin.parentElement!==home)title.before(quick,origin,shortcuts);
    if(all){
     for(const item of main)add(item,list);
     for(const item of other){shown.add(item.id);if(hasDimensions(item))editCount++;}
-    if(other.length)otherCommands(other);
+    if(other.length)openOther=otherCommands(other,nodes);
    }else for(const item of context?.rest||remaining)add(item,list);
+   syncChildren(priorityGroup,context?priorityNodes:[]);
+   syncChildren(list,nodes);overviewRows=nextRows;openOther?.();
    shown.delete('existing-holes');
-   counter.textContent=(shown.size+local.length+editCount+(suggested?.bore?1:0))+'件';
+   setText(counter,(shown.size+local.length+editCount+(suggested?.bore?1:0))+'件');
   }else if(active==='saved'||active==='recent'){
    for(const item of visible)list.append(row(item));
    if(!visible.length&&!savedItems.length)list.append(make('span','','操作にカーソルを合わせ、☆ を押すと固定できます。ここには今使える操作だけが並びます。'));
@@ -593,8 +634,9 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
     list.append(make('span','solid-no-match',reason||'該当する操作がありません。検索語を短くしてみてください。'));
    }
   }
-  hint.textContent=defaultHint();hint.hidden=!!query&&!visible.length&&!extras.length&&!savedItems.length;container.scrollTop=0;
+  setText(hint,defaultHint());setHidden(hint,!!query&&!visible.length&&!extras.length&&!savedItems.length);
   syncView();
+  container.scrollTop=0;
  }
  function offerSwitch(query){
   const ctx=current,options=selectionSwitch.options(ctx);
@@ -618,7 +660,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   list.prepend(b);
   counter.textContent=(parseInt(counter.textContent,10)+1)+'件';
  }
- function showNext(ctx,main,add){
+ function showNext(ctx,main,add,nodes){
   const suggestion=nextStep(continuation.latest(ctx.history),ctx,holes,focus);
   if(!suggestion)return;
   const group=make('div','solid-next');
@@ -648,7 +690,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
    const item=main.find(a=>a.id===id);
    if(item)add(item,group);
   }
-  if(group.childElementCount>1)list.append(group);
+  if(group.childElementCount>1)nodes.push(group);
   return suggestion;
  }
  function toggle(id){
@@ -657,14 +699,20 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
   category=category===id?'':id;
   collect(current);recommendations();drawList();
  }
- function close(){
+ function resetView(){
   stopFlyout();cancelOrganize();
-  inline.clear();preview.clear();home.hidden=false;returnButton=null;
+  inline.clear();preview.clear();setHidden(home,false);returnButton=null;
   expanded=false;otherOpen=false;
-  category='';search.value='';list.replaceChildren();list.hidden=true;groups.hidden=false;
+  category='';search.value='';
   container.removeAttribute('data-solid-submenu');
-  for(const el of categoryButtons.values())el.setAttribute('aria-expanded','false');
+ }
+ function close(){
+  resetView();
   if(current&&!panel.hidden){recommendations();drawList();}
+  else{
+   overviewRows.clear();priorityGroup.replaceChildren();list.replaceChildren();
+   if(origin.parentElement!==home)title.before(quick,origin,shortcuts);
+  }
  }
  function escape(){
   if(panel.hidden||container.hidden)return false;
@@ -717,11 +765,7 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
     targets.append(b);
    }
   }
-  modeRow.querySelector('label')?.remove();
-  const toggle=make('label'),keep=make('input');keep.type='checkbox';keep.checked=continuation.enabled;
-  keep.dataset.keepBody='';keep.onchange=()=>{continuation.enabled=keep.checked;};
-  toggle.append(keep,'加工後も選択');toggle.title='加工した部品をもう一度選択し、次の操作を続けます';
-  modeRow.append(toggle);
+  keep.checked=continuation.enabled;
  }
  function dimensionStrip(item,form,mouth){
   if(!form||!item)return;
@@ -849,8 +893,8 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
  }
  function update(){
   const ctx=getContext();
-  if(!ctx||!panel.hidden)dock.update(ctx);
   if(!ctx){
+   dock.update(null);
    if(!panel.hidden){
     cancelRelated?.();
     panel.hidden=true;close();current=null;aimed=null;holes=[];actions=[];source=focus=null;editors.clear();
@@ -862,13 +906,14 @@ export function createSolidActionMenu({container,header,getContext,bodyName,unav
    // Folding only hides the panel. Keep the draft and its on-canvas controls
    // usable until the user goes back, cancels, or changes the selection.
    if(!root.hidden)inline.update();
+   dock.update(ctx);
    return;
   }
   if(aimed?.key!==ctx.key)aimed=null;
-  panel.hidden=true;close();current=ctx;source=null;editors.clear();
+  resetView();current=ctx;source=null;editors.clear();
   holes=solidHoles(ctx.history,ctx.ids,unavailable).filter(h=>!h.reason);
   measureWork('選択メニューの表示',()=>{
-   collect(ctx);showQuick(ctx);panel.hidden=false;recommendations();drawList();dock.update(ctx);
+   collect(ctx);showQuick(ctx);setHidden(panel,false);recommendations();drawList();dock.update(ctx);
   });
  }
  function aim(key,id){

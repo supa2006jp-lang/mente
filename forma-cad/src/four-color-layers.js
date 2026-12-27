@@ -1,4 +1,4 @@
-import {bambuLayerHeights} from './bambu-a1-mini-project.js';
+import {bambuLayerHeights} from './bambu-preview.js';
 import {printedFaceSlot} from './four-color-spatial.js';
 
 const epsilon=1e-7;

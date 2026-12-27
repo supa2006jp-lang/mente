@@ -1,5 +1,6 @@
 import {Matrix3,Vector2,Vector3,Raycaster} from 'three';
-import {nearbyPoints,nearAttribute} from './screen-locality.js';
+import {mightHitBody,pickBodies} from './body-picking.js';
+import {nearbyPoints} from './screen-locality.js';
 import {probeRect} from './hover-layout.js';
 import {allMeshHits,directEdgeHit,edgeCandidateKey,faceCandidateKey,faceCenterCandidate,screenEdgeCandidates} from './selection-candidates.js';
 import {screenVertexCandidates} from './vertex-points.js';
@@ -29,7 +30,7 @@ const rayAt=(camera,x,y)=>{
 };
 export function seenAt(camera,meshes,point){
  const p=point.clone().project(camera),ray=rayAt(camera,p.x,p.y);
- const length=ray.ray.origin.distanceTo(point),front=ray.intersectObjects(meshes,false)[0];
+ const length=ray.ray.origin.distanceTo(point),front=pickBodies(ray,meshes)[0];
  return !front||front.distance>=length-Math.max(.02,length*.0003);
 }
 export function directScreenEdge({bodies,camera,rect,event,radii,getFace}){
@@ -132,7 +133,7 @@ export function createSelectionProbe({canvas,camera,meshes,getFeatures,project,p
   const underPointer=visible.length<16?visible:visible.filter(mesh=>{
    if(mesh.userData.displayRaycast&&mesh.userData.displayMoved?.()!==false||mesh.isInstancedMesh||mesh.isSkinnedMesh)return true;
    mesh.updateMatrixWorld(true);
-   return nearAttribute(mesh.geometry?.attributes.position,mesh.matrixWorld,camera,width,height,x,y,.5);
+   return mightHitBody(ray.ray,mesh);
   });
   const features=getFeatures(),shown=p=>seenAt(camera,visible,p);
   const edges=()=>screenEdgeCandidates(targets,camera,width,height,x,y,radii.edge,strokeCache);

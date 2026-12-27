@@ -390,7 +390,8 @@ async function verify(scenario){
   if(scenario==='flat-priority'){
    const group=menu.locator('.solid-priority');
    const check=async(label,...ids)=>{
-    await group.waitFor({timeout:6000});
+    // A reused group can already be visible before the next selection frame.
+    await menu.locator('.solid-priority[aria-label="'+label+'"]').waitFor({timeout:6000});
     assert.equal(await group.getAttribute('aria-label'),label);
     const ordered=await menu.locator('.solid-overview button[data-command]:visible:not([data-pin])').evaluateAll(items=>
      items.map(el=>el.dataset.command));
@@ -440,6 +441,7 @@ async function verify(scenario){
    assert.equal(await group.getAttribute('aria-label'),'面の操作');
    assert.equal(await group.locator('[data-command=align]').count(),1);
    await escape();await row('b').click();await row('other').click({modifiers:['Control']});
+    await q('#canvas-host[data-selected-body-count="2"]').waitFor({timeout:6000});
    await check('複数ボディの操作','body-quick-move','join');
    assert.equal(await action('split-tool').count(),0);
    await escape();
@@ -1284,10 +1286,12 @@ async function verify(scenario){
    await click([1,0,30]);await menu.waitFor();
    await noSnap();await group('assemble').click();await capture('single');
    assert.equal(await toolbar.getAttribute('aria-disabled'),'true');
-   assert.equal(await action('slide-lid-tool').count(),1);
+   // The body-only command is deliberately excluded from the face menu.
+   assert.equal(await action('slide-lid-tool').count(),0);
    for(const id of ['ball-joint-tool','cylinder-hinge-tool','assembly-tool','offsetHinge-tool','dovetail-tool'])
     assert.equal(await action(id).count(),0,id);
    await escape();await row('b').click();await noSnap();
+   await group('assemble').click();assert.equal(await action('slide-lid-tool').count(),1);await escape();
    assert.ok(!await q('#body-quick-cut').isVisible());
    assert.ok(!await q('#body-quick-fillet').isVisible());
    await loadPlate(sample(base,other));await row('b').click();await noSnap();

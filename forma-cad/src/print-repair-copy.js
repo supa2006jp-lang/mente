@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import {facePaintReference} from './body-face-paint.js';
 import {colorChoiceRgb} from './color-choice.js';
-import {bambuModelPlacement} from './bambu-a1-mini-project.js';
+import {bambuModelPlacement} from './bambu-preview.js';
 
 import {colorSurfaceAreas,filamentPalette,remapPartColors} from './filament-palette.js';
 

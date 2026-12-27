@@ -18,7 +18,9 @@ export function holeSnapGuide(host,project){
   const next=[p.x,p.y,p.z,width,height,below,...ends.flatMap(e=>[e.x,e.y])].join(',');
   if(signature===next)return;
   signature=next;
-  layer.hidden=p.z< -1||p.z>1||p.x<0||p.x>width||p.y<0||p.y>height;
+  const hidden=p.z< -1||p.z>1||p.x<0||p.x>width||p.y<0||p.y>height;
+  if(layer.hidden!==hidden)layer.hidden=hidden;
+  layer.toggleAttribute('data-snap-visible',!hidden);
   const paths=svg.querySelectorAll('path');
   const path=ends.map(q=>'M'+q.x+','+q.y+'L'+p.x+','+p.y).join('');
   for(const item of paths)item.setAttribute('d',path);
