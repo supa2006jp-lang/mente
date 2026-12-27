@@ -211,13 +211,16 @@ export function expandRepairRecords(packed,features){
  if(records)restoreDocumentBuffers(chunks);
  return records;
 }
-export function queueRepairRecords(packed,features,chunks){
+export function queueRepairRecords(packed,features,chunks,fromStream){
  const {slots,meshes,checked}=packed;
  const outputs=liveCadOutputs(features);
  const live=new Set(outputs.map(o=>o.featureIndex+':'+o.outputIndex));
  if(outputs.length!==checked||slots.length>checked||
     !slots.every(([f,o,i])=>Number.isInteger(f)&&Number.isInteger(o)&&live.delete(f+':'+o)&&Number.isInteger(i)&&meshes[i]))return;
- const expanded=meshes.map(({vertices,triangles,normals,faceGroups,planarFaces})=>{
+ const expanded=meshes.map(mesh=>{
+  const ready=fromStream?.(mesh);
+  if(ready)return ready;
+  const {vertices,triangles,normals,faceGroups,planarFaces}=mesh;
   const result={faceGroups,planarFaces};
   chunks.push([result,'vertices',vertices],[result,'triangles',triangles],[result,'normals',normals]);
   return result;

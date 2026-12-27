@@ -1,3 +1,4 @@
+import {displayReceipts} from './display-receipts.js';
 import {displayMeasures,repairDisplayEntries,streamDisplayEntries,prepareDisplaySave} from './project-display-repair.js';
 import {matchDisplayParts,prepareRepairTransfer,displayPacket} from './display-repair-store.js';
 
@@ -29,47 +30,94 @@ export function partitionDisplay(entries,count){
 }
 // A progress packet owns no CAD objects. Keep the parent's buffers for
 // verification and persistence. Only the final receipt is authoritative.
-export function sendDisplayPart(progress,entry){
+export function sendDisplayPart(progress,entry,receipts){
  try{
   const {featureIndex,outputIndex,mesh}=entry;
   const packed=mesh&&displayPacket([entry]);
-  if(!mesh||packed)progress({displayPart:{featureIndex,outputIndex,mesh:packed?.meshes[0]}});
+  if(mesh&&packed&&receipts)receipts.send(entry,packed.meshes[0],progress);
+  else if(!mesh||packed)progress({displayPart:{featureIndex,outputIndex,mesh:packed?.meshes[0]}});
  }catch{/* Optional early detail. Always keep the final repaired model. */}
 }
-function remote(batch,notify){
- // The saved measurements, computed here once in doubles, are all a lane
- // needs to compare with its regenerated CAD meshes. No source mesh copies.
- const rows=batch.map(({featureIndex,outputIndex,output})=>({
-  featureIndex,outputIndex,measures:displayMeasures(output),
-  output:{brep:output.brep,displayMesh:output.displayMesh,id:output.id}
- }));
- return new Promise((resolve,reject)=>{
-  const worker=new Worker(self.location.href,{type:'module'});
-  const timeout=setTimeout(()=>fail(Error('表示確認の分担を解除しました')),60000);
-  function close(){clearTimeout(timeout);worker.terminate();}
-  function fail(error){close();reject(error);}
-  worker.onerror=event=>{event.preventDefault?.();fail(Error(event.message));};
-  worker.onmessageerror=()=>fail(Error('表示結果を受信できませんでした'));
-  worker.onmessage=({data})=>{
-   if(data.progress){if(data.progress.displayPart)notify?.(data.progress);return;}
-   close();
-   try{
-    const result=data.result;
-    if(!result||result.checked!==rows.length)throw Error('表示結果が不足しています');
-    const p=result.packed;
-    const records=p?p.slots.map(([featureIndex,outputIndex,k])=>({featureIndex,outputIndex,mesh:p.meshes[k]})):result.records;
-    if(!records||records.some(r=>!r.mesh))throw Error('表示形状が不足しています');
-    resolve({records,warnings:result.warnings});
-   }catch(error){reject(error);}
-  };
-  try{worker.postMessage({type:'displayShard',id:1,displayEntries:rows,stream:!!notify});}catch(error){fail(error);}
- });
+// Each helper keeps its own initialized engine across batches. Only the
+// parent owns the queue, the order of output records and persistence.
+function remoteLane(){
+ const worker=new Worker(self.location.href,{type:'module'});
+ let serial=0;
+ const run=batch=>{
+  const rows=batch.map(({featureIndex,outputIndex,output})=>({
+   featureIndex,outputIndex,measures:displayMeasures(output),
+   output:{brep:output.brep,displayMesh:output.displayMesh,id:output.id}
+  }));
+  return new Promise((resolve,reject)=>{
+   const id=++serial;
+   const timeout=setTimeout(()=>fail(Error('表示確認の分担を解除しました')),60000);
+   function finish(){
+    clearTimeout(timeout);
+    worker.onerror=worker.onmessage=worker.onmessageerror=null;
+   }
+   function fail(error){finish();reject(error);}
+   worker.onerror=event=>{event.preventDefault?.();fail(Error(event.message));};
+   worker.onmessageerror=()=>fail(Error('表示結果を受信できませんでした'));
+   worker.onmessage=({data})=>{
+    if(data.id!==id||data.progress)return;
+    finish();
+    try{
+     const result=data.result;
+     if(!result||result.checked!==rows.length)throw Error('表示結果が不足しています');
+     const p=result.packed;
+     const records=p?p.slots.map(([featureIndex,outputIndex,k])=>({featureIndex,outputIndex,mesh:p.meshes[k]})):result.records;
+     const expected=new Set(rows.map(slot));
+     if(!records||records.some(r=>!r.mesh||!expected.delete(slot(r))))throw Error('表示形状が不足しています');
+     resolve({records,warnings:result.warnings});
+    }catch(error){reject(error);}
+   };
+   // Each batch only needs one reply. The parent streams the returned
+   // buffers to the UI and also keeps them for verification and storage.
+   try{worker.postMessage({type:'displayShard',id,displayEntries:rows});}catch(error){fail(error);}
+  });
+ };
+ run.close=()=>worker.terminate();
+ return run;
 }
+const slot=({featureIndex,outputIndex})=>featureIndex+':'+outputIndex;
 
-export async function verifyDisplay(entries,spec,progress,{store,hardware,delegate=remote,ensureReady}={}){
+// A free lane takes the next weighted group. Never split identical BReps
+// across engines. On a helper failure requeue just that batch locally.
+export async function runDisplayBatches(batches,count,local,remote,makeLane=remoteLane){
+ let cursor=0,fallbacks=0;
+ const results=new Array(batches.length),failed=[];
+ const concurrency=Math.min(count,batches.length);
+ async function consume(child){
+  let work;
+  try{
+   while(cursor<batches.length){
+    const i=cursor++,batch=batches[i];
+    if(child){
+     try{
+      work??=makeLane();
+      results[i]=await remote(batch,work);
+     }catch{
+      fallbacks++;failed.push(i);return;
+     }
+    }else{
+     results[i]=await local(batch);
+     // Let pending replies run even when each individual job is short.
+     if(concurrency>1&&cursor<batches.length)await new Promise(resolve=>setTimeout(resolve,0));
+    }
+   }
+  }finally{work?.close?.();}
+ }
+ const helpers=Array.from({length:Math.max(0,concurrency-1)},()=>consume(true));
+ await Promise.all([consume(false),...helpers]);
+ for(const i of failed)results[i]=await local(batches[i]);
+ return {results,lanes:concurrency-fallbacks,fallbacks};
+}
+export async function verifyDisplay(entries,spec,progress,{store,hardware,delegate,ensureReady}={}){
  const plan=await matchDisplayParts(entries,spec.displayTicket,store);
  const records=[],pending=[],warnings=[],order=new Map();
  const notify=spec.streamDisplay&&progress?progress:null;
+ const receipts=notify&&spec.streamReceipts?displayReceipts():null;
+ const emit=entry=>sendDisplayPart(notify,entry,receipts);
  for(const [i,entry] of entries.entries()){
   const {featureIndex,outputIndex}=entry;
   order.set(featureIndex+':'+outputIndex,i);
@@ -78,7 +126,7 @@ export async function verifyDisplay(entries,spec,progress,{store,hardware,delega
   else{
    const entry={featureIndex,outputIndex,mesh:hit.mesh};
    if(hit.mesh)records.push(entry);
-   if(notify)sendDisplayPart(notify,entry);
+   if(notify)emit(entry);
   }
  }
  const reusedParts=entries.length-pending.length;
@@ -86,23 +134,35 @@ export async function verifyDisplay(entries,spec,progress,{store,hardware,delega
  const early=spec.prepareSave==='early';
  if(early)prepareDisplaySave(pending,progress);
  const count=early?displayLanes(pending,hardware):1;
- const batches=count===1?[pending]:partitionDisplay(pending,count);
- let fallbacks=0,current=reusedParts;
+ const batches=!pending.length?[]:count===1?[pending]:partitionDisplay(pending,Math.min(pending.length,count*12));
+ if(notify&&batches.length>count){
+  // Helpers take the largest jobs first. Let the already initialized
+  // parent return one inexpensive shape while those workers start up.
+  // Keep entries with identical CAD sources together.
+  const last=batches.pop(),key=last.at(-1).output.brep;
+  const quick=last.filter(e=>e.output.brep===key);
+  const others=last.filter(e=>e.output.brep!==key);
+  if(others.length)batches.push(others);
+  batches.splice(count-1,0,quick);
+ }
+ let current=reusedParts;
  const next=()=>progress?.({stage:'保存された面の表示を確認しています',current:++current,total:entries.length});
  const options={prepareSave:early?false:spec.prepareSave};
- const local=batch=>notify?streamDisplayEntries(batch,next,options,entry=>sendDisplayPart(notify,entry)):
-  repairDisplayEntries(batch,next,options);
- // Start children before the synchronous work on this worker. The parent's
- // lifetime bounds every lane, including cancellation during a file switch.
- const remoteJobs=batches.slice(1).map(async batch=>{
-  try{
-   const result=await delegate(batch,notify);
-   current+=batch.length-1;next();
-   return result;
-  }catch{fallbacks++;return local(batch);}
- });
- const main=await local(batches[0]);
- for(const result of [main,...await Promise.all(remoteJobs)]){
+ const local=batch=>notify?streamDisplayEntries(batch,next,options,emit):repairDisplayEntries(batch,next,options);
+ const receive=async(batch,run)=>{
+  const result=await run(batch);
+  if(notify){
+   const returned=new Map(result.records.map(r=>[slot(r),r]));
+   for(const {featureIndex,outputIndex} of batch){
+    const entry={featureIndex,outputIndex};
+    emit(returned.get(slot(entry))||entry);
+   }
+  }
+  current+=batch.length-1;next();
+  return result;
+ };
+ const {results,lanes,fallbacks}=await runDisplayBatches(batches,count,local,receive,delegate?()=>delegate:remoteLane);
+ for(const result of results){
   records.push(...result.records);warnings.push(...result.warnings);
  }
  const rank=r=>order.get(r.featureIndex+':'+r.outputIndex);
@@ -111,8 +171,9 @@ export async function verifyDisplay(entries,spec,progress,{store,hardware,delega
   const byId=new Map(entries.map((e,i)=>[e.output.id,i]));
   warnings.sort((a,b)=>byId.get(a.bodyId)-byId.get(b.bodyId));
  }
- return prepareRepairTransfer({
-  records,checked:entries.length,warnings,compacted:main.compacted,
-  reusedParts,lanes:pending.length?batches.length-fallbacks:0,fallbacks
+ const transferred=await prepareRepairTransfer({
+  records,checked:entries.length,warnings,compacted:results[0]?.compacted,
+  reusedParts,lanes,batches:batches.length,fallbacks
  },spec.displayTicket,store,plan);
+ return receipts?receipts.finish(transferred,records):transferred;
 }

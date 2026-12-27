@@ -13,7 +13,7 @@ function base64(bytes){
  for(let i=0;i<bytes.length;i+=32768)chunks.push(String.fromCharCode(...bytes.subarray(i,i+32768)));
  return btoa(chunks.join(''));
 }
-async function readBytes(stream,maxBytes=PROJECT_MAX_BYTES){
+export async function readBytes(stream,maxBytes=PROJECT_MAX_BYTES){
  const reader=stream.getReader(),chunks=[];let size=0;
  try{
   while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>maxBytes){await reader.cancel();assertProjectBytes(size,'展開後の作業データ',maxBytes);}chunks.push(value);}
@@ -35,7 +35,7 @@ async function readCompressedText(gzip,limit){
    assertProjectBytes(size,'展開後の作業データ',limit);
    text+=decoder.decode(value,{stream:true});
   }
-  return text+decoder.decode();
+  return {text:text+decoder.decode(),size};
  }catch(error){
   try{await reader.cancel();}catch{}
   throw error;
@@ -138,12 +138,13 @@ export async function encodeProjectText(plain,{compress=false,download=false,pen
  return {text,compressed,bytes:compressed?text.length:size,originalBytes:size};
 }
 
-export async function decodeProjectDocument(text,{maxBytes=PROJECT_MAX_BYTES}={}){
+export async function decodeProjectDocument(text,{maxBytes=PROJECT_MAX_BYTES,draftSource=false}={}){
  const limit=projectByteLimit(maxBytes);
  if(typeof text!=='string')throw Error('ファイルの内容が不正です。');
- assertProjectBytes(utf8ByteLength(text,limit),'ファイル',limit);
+ const bytes=utf8ByteLength(text,limit);
+ assertProjectBytes(bytes,'ファイル',limit);
  const document=JSON.parse(text);
- if(document?.format!==compressedFormat)return {document,compressed:false};
+ if(document?.format!==compressedFormat)return {document,compressed:false,...(draftSource?{sourceBytes:bytes}:{})};
  if(document.version!==1||document.encoding!=='gzip-base64')throw Error('対応していない軽量保存の形式です。');
  if(typeof document.data!=='string'||!document.data.length||document.data.length%4!==0||!/^[A-Za-z0-9+/]*={0,2}$/.test(document.data))throw Error('軽量保存データが壊れています。');
  if(typeof DecompressionStream!=='function')throw Error('軽量保存データを開くには、最新のChrome / Edgeなどをご利用ください。');
@@ -151,8 +152,8 @@ export async function decodeProjectDocument(text,{maxBytes=PROJECT_MAX_BYTES}={}
  try{expanded=await readCompressedText(decodeBase64(document.data),limit);}
  catch(error){if(error.code==='PROJECT_SIZE_LIMIT')throw error;throw Error('軽量保存データを展開できません。ファイルが壊れていないか確認してください。');}
  let unpacked;
- try{unpacked=JSON.parse(expanded);}
+ try{unpacked=JSON.parse(expanded.text);}
  catch{throw Error('軽量保存データの内容を読み込めません。');}
  if(unpacked?.format!=='forma-cad'||unpacked.version!==1)throw Error('対応するFORMA CADファイルではありません。');
- return {document:unpacked,compressed:true};
+ return {document:unpacked,compressed:true,...(draftSource?{sourceBytes:expanded.size}:{})};
 }

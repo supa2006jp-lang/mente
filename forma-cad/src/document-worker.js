@@ -5,6 +5,7 @@ import {readDisplayCheck,repairBuffers} from './display-repair-store.js';
 import {encodeProjectDocument,encodeProjectParts,decodeProjectDocument,projectText} from './project-codec.js';
 import {fingerprint,optionalStore} from './display-store.js';
 import {createDraftEncoder,mergeDraft} from './draft-changes.js';
+import {describeDraftSource,encodeSeededDraft} from './draft-seed.js';
 const draftEncoder=createDraftEncoder(),assemble=createSaveFragments();
 
 export async function processDocument({action,text,document,options,parts,chunks},version){
@@ -16,6 +17,11 @@ export async function processDocument({action,text,document,options,parts,chunks
   return {...await encodeProjectParts(pieces,options),...stats};
  }
  if(action==='checkDisplay')return readDisplayCheck(text);
+ if(action==='draft'&&options?.seed)return encodeSeededDraft(document,options.seed);
+ if(action==='draft'&&options?.prepared){
+  const encoded=await encodeProjectDocument(document,{compress:true});
+  return {...encoded,delta:true};
+ }
  if(action==='draft')return draftEncoder(document,options);
  if(action==='restoreDraft')return mergeDraft(options);
  if(action==='encode')return encodeProjectDocument(document,options);
@@ -26,7 +32,13 @@ export async function processDocument({action,text,document,options,parts,chunks
   // This is an identity for the complete file, before any display repair.
   // A changed byte, including a changed BREP or mesh, triggers verification.
   const hash=await optionalStore(()=>fingerprint(text));
-  if(hash)decoded.displayKey='verified:'+version+':'+hash;
+  if(hash){
+   decoded.displayKey='verified:'+version+':'+hash;
+   if(options?.draftSource&&text.length>=512*1024&&text.length<=96*1024*1024&&!decoded.document.failure){
+    const file=new Blob([text],{type:'application/json'});
+    if(file.size<=128*1024*1024)decoded.draftSource={file,hash,sourceBytes:decoded.sourceBytes};
+   }
+  }
  }
  return decoded;
 }
@@ -35,6 +47,11 @@ if(typeof self!=='undefined'&&typeof document==='undefined')self.onmessage=async
   const result=await processDocument(payload,calculationVersion);
   if(payload.action==='decode'){
    const wire=transferDocument(result);
+   if(result.draftSource){
+    const seed=await optionalStore(()=>describeDraftSource(wire.payload,wire.payload.chunks),1000);
+    if(seed)wire.payload.draftSource=seed;
+    else delete wire.payload.draftSource;
+   }
    self.postMessage({id,result:wire.payload},wire.transfer||[]);
    return;
   }

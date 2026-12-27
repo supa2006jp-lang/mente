@@ -144,6 +144,13 @@ function promoteMany(keys,revision){
 }
 export const displayStore={
  readMany,writeMany,promoteMany,
+ // A hint only. Never deserialize mesh rows in the editor or trust a key
+ // without the worker checking its own version and the complete result.
+ viewportHints:()=>transact('readonly',({usage,settings,done})=>{
+  if(!settings.enabled)return;
+  const keys=usage.getAllKeys(IDBKeyRange.bound('viewport:','viewport;'));
+  keys.onsuccess=()=>done(new Set(keys.result.map(k=>k.slice(k.lastIndexOf(':')+1))));
+ }),
  status:async()=>{
   const limits=await currentBudget(true);
   return transact('readonly',({usage,settings,done})=>{

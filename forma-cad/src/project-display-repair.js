@@ -65,10 +65,14 @@ function* displaySteps(entries,onProgress,{prepareSave=false}={}){
 
  for(const [i,entry]of entries.entries()){
   onProgress?.({stage:'保存された面の表示を確認しています',current:i+1,total:entries.length});
-  const {output,featureIndex,outputIndex}=entry,key=JSON.stringify([output.brep,output.displayMesh||null]);
+  const {output,featureIndex,outputIndex}=entry,key=JSON.stringify(output.displayMesh||null);
   const before=records.length;
   try{
-   let reference=cache.get(key);
+   // BREP strings can exceed 20 MB. Use the exact source string directly
+   // instead of escaping it into a second JSON copy for the cache key.
+   let shapes=cache.get(output.brep);
+   if(!shapes){shapes=new Map();cache.set(output.brep,shapes);}
+   let reference=shapes.get(key);
    if(!reference){
     const shape=R.deserializeShape(output.brep).asShape3D();
     try{
@@ -76,7 +80,7 @@ function* displaySteps(entries,onProgress,{prepareSave=false}={}){
      try{
       const planarFaces=mesh.planarFaces||faces.filter(f=>f.geomType==='PLANE').map(f=>f.hashCode);
       reference={mesh:{...mesh,planarFaces},measures:displayMeasures(mesh)};
-      cache.set(key,reference);
+      shapes.set(key,reference);
      }finally{faces.forEach(f=>f.delete());}
      if(prepareSave==='reuse'&&remaining&&!alreadyCompact(output.brep)){
       try{reference.compact=serializeWithoutMesh(shape);}catch{/* Optional save optimization. */}

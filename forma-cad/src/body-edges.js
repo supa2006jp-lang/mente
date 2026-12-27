@@ -1,3 +1,4 @@
+import {nativeOutline} from './native-edges.js';
 import * as THREE from 'three';
 import {retainEdgeCoordinates} from './cad-coordinates.js';
 import {nearbyBounds} from './nearby-bounds.js';
@@ -6,6 +7,12 @@ import {circularEdges} from './circular-edges.js';
 // Boolean meshes can contain T junctions. EdgesGeometry treats their unmatched
 // triangle edges as boundaries; discard edges with surface on both sides.
 export function bodyEdges(geometry, angle=28){
+ const fast=nativeOutline(geometry,angle);
+ if(fast){
+  retainEdgeCoordinates(fast,geometry);
+  fast.userData.circularEdges=circularEdges(fast);fast.userData.arcEdges=arcEdges(fast);
+  return fast;
+ }
  const raw=new THREE.EdgesGeometry(geometry,angle);
  // Exact CAD tessellation has shared face boundaries and no CSG T junctions.
  if(geometry.userData.faceGroups?.length){

@@ -1,6 +1,6 @@
 import {accelerateMeshPicking,canPreparePicking} from './mesh-picking.js';
 import * as THREE from 'three';
-import {cadPosition,retainCadCoordinates} from './cad-coordinates.js';
+import {cadPosition,adoptCadCoordinates} from './cad-coordinates.js';
 import {installPatches} from './frames.js';
 import {installRims} from './cylindrical-rim-walls.js';
 import {jobWorker,versionedWorker} from './job-worker.js';
@@ -8,6 +8,7 @@ import {afterPaint} from './after-paint.js';
 import {beginWork} from './work-timings.js';
 import {relatedSnapshot,restoreRelated} from './related-analysis.js';
 import {parallelEdges,coplanarFaces} from './solid-selection-info.js';
+import {viewportQuery} from './viewport-persistence.js';
 
 const makeLane=()=>jobWorker(()=>versionedWorker('viewport-analysis-worker.js'));
 const analysis=makeLane(),lanes=[analysis];
@@ -32,14 +33,22 @@ export function viewportSnapshot(g,{faceted=false,warmOnly=false}={}){
 }
 export function restoreOutline(record){
  const g=new THREE.BufferGeometry().setAttribute('position',new THREE.BufferAttribute(record.positions,3));
- if(record.native)retainCadCoordinates(g,record.native);
+ if(record.native)adoptCadCoordinates(g,record.native);
  g.userData.circularEdges=record.circles;g.userData.arcEdges=record.arcs;
  return g;
+}
+async function viewportJob(worker,build,options){
+ const query=await viewportQuery(build(),options.signal);
+ if(query&&!options.signal.aborted){
+  const cached=await worker.run(()=>({payload:{viewportQuery:query}}),options);
+  if(!cached.needGeometry)return cached;
+ }
+ return worker.run(()=>({payload:build()}),options);
 }
 export async function prepareDetail(g,faceted,signal,lane=0){
  const end=beginWork('辺と基準点の準備'),signature=key(g);
  try{
-  const result=await (lanes[lane]??=makeLane()).run(()=>({payload:viewportSnapshot(g,{faceted})}),{signal,priority:true});
+  const result=await viewportJob(lanes[lane]??=makeLane(),()=>viewportSnapshot(g,{faceted}),{signal,priority:true});
   if(signal.aborted||!matches(g,signature)){end('cancelled');return null;}
   end('done',result.reused?'辺と基準点を再利用':undefined);return result;
  }catch{
@@ -101,10 +110,8 @@ export function warmSelection(meshes,signal,detailsReady,getPriority){
   const signature=key(g);
   let end;
   try{
-   const result=await analysis.run(()=>{
-    end=beginWork('面と円筒の事前解析');
-    return {payload:viewportSnapshot(g,{warmOnly:true})};
-   },{signal});
+   end=beginWork('面と円筒の事前解析');
+   const result=await viewportJob(analysis,()=>viewportSnapshot(g,{warmOnly:true}),{signal});
    if(!signal.aborted&&mesh.geometry===g&&matches(g,signature)){
     installPatches(g,result.patches);
     installRims(g,result.rims);
@@ -131,11 +138,11 @@ export function prepareDrawIndex(mesh,signal,install,fromDetail=null){
    // A translated or mirrored outline can become available before its own
    // detail job starts. The previous load may already have saved this body's
    // exact index together with its outline. Reuse only the index and level.
-   const {level,picking}=await analysis.run(()=>({payload:fromDetail&&!g.attributes.color?
+   const {level,picking}=await viewportJob(analysis,()=>fromDetail&&!g.attributes.color?
     {...viewportSnapshot(g,fromDetail),drawOnly:true,indexFromDetail:true}:{
     drawOnly:true,picking:true,positions:g.attributes.position.array,
     indices:g.index?.array,normals:g.attributes.color?null:g.attributes.normal?.array
-   }}),{signal});
+   },{signal});
    if(!current())return;
    accelerateMeshPicking(mesh,picking);
    if(level)install(mesh,level);

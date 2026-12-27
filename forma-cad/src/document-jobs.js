@@ -49,17 +49,17 @@ export function encodeProjectDocument(document,{draft=false,...options}={}){
  });
 }
 export function prepareDraft(document,options){
- const fallback=()=>encode(document,{compress:true});
+ const fallback=()=>options?.seed||options?.prepared?{needFull:true}:encode(document,{compress:true});
  return measureWork('下書きの自動保存',()=>supported()
   ?perform(drafts,{action:'draft',document,options},fallback):fallback());
 }
 export async function restoreDraft(snapshot){
- if(!snapshot?.entry.patch)return snapshot?.text;
+ if(!snapshot?.entry.patch&&!snapshot?.entry.seeded)return snapshot?.text;
  const fallback=async()=>(await import('./draft-changes.js')).mergeDraft(snapshot);
  return supported()?perform(drafts,{action:'restoreDraft',options:snapshot},fallback):fallback();
 }
-async function receiveRepairRecords(packed,features){
- const chunks=[],records=queueRepairRecords(packed,features,chunks);
+async function receiveRepairRecords(packed,features,fromStream){
+ const chunks=[],records=queueRepairRecords(packed,features,chunks,fromStream);
  if(!records)return;
  // The UI owns this transferred packet, independently of the stored copy.
  packed.meshes=[];
@@ -82,9 +82,9 @@ export async function displayVerification(key,features){
  }};
 }
 
-export async function restoredDisplay(result,features){
+export async function restoredDisplay(result,features,fromStream){
  if(!result.packed)return result;
- const records=await receiveRepairRecords(result.packed,features);
+ const records=await receiveRepairRecords(result.packed,features,fromStream);
  if(!records)throw Error('表示の復元に失敗しました。');
  return {...result,records,packed:undefined};
 }

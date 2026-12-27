@@ -536,7 +536,7 @@ import {findRegions,regionFaceGeometry,regionContains,sketchPoints,planeCoordina
 import * as THREE from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 
-import {createDisplayStream} from './display-stream.js';
+import {createDisplayStream,streamedMesh} from './display-stream.js';
 import {defaults,makeSketchGeometry,makeGeometry,validateProject,validateFeature,volume,cadGeometry} from './geometry.js';
 import {createLegacyRebuilder} from './legacy-rebuild-client.js';
 const legacyRebuild=createLegacyRebuilder();
@@ -2876,7 +2876,8 @@ const projectLoadPreview=createProjectLoadPreview({
   if(!current())return;
   const end=beginWork('ファイルを開く・表示');
   try{
-   projectDrafts?.leave();savedView.clear();cancelAllTools();activeSketchGroup=null;editingSketchGroup=null;sectionControl?.reset();
+   projectDrafts?.leave();projectDrafts?.begin(item.draftSource,item.next);
+   savedView.clear();cancelAllTools();activeSketchGroup=null;editingSketchGroup=null;sectionControl?.reset();
    const verify=item.progressive&&item.hasNative&&!item.displayCheck?.verified;
    // A single native part already arrives with the final reply. Avoid
    // transmitting and analysing a second copy for large one-piece imports.
@@ -2910,7 +2911,7 @@ const projectLoadPreview=createProjectLoadPreview({
 });
 function displayStatistics(repair,verified=false){
  return {count:repair.records.length,warnings:repair.warnings,reusedParts:repair.reusedParts||0,
-  lanes:repair.lanes||0,fallbacks:repair.fallbacks||0,wholeFile:!!verified};
+  lanes:repair.lanes||0,batches:repair.batches||0,reusedPackets:repair.reusedPackets||0,fallbacks:repair.fallbacks||0,wholeFile:!!verified};
 }
 const projectDisplayVerifier=new KernelClient();
 async function verifyLoadedProjectDisplay(original,displayCheck,stream){
@@ -2934,14 +2935,18 @@ async function verifyLoadedProjectDisplay(original,displayCheck,stream){
   return true;
  }});
  try{
-  const repair=await restoredDisplay(await projectDisplayVerifier.run(original,{type:'repairProjectDisplay',prepareSave:'early',displayTicket:displayCheck?.ticket,streamDisplay:!!stream},{
+  const packet=await projectDisplayVerifier.run(original,{type:'repairProjectDisplay',prepareSave:'early',displayTicket:displayCheck?.ticket,streamDisplay:!!stream},{
    foreground:true,signal,onProgress({preparedSave,displayPart}){
     if(displayPart){if(current())stream?.accept(displayPart);return;}
     if(!preparedSave)return;
     if(current()&&!document.hidden)projectCompactor.prepare(live,preparedSave);
     finishPreparation();
    }
-  }).finally(()=>projectDisplayVerifier.releaseIfIdle()),original);
+  }).finally(()=>projectDisplayVerifier.releaseIfIdle());
+  if(!current())return;
+  if(packet.reusedPackets)await stream?.settle();
+  if(!current())return;
+  const repair=await restoredDisplay(packet,original,streamedMesh);
   if(!current())return;
   void displayCheck?.remember(repair);
   const progress=await stream?.settle({fallback:!repair.records.length||busy()});
@@ -2954,6 +2959,19 @@ async function verifyLoadedProjectDisplay(original,displayCheck,stream){
   // Never invalidate a selected face or an active command.
   while(current()&&busy())await new Promise(resolve=>setTimeout(resolve,250));
   if(!current())return;
+  // Only skip the final traversal when every authoritative slot was
+  // installed with exactly these buffers. A retry may have sent new data.
+  const complete=progress?.shown===repair.records.length&&repair.records.every(({featureIndex,outputIndex,mesh})=>{
+   const feature=live[featureIndex],o=(feature.cadResult||feature).outputs[outputIndex];
+   return o.vertices===mesh.vertices&&o.triangles===mesh.triangles&&o.normals===mesh.normals&&
+    o.faceGroups===mesh.faceGroups&&o.planarFaces===mesh.planarFaces&&meshes.get(o.id)?.userData.renderDetailReady;
+  });
+  if(complete){
+   stream.complete?.();settled=true;
+   host.dataset.projectDisplayRepair=JSON.stringify({...statistics,retained:true});
+   notify(repair.records.length+' ボディの面の表示を修復しました');
+   return;
+  }
   const next=applyProjectDisplayRepairs(live,repair.records),generated=rebuildDisplay(next);
   settled=true;
   features=next;renderBodies(generated,{progressive:true});renderTree();
@@ -2973,10 +2991,10 @@ async function verifyLoadedProjectDisplay(original,displayCheck,stream){
 }
 const readProjectForPreview=text=>readProjectDocument(text,{deferDisplay:true});
 async function readProjectDocument(text,{deferDisplay=false}={}){
- const {document:documentData,compressed,displayKey}=(typeof text==='string'||text instanceof Blob)?await decodeProjectDocument(text):{document:text,compressed:false},validated=validateProject(documentData);let supportFailure=null,supportFailureWarning='';
+ const {document:documentData,compressed,displayKey,draftSource}=(typeof text==='string'||text instanceof Blob)?await decodeProjectDocument(text,{draftSource:deferDisplay}):{document:text,compressed:false},validated=validateProject(documentData);let supportFailure=null,supportFailureWarning='';
  try{if(documentData?.failure?.editing?.support)supportFailure=(await import('./print-support-failure.js')).printSupportFailureFromDocument(documentData);}catch(error){supportFailureWarning=error.message;}
  const {progressive,hasNative}=projectDisplayPlan(validated);
- const details={next:validated,
+ const details={next:validated,draftSource,
   dimensions:resolveDimensionRules(documentData.namedDimensions,readEngineeringState(documentData.engineeringState).dimensionRules),
   drawingData:readDrawingState(documentData.drawing),
   measurementData:readMeasurementState(documentData.measurements),

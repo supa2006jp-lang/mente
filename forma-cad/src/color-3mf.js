@@ -113,22 +113,34 @@ function colorModel(parts,{assemblyName,bambuA1Mini=false,placement,printProfile
  // Studio opens project settings only for its native Application signature.
  const header=bambuA1Mini?'<metadata name="Application">BambuStudio-02.04.00.70</metadata><metadata name="Designer">FORMA CAD</metadata><metadata name="BambuStudio:3mfVersion">1</metadata>':
   '<metadata name="Application">FormaCAD</metadata>'+(groups.size?'<metadata name="BambuStudio:3mfVersion">1</metadata>':'');
- function* model(){
-  const triangleBuffer=bambuA1Mini?new Uint8Array(128*1024):null;
-  yield '<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="ja" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" xmlns:forma="urn:forma-cad:metadata" requiredextensions="m">'+header+(candidateMetadata?'<metadata name="forma:Candidate" preserve="1">'+xmlAttribute(JSON.stringify(candidateMetadata))+'</metadata>':'')+'<resources><m:colorgroup id="1">'+colors+'</m:colorgroup>';
-  for(const [index,part] of parts.entries()){
-   const {defaultIndex,faces}=materials[index];
-   yield '<object id="'+(index+2)+'" type="model" name="'+xmlAttribute(part.name)+'" pid="1" pindex="'+defaultIndex+'"><mesh><vertices>';
+ function* vertexTags(part){
    for(let i=0;i<part.vertices.length;i+=3){
     const x=part.vertices[i],y=part.vertices[i+1],z=part.vertices[i+2];
     yield '<vertex x="'+x+'" y="'+y+'" z="'+z+'"/>';
    }
-   yield '</vertices><triangles>';
+ }
+ function* triangleTags(part,index,triangleBuffer,defaultIndex,faces){
    if(bambuA1Mini)yield* bambuTriangles(triangleBuffer,part.triangles,materials[index]);
    else for(let i=0;i<part.triangles.length;i+=3){
     const a=part.triangles[i],b=part.triangles[i+1],c=part.triangles[i+2];
     const paint=faces?faces[i/3]:defaultIndex;
     yield '<triangle v1="'+a+'" v2="'+b+'" v3="'+c+'" pid="1" p1="'+paint+'" p2="'+paint+'" p3="'+paint+'"/>';
+   }
+ }
+ function* model(reuse,headerOnly=false){
+  const triangleBuffer=bambuA1Mini?new Uint8Array(128*1024):null;
+  yield '<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="ja" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" xmlns:forma="urn:forma-cad:metadata" requiredextensions="m">'+header+(candidateMetadata?'<metadata name="forma:Candidate" preserve="1">'+xmlAttribute(JSON.stringify(candidateMetadata))+'</metadata>':'')+'<resources><m:colorgroup id="1">'+colors+'</m:colorgroup>';
+  for(const [index,part] of parts.entries()){
+   const {defaultIndex,faces}=materials[index];
+   yield '<object id="'+(index+2)+'" type="model" name="'+xmlAttribute(part.name)+'" pid="1" pindex="'+defaultIndex+'"><mesh><vertices>';
+   if(!headerOnly){
+    const tags=vertexTags(part);
+    yield* reuse?reuse.block(index,'vertices',tags):tags;
+   }
+   yield '</vertices><triangles>';
+   if(!headerOnly){
+    const tags=triangleTags(part,index,triangleBuffer,defaultIndex,faces);
+    yield* reuse?reuse.block(index,'triangles',tags):tags;
    }
    yield '</triangles></mesh></object>';
   }
@@ -141,12 +153,22 @@ function colorModel(parts,{assemblyName,bambuA1Mini=false,placement,printProfile
  const config={};if(printProfile)config['Metadata/forma_print_profile.json']=JSON.stringify(readPrintProfile(printProfile));
  if(bambuA1Mini||groups.size)config['Metadata/model_settings.config']='<?xml version="1.0" encoding="UTF-8"?><config>'+objectsConfig+plate+'</config>';
  if(bambuA1Mini)config['Metadata/project_settings.config']=JSON.stringify(bambuA1MiniProject(swatches,printProfile));
- return {model,config,colorCount:ordered?usedColors.size:palette.size};
+ return {model,config,materials,colorCount:ordered?usedColors.size:palette.size};
 }
 
 export function packColor3mf(parts,options){
  const {model,config,colorCount}=colorModel(parts,options);
  return {data:pack3mf(model,config),colorCount};
+}
+
+// Caller supplies an isolated snapshot, never a live editor/renderer array.
+export async function packWorker3mf(parts,options={},prepare){
+ const {model,config,materials,colorCount}=colorModel(parts,options);
+ const reuse=await prepare(parts,materials,!!options.bambuA1Mini,[...model(null,true)],config,options.asBlob);
+ if(reuse?.archive)return {data:reuse.archive,colorCount,reuse:reuse.stats};
+ const data=await pack3mfAsync(()=>model(reuse),config,undefined,options.asBlob);
+ reuse?.remember(data);
+ return {data,colorCount,reuse:reuse?.stats};
 }
 
 export async function packColor3mfAsync(parts,options={}){

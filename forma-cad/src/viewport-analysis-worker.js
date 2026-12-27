@@ -4,7 +4,7 @@ import {displayIndex} from './viewport-simplify.js';
 import * as THREE from 'three';
 import {analyzeRelated} from './related-analysis.js';
 import {cachedViewport} from './viewport-persistence.js';
-import {cadPosition,retainCadCoordinates} from './cad-coordinates.js';
+import {cadPosition,adoptCadCoordinates} from './cad-coordinates.js';
 import {bodyEdges} from './body-edges.js';
 import {solidReferencePoints} from './reference-points.js';
 import {planarFace,preparedPatches} from './frames.js';
@@ -42,7 +42,7 @@ export function analyzeViewport(payload){
  g.setAttribute('position',new THREE.BufferAttribute(positions,3));
  if(indices)g.setIndex(new THREE.BufferAttribute(indices,1));
  if(normals)g.setAttribute('normal',new THREE.BufferAttribute(normals,3));
- if(native)retainCadCoordinates(g,native);
+ if(native)adoptCadCoordinates(g,native);
  g.userData={faceGroups,planarFaces};
  let outline;
  try{

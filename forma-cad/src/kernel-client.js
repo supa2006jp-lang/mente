@@ -1,3 +1,4 @@
+import {displayInbox} from './display-receipts.js';
 import {assetUrl} from './asset-url.js';
 import {LayoutCheckpoints} from './rib-layout-checkpoints.js';
 import {cadErrorAdvice} from './cad-error-advice.js';
@@ -140,7 +141,9 @@ export class KernelClient {
    if(payload.spec?.type==='repairProjectDisplay'){
     const wire=displayRepairRequest(p.payload.features);
     if(wire){
-     worker.postMessage({id,spec:payload.spec,displayEntries:wire.entries},wire.transfer);
+     const receipts=payload.spec.streamDisplay&&!p.fullDisplay;
+     p.display=receipts?displayInbox():null;
+     worker.postMessage({id,spec:{...payload.spec,streamReceipts:!!receipts,streamDisplay:!!receipts},displayEntries:wire.entries},wire.transfer);
      return;
     }
    }
@@ -155,11 +158,19 @@ export class KernelClient {
   if(data.layoutCheckpoint){this.layoutCheckpoints.add(data.layoutCheckpoint);return;}
   if(data.progress){
    if(pending.supportSuperseded)return;
+   if(data.progress.displayPart)pending.display?.accept(data.progress.displayPart);
    if(data.progress.preparedSave||data.progress.displayPart){pending.onProgress?.(data.progress);return;}
    const progress=pending.filletGuard.progress(data.progress);
    activity(this,data.id,pending,'progress',{progress});pending.onProgress?.(progress);return;
   }
   clearTimeout(pending.timer);pending.filletGuard?.clear();
+  if(data.result?.packed?.early&&!pending.display?.restore(data.result)){
+   // A dropped/invalid progress message must not produce a partial model.
+   if(!pending.fullDisplay){
+    pending.fullDisplay=true;this.active=null;this.dispatch();return;
+   }
+   this.reset(Error('表示結果が不足しています'));return;
+  }
   if(data.details?.code==='missing-preview-inputs'&&!pending.resent&&!pending.supportSuperseded){
    // The worker rejected the reference before the kernel ran. Retry exactly
    // once with the original full request, without discarding queued work.

@@ -1,10 +1,12 @@
 import {readExportPacket,inspectionPacket} from './export-transfer.js';
 import {assemblePlateZip} from './plate-archive.js';
 import {binaryTriangles,binaryWithChecks} from './stl-binary.js';
-import {packColor3mfAsync} from './color-3mf.js';
+import {packWorker3mf} from './color-3mf.js';
+import {create3mfReuse} from './color-3mf-reuse.js';
 import {checkColorParts} from './export-mesh-check.js';
 import {exportLookup} from './export-repair-cache.js';
 
+const reuseColor=create3mfReuse();
 async function run({action,parts,options,reuse,checks,native}){
  switch(action){
   case 'index':return checkColorParts(parts,reuse,checks);
@@ -14,7 +16,7 @@ async function run({action,parts,options,reuse,checks,native}){
    return keys;
   }
   case 'stl':return native?.length?binaryWithChecks(parts,native):binaryTriangles(parts);
-  case '3mf':return packColor3mfAsync(parts,options);
+  case '3mf':return packWorker3mf(parts,options,reuseColor);
   case 'plate-zip':return assemblePlateZip(parts);
   default:throw Error('出力形式が不正です');
  }

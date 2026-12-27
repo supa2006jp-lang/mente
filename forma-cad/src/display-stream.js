@@ -2,6 +2,11 @@ import {liveCadOutputs} from './project-display-data.js';
 import {restoreLoadedBuffers} from './document-transfer.js';
 import {runDetailQueue,detailConcurrency} from './detail-queue.js';
 
+// Once unpacked, the final receipt can use the very same editor arrays.
+// Keys are private to the request and cannot be looked up by body id.
+const unpacked=new WeakMap();
+export const streamedMesh=packet=>unpacked.get(packet);
+
 // Early packets are optional. They may arrive out of order or twice if a
 // child fails and is retried. Bind only live slots of this opening, and
 // never let a speculative result write into another edit or another file.
@@ -65,7 +70,7 @@ export function createDisplayStream(features,{eligible=()=>true}={}){
    globalThis.addEventListener?.('pointerdown',demand,{once:true,capture:true});
    globalThis.addEventListener?.('keydown',demand,{once:true,capture:true});
   },
-  accept({featureIndex,outputIndex,mesh}){
+  accept({featureIndex,outputIndex,mesh,receipt}){
    if(stopped||signal.aborted)return;
    const output=slots.get(featureIndex+':'+outputIndex),item=output&&bodies.get(output.id);
    if(!item||item.received)return;
@@ -78,6 +83,11 @@ export function createDisplayStream(features,{eligible=()=>true}={}){
     try{
      await restoreLoadedBuffers(['vertices','triangles','normals'].map(k=>[data,k,mesh[k]]));
      if(stopped||signal.aborted)return;
+     if(receipt){
+      unpacked.set(mesh,data);
+      // The inbox retains only this lookup handle until the final receipt.
+      delete mesh.vertices;delete mesh.triangles;delete mesh.normals;
+     }
      const record={featureIndex,outputIndex,mesh:data};
      const installed=await item.install(data,lane,commit=>!stopped&&!signal.aborted&&apply(record,commit));
      if(installed){item.done=true;shown++;}

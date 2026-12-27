@@ -1,4 +1,5 @@
 import {separateMeshBuffers} from './document-history.js';
+import {offerMeshBuffer} from './received-mesh.js';
 
 // Fill the packet while checking its contents. Converting a large ordinary
 // array with a typed-array constructor can walk millions of boxed values
@@ -55,6 +56,7 @@ function* restoreChunks(chunks,consume){
     if(consume)yield;
    }
    arrays.set(data,values);
+   if(consume)offerMeshBuffer(values,data);
   }
   owner[key]=values;
  }

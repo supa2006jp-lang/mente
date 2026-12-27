@@ -40,9 +40,9 @@ export function createProjectLibraryStore({indexedDB=globalThis.indexedDB,databa
  return {
   list:()=>transaction(['entries'],'readonly',tx=>tx.objectStore('entries').getAll()),
   read:(id,{raw=false}={})=>transaction(['projects'],'readonly',tx=>tx.objectStore('projects').get(id)).then(item=>raw?(item?.text??null):readContent(item?.text??null)),
-  write:(entry,text,{replaceId,blob}={})=>transaction(['entries','projects'],'readwrite',tx=>{
+  write:(entry,text,{replaceId,blob,seed}={})=>transaction(['entries','projects'],'readwrite',tx=>{
    const projects=tx.objectStore('projects');
-   projects.put({id:entry.id,text:storedContent(text,blob),...(drafts?{base:entry.base}:{})});
+   projects.put({id:entry.id,text:storedContent(text,blob),...(drafts?{base:entry.base,...(seed?{seed}:{})}:{})});
    if(drafts)projects.delete(patchKey(entry.id));
    tx.objectStore('entries').put(entry);
    if(replaceId&&replaceId!==entry.id)remove(tx,replaceId);
@@ -63,7 +63,7 @@ export function createProjectLibraryStore({indexedDB=globalThis.indexedDB,databa
        (entry.patch&&entry.base!==changes.result.base))throw Error('下書きの変更記録を確認できません');
     // Finish the snapshot transaction before starting asynchronous Blob reads.
     const [text,patch]=await Promise.all([readContent(base.result.text),readContent(changes.result?.text)]);
-    return {entry,text,changes:patch};
+    return {entry,text,changes:patch,...(base.result.seed?{seed:base.result.seed}:{})};
    },
    async writeChanges(entry,text){
     let applied=false;

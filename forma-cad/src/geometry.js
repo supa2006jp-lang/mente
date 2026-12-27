@@ -23,7 +23,8 @@ import {taperGeometry,validateTaperAngle,validateTaperOptions} from './taper.js'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
 import {validateReferenceImage} from './reference-image-data.js';
 import {basisFor,frameMatrix,validateFrame,worldPoint} from './frames.js';
-import {retainCadCoordinates,preciseGeometry,cadPosition} from './cad-coordinates.js';
+import {retainCadCoordinates,adoptCadCoordinates,preciseGeometry,cadPosition} from './cad-coordinates.js';
+import {takeMeshBuffer} from './received-mesh.js';
 import {sketchPoints,planeCoordinates} from './regions.js';
 import {extrudeRegion,validateRegion} from './regions.js';
 import {gapSources} from './extrusion-gap.js';
@@ -167,15 +168,24 @@ if(f.holesOnly){const parts=f.region.holes.map(outer=>preciseRegionGeometry({...
 }
 // Populate the final GPU arrays directly. Rehydrated CAD arrays may have
 // millions of elements and can be slow inputs to typed-array constructors.
-function meshAttribute(values,Attribute,size){
+function meshAttribute(values,Attribute,size,owned=takeMeshBuffer(values)){
+ if(owned){
+  values=owned;
+  if((Attribute===THREE.Float32BufferAttribute&&values instanceof Float32Array)||
+     (Attribute===THREE.Uint32BufferAttribute&&values instanceof Uint32Array))
+   return new THREE.BufferAttribute(values,size);
+  return new Attribute(values,size);
+ }
  const attribute=new Attribute(values.length,size),data=attribute.array;
  for(let i=0;i<values.length;i++)data[i]=values[i];
  return attribute;
 }
 export function cadGeometry(o){
  const g=new THREE.BufferGeometry();
- g.setAttribute('position',meshAttribute(o.vertices,THREE.Float32BufferAttribute,3));
- retainCadCoordinates(g,o.vertices);
+ const native=takeMeshBuffer(o.vertices);
+ g.setAttribute('position',meshAttribute(o.vertices,THREE.Float32BufferAttribute,3,native||null));
+ if(native)adoptCadCoordinates(g,native);
+ else retainCadCoordinates(g,o.vertices);
  // Match BufferGeometry.setIndex, including the reserved restart index.
  const wide=o.vertices.length/3>65535&&o.triangles.some(index=>index>=65535);
  g.setIndex(meshAttribute(o.triangles,wide?THREE.Uint32BufferAttribute:THREE.Uint16BufferAttribute,1));

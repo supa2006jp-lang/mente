@@ -1,10 +1,13 @@
 import {ownedProjectCopy} from './document-history.js';
 import {createProjectLibraryStore} from './project-library-store.js';
 import {encodeProjectDocument,prepareDraft,restoreDraft} from './document-jobs.js';
+import {captureDraft,plainDraft,snapshotChanges} from './draft-index.js';
+import {draftSource,planSeededDraft} from './draft-seed.js';
+import {PROJECT_MAX_BYTES} from './project-limits.js';
 
 export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
  const store=createProjectLibraryStore({databaseName:'forma-cad-project-drafts-v1',drafts:true});
- let base=null;
+ let base=null,source=null;
  const button=document.createElement('button');
  button.id='project-draft-open';button.type='button';button.textContent='前回の作業を復元';button.hidden=true;
  const indicator=document.createElement('small');
@@ -53,27 +56,51 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
  function flush(){
   clearTimeout(timer);timer=null;
   if(!latest)return;
-  const generation=last,snapshot={...latest,document:ownedProjectCopy(latest.document)};
+  let index;
+  try{index=captureDraft(latest.document,base?.id===latest.id?base.index:null);}catch{/* Normal owned copy below. */}
+  const generation=last,snapshot={...latest,source,index,document:index?.document||ownedProjectCopy(latest.document)};
   latest=null;
   enqueue(async()=>{
-   const {document,name,compressed,id:entryId,replaceId}=snapshot;
+   const {document,name,compressed,id:entryId,replaceId,index}=snapshot;
    const token=crypto.randomUUID(),prior=base?.id===entryId?base:null;
-   let encoded=await prepareDraft(document,{base:prior?.token,count:prior?.count,receipt:prior?.receipt,token});
+   let encoded,plain;
+   const full=()=>plain??=index?plainDraft(document):document;
+   try{
+    const changes=snapshotChanges(prior,index);
+    if(changes){
+     const part=await prepareDraft(changes,{prepared:true,token});
+     if(part.delta&&part.originalBytes+prior.expanded<PROJECT_MAX_BYTES&&part.bytes<prior.bytes*.8)encoded=part;
+    }
+    if(!encoded&&snapshot.source&&index){
+     const plan=await planSeededDraft(snapshot.source,index,token);
+     if(plan){
+      const result=await prepareDraft(plan.template,{seed:plan.seed,token});
+      if(result.seed)encoded=result;
+     }
+    }
+   }catch{/* Source or comparison unavailable. Always retain a complete recovery path. */}
+   if(!encoded)encoded=await prepareDraft(full(),{base:prior?.token,count:prior?.count,receipt:prior?.receipt,token});
    const entry={id:entryId,name,compressed,savedAt:snapshot.savedAt,featureCount:document.features.length};
    let written=false;
    if(encoded.delta&&prior){
-    written=await store.writeChanges({...entry,base:prior.token,patch:token,bytes:prior.bytes+encoded.bytes},encoded.text);
-    if(written)base={...prior,count:prior.count+1};
+    written=await store.writeChanges({...entry,base:prior.token,seeded:prior.seeded,patch:token,bytes:prior.bytes+encoded.bytes},encoded.text);
+    if(written&&id===entryId)base={...prior,count:prior.count+1};
    }
    if(!written){
-    if(encoded.delta)encoded=await encodeProjectDocument(document,{compress:true,draft:true});
-    await store.write({...entry,base:token,bytes:encoded.bytes},encoded.text,{replaceId});
-    base={id:entryId,token,count:0,bytes:encoded.bytes,receipt:encoded.receipt};
+    if(encoded.delta)encoded=await encodeProjectDocument(full(),{compress:true,draft:true});
+    const save=()=>store.write({...entry,base:token,seeded:!!encoded.seed,bytes:encoded.bytes},encoded.text,{replaceId,seed:encoded.seed});
+    try{await save();}catch(error){
+     if(!encoded.seed)throw error;
+     encoded=await encodeProjectDocument(full(),{compress:true,draft:true});await save();
+    }
+    if(id===entryId)base={id:entryId,token,count:0,bytes:encoded.bytes,expanded:encoded.originalBytes,
+     receipt:encoded.receipt,seeded:!!encoded.seed,index};
    }
    if(last===generation){
     indicator.dataset.saveRevision=token;
     indicator.dataset.saveMode=written?'changes':'full';
     indicator.dataset.writtenBytes=String(encoded.bytes);
+    indicator.dataset.sourceReuse=String(!!base?.seeded);
     indicator.hidden=false;
     indicator.textContent='下書き保存済み';
     indicator.title=new Date(snapshot.savedAt).toLocaleString('ja-JP');
@@ -104,12 +131,12 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
  }
  function leave(previousId=null){
   flush();
-  base=null;
+  base=null;source=null;
   id=crypto.randomUUID();replaceId=previousId;indicator.hidden=true;
   queue.then(refresh).catch(()=>{});
  }
  function saved(){
-  base=null;
+  base=null;source=null;
   clearTimeout(timer);timer=null;latest=null;last=null;
   indicator.hidden=true;
   const current=id,previous=replaceId;
@@ -128,5 +155,5 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
  document.addEventListener('visibilitychange',()=>{if(document.hidden)flush();});
  window.addEventListener('pagehide',flush);
  refresh().catch(()=>{});
- return {observe,leave,saved};
+ return {observe,leave,saved,begin(seed,features){source=draftSource(seed,features);}};
 }

@@ -8,7 +8,7 @@ const empty=new Uint8Array(0);
 
 // Coalesce small tags to avoid a TextEncoder call per triangle. Consumers
 // finish each chunk before requesting the next, so reuse one UTF-8 buffer.
-function* xmlChunks(tags){
+export function* xmlChunks(tags){
  const encoder=new TextEncoder(),buffer=new Uint8Array(256*1024);
  let used=0,pending='';
  for(const tag of tags){
@@ -85,7 +85,10 @@ export async function pack3mfAsync(model,metadata={},isCurrent=()=>true,asBlob=f
  let ready;
  if(writer){
   entry.compression=8;
-  entry.process=(chunk,final)=>{ready=final?writer.close():writer.write(chunk);};
+  // Some CompressionStream implementations resolve write() while the
+  // compressor still reads the input. The next body reuses the XML buffer.
+  // Give the stream an immutable chunk so a later colour cannot overwrite it.
+  entry.process=(chunk,final)=>{ready=final?writer.close():writer.write(chunk.slice());};
  }
  const finish=startArchive(entry);
  async function feed(){

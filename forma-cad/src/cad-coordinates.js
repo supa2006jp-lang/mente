@@ -4,6 +4,13 @@ import {nearbyBounds} from './nearby-bounds.js';
 // GPU positions stay Float32. Drawing references retain the kernel's doubles;
 // reading the rendered buffer back would turn a shared boundary into a sliver.
 const nativePositions=new WeakMap();
+// Only for a received, owned buffer. Never alias a user's mesh or an undo
+// snapshot. Worker replies, unlike live attributes, have a single owner.
+export function adoptCadCoordinates(geometry,data){
+ if(!(data instanceof Float64Array))return retainCadCoordinates(geometry,data);
+ nativePositions.set(geometry,new THREE.BufferAttribute(data,3));
+ return geometry;
+}
 export function cadPosition(geometry){
  return geometry?(nativePositions.get(geometry)||geometry.attributes.position):undefined;
 }

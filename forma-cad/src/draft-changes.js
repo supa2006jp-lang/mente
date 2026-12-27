@@ -1,6 +1,7 @@
 import {fingerprint} from './display-store.js';
 import {PROJECT_MAX_BYTES} from './project-limits.js';
 import {encodeProjectDocument,decodeProjectDocument} from './project-codec.js';
+import {unpackSeededDraft} from './draft-seed.js';
 
 // Runs in the document worker. The base is the worker's own structured clone,
 // never the mutable editor data. Small models use exact comparisons.
@@ -18,7 +19,7 @@ function sameValue(a,b){
 }
 export function draftChanges(previous,document,base,current=document){
  const byId=new Map(previous.features.map((f,i)=>[f.id,i]));
- const changes=[],order=[],retained=[];
+ const changes=[],order=[],retained=[],parts=[];
  if(byId.size!==previous.features.length)return null;
  for(const [position,f] of document.features.entries()){
   const now=current.features[position];
@@ -28,8 +29,36 @@ export function draftChanges(previous,document,base,current=document){
    const old=previous.features[i];
    // Renaming a STEP body should not serialize its untouched BREP/mesh.
    const fields=old?['outputs','cadResult','spec'].filter(key=>f[key]&&sameValue(old[key],now[key])):[];
-   if(fields.length){
-    const changed={...f};
+   let changed;
+   // A single operation may contain hundreds of bodies. A change to just
+   // one output should not resend every sibling's mesh and BREP.
+   if(old&&current===document){
+    for(const key of ['outputs','cadResult']){
+     if(fields.includes(key))continue;
+     const direct=key==='outputs',list=direct?f.outputs:f.cadResult?.outputs;
+     const prior=direct?old.outputs:old.cadResult?.outputs;
+     if(!Array.isArray(list)||!Array.isArray(prior)||!prior.length)continue;
+     const byBody=new Map(prior.map((o,j)=>[o?.id,j]));
+     const outputs=list.slice();
+     let any=false;
+     for(const [j,body] of list.entries()){
+      const k=byBody.get(body?.id);
+      if(k===undefined||!body?.id)continue;
+      const keep=['vertices','triangles','normals','brep'].filter(name=>
+       body[name]?.length>=512&&sameValue(body[name],prior[k][name]));
+      if(!keep.length)continue;
+      const next={...body};
+      for(const name of keep)delete next[name];
+      outputs[j]=next;parts.push([changes.length,i,key,j,k,keep]);any=true;
+     }
+     if(any){
+      changed??={...f};
+      changed[key]=direct?outputs:{...f.cadResult,outputs};
+     }
+    }
+   }
+   if(fields.length||changed){
+    changed??={...f};
     for(const key of fields)delete changed[key];
     retained.push([changes.length,i,fields]);
     order.push(-changes.push(changed));
@@ -39,7 +68,7 @@ export function draftChanges(previous,document,base,current=document){
  if(!order.length||!retained.length&&changes.length===order.length)return null;
  // Keep all current top-level fields (including removals), and encode changed
  // features only. Nonnegative indices refer to the last full draft.
- return {...document,features:changes,draftChanges:{version:1,base,order,retained}};
+ return {...document,features:changes,draftChanges:{version:1,base,order,retained,...(parts.length?{parts}:{})}};
 }
 // Never pin a second full document for a large model. Hash one output field
 // at a time. Numeric mesh arrays use bounded chunks of exact doubles so even
@@ -125,11 +154,16 @@ export function createDraftEncoder({maxResidentBytes=96*1024*1024}={}){
   return encoded;
  };
 }
-export async function mergeDraft({text,changes,entry}){
- if(!entry.patch)return text;
+export async function mergeDraft({text,changes,entry,seed}){
+ if(!entry.patch&&!entry.seeded)return text;
  const fail=()=>{throw Error('下書きの差分が壊れています。現在のモデルは変更していません。');};
- if(!changes||!entry.base)fail();
- const {document:source}=await decodeProjectDocument(text);
+ if(!entry.base||entry.patch&&!changes)fail();
+ const {document:base}=await decodeProjectDocument(text);
+ const source=entry.seeded?await unpackSeededDraft(base,seed,entry):base;
+ if(!entry.patch){
+  if(source.features?.length!==entry.featureCount)fail();
+  return (await encodeProjectDocument(source)).text;
+ }
  const {document:patch}=await decodeProjectDocument(changes);
  const {draftChanges:delta,features:updates,...metadata}=patch;
  if(delta?.version!==1||delta.base!==entry.base||!Array.isArray(delta.order)||
@@ -145,6 +179,21 @@ export async function mergeDraft({text,changes,entry}){
   for(const key of keys){
    if(!['outputs','cadResult','spec'].includes(key)||!Object.hasOwn(original,key)||Object.hasOwn(dest,key))fail();
    dest[key]=original[key];
+  }
+ }
+ if(delta.parts!==undefined){
+  if(!Array.isArray(delta.parts))fail();
+  for(const [target,origin,key,j,k,keys] of delta.parts){
+   if(![target,origin,j,k].every(n=>Number.isSafeInteger(n)&&n>=0)||!inherited.has(target)||
+      !['outputs','cadResult'].includes(key)||!Array.isArray(keys))fail();
+   const dest=updates[target],prior=source.features[origin];
+   const body=(key==='outputs'?dest.outputs:dest.cadResult?.outputs)?.[j];
+   const before=(key==='outputs'?prior?.outputs:prior?.cadResult?.outputs)?.[k];
+   if(!prior||dest.id!==prior.id||!body||!before||body.id!==before.id)fail();
+   for(const name of keys){
+    if(!['vertices','triangles','normals','brep'].includes(name)||!Object.hasOwn(before,name)||Object.hasOwn(body,name))fail();
+    body[name]=before[name];
+   }
   }
  }
  let changed=0;
