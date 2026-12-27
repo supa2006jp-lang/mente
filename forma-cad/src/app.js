@@ -1302,6 +1302,9 @@ function renderBodyMeshes(next,{colorFeatures=features,progressive=false}={}){
    old.geometry.userData.circularWalls=brush.retained?brush.walls:brush.geometry.userData.circularWalls;
    markRebuildSource(old.geometry,brush);
    if(brush.geometry&&brush.geometry!==old.geometry)brush.geometry.dispose();old.visible=!hiddenBodies.has(id);retained.add(old);old.userData.bodyNumber=meshes.size+1;meshes.set(id,old);reused++;
+   if(!old.geometry.boundsTree&&denseBody(old.geometry))prepareDrawIndex(old,signal,(body,level)=>{
+    displayLevels.install(body,level);requestViewportRender();
+   });
    detailIndex?.include(old.geometry);
    for(const child of old.children)if(child.isLineSegments){child.visible=showEdges;child.geometry.userData.circularEdges=featureCircularEdges(circular.get(id)||[],id,child.geometry);}
    triangles+=(old.geometry.index?.count??old.geometry.attributes.position.count)/3;continue;
@@ -1318,15 +1321,17 @@ function renderBodyMeshes(next,{colorFeatures=features,progressive=false}={}){
   const faceted=bodyRecords.get(id)?.output?.printRepairSurface===true&&(geometry.index?.count??geometry.attributes.position.count)>12000;
   const addDetail=record=>{
    if(signal.aborted)return;
-   accelerateMeshPicking(mesh);
+   // Dense interactive edits can be picked immediately by Three.js while
+   // their full-resolution spatial index is being prepared off the UI thread.
+   const pendingIndex=!record?.picking&&!record?.level&&prepareDrawIndex(mesh,signal,(body,level)=>{
+    displayLevels.install(body,level);requestViewportRender();
+   });
+   if(!pendingIndex)accelerateMeshPicking(mesh,record?.picking);
    const outline=record?restoreOutline(record):faceted?new THREE.EdgesGeometry(geometry,28):bodyEdges(geometry,28);
    outline.userData.circularEdges=faceted?new Map():featureCircularEdges(circular.get(id)||[],id,outline);
    mesh.userData.references=record?record.refs:faceted?[]:solidReferencePoints(geometry,outline);
    detailIndex?.remember(geometry,outline,mesh.userData.references);
    if(record?.level)displayLevels.install(mesh,record.level);
-   else if(!background&&!record)prepareDrawIndex(mesh,signal,(body,level)=>{
-    displayLevels.install(body,level);requestViewportRender();
-   });
    centerRevision=null;
    const edges=new THREE.LineSegments(outline,new THREE.LineBasicMaterial({color:0x33332f,transparent:true,opacity:.85}));
    edges.visible=showEdges;mesh.add(edges);setVolumeDisplay(mesh,materialVolumes.get(id));syncBodyPaintRender(mesh);mesh.userData.renderDetailReady=true;
@@ -2876,12 +2881,16 @@ const projectLoadPreview=createProjectLoadPreview({
   }catch(error){end(workOutcome(error));notify('読み込みできません: '+error.message);}
  }
 });
+function displayStatistics(repair,verified=false){
+ return {count:repair.records.length,warnings:repair.warnings,reusedParts:repair.reusedParts||0,
+  lanes:repair.lanes||0,fallbacks:repair.fallbacks||0,wholeFile:!!verified};
+}
 const projectDisplayVerifier=new KernelClient();
 async function verifyLoadedProjectDisplay(original,displayCheck){
  projectDisplayVerifier.reset();
  const documentRevision=projectDocumentRevision,finishPreparation=projectCompactor.beginPreparation(original);
  try{
-  const repair=restoredDisplay(await projectDisplayVerifier.run(original,{type:'repairProjectDisplay',prepareSave:'early',displayTicket:displayCheck?.ticket},{
+  const repair=await restoredDisplay(await projectDisplayVerifier.run(original,{type:'repairProjectDisplay',prepareSave:'early',displayTicket:displayCheck?.ticket},{
    foreground:true,onProgress({preparedSave}){
     if(!preparedSave)return;
     if(documentRevision===projectDocumentRevision&&features===original&&!document.hidden)projectCompactor.prepare(original,preparedSave);
@@ -2890,7 +2899,7 @@ async function verifyLoadedProjectDisplay(original,displayCheck){
   }).finally(()=>projectDisplayVerifier.releaseIfIdle()),original);
   if(documentRevision!==projectDocumentRevision||features!==original)return;
   void displayCheck?.remember(repair);
-  host.dataset.projectDisplayRepair=JSON.stringify({count:repair.records.length,warnings:repair.warnings});
+  host.dataset.projectDisplayRepair=JSON.stringify(displayStatistics(repair));
   if(!repair.records.length)return;
   // Wait for active editing and selection to finish before replacing display meshes.
   while(features===original&&documentRevision===projectDocumentRevision&&(stage!=='model'||selectionBodyIds().length||document.querySelector('dialog[open]')||moveTool?.active||projectSaving||$('section-panel')?.hidden===false))await new Promise(resolve=>setTimeout(resolve,250));
@@ -2903,7 +2912,7 @@ async function verifyLoadedProjectDisplay(original,displayCheck){
 }
 const readProjectForPreview=text=>readProjectDocument(text,{deferDisplay:true});
 async function readProjectDocument(text,{deferDisplay=false}={}){
- const {document:documentData,compressed,displayKey}=typeof text==='string'?await decodeProjectDocument(text):{document:text,compressed:false},validated=validateProject(documentData);let supportFailure=null,supportFailureWarning='';
+ const {document:documentData,compressed,displayKey}=(typeof text==='string'||text instanceof Blob)?await decodeProjectDocument(text):{document:text,compressed:false},validated=validateProject(documentData);let supportFailure=null,supportFailureWarning='';
  try{supportFailure=printSupportFailureFromDocument(documentData);}catch(error){supportFailureWarning=error.message;}
  const {progressive,hasNative}=projectDisplayPlan(validated);
  const details={next:validated,
@@ -2927,14 +2936,14 @@ async function readProjectDocument(text,{deferDisplay=false}={}){
   const displayCheck=hasNative&&displayKey?await displayVerification(displayKey,validated):null;
   signal?.throwIfAborted();
   const verify=!progressive&&hasNative&&!displayCheck?.verified;
-  const repair=verify?restoredDisplay(await kernelClient.run(validated,{type:'repairProjectDisplay',prepareSave:'reuse',displayTicket:displayCheck?.ticket},{signal}),validated)
+  const repair=verify?await restoredDisplay(await kernelClient.run(validated,{type:'repairProjectDisplay',prepareSave:'reuse',displayTicket:displayCheck?.ticket},{signal}),validated)
    :{records:displayCheck?.records||[],warnings:[]};
   if(verify)void displayCheck?.remember(repair);
   signal?.throwIfAborted();
   const next=importBodyAppearance(applyProjectDisplayRepairs(validated,repair.records),documentData.modelInfo);
   const cacheResult=await legacyRebuild.prepare(next,{signal,persist:true});
   return {next,displayCheck,cacheResult:cacheResult||(displayCheck?.verified?(repair.records.length?'repaired':'verified'):null),preparedSave:repair.compacted,preview:repair.records.length?null:documentData.preview,
-   displayRepair:{count:repair.records.length,warnings:repair.warnings}};
+   displayRepair:displayStatistics(repair,displayCheck?.verified)};
  }
  if(deferDisplay)return {...details,prepareDisplay};
  return {...details,...await prepareDisplay()};
@@ -3005,9 +3014,8 @@ let projectReadRevision=0;
 async function previewProjectFile(file,handle,request,read){
  try{
   assertProjectBytes(file.size,'ファイル');
-  const text=await file.text();
   if(request!==toolCancelRevision||read!==projectReadRevision)return;
-  const [data,{id:libraryId}]=await Promise.all([readProjectForPreview(text),projectLibraryEntry({name:file.name,text})]);
+  const [data,{id:libraryId}]=await Promise.all([readProjectForPreview(file),projectLibraryEntry({name:file.name,blob:file})]);
   if(request!==toolCancelRevision||read!==projectReadRevision)return;
   projectLoadPreview.show({file,handle,libraryId,...data,modified,request,read});
  }

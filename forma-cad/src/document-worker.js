@@ -1,7 +1,7 @@
-import {restoreDocumentBuffers} from './document-transfer.js';
+import {restoreDocumentBuffers,transferDocument} from './document-transfer.js';
 import {createSaveFragments} from './save-fragments.js';
 import {readDisplayCheck,repairBuffers} from './display-repair-store.js';
-import {encodeProjectDocument,encodeProjectParts,decodeProjectDocument} from './project-codec.js';
+import {encodeProjectDocument,encodeProjectParts,decodeProjectDocument,projectText} from './project-codec.js';
 import {fingerprint,optionalStore} from './display-store.js';
 import {createDraftEncoder,mergeDraft} from './draft-changes.js';
 const draftEncoder=createDraftEncoder(),assemble=createSaveFragments();
@@ -18,6 +18,7 @@ export async function processDocument({action,text,document,options,parts,chunks
  if(action==='draft')return draftEncoder(document,options);
  if(action==='restoreDraft')return mergeDraft(options);
  if(action==='encode')return encodeProjectDocument(document,options);
+ text=await projectText(text,options);
  const decoded=await decodeProjectDocument(text,options);
  if(version&&Array.isArray(decoded.document?.features)&&decoded.document.features.some(f=>
   (f?.cadResult?.outputs||f?.outputs)?.some?.(o=>o?.brep))){
@@ -31,6 +32,11 @@ export async function processDocument({action,text,document,options,parts,chunks
 if(typeof self!=='undefined'&&typeof document==='undefined')self.onmessage=async({data:{id,payload}})=>{
  try{
   const result=await processDocument(payload,self.location.search);
+  if(payload.action==='decode'){
+   const wire=transferDocument(result);
+   self.postMessage({id,result:wire.payload},wire.transfer||[]);
+   return;
+  }
   self.postMessage({id,result},payload.action==='checkDisplay'?repairBuffers(result?.packed):[]);
  }
  catch(e){self.postMessage({id,error:e.message||String(e),code:e.code});}

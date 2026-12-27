@@ -37,6 +37,10 @@ export function projectionGroups(parts,name,frontFrame){
 }
 
 function combine(rows){
+ if(rows.length===1){
+  const {visible,hidden,viewBox}=rows[0];
+  return {visible:[...visible],hidden:[...hidden],viewBox:[...viewBox]};
+ }
  const visible=[],hidden=[];
  let x0=Infinity,x1=-Infinity,y0=Infinity,y1=-Infinity;
  for(const row of rows){
@@ -63,20 +67,22 @@ export function createProjectionMemo(limit=16*1024*1024){
   }
   entries.set(key,{size,value});bytes+=size;
  }
- function project(parts,name,frontFrame,draw,force=false){
+ function project(parts,name,frontFrame,draw,force=false,session){
   const groups=projectionGroups(parts,name,frontFrame),rows=[];
-  let reused=0,rebuilt=0;
+  let reused=0,rebuilt=0,stored=0;
   for(const group of groups){
    const key=group.every(p=>p.key!=null)?JSON.stringify([name,frontFrame,group.map(p=>[p.id,p.key])]):null;
    const existing=!force&&key&&entries.get(key);
-   if(existing){
-    entries.delete(key);entries.set(key,existing);rows.push(existing.value);reused+=group.length;
-   }else{
-    const result=draw(group);rows.push(result);rebuilt+=group.length;
-    if(key)save(key,result);
-   }
+   const cached=!force&&!existing&&session?.read(name,group);
+   const value=existing?.value||cached||draw(group);
+   if(existing){entries.delete(key);entries.set(key,existing);}
+   else if(key)save(key,value);
+   if(existing||cached)reused+=group.length;else rebuilt+=group.length;
+   if(cached)stored+=group.length;
+   if(!cached)session?.put(name,group,value);
+   rows.push(value);
   }
-  return {view:combine(rows),reused,rebuilt,groups:groups.length};
+  return {view:combine(rows),reused,rebuilt,stored,groups:groups.length};
  }
  return {project,get bytes(){return bytes;},clear(){entries.clear();bytes=0;}};
 }

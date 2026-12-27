@@ -39,7 +39,7 @@ export function createProjectLibraryStore({indexedDB=globalThis.indexedDB,databa
  }
  return {
   list:()=>transaction(['entries'],'readonly',tx=>tx.objectStore('entries').getAll()),
-  read:id=>transaction(['projects'],'readonly',tx=>tx.objectStore('projects').get(id)).then(item=>readContent(item?.text??null)),
+  read:(id,{raw=false}={})=>transaction(['projects'],'readonly',tx=>tx.objectStore('projects').get(id)).then(item=>raw?(item?.text??null):readContent(item?.text??null)),
   write:(entry,text,{replaceId,blob}={})=>transaction(['entries','projects'],'readwrite',tx=>{
    const projects=tx.objectStore('projects');
    projects.put({id:entry.id,text:storedContent(text,blob),...(drafts?{base:entry.base}:{})});

@@ -23,9 +23,57 @@ function valid(a){
  return true;
 }
 
-export function encodePreview(worker,id,payload){
- const previous=sources.get(worker),next=[],entries=[];
- let bytes=0,reused=0;
+// Indices move when the history is narrowed, a body is added, or a pattern
+// changes count. Match by identity, then compare the actual immutable values.
+function identity(feature,output,i,j,field){
+ return JSON.stringify([feature.id??i,output.id??j,field]);
+}
+function difference(value,old,bytes){
+ if(!old||value.constructor!==old.constructor||bytes<4096)return;
+ if(typeof value==='string'){
+  let start=0,tail=0;
+  const length=Math.min(value.length,old.length);
+  while(start<length&&value[start]===old[start])start++;
+  while(start+tail<length&&value[value.length-1-tail]===old[old.length-1-tail])tail++;
+  const saved=2*(start+tail)-32;
+  if(saved>bytes/2)return {patch:[start,tail,value.slice(start,value.length-tail)],saved};
+  return;
+ }
+ if(value.length!==old.length)return;
+ let saved=bytes;
+ const patch=[];
+ for(let i=0;i<value.length;){
+  if(Object.is(value[i],old[i])){i++;continue;}
+  const start=i;
+  do{i++;}while(i<value.length&&!Object.is(value[i],old[i]));
+  saved-=32+(i-start)*(value.BYTES_PER_ELEMENT||8);
+  if(saved<bytes/2||patch.length>=256)return;
+  patch.push([start,value.slice(start,i)]);
+ }
+ return {patch,saved};
+}
+function applyDifference(old,patch){
+ if(!Array.isArray(patch)||!patch.length)throw missingInputs();
+ if(typeof old==='string'){
+  const [start,tail,region]=patch;
+  if(!Number.isSafeInteger(start)||!Number.isSafeInteger(tail)||start<0||tail<0||
+     start+tail>old.length||typeof region!=='string')throw missingInputs();
+  return old.slice(0,start)+region+old.slice(old.length-tail);
+ }
+ const value=copy(old);
+ let end=0;
+ for(const [start,chunk] of patch){
+  if(!Number.isSafeInteger(start)||start<end||chunk?.constructor!==value.constructor||
+     !chunk.length||start+chunk.length>value.length||!valid(chunk))throw missingInputs();
+  for(let i=0;i<chunk.length;i++)value[start+i]=chunk[i];
+  end=start+chunk.length;
+ }
+ return value;
+}
+
+export function encodePreview(worker,id,payload,history=payload.features){
+ const previous=sources.get(worker),next=[],entries=[],indices=new Map();
+ let bytes=0,reused=0,deltaBytesSaved=0;
  if(!Array.isArray(payload.features))return payload;
  const features=payload.features.map((feature,i)=>{
   const cad=feature.cadResult??feature;
@@ -36,14 +84,19 @@ export function encodePreview(worker,id,payload){
    for(const field of fields){
     const value=output[field],amount=size(value);
     if(amount<2048||bytes+amount>limit)continue;
-    const index=entries.length,old=previous?.values[index],same=equal(value,old);
+    const key=identity(feature,output,i,j,field),index=previous?.indices.get(key);
+    const old=previous?.values[index],same=equal(value,old);
     if(!same&&!valid(value))continue;
-    if(same){
+    const diff=!same&&old?difference(value,old,amount):null;
+    if(same||diff){
      if(row===output)row={...output};
-     row[field]=null;changed=true;reused+=amount;
+     row[field]=null;changed=true;
+     if(same)reused+=amount;
+     else deltaBytesSaved+=diff.saved;
     }
+    indices.set(key,next.length);
     next.push(same?old:copy(value));
-    entries.push([i,j,field,same]);
+    entries.push([i,j,field,same||!!diff?index:null,diff?.patch]);
     bytes+=amount;
    }
    return row;
@@ -52,9 +105,10 @@ export function encodePreview(worker,id,payload){
   return feature.cadResult?{...feature,cadResult:{...cad,outputs}}:{...feature,outputs};
  });
  if(!entries.length)return payload;
- sources.set(worker,{id,values:next,entries,history:new WeakRef(payload.features),
+ // Never keep a second copy of the patches after dispatch.
+ sources.set(worker,{id,values:next,indices,history:new WeakRef(history),
   operation:payload.spec?.operation?.type??payload.spec?.type,accepted:false});
- return {...payload,features,previewTransfer:{base:reused?previous.id:null,entries,reused}};
+ return {...payload,features,previewTransfer:{base:reused||deltaBytesSaved?previous.id:null,entries,reused,deltaBytesSaved}};
 }
 
 // A postMessage alone does not prove the worker has accepted the inputs.
@@ -72,25 +126,28 @@ export function encodeCommit(worker,payload){
  const previous=sources.get(worker);
  if(!previous?.accepted||!payload.features?.length)return payload;
  let reused=0;
- const refs=[],changed=new Map();
- // Editing a feature in place or reordering outputs is safe. Each field must
- // still match its immutable copy exactly, including numeric representation.
- for(const [index,[i,j,field]] of previous.entries.entries()){
-  const feature=payload.features[i],cad=feature?.cadResult??feature,output=cad?.outputs?.[j];
-  const value=output?.[field];
-  if(value==null||!equal(value,previous.values[index]))continue;
-  let outputs=changed.get(i);
-  if(!outputs){outputs=cad.outputs.slice();changed.set(i,outputs);}
-  if(outputs[j]===output)outputs[j]={...output};
-  outputs[j][field]=null;
-  refs.push([i,j,field,index]);reused+=size(value);
- }
+ const refs=[];
+ const features=payload.features.map((feature,i)=>{
+  const cad=feature.cadResult??feature;
+  if(!Array.isArray(cad.outputs))return feature;
+  let changed=false;
+  const outputs=cad.outputs.map((output,j)=>{
+   let row=output;
+   for(const field of fields){
+    const value=output[field];
+    if(size(value)<2048)continue;
+    const index=previous.indices.get(identity(feature,output,i,j,field));
+    if(index===undefined||!equal(value,previous.values[index]))continue;
+    if(row===output)row={...output};
+    row[field]=null;changed=true;
+    refs.push([i,j,field,index]);reused+=size(value);
+   }
+   return row;
+  });
+  if(!changed)return feature;
+  return feature.cadResult?{...feature,cadResult:{...cad,outputs}}:{...feature,outputs};
+ });
  if(!refs.length)return payload;
- const features=payload.features.slice();
- for(const [i,outputs] of changed){
-  const feature=features[i];
-  features[i]=feature.cadResult?{...feature,cadResult:{...feature.cadResult,outputs}}:{...feature,outputs};
- }
  return {...payload,features,commitInputs:{base:previous.id,refs,reused}};
 }
 
@@ -101,28 +158,29 @@ function missingInputs(){
 // Called in the worker's FIFO, before initializing the kernel. Each operation
 // owns its arrays even if a third-party kernel mutates them during a failed job.
 export function restorePreview(worker,message){
- if(message.commitInputs){
-  const previous=sources.get(worker),{base,refs}=message.commitInputs;
-  if(!previous||previous.id!==base)throw missingInputs();
-  for(const [i,j,field,index] of refs){
-   const feature=message.features[i],output=(feature?.cadResult??feature)?.outputs?.[j];
-   const entry=previous.entries[index];
-   if(!entry||entry[0]!==i||entry[1]!==j||entry[2]!==field||output?.[field]!==null)throw missingInputs();
-   output[field]=copy(previous.values[index]);
-  }
-  return;
- }
- const transfer=message.previewTransfer;
+ const transfer=message.commitInputs||message.previewTransfer;
  if(!transfer)return;
  const previous=sources.get(worker);
  if(transfer.base!=null&&previous?.id!==transfer.base)throw missingInputs();
- const next=[];
- for(const [i,j,field,same] of transfer.entries){
-  const feature=message.features[i],output=(feature.cadResult??feature).outputs[j];
-  if(same){
-   const old=previous.values[next.length];
-   next.push(old);output[field]=copy(old);
-  }else next.push(copy(output[field]));
+ const values=[],indices=new Map();
+ let bytes=0;
+ for(const [i,j,field,index,patch] of transfer.refs||transfer.entries){
+  const feature=message.features[i],output=(feature?.cadResult??feature)?.outputs?.[j];
+  if(!output||!fields.includes(field))throw missingInputs();
+  const key=identity(feature,output,i,j,field);
+  let value;
+  if(index!=null){
+   if(transfer.base==null||previous?.indices.get(key)!==index||output[field]!==null)throw missingInputs();
+   const old=previous.values[index];
+   value=patch?applyDifference(old,patch):old;
+   output[field]=copy(value);
+  }else{
+   if(message.commitInputs||!size(output[field]))throw missingInputs();
+   value=copy(output[field]);
+  }
+  bytes+=size(value);
+  if(bytes>limit)throw missingInputs();
+  indices.set(key,values.length);values.push(value);
  }
- sources.set(worker,{id:message.id,values:next,entries:transfer.entries});
+ if(!message.commitInputs)sources.set(worker,{id:message.id,values,indices});
 }

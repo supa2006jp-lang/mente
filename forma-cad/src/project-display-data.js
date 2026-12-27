@@ -35,3 +35,16 @@ export function projectDisplayPlan(features){
 export function needsProgressiveProjectDisplay(features){
  return projectDisplayPlan(features).progressive;
 }
+
+// Never detach editor arrays or send an entire undo history to the verifier.
+// Indices continue to name the original outputs, including superseded ones.
+export function displayRepairRequest(features){
+ const transfer=[],entries=[];
+ for(const {featureIndex,outputIndex,output:o} of liveCadOutputs(features)){
+  if(!o.vertices||!o.triangles)return;
+  const vertices=new Float64Array(o.vertices),triangles=new Uint32Array(o.triangles);
+  transfer.push(vertices.buffer,triangles.buffer);
+  entries.push({featureIndex,outputIndex,output:{id:o.id,brep:o.brep,displayMesh:o.displayMesh,vertices,triangles}});
+ }
+ return {entries,transfer};
+}

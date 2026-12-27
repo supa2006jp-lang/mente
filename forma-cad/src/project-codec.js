@@ -21,6 +21,35 @@ async function readBytes(stream,maxBytes=PROJECT_MAX_BYTES){
  const bytes=new Uint8Array(size);let at=0;for(const chunk of chunks){bytes.set(chunk,at);at+=chunk.byteLength;}return bytes;
 }
 
+// Decode incrementally. Keep the byte budget on the uncompressed stream,
+// including incomplete UTF-8 sequences that straddle chunk boundaries.
+async function readCompressedText(gzip,limit){
+ const decoder=new TextDecoder('utf-8',{fatal:true});
+ const reader=new Blob([gzip]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
+ let size=0,text='';
+ try{
+  while(true){
+   const {done,value}=await reader.read();
+   if(done)break;
+   size+=value.byteLength;
+   assertProjectBytes(size,'展開後の作業データ',limit);
+   text+=decoder.decode(value,{stream:true});
+  }
+  return text+decoder.decode();
+ }catch(error){
+  try{await reader.cancel();}catch{}
+  throw error;
+ }finally{reader.releaseLock();}
+}
+
+// A local File or an IndexedDB Blob is cheap to pass to the worker. Enforce
+// both the original size limit here and the decoded JSON limit below.
+export async function projectText(input,options){
+ if(typeof Blob==='undefined'||!(input instanceof Blob))return input;
+ assertProjectBytes(input.size,'ファイル',projectByteLimit(options?.maxBytes));
+ return input.text();
+}
+
 const yieldToUI=()=>globalThis.scheduler?.yield?.()??new Promise(resolve=>setTimeout(resolve,0));
 
 // Blob encodes strings synchronously. Give input and painting a turn between
@@ -118,11 +147,11 @@ export async function decodeProjectDocument(text,{maxBytes=PROJECT_MAX_BYTES}={}
  if(document.version!==1||document.encoding!=='gzip-base64')throw Error('対応していない軽量保存の形式です。');
  if(typeof document.data!=='string'||!document.data.length||document.data.length%4!==0||!/^[A-Za-z0-9+/]*={0,2}$/.test(document.data))throw Error('軽量保存データが壊れています。');
  if(typeof DecompressionStream!=='function')throw Error('軽量保存データを開くには、最新のChrome / Edgeなどをご利用ください。');
- let bytes;
- try{const gzip=decodeBase64(document.data);bytes=await readBytes(new Blob([gzip]).stream().pipeThrough(new DecompressionStream('gzip')),limit);}
+ let expanded;
+ try{expanded=await readCompressedText(decodeBase64(document.data),limit);}
  catch(error){if(error.code==='PROJECT_SIZE_LIMIT')throw error;throw Error('軽量保存データを展開できません。ファイルが壊れていないか確認してください。');}
  let unpacked;
- try{unpacked=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}
+ try{unpacked=JSON.parse(expanded);}
  catch{throw Error('軽量保存データの内容を読み込めません。');}
  if(unpacked?.format!=='forma-cad'||unpacked.version!==1)throw Error('対応するFORMA CADファイルではありません。');
  return {document:unpacked,compressed:true};

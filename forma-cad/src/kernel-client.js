@@ -1,6 +1,8 @@
 import {assetUrl} from './asset-url.js';
 import {LayoutCheckpoints} from './rib-layout-checkpoints.js';
 import {cadErrorAdvice} from './cad-error-advice.js';
+import {displayRepairRequest} from './project-display-data.js';
+import {localKernelHistory} from './kernel-scope.js';
 import {compactExtrusionRequest} from './kernel-transfer.js';
 import {encodePreview,encodeCommit,acknowledgePreview,forgetPreview,ownsPreview} from './preview-transfer.js';
 import {createFilletInspectionGuard} from './fillet-inspection-guard.js';
@@ -49,7 +51,7 @@ export function freshSvgEngine(features,spec){const operation=spec?.type==='prev
 const fatalKernelError=message=>/indirect call to null|null function|(?:memory access|index) out of bounds|unreachable|table index|function signature mismatch|aborted|RuntimeError/i.test(message||'');
 // Requests run one at a time. A queued request cannot time out an active CAD job.
 export function kernelTimeout(features,spec){
- if(spec.type==='repairPrintModel')return 300000;
+ if(spec.type==='repairPrintModel'||spec.type==='repairProjectDisplay')return 300000;
  if(spec.type==='snapLidSamples'||spec.type==='snapLidRim')return 240000;
  if(spec.type==='offsetHinge'&&spec.coverAutoFit)return spec.autoEmbed?600000:240000;
  if(spec.type==='hingePrintComparison'&&spec.hinge?.coverAutoFit)return 240000;
@@ -133,8 +135,15 @@ export class KernelClient {
    const preview=p.automaticPreview||isAutomaticPreview(p.payload.spec);
    // Encode at dispatch so cancellation, timeout and worker replacement
    // cannot leave a queued request referring to a discarded input.
-   const payload=preview?encodePreview(worker,id,p.payload):encodeCommit(worker,p.payload);
-   p.inputReuse=payload.commitInputs?.reused||0;
+   const payload=preview?encodePreview(worker,id,p.payload,p.activityFeatures):encodeCommit(worker,p.payload);
+   p.inputReuse=payload.commitInputs?.reused||((payload.previewTransfer?.reused||0)+(payload.previewTransfer?.deltaBytesSaved||0));
+   if(payload.spec?.type==='repairProjectDisplay'){
+    const wire=displayRepairRequest(p.payload.features);
+    if(wire){
+     worker.postMessage({id,spec:payload.spec,displayEntries:wire.entries},wire.transfer);
+     return;
+    }
+   }
    worker.postMessage({...payload,id,...(restoring?{layoutCache:this.layoutCheckpoints.snapshot()}:{} )});
    if(restoring)this.layoutCacheRestored=true;
   }catch(e){this.reset(e);}
@@ -250,7 +259,7 @@ export class KernelClient {
   }
   const maximum=kernelTimeout(features,spec);
   const limit=(spec.type==='machiningValueTrial'||isAutomaticPreview(descriptor))&&Number.isFinite(timeout)&&timeout>0?Math.min(timeout,maximum):maximum;
-  const job=this.request(compactExtrusionRequest(features,spec),limit,onProgress,onTiming,features,{
+  const job=this.request(compactExtrusionRequest(localKernelHistory(features,spec),spec),limit,onProgress,onTiming,features,{
    features,spec:descriptor,automaticPreview,precisionPreview,timeoutKey:key,timeoutDocument:document
   },onCalculation);
   if(!signal)return job;

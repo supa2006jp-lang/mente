@@ -85,7 +85,65 @@ function reused(key,revision){
   };
  }));
 }
+// Read an arbitrary subset of part keys in one transaction. Iterate the small
+// usage table first so huge assemblies cannot enqueue unbounded IDB requests.
+function readMany(keys,revision){
+ const wanted=new Set(keys);
+ return transact('readonly',({rows,usage,settings,done})=>{
+  if(!settings.enabled||settings.revision!==revision)return;
+  const contents=new Map(),all=usage.getAll();
+  all.onsuccess=()=>{
+   for(const {clean} of all.result)if(Array.isArray(clean)){
+    for(const pair of clean)if(Array.isArray(pair)&&wanted.has(pair[0]))
+     contents.set(pair[0],{mesh:null,check:pair[1]});
+   }
+   for(const {id:key} of all.result)if(wanted.has(key)){
+    const item=rows.get(key);
+    item.onsuccess=()=>{if(item.result)contents.set(key,item.result);};
+   }
+   done(contents);
+  };
+ });
+}
+
+// Reserve a complete file lookup and its constituent meshes as a unit. If
+// there isn't room, the caller can still save the ordinary packed file.
+async function writeMany(items,revision){
+ const limits=await currentBudget(),batch=new Map(items.map(row=>[row.key,row]));
+ const bytes=[...batch.values()].reduce((n,row)=>n+row.bytes,0);
+ if(!(bytes>0&&bytes<=limits.bytes/2)||batch.size>limits.entries)return false;
+ return transact('readwrite',({rows,usage,settings,done})=>{
+  if(!settings.enabled||settings.revision!==revision)return;
+  const all=usage.getAll();
+  all.onsuccess=()=>{
+   const now=Date.now(),old=new Map(all.result.map(row=>[row.id,row]));
+   const others=all.result.filter(row=>!batch.has(row.id));
+   const keep=retainedDisplayRows(others,null,bytes,now,{...limits,entries:limits.entries-batch.size+1});
+   for(const row of others)if(!keep.has(row.id)){usage.delete(row.id);rows.delete(row.id);}
+   for(const {key,data,bytes,reused,clean} of batch.values()){
+    const prior=old.get(key);
+    // Only omit a write when this job actually verified the same immutable
+    // contents. Never promote an entry based solely on finding its key.
+    const hit=reused&&prior&&data.check===prior.check;
+    usage.put({id:key,bytes,time:now,check:data.check,clean,hits:hit?Math.min(8,hitsAt(prior,now)+1):0},key);
+    if(!hit)rows.put(data,key);
+   }
+   done(true);
+  };
+ });
+}
+function promoteMany(keys,revision){
+ void optionalStore(()=>transact('readwrite',({usage,settings})=>{
+  if(!settings.enabled||revision!==settings.revision)return;
+  const now=Date.now(),wanted=new Set(keys),all=usage.getAll();
+  all.onsuccess=()=>{
+   for(const row of all.result)if(wanted.has(row.id))
+    usage.put({...row,time:now,hits:Math.min(8,hitsAt(row,now)+1)},row.id);
+  };
+ }));
+}
 export const displayStore={
+ readMany,writeMany,promoteMany,
  status:async()=>{
   const limits=await currentBudget(true);
   return transact('readonly',({usage,settings,done})=>{

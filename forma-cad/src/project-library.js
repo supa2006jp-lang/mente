@@ -28,13 +28,13 @@ export function createProjectLibrary({parse,onChoose,getRevision,getModified,sto
  }
  async function choose(entry,button){
   if(busy)return;const current=revision,request=getRevision();button.disabled=true;busy=true;controls();
-  try{const text=memory.get(entry.id)??await store.read(entry.id);if(current!==revision||!dialog.open||request!==getRevision())return;if(text===null)throw Error('作業データが見つかりません。保存ファイルを追加し直してください');const data=await parse(text);if(current!==revision||!dialog.open||request!==getRevision())return;dialog.close();onChoose({file:{name:entry.name,size:entry.bytes},libraryId:entry.id,...data,modified:getModified(),request});}
+  try{const text=memory.get(entry.id)??await store.read(entry.id,{raw:true});if(current!==revision||!dialog.open||request!==getRevision())return;if(text===null)throw Error('作業データが見つかりません。保存ファイルを追加し直してください');const data=await parse(text);if(current!==revision||!dialog.open||request!==getRevision())return;dialog.close();onChoose({file:{name:entry.name,size:entry.bytes},libraryId:entry.id,...data,modified:getModified(),request});}
   catch(error){if(current===revision&&dialog.open)status('読み込みできません：'+error.message);}
   finally{if(current===revision){busy=false;button.disabled=false;controls();}}
  }
  async function register({name,text,blob=new Blob([text]),data,savedAt,relativePath,replaceId},keepMemory=false){
   const entry=await projectLibraryEntry({name,text,blob,preview:data.preview,featureCount:data.next.length,savedAt,relativePath});
-  try{await store.write(entry,text,{replaceId,blob});memory.delete(entry.id);if(replaceId&&replaceId!==entry.id){entries.delete(replaceId);memory.delete(replaceId);}}catch(error){if(!keepMemory)throw error;memory.set(entry.id,text);entries.set(entry.id,entry);return {entry,persisted:false};}
+  try{await store.write(entry,text,{replaceId,blob});memory.delete(entry.id);if(replaceId&&replaceId!==entry.id){entries.delete(replaceId);memory.delete(replaceId);}}catch(error){if(!keepMemory)throw error;memory.set(entry.id,text??blob);entries.set(entry.id,entry);return {entry,persisted:false};}
   entries.set(entry.id,entry);return {entry,persisted:true};
  }
  async function importFiles(files){
@@ -44,7 +44,7 @@ export function createProjectLibrary({parse,onChoose,getRevision,getModified,sto
    for(const file of selected){
     if(current!==revision||!dialog.open||request!==getRevision())return;
     status('ファイルを確認中… '+(loaded+failed+1)+' / '+selected.length);
-    try{assertProjectBytes(file.size,'ファイル');const text=await file.text();if(current!==revision||!dialog.open||request!==getRevision())return;const data=await parse(text);if(current!==revision||!dialog.open||request!==getRevision())return;const item=await register({name:file.name,text,data,savedAt:file.lastModified||Date.now(),relativePath:file.webkitRelativePath||''},true);loaded++;if(!item.persisted)temporary++;}
+    try{assertProjectBytes(file.size,'ファイル');const blob=file.size>=131072?file.slice(0,file.size,'application/json'):undefined,text=blob?undefined:await file.text();if(current!==revision||!dialog.open||request!==getRevision())return;const data=await parse(blob??text);if(current!==revision||!dialog.open||request!==getRevision())return;const item=await register({name:file.name,text,blob,data,savedAt:file.lastModified||Date.now(),relativePath:file.webkitRelativePath||''},true);loaded++;if(!item.persisted)temporary++;}
     catch{failed++;}
     await new Promise(resolve=>setTimeout(resolve,0));
    }

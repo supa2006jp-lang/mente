@@ -157,7 +157,8 @@ import {orthogonalProfileSweepPlan,orthogonalProfileSweep} from './orthogonal-pr
 import {orthogonalRoundedSweep} from './orthogonal-rounded-revolution.js';
 import {replayHistory,replayHistorySteps} from './history-replay.js';
 import {vertexBounds} from './template-placement.js';
-import {cachedBody,rememberBody,bodyProjectionKey} from './body-cache.js';
+import {localKernelHistory} from './kernel-scope.js';
+import {cachedBody,rememberBody,bodyProjectionKey,bodyScan} from './body-cache.js';
 import {makeCoilJointSteps,makeCoilTestPiece,coilJointInfo} from './coil-joint.js';
 import {coilOnRim} from './coil-on-rim.js';
 import {fuseThread} from './thread-fuse.js';
@@ -470,7 +471,8 @@ function faceBatchTool(features,feature,bodies,onProgress,previewInfo){
  const source=kernelBodies(features.slice(0,start));
  try{return extrusionTool(feature,source,previewInfo,features.slice(0,start),onProgress);}finally{for(const body of source.values())body.delete();}
 }
-export function kernelBodies(features){const bodies=new Map(),tokens=new Map();const put=(id,entry)=>{bodies.get(id)?.delete();bodies.set(id,entry.shape);tokens.set(id,entry.token);bodyTokens.set(entry.shape,entry.token);};try{for(let [featureIndex,f] of features.entries()){if(f.cadResult)f={kind:'cadop',...f.cadResult};if(f.kind==='sketch'||f.kind==='plane'||f.kind==='referenceImage')continue;if(f.kind==='cadop'){for(const id of f.remove){bodies.get(id)?.delete();bodies.delete(id);tokens.delete(id);}for(const o of f.outputs){if(!o.brep)throw Error('このボディにはCAD形状データがありません');const enclosure=f.spec?.type==='enclose'&&!f.spec.boxMode&&!f.spec.hinge&&bodies.has(f.spec.target),key=enclosure?'enclosure-boundary-v1:'+JSON.stringify([o.brep,f.spec,tokens.get(f.spec.target)]):'brep:'+o.brep;put(o.id,cachedBody(key,()=>enclosure?enclosureHistoryBody(f,o,bodies.get(f.spec.target)):R.deserializeShape(o.brep).asShape3D()));}continue;}const base=bodies.get(f.target);if(f.operation!=='new'&&!base)throw Error('対象ボディがありません');f=nativeSketchFeature(f,features.slice(0,featureIndex));const key=JSON.stringify([f,f.barrier||f.untilSolid||thinSourceFillEnabled(f)||f.overlapOnly||f.region?.overlapSource||f.region?.gapFill?[...tokens]:f.operation==='new'?(f.holesOnly?tokens.get(f.region?.cadFace?.bodyId||f.region?.bodyId):null):tokens.get(f.target)]);put(f.operation==='new'?f.id:f.target,cachedBody(key,()=>{const shape=extrusionTool(f,bodies,undefined,features.slice(0,featureIndex));if(f.operation==='new')return shape;try{return f.operation==='cut'?base.cut(shape):fuseSolid(base,shape);}finally{shape.delete();}}));}resolveLinkedCopies(liveLinkedCopies(features),id=>bodies.get(id),(id,source,spec)=>put(id,cachedBody('linked:'+JSON.stringify([tokens.get(spec.target),spec]),()=>placedLinkedShape(source,spec))));return bodies;}catch(e){for(const body of bodies.values())body.delete();throw e;}}
+export function kernelBodies(features){const bodies=new Map(),tokens=new Map(),reserved=bodyScan(features);
+ const reuse=(key,build)=>cachedBody(key,build,reserved);const put=(id,entry)=>{bodies.get(id)?.delete();bodies.set(id,entry.shape);tokens.set(id,entry.token);bodyTokens.set(entry.shape,entry.token);};try{for(let [featureIndex,f] of features.entries()){if(f.cadResult)f={kind:'cadop',...f.cadResult};if(f.kind==='sketch'||f.kind==='plane'||f.kind==='referenceImage')continue;if(f.kind==='cadop'){for(const id of f.remove){bodies.get(id)?.delete();bodies.delete(id);tokens.delete(id);}for(const o of f.outputs){if(!o.brep)throw Error('このボディにはCAD形状データがありません');const enclosure=f.spec?.type==='enclose'&&!f.spec.boxMode&&!f.spec.hinge&&bodies.has(f.spec.target),key=enclosure?'enclosure-boundary-v1:'+JSON.stringify([o.brep,f.spec,tokens.get(f.spec.target)]):'brep:'+o.brep;put(o.id,reuse(key,()=>enclosure?enclosureHistoryBody(f,o,bodies.get(f.spec.target)):R.deserializeShape(o.brep).asShape3D()));}continue;}const base=bodies.get(f.target);if(f.operation!=='new'&&!base)throw Error('対象ボディがありません');f=nativeSketchFeature(f,features.slice(0,featureIndex));const key=JSON.stringify([f,f.barrier||f.untilSolid||thinSourceFillEnabled(f)||f.overlapOnly||f.region?.overlapSource||f.region?.gapFill?[...tokens]:f.operation==='new'?(f.holesOnly?tokens.get(f.region?.cadFace?.bodyId||f.region?.bodyId):null):tokens.get(f.target)]);put(f.operation==='new'?f.id:f.target,reuse(key,()=>{const shape=extrusionTool(f,bodies,undefined,features.slice(0,featureIndex));if(f.operation==='new')return shape;try{return f.operation==='cut'?base.cut(shape):fuseSolid(base,shape);}finally{shape.delete();}}));}resolveLinkedCopies(liveLinkedCopies(features),id=>bodies.get(id),(id,source,spec)=>put(id,reuse('linked:'+JSON.stringify([tokens.get(spec.target),spec]),()=>placedLinkedShape(source,spec))));return bodies;}catch(e){for(const body of bodies.values())body.delete();throw e;}}
 function regeneratedThread(source,spec){let result=runOperation(source.features,spec);for(const transform of source.transforms||[])result=runOperation([{kind:'cadop',...result}],transform);return result;}
 function validateEnclosurePrintPose(features,spec){
  const {bodyId,lidId,hinge,axis,turnAngle}=spec;
@@ -602,6 +604,7 @@ export function runOperation(features,spec,onProgress,context={}){
  return finishCadSteps(runOperationSteps(features,spec,onProgress,context));
 }
 export function* runOperationSteps(features,spec,onProgress,context={}){
+ features=localKernelHistory(features,spec);
  if(spec.type==='hingePrintComparison'){
   const {hinge,current}=spec;
   if(hinge?.type!=='offsetHinge'||!current?.printCheck?.pending)throw Error('ヒンジのプレビューを更新してください。');
@@ -824,6 +827,7 @@ function* computeOperation(features,spec,onProgress,context={}){
      drawingThreadEntries(features,bodies,spec.targets,kernelBodies):[],
      shafts:drawingThreadShaftEntries(features,spec.targets,kernelBodies)}),onProgress,simplified,spec.progressive,{
       memo:drawingProjectionMemo,force:!!spec.refreshProjection,
+      session:context.drawingSession?.variant(shapes===bodies?null:simplified?.bodies),
       identity:shape=>bodyProjectionKey(shape)??null
      });
    if((spec.threadDisplay||spec.simplifyPipeThreads===true||spec.simplifyMetricThreads===true)&&spec.targets?.length){

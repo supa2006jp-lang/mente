@@ -10,31 +10,37 @@ export function displayMeasures(mesh){
  return {area,volume};
 }
 export function repairProjectDisplay(features,onProgress,{prepareSave=false}={}){
- const entries=liveCadOutputs(features),records=[],warnings=[],cache=new Map(),compacted=[];
+ return repairDisplayEntries(liveCadOutputs(features),onProgress,{prepareSave});
+}
+
+export function prepareDisplaySave(entries,onProgress){
+ const compacted=[],reduced=new Map();
+ let budget=24*1024*1024,remaining=4*1024*1024;
+ for(const entry of entries){
+  const {brep}=entry.output;
+  if(!remaining||alreadyCompact(brep))continue;
+  if(!reduced.has(brep)){
+   if(brep.length>budget)continue;
+   budget-=brep.length;
+   try{reduced.set(brep,compactBrep(brep));}catch{continue;}
+  }
+  const value=reduced.get(brep);
+  if(!value||value.length>=brep.length||value.length>remaining)continue;
+  compacted.push({featureIndex:entry.featureIndex,outputIndex:entry.outputIndex,brep:value});
+  remaining-=value.length;
+ }
+ onProgress?.({preparedSave:compacted});
+}
+
+export function repairDisplayEntries(entries,onProgress,{prepareSave=false}={}){
+ const records=[],warnings=[],cache=new Map(),compacted=[];
  let remaining=4*1024*1024;
  function remember(entry,brep){
   if(!brep||brep.length>=entry.output.brep.length||brep.length>remaining)return;
   compacted.push({featureIndex:entry.featureIndex,outputIndex:entry.outputIndex,brep});
   remaining-=brep.length;
  }
- // Progressive loads already have a background worker. Prepare a bounded
- // batch before the slow display check. Keep the original triangulations on
- // the verifier's own shapes so this never changes display repair decisions.
- if(prepareSave==='early'){
-  let budget=24*1024*1024;
-  const reduced=new Map();
-  for(const entry of entries){
-   const {brep}=entry.output;
-   if(!remaining||alreadyCompact(brep))continue;
-   if(!reduced.has(brep)){
-    if(brep.length>budget)continue;
-    budget-=brep.length;
-    try{reduced.set(brep,compactBrep(brep));}catch{continue;}
-   }
-   remember(entry,reduced.get(brep));
-  }
-  onProgress?.({preparedSave:compacted});
- }
+ if(prepareSave==='early')prepareDisplaySave(entries,onProgress);
 
  for(const [i,entry]of entries.entries()){
   onProgress?.({stage:'保存された面の表示を確認しています',current:i+1,total:entries.length});
@@ -56,7 +62,7 @@ export function repairProjectDisplay(features,onProgress,{prepareSave=false}={})
     }finally{shape.delete();}
    }
    if(reference.compact)remember(entry,reference.compact);
-   const actual=displayMeasures(output),expected=reference.measures;
+   const actual=entry.measures??displayMeasures(output),expected=reference.measures;
    if(!Number.isFinite(actual.area)||!Number.isFinite(actual.volume)||Math.abs(actual.area-expected.area)>Math.max(.001,expected.area*1e-5)||Math.abs(actual.volume-expected.volume)>Math.max(.001,Math.abs(expected.volume)*1e-5))records.push({featureIndex,outputIndex,mesh:reference.mesh});
   }catch(error){warnings.push({bodyId:output.id,message:error.message});}
  }

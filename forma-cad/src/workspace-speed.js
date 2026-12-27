@@ -72,7 +72,7 @@ function makePanel(dialog,clicks){
   <button type="button" data-remove disabled>計算結果を削除</button>
  </div>
  <p data-space class="work-note" role="status"></p>
- <p class="work-note">同じファイルでは、修復した面や辺・基準点の計算結果を再利用できます。上限は端末の空き容量に合わせて変わります。削除しても、作業ファイルと下書きは残ります。</p>`);
+ <p class="work-note">形状が同じ部品は、修復した面や辺・基準点、選択判定のデータを再利用します。三面図の輪郭線と隠れ線も保存します。上限は端末の空き容量に合わせて変わります。削除しても、作業ファイルと下書きは残ります。</p>`);
  view.id='workspace-speed';view.setAttribute('aria-label','処理時間');
  view.dataset.skipDraft='';
  const q=key=>view.querySelector('[data-'+key+']');

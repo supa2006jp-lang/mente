@@ -1,3 +1,4 @@
+import {buildPickingIndex} from './mesh-picking.js';
 import {displayIndex} from './viewport-simplify.js';
 import * as THREE from 'three';
 import {analyzeRelated} from './related-analysis.js';
@@ -49,21 +50,22 @@ export function analyzeViewport(payload){
    const rims=cylindricalRimWalls(g).map(w=>({...w,axis:w.axis.toArray(),origin:w.origin.toArray()}));
    return {patches,rims};
   }
+  const picking=payload.picking?buildPickingIndex(g):undefined;
+  if(payload.drawOnly)return {picking};
   outline=faceted?new THREE.EdgesGeometry(g,28):bodyEdges(g,28);
   const points=outline.attributes.position,precise=cadPosition(outline);
-  return {positions:points.array,native:precise===points?null:precise.array,
+  return {picking,positions:points.array,native:precise===points?null:precise.array,
    circles:outline.userData.circularEdges,arcs:outline.userData.arcEdges,
    refs:faceted?[]:solidReferencePoints(g,outline)};
  }finally{outline?.dispose();g.dispose();}
 }
 if(typeof self!=='undefined'&&typeof document==='undefined')self.onmessage=async({data:{id,payload}})=>{
  try{
-  const result=payload.related?analyzeRelated(payload.related):payload.drawOnly?{level:await displayIndex(payload)}:
-   await cachedViewport(payload,self.location.search,async data=>{
+  const result=payload.related?analyzeRelated(payload.related):await cachedViewport(payload,self.location.search,async data=>{
     const detail=analyzeViewport(data);
     if(!data.warmOnly)detail.level=await displayIndex(data);
     return detail;
    });
-  self.postMessage({id,result},[result.positions,result.native,result.level?.index].filter(Boolean).map(a=>a.buffer));
+  self.postMessage({id,result},[result.positions,result.native,result.level?.index,result.picking?.indirectBuffer,...(result.picking?.roots??[])].filter(Boolean).map(a=>a.buffer));
  }catch(e){self.postMessage({id,error:e.message||String(e)});}
 };

@@ -1,3 +1,7 @@
+import {startDrawingSession} from './drawing-projection-store.js';
+import {verifyDisplay} from './display-repair-pool.js';
+import {liveCadOutputs} from './project-display-data.js';
+import {repairDisplayEntries} from './project-display-repair.js';
 import {prepareRepairTransfer,repairBuffers} from './display-repair-store.js';
 import {transferStlMeshes} from './kernel-transfer.js';
 import {restorePreview} from './preview-transfer.js';
@@ -65,22 +69,30 @@ self.onmessage=({data})=>{
    if(stlSession?.id!==data.spec.session)throw Error('STLを読み直してください');
    self.postMessage({id:data.id,result:await simplifyStlImport(stlSession,data.spec,progress)});return;
   }
-  if(!ready)progress({stage:'CADエンジンを準備しています'});
-  await initialize();
+  const ensureReady=()=>{
+   if(!ready)progress({stage:'CADエンジンを準備しています'});
+   return initialize();
+  };
+  if(data.spec?.type!=='repairProjectDisplay')await ensureReady();
+  if(data.type==='displayShard'||data.spec?.type==='repairProjectDisplay'){
+   const result=data.type==='displayShard'
+    ?await prepareRepairTransfer(repairDisplayEntries(data.displayEntries))
+    :await verifyDisplay(data.displayEntries??liveCadOutputs(data.features),data.spec,progress,{ensureReady});
+   self.postMessage({id:data.id,result},repairBuffers(result.packed));return;
+  }
   if(data.layoutCache)restoreLayoutGroupCache(data.layoutCache);
   if(data.spec?.type==='stlImport'){self.postMessage({id:data.id,result:convertStlImport(stlSession,data.spec,progress)});return;}
   progress({stage:'モデルの形状を準備しています'});
-  const compute=()=>data.type==='warmup'?{ready:true}:data.spec?.type==='stepImport'?null:runOperation(data.features,data.spec,progress);
+  const drawingSession=data.spec?.type==='orthographic'?
+   await startDrawingSession(data.features,data.spec,self.location.search):null;
+  const compute=()=>data.type==='warmup'?{ready:true}:data.spec?.type==='stepImport'?null:runOperation(data.features,data.spec,progress,{drawingSession});
   const reportTimings=barrierTimingRequest(data.features||[],data.spec);
   const phases=new PhaseTimings(undefined,stage=>progress({stage:stage+'中…'}));
   if(reportTimings)timing=phases;
   const result=job?await supportPreview(runOperationSteps(data.features,data.spec,progress),job,phases):
    (data.spec?.type==='coilJoint'||data.spec?.type==='replay'&&data.features.slice(data.spec.start||0).some(f=>f.spec?.type==='coilJoint'))?await coilOperation(runOperationSteps(data.features,data.spec,progress),phases,progress):
    data.spec?.type==='stepImport'?await importStepBodies(data.spec):withPhaseTimings(phases,compute);
-  if(data.spec?.type==='repairProjectDisplay'){
-   const reply=await prepareRepairTransfer(result,data.spec.displayTicket);
-   self.postMessage({id:data.id,result:reply},repairBuffers(reply.packed));return;
-  }
+  if(drawingSession)await drawingSession.finish();
   const transfer=data.spec?.type==='stlMeshes'&&data.spec.binaryStl===true?transferStlMeshes(result):[];
   self.postMessage({id:data.id,result,...(data.previewTransfer?{acceptedPreviewId:data.id}:{}),...(timing?{timings:timing.report()}:{})},transfer);
  }catch(e){

@@ -1,7 +1,7 @@
-import {transferDocument} from './document-transfer.js';
+import {transferDocument,restoreLoadedBuffers} from './document-transfer.js';
 import {createSavePlanner} from './save-fragments.js';
-import {readDisplayCheck,expandRepairRecords} from './display-repair-store.js';
-import {encodeProjectDocument as encode,decodeProjectDocument as decode} from './project-codec.js';
+import {readDisplayCheck,queueRepairRecords} from './display-repair-store.js';
+import {encodeProjectDocument as encode,decodeProjectDocument as decode,projectText} from './project-codec.js';
 import {versionedWorker,jobWorker} from './job-worker.js';
 import {displayStore,optionalStore} from './display-store.js';
 import {measureWork} from './work-timings.js';
@@ -19,9 +19,17 @@ async function perform(worker,payload,local){
  }
 }
 export function decodeProjectDocument(text,options){
- const background=supported()&&typeof text==='string'&&(text.length>=131072||text.includes('"brep"')||text.includes('"forma-cad-compressed"'));
- return measureWork('ファイルの展開と読込',()=>background
-  ?perform(files,{action:'decode',text,options},()=>decode(text,options)):decode(text,options));
+ const background=supported()&&(typeof Blob!=='undefined'&&text instanceof Blob||
+  typeof text==='string'&&(text.length>=131072||text.includes('"brep"')||text.includes('"forma-cad-compressed"')));
+ const local=async()=>decode(await projectText(text,options),options);
+ return measureWork('ファイルの展開と読込',async()=>{
+  const result=await (background?perform(files,{action:'decode',text,options},local):local());
+  if(result.chunks){
+   await restoreLoadedBuffers(result.chunks);
+   delete result.chunks;
+  }
+  return result;
+ });
 }
 export function encodeProjectDocument(document,{draft=false,...options}={}){
  return measureWork(draft?'下書きの自動保存':options.compress?'軽量保存の準備':'ファイル保存の準備',async()=>{
@@ -50,25 +58,33 @@ export async function restoreDraft(snapshot){
  const fallback=async()=>(await import('./draft-changes.js')).mergeDraft(snapshot);
  return supported()?perform(drafts,{action:'restoreDraft',options:snapshot},fallback):fallback();
 }
+async function receiveRepairRecords(packed,features){
+ const chunks=[],records=queueRepairRecords(packed,features,chunks);
+ if(!records)return;
+ // The UI owns this transferred packet, independently of the stored copy.
+ packed.meshes=[];
+ await restoreLoadedBuffers(chunks);
+ return records;
+}
 export async function displayVerification(key,features){
  if(!key)return null;
  const read=await optionalStore(()=>supported()
   ?perform(files,{action:'checkDisplay',text:key},()=>readDisplayCheck(key)):readDisplayCheck(key),3500);
  if(!read)return null;
  const {verified,packed,ticket}=read;
- const records=packed?expandRepairRecords(packed,features):[];
+ const records=packed?await receiveRepairRecords(packed,features):[];
  if(!records)return null;
  return {verified,records,ticket,remember:result=>{
   // Repaired meshes are handled in the kernel. An empty, successful check
   // only needs a small marker. Never suppress warnings on subsequent opens.
-  if(ticket&&result.records?.length===0&&result.warnings?.length===0)
+  if(ticket&&!result.partCheck&&result.records?.length===0&&result.warnings?.length===0)
    return optionalStore(()=>displayStore.write(key,ticket.revision,{verified:key},512));
  }};
 }
 
-export function restoredDisplay(result,features){
+export async function restoredDisplay(result,features){
  if(!result.packed)return result;
- const records=expandRepairRecords(result.packed,features);
+ const records=await receiveRepairRecords(result.packed,features);
  if(!records)throw Error('表示の復元に失敗しました。');
  return {...result,records,packed:undefined};
 }

@@ -14,7 +14,7 @@ export function transferDocument(payload){
    for(let i=0;i<value.length;i++){
     const v=value[i];
     if(typeof v!=='number'){dense=false;break;}
-    if(integers&&v!==(v>>>0))integers=false;
+    if(integers&&!Object.is(v,v>>>0))integers=false;
    }
    if(!dense){owner[key]=value;continue;}
    data=integers?new Uint32Array(value):new Float64Array(value);
@@ -26,14 +26,35 @@ export function transferDocument(payload){
  return {payload:{...payload,document:{...payload.document,features},chunks},transfer};
 }
 
-export function restoreDocumentBuffers(chunks){
- const arrays=new Map();
- for(const [owner,key,data] of chunks){
-  if(!arrays.has(data)){
-   const values=new Array(data.length);
-   for(let i=0;i<data.length;i++)values[i]=data[i];
+function* restoreChunks(chunks,consume){
+ const arrays=new WeakMap();
+ for(let k=0;k<chunks.length;k++){
+  const [owner,key,data]=chunks[k];
+  // A received chunk is owned by this job. Drop finished references as we go
+  // so a very large project need not retain both representations to the end.
+  if(consume)chunks[k]=null;
+  let values=arrays.get(data);
+  if(!values){
+   values=new Array(data.length);
+   for(let start=0;start<data.length;start+=262144){
+    const end=Math.min(start+262144,data.length);
+    for(let i=start;i<end;i++)values[i]=data[i];
+    if(consume)yield;
+   }
    arrays.set(data,values);
   }
-  owner[key]=arrays.get(data);
+  owner[key]=values;
+ }
+}
+export function restoreDocumentBuffers(chunks){
+ // Workers can drain the same procedure without yielding.
+ restoreChunks(chunks,false).next();
+}
+export async function restoreLoadedBuffers(chunks){
+ let last=performance.now();
+ for(const _ of restoreChunks(chunks,true)){
+  if(performance.now()-last<10)continue;
+  await (globalThis.scheduler?.yield?.()??new Promise(resolve=>setTimeout(resolve,0)));
+  last=performance.now();
  }
 }

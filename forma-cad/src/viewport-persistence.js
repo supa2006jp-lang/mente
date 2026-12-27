@@ -28,28 +28,43 @@ async function digest(value){
  const keys=await Promise.all(chunks.map(fingerprint));
  return {bytes,key:await fingerprint(JSON.stringify([meta,keys]))};
 }
-function compatible(result,warm){
+function compatible(result,warm,draw){
+ if(draw)return !!result?.picking||!!result?.level;
  return warm?Array.isArray(result?.rims)&&Array.isArray(result?.patches):
   result?.positions instanceof Float32Array&&result.positions.length%6===0&&
   (!result.native||result.native instanceof Float64Array&&result.native.length===result.positions.length)&&
   Array.isArray(result.refs);
 }
+// A normal may contain -0 when generated in CAD. JSON saves it as 0.
+// Canonicalize normal zeros only in the input identity: neither the renderer
+// nor the signed result checksum nor any CAD position is changed.
+function viewportKeyInput(payload){
+ const a=payload.normals;
+ if(a instanceof Float32Array||a instanceof Float64Array){
+  for(let i=0;i<a.length;i++)if(Object.is(a[i],-0)){
+   const normals=a.slice();
+   for(let j=i;j<a.length;j++)if(normals[j]===0)normals[j]=0;
+   return {...payload,normals};
+  }
+ }
+ return payload;
+}
 export async function cachedViewport(payload,version,analyze,store=displayStore){
  const compute=()=>analyze(payload);
  if(!payload.positions||payload.positions.byteLength>DISPLAY_BYTES/2)return compute();
  const state=await optionalStore(async()=>{
-  const key='viewport:'+version+':'+(await digest(payload)).key;
+  const key='viewport:'+version+':'+(await digest(viewportKeyInput(payload))).key;
   const item=await store.read(key);
   if(!item)return;
   const {data,revision}=item;
-  if(data&&compatible(data.value,payload.warmOnly)&&data.check===(await digest([key,data.value])).key){
+  if(data&&compatible(data.value,payload.warmOnly,payload.drawOnly)&&data.check===(await digest([key,data.value])).key){
    item.reused?.();return {value:data.value};
   }
   return {key,revision};
  });
  if(state?.value)return {...state.value,reused:true};
  const value=await compute();
- if(state&&compatible(value,payload.warmOnly)){
+ if(state&&compatible(value,payload.warmOnly,payload.drawOnly)){
   await optionalStore(async()=>{
    const {key,bytes}=await digest([state.key,value]);
    if(bytes<DISPLAY_BYTES/4)await store.write(state.key,state.revision,{check:key,value},bytes);

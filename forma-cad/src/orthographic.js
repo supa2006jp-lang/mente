@@ -66,7 +66,7 @@ function projectPaths(shape,normal,horizontal){
  }finally{camera.delete();}
 }
 function projectionParts(bodies,ids,cache){
- if(!cache||ids.length<2)return;
+ if(!cache||!ids.length)return;
  return ids.map(id=>{
   const body=bodies.get(id),box=body.boundingBox;
   try{return {id,bounds:box.bounds,key:cache.identity(body)};}
@@ -105,9 +105,9 @@ export function orthographicProjection(bodies,ids,sections=[],requested=[...defa
     if(group.length===ids.length)return projectPaths(compound,normal,horizontal);
     const local=drawingCompound(bodies,group.map(p=>p.id),frontFrame);
     try{return projectPaths(local,normal,horizontal);}finally{local.delete();}
-   },cache.force);
+   },cache.force,cache.session);
    views[name]=result.view;
-   onProgress?.({projectionReuse:{name,reused:result.reused,rebuilt:result.rebuilt,groups:result.groups}});
+   if(ids.length>1||cache.session)onProgress?.({projectionReuse:{name,reused:result.reused,rebuilt:result.rebuilt,groups:result.groups,...(result.stored?{stored:result.stored}:{})}});
   }catch{ /* Retry the full view on an invalid group or a kernel failure. */ }
  }
  views[name]??=projectPaths(compound,normal,horizontal);
