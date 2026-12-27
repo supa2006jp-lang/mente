@@ -32,9 +32,9 @@ export function createProjectLibrary({parse,onChoose,getRevision,getModified,sto
   catch(error){if(current===revision&&dialog.open)status('読み込みできません：'+error.message);}
   finally{if(current===revision){busy=false;button.disabled=false;controls();}}
  }
- async function register({name,text,blob,data,savedAt,relativePath,replaceId},keepMemory=false){
+ async function register({name,text,blob=new Blob([text]),data,savedAt,relativePath,replaceId},keepMemory=false){
   const entry=await projectLibraryEntry({name,text,blob,preview:data.preview,featureCount:data.next.length,savedAt,relativePath});
-  try{await store.write(entry,text,{replaceId});memory.delete(entry.id);if(replaceId&&replaceId!==entry.id){entries.delete(replaceId);memory.delete(replaceId);}}catch(error){if(!keepMemory)throw error;memory.set(entry.id,text);entries.set(entry.id,entry);return {entry,persisted:false};}
+  try{await store.write(entry,text,{replaceId,blob});memory.delete(entry.id);if(replaceId&&replaceId!==entry.id){entries.delete(replaceId);memory.delete(replaceId);}}catch(error){if(!keepMemory)throw error;memory.set(entry.id,text);entries.set(entry.id,entry);return {entry,persisted:false};}
   entries.set(entry.id,entry);return {entry,persisted:true};
  }
  async function importFiles(files){

@@ -1,4 +1,15 @@
 export const projectLibraryDatabase='forma-cad-project-library-v1';
+// Large UTF-16 strings can exceed the browser's per-record limit well before
+// reaching the project file limit. Keep their UTF-8 bytes out of the inline
+// record. Small projects and pre-existing string records need no conversion.
+const inlineLimit=4*1024*1024;
+function storedContent(text,blob){
+ return typeof text==='string'&&text.length>=inlineLimit ? (blob??new Blob([text],{type:'application/json'})) : text;
+}
+function readContent(value){
+ return value instanceof Blob?value.text():value;
+}
+
 export function createProjectLibraryStore({indexedDB=globalThis.indexedDB,databaseName=projectLibraryDatabase,drafts=false}={}){
  let pending=null;
  function database(){
@@ -27,10 +38,10 @@ export function createProjectLibraryStore({indexedDB=globalThis.indexedDB,databa
  }
  return {
   list:()=>transaction(['entries'],'readonly',tx=>tx.objectStore('entries').getAll()),
-  read:id=>transaction(['projects'],'readonly',tx=>tx.objectStore('projects').get(id)).then(item=>item?.text??null),
-  write:(entry,text,{replaceId}={})=>transaction(['entries','projects'],'readwrite',tx=>{
+  read:id=>transaction(['projects'],'readonly',tx=>tx.objectStore('projects').get(id)).then(item=>readContent(item?.text??null)),
+  write:(entry,text,{replaceId,blob}={})=>transaction(['entries','projects'],'readwrite',tx=>{
    const projects=tx.objectStore('projects');
-   projects.put({id:entry.id,text,...(drafts?{base:entry.base}:{})});
+   projects.put({id:entry.id,text:storedContent(text,blob),...(drafts?{base:entry.base}:{})});
    if(drafts)projects.delete(patchKey(entry.id));
    tx.objectStore('entries').put(entry);
    if(replaceId&&replaceId!==entry.id)remove(tx,replaceId);
@@ -49,7 +60,9 @@ export function createProjectLibraryStore({indexedDB=globalThis.indexedDB,databa
     if(!entry||!base.result)return null;
     if(entry.base!==base.result.base||entry.patch!==changes.result?.patch||
        (entry.patch&&entry.base!==changes.result.base))throw Error('下書きの変更記録を確認できません');
-    return {entry,text:base.result.text,changes:changes.result?.text};
+    // Finish the snapshot transaction before starting asynchronous Blob reads.
+    const [text,patch]=await Promise.all([readContent(base.result.text),readContent(changes.result?.text)]);
+    return {entry,text,changes:patch};
    },
    async writeChanges(entry,text){
     let applied=false;
@@ -57,7 +70,7 @@ export function createProjectLibraryStore({indexedDB=globalThis.indexedDB,databa
      const entries=tx.objectStore('entries'),read=entries.get(entry.id);
      read.onsuccess=()=>{
       if(!entry.base||read.result?.base!==entry.base)return;
-      tx.objectStore('projects').put({id:patchKey(entry.id),base:entry.base,patch:entry.patch,text});
+      tx.objectStore('projects').put({id:patchKey(entry.id),base:entry.base,patch:entry.patch,text:storedContent(text)});
       entries.put(entry);applied=true;
      };
     });
