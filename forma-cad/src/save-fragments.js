@@ -80,42 +80,59 @@ export function createSavePlanner({capacity=128*1024*1024}={}){
  return {prepare,clear(){previous=null;serial++;}};
 }
 
-function objectText(object,encode){
- const entries=[];
- for(const k of Object.keys(object)){
-  const raw=encode(k,object[k]);
-  if(raw!==undefined)entries.push(JSON.stringify(k)+':'+raw);
+// Keep the individual strings until we know how the result will be used.
+// For a very large file the download, the library and the file writer can
+// all share one Blob. Joining every feature here would duplicate the whole
+// project, sometimes as a two-byte string just for a few Japanese labels.
+function objectParts(object,encode){
+ const result=['{'];
+ for(const key of Object.keys(object)){
+  const raw=encode(key,object[key]);
+  if(raw===undefined)continue;
+  if(result.length>1)result.push(',');
+  result.push(JSON.stringify(key)+':');
+  if(Array.isArray(raw)){
+   for(const part of raw)result.push(part);
+  }else result.push(raw);
  }
- return '{'+entries.join(',')+'}';
+ result.push('}');
+ return result;
 }
 
 // Worker lifetime is independent of the editor. A missing base must always
 // ask the caller for a complete document, never write an incomplete file.
 export function createSaveFragments({maxChars=160*1024*1024}={}){
  let current;
- return function assemble(document,{base,token,rows}){
+ return function assemble(document,{base,token,rows},{split=false}={}){
   if(rows.some(row=>row.before>=0)&&(!current||current.token!==base))return;
-  let reused=0,retained=0;
-  const next=[];
-  const texts=document.features.map((feature,i)=>{
+  let reused=0,retained=0,chars=0;
+  const next=[],features=['['];
+  for(let i=0;i<document.features.length;i++){
    const {before,keep,cache}=rows[i],old=before>=0?current.items[before]:null;
    let part;
    if(keep===null){
     part=old;reused++;
    }else{
     const fields={};
-    const text=objectText(feature,(k,value)=>{
+    const pieces=objectParts(document.features[i],(k,value)=>{
      if(!heavy.includes(k))return JSON.stringify(value);
      if(keep.includes(k)){retained++;return fields[k]=old.fields[k];}
      return fields[k]=JSON.stringify(value);
     });
-    part={fields,text};
+    part={fields,pieces};
    }
    if(cache)next[i]=part;
-   return part.text;
-  });
-  const text=objectText(document,(key,value)=>key==='features'?'['+texts.join(',')+']':JSON.stringify(value));
-  current=text.length<=maxChars?{items:next,token}:null;
-  return {text,savedToken:current?.token,reusedFeatures:reused,reusedFields:retained};
+   if(i)features.push(',');
+   for(const piece of part.pieces){
+    if(cache)chars+=piece.length;
+    features.push(piece);
+   }
+  }
+  features.push(']');
+  const pieces=objectParts(document,(key,value)=>key==='features'?features:JSON.stringify(value));
+  // Only rows also retained by the editor count against the worker budget.
+  // Field references point at the same serialized strings in part.pieces.
+  current=chars<=maxChars?{items:next,token}:null;
+  return {...(split?{pieces}:{text:pieces.join('')}),savedToken:current?.token,reusedFeatures:reused,reusedFields:retained};
  };
 }

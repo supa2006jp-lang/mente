@@ -1,7 +1,7 @@
 import {restoreDocumentBuffers} from './document-transfer.js';
 import {createSaveFragments} from './save-fragments.js';
 import {readDisplayCheck,repairBuffers} from './display-repair-store.js';
-import {encodeProjectDocument,encodeProjectText,decodeProjectDocument} from './project-codec.js';
+import {encodeProjectDocument,encodeProjectParts,decodeProjectDocument} from './project-codec.js';
 import {fingerprint,optionalStore} from './display-store.js';
 import {createDraftEncoder,mergeDraft} from './draft-changes.js';
 const draftEncoder=createDraftEncoder(),assemble=createSaveFragments();
@@ -9,10 +9,10 @@ const draftEncoder=createDraftEncoder(),assemble=createSaveFragments();
 export async function processDocument({action,text,document,options,parts,chunks},version){
  if(chunks)restoreDocumentBuffers(chunks);
  if(action==='encode'&&parts){
-  const result=assemble(document,parts);
+  const result=assemble(document,parts,{split:true});
   if(!result)return {needFull:true};
-  const {text:plain,...stats}=result;
-  return {...await encodeProjectText(plain,options),...stats};
+  const {pieces,...stats}=result;
+  return {...await encodeProjectParts(pieces,options),...stats};
  }
  if(action==='checkDisplay')return readDisplayCheck(text);
  if(action==='draft')return draftEncoder(document,options);

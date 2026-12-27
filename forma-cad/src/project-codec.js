@@ -54,6 +54,33 @@ export async function encodeProjectDocument(document,{compress=false,documentOnl
  return encodeProjectText(JSON.stringify(document),{compress,download,pendingPreview,streamPreview,maxBytes});
 }
 
+// worker-only fast path for ordinary file writes. Count actual UTF-8
+// bytes as we go, including non-ASCII metadata. Each piece is a complete
+// JSON token or punctuation, never half a surrogate pair.
+export async function encodeProjectParts(pieces,options={}){
+ const limit=projectByteLimit(options.maxBytes);
+ const chars=pieces.reduce((sum,piece)=>sum+piece.length,0);
+ assertProjectBytes(chars,'作業データ（展開後）',limit);
+ const chunkSize=4*1024*1024;
+ if(!options.allowBlobOnly||options.compress||chars<chunkSize)return encodeProjectText(pieces.join(''),options);
+ const blobs=[];
+ let group=[],length=0,bytes=0;
+ function flush(){
+  if(!group.length)return;
+  const blob=new Blob(group);
+  bytes+=blob.size;
+  assertProjectBytes(bytes,'作業データ（展開後）',limit);
+  blobs.push(blob);group=[];length=0;
+ }
+ for(const piece of pieces){
+  group.push(piece);length+=piece.length;
+  if(length>=chunkSize){flush();await yieldToUI();}
+ }
+ flush();
+ const blob=new Blob(blobs,{type:'application/json'});
+ return {blob,compressed:false,bytes,originalBytes:bytes};
+}
+
 export async function encodeProjectText(plain,{compress=false,download=false,pendingPreview,streamPreview=false,maxBytes=PROJECT_MAX_BYTES}={}){
  const limit=projectByteLimit(maxBytes);
  if(download&&!compress){

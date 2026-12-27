@@ -6,6 +6,7 @@ import {prepareRepairTransfer,expandRepairRecords,readDisplayCheck,repairBuffers
 import {applyProjectDisplayRepairs} from '../src/project-display-data.js';
 import {createSavePlanner,createSaveFragments} from '../src/save-fragments.js';
 import {processDocument} from '../src/document-worker.js';
+import {createProjectFileTarget} from '../src/project-file-target.js';
 
 const mb=1024*1024;
 test('display budgets grow for many dense bodies, shrink under quota pressure and retain hit priority',()=>{
@@ -127,4 +128,59 @@ test('ordinary save scratch memory is bounded and a duplicate ID never aliases a
   commit(result);assert.equal(result.reusedFeatures,0);assert.equal(result.text,JSON.stringify(doc));
  }
  doc.features[0].id='second';assert.equal(plan.prepare(doc),undefined);
+});
+
+test('large plain saves keep UTF-8 bytes, property order and edited fields in one portable Blob',async()=>{
+ const doc=saveSample(),planner=createSavePlanner();
+ doc.features[1].cadResult.outputs[0].brep='b'.repeat(4*mb)+'台座🔩';
+ const send=async options=>{
+  const plan=planner.prepare(doc);
+  const saved=await processDocument({action:'encode',...structuredClone(plan.job),options:{allowBlobOnly:true,...options}});
+  plan.commit(saved);
+  const plain=JSON.stringify(doc);
+  assert.equal(saved.text,undefined);
+  assert.equal(saved.blob.type,'application/json');
+  assert.equal(saved.bytes,Buffer.byteLength(plain));
+  assert.equal(await saved.blob.text(),plain);
+  return saved;
+ };
+ await send({download:true});
+ doc.features[0].outputs[0].vertices[511]=.75;
+ doc.drawing.note='改訂版';
+ const changed=await send({});
+ assert.equal(changed.reusedFeatures,1);
+ await assert.rejects(send({maxBytes:changed.bytes-1}),{code:'PROJECT_SIZE_LIMIT'});
+});
+
+test('one uncached feature larger than the budget does not discard reusable rows',()=>{
+ const doc=saveSample(),plan=createSavePlanner({capacity:8192}),assemble=createSaveFragments({maxChars:5000});
+ doc.features[1].name='x'.repeat(12000);
+ for(let i=0;i<3;i++){
+  doc.features[1].depth++;
+  const {job,commit}=plan.prepare(doc),result=assemble(job.document,job.parts,{split:true});
+  assert.equal(result.pieces.join(''),JSON.stringify(doc));
+  assert.equal(result.reusedFeatures,i===0?0:1);
+  commit(result);
+ }
+ const tiny=createSaveFragments({maxChars:32});
+ plan.clear();
+ const {job}=plan.prepare(doc);
+ assert.equal(tiny(job.document,job.parts).savedToken,undefined);
+});
+
+test('direct overwrite writes and verifies the same bytes for Blob-only snapshots',async()=>{
+ let file=new File(['original'],'ねじ.forma.json'),writes=0;
+ const target={name:file.name,async getFile(){return file;},async createWritable(){
+  let content;
+  return {async write(value){content=value;writes++;},async close(){file=new File([content],target.name);},async abort(){}};
+ }};
+ const destination=createProjectFileTarget({host:{}});
+ destination.attach(target,{file});
+ for(const k of [1,2]){
+  const source=JSON.stringify({name:'ねじ🔩',k});
+  const blob=new Blob([source],{type:'application/json'});
+  const saved=await destination.save(async()=>({blob}));
+  assert.equal(saved.blob,blob);assert.equal(await file.text(),source);
+ }
+ assert.equal(writes,2);
 });

@@ -4,6 +4,7 @@ export const projectLibraryDatabase='forma-cad-project-library-v1';
 // record. Small projects and pre-existing string records need no conversion.
 const inlineLimit=4*1024*1024;
 function storedContent(text,blob){
+ if(text===undefined&&blob instanceof Blob)return blob;
  return typeof text==='string'&&text.length>=inlineLimit ? (blob??new Blob([text],{type:'application/json'})) : text;
 }
 function readContent(value){

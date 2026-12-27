@@ -2957,7 +2957,7 @@ async function projectSaveSnapshot({compress=projectFileCompressed,documentOnly=
  try{savedFeatures=await projectCompactor.compact(savedFeatures);}catch(error){if(error.code==='cancelled')throw error;console.warn('保存データの最適化を省略し、元のデータを保存します',error);}
  const sculptDraft=await portableSculptDraft(sculptSnapshot?.draft,{features:source,namedDimensions:dimensions},{features:savedFeatures,namedDimensions:dimensions});
  const data={format:'forma-cad',version:1,units:'mm',features:savedFeatures,drawing,measurements,...await portableProjectSessionFields(sculptDraft,{features:source,namedDimensions:dimensions},{features:savedFeatures,namedDimensions:dimensions},{chat:!publicSculpt}),...(Object.keys(dimensions).length?{namedDimensions:dimensions}:{})};
- const encoded=await encodeProjectDocument(data,{compress,documentOnly,download,pendingPreview:preview});
+ const encoded=await encodeProjectDocument(data,{compress,documentOnly,download,allowBlobOnly:!documentOnly&&!compress,pendingPreview:preview});
  const previewImage=await preview;
  return {...encoded,data:{next:savedFeatures,preview:previewImage},source,dimensions,drawingText,measurementsText,documentRevision,sculptSnapshot,sessionRevision};
 }

@@ -20,6 +20,7 @@ try{
   // The plain JSON is well within the application limit.
   const text='{"name":"部品","data":"'+'x'.repeat(68*1024*1024)+'","end":"保存済み"}';
   await store.write({id:'old'},'以前の形式');
+  await store.write({id:'blob-only'},undefined,{blob:new Blob(['単独のファイル🔩'])});
   await store.write({id:'case'},text,{blob:new Blob([text],{type:'application/json'})});
   await drafts.write({id:'d',base:'b'},'下書き'+'a'.repeat(5*1024*1024));
   if(!await drafts.writeChanges({id:'d',base:'b',patch:'p'},'差分'+'b'.repeat(5*1024*1024)))throw Error('missing draft');
@@ -31,6 +32,8 @@ try{
   const store=createProjectLibraryStore(),drafts=createProjectLibraryStore({databaseName:'drafts',drafts:true});
   const saved=await store.read('case');
   const legacy=await store.read('old');
+  if(await store.read('blob-only')!=='単独のファイル🔩')throw Error('lost Blob-only save');
+  await store.remove('blob-only');
   const large=saved==='{"name":"部品","data":"'+'x'.repeat(68*1024*1024)+'","end":"保存済み"}';
   const {entry,text,changes}=await drafts.readDraft('d');
   const complete=entry.patch==='p'&&text==='下書き'+'a'.repeat(5*1024*1024)&&changes==='差分'+'b'.repeat(5*1024*1024);

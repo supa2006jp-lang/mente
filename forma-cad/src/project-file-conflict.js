@@ -31,11 +31,12 @@ export function createProjectFileTarget({host=globalThis,onConflict=async()=> 'c
       await verify();if(!active())return null;
       writable=await target.createWritable();
       if(!active()){await writable.abort();writable=null;return null;}
-      await verify();await writable.write(data.text);
+      const content=data.text??data.blob;
+      await verify();await writable.write(content);
       if(!active()){await writable.abort();writable=null;return null;}
       await verify();await writable.close();writable=null;
       if(!active())return null;
-      const written=await fingerprint(new File([data.text],target.name)),latest=await read(target);
+      const written=await fingerprint(new File([content],target.name)),latest=await read(target);
       if(latest.stamp.hash!==written.hash)throw conflict('保存直後に別の更新がありました。編集中の内容は保持しています。',{name:target.name,file:latest.file,latest:latest.stamp,baseline:written});
       handle=target;baseline=Promise.resolve(latest);return {...data,name:target.name||suggestedName,savedAsCopy:asCopy};
      };
