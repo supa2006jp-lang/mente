@@ -118,7 +118,7 @@ export function warmSelection(meshes,signal,detailsReady,getPriority){
  }
 }
 
-export function prepareDrawIndex(mesh,signal,install){
+export function prepareDrawIndex(mesh,signal,install,fromDetail=null){
  const g=mesh.geometry;
  if(typeof Worker==='undefined'||!denseBody(g)||!canPreparePicking(g))return false;
  const signature=key(g);
@@ -128,7 +128,11 @@ export function prepareDrawIndex(mesh,signal,install){
   const current=()=>!signal.aborted&&mesh.geometry===g&&matches(g,signature);
   if(!current())return;
   try{
-   const {level,picking}=await analysis.run(()=>({payload:{
+   // A translated or mirrored outline can become available before its own
+   // detail job starts. The previous load may already have saved this body's
+   // exact index together with its outline. Reuse only the index and level.
+   const {level,picking}=await analysis.run(()=>({payload:fromDetail&&!g.attributes.color?
+    {...viewportSnapshot(g,fromDetail),drawOnly:true,indexFromDetail:true}:{
     drawOnly:true,picking:true,positions:g.attributes.position.array,
     indices:g.index?.array,normals:g.attributes.color?null:g.attributes.normal?.array
    }}),{signal});

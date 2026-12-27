@@ -1,4 +1,8 @@
 import {test} from 'node:test';
+import * as THREE from 'three';
+import {viewportSnapshot} from '../src/viewport-details.js';
+import {analyzeViewport} from '../src/viewport-analysis-worker.js';
+import {cachedViewport} from '../src/viewport-persistence.js';
 import assert from 'node:assert/strict';
 import {createDraftEncoder,mergeDraft} from '../src/draft-changes.js';
 import {decodeProjectDocument} from '../src/project-codec.js';
@@ -156,6 +160,42 @@ test('a failed stream falls back to missing original detail tasks once',async()=
  await stream.settle({fallback:true});await stream.settle({fallback:true});stream.close();
  assert.deepEqual(prepared.sort(),['a','b','c']);
 });
+test('a copied outline reuses a previously verified full picking index and rejects stale or damaged entries',async()=>{
+ const g=new THREE.TorusGeometry(5,2,48,60);
+ try{
+  const data=new Map(),store={
+   read:async key=>({revision:1,data:structuredClone(data.get(key))}),
+   write:async(key,revision,value)=>data.set(key,structuredClone(value))
+  };
+  const source=viewportSnapshot(g);
+  const request={...source,drawOnly:true,indexFromDetail:true};
+  const first=await cachedViewport(source,'index',analyzeViewport,store);
+  const unexpected=()=>assert.fail('a saved index should be available');
+  const reused=await cachedViewport(structuredClone(request),'index',unexpected,store);
+  assert.ok(first.picking.indirectBuffer.length);
+  assert.ok(reused.reused);
+  assert.deepEqual(reused.picking,first.picking);
+  assert.notEqual(reused.picking.indirectBuffer.buffer,first.picking.indirectBuffer.buffer);
+  assert.equal(reused.positions,undefined);
+  assert.equal(data.size,1);
+  let built=0;
+  const build=input=>{
+   assert.deepEqual(Object.keys(input),['drawOnly','picking','positions','indices','normals']);
+   built++;
+   return analyzeViewport(input);
+  };
+  const changed=structuredClone(request);
+  changed.positions[0]+=1;
+  assert.ok(!(await cachedViewport(changed,'index',build,store)).reused);
+  const bad=data.values().next().value;
+  bad.value.picking.indirectBuffer[0]^=1;
+  assert.ok(!(await cachedViewport(request,'index',build,store)).reused);
+  const draw=await cachedViewport(request,'index',unexpected,store);
+  assert.deepEqual(draw.picking,first.picking);
+  assert.ok(draw.reused);assert.equal(built,2);
+ }finally{g.dispose();}
+});
+
 test('a new worker reuses only independent projection groups including through an occlusion change',async()=>{
  const data=new Map(),store={read:async k=>({revision:2,data:structuredClone(data.get(k))}),
   write:async(k,rev,value)=>{assert.equal(rev,2);data.set(k,structuredClone(value));}};

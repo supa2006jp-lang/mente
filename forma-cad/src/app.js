@@ -1320,7 +1320,7 @@ function renderBodyMeshes(next,{colorFeatures=features,progressive=false,display
    // their full-resolution spatial index is being prepared off the UI thread.
    const pendingIndex=!record?.picking&&!record?.level&&prepareDrawIndex(mesh,signal,(body,level)=>{
     displayLevels.install(body,level);requestViewportRender();
-   });
+   },progressive&&record?{faceted}:null);
    if(!pendingIndex)accelerateMeshPicking(mesh,record?.picking);
    const outline=record?restoreOutline(record):faceted?new THREE.EdgesGeometry(geometry,28):bodyEdges(geometry,28);
    outline.userData.circularEdges=faceted?new Map():featureCircularEdges(circular.get(id)||[],id,outline);

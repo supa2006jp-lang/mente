@@ -50,17 +50,34 @@ function viewportKeyInput(payload){
  return payload;
 }
 export async function cachedViewport(payload,version,analyze,store=displayStore){
+ let detail;
+ if(payload.drawOnly&&payload.indexFromDetail){
+  // Keep the existing draw-only key. Reconstruct the full request in its
+  // original order, sharing the same input buffers in both lookups.
+  const {drawOnly,indexFromDetail,...original}=payload;
+  detail=original;
+  const {picking,positions,indices,normals}=original;
+  payload={drawOnly,picking,positions,indices,normals};
+ }
  const compute=()=>analyze(payload);
  if(!payload.positions||payload.positions.byteLength>DISPLAY_BYTES/2)return compute();
- const state=await optionalStore(async()=>{
-  const key='viewport:'+version+':'+(await digest(viewportKeyInput(payload))).key;
+ async function read(input){
+  const key='viewport:'+version+':'+(await digest(viewportKeyInput(input))).key;
   const item=await store.read(key);
   if(!item)return;
   const {data,revision}=item;
-  if(data&&compatible(data.value,payload.warmOnly,payload.drawOnly)&&data.check===(await digest([key,data.value])).key){
+  if(data&&compatible(data.value,input.warmOnly,input.drawOnly)&&data.check===(await digest([key,data.value])).key){
    item.reused?.();return {value:data.value};
   }
   return {key,revision};
+ }
+ const state=await optionalStore(async()=>{
+  const direct=await read(payload);
+  if(direct?.value||!detail)return direct;
+  const full=await read(detail);
+  if(!full?.value||!compatible(full.value,false,true))return direct;
+  const {picking,level}=full.value;
+  return {value:{picking,level}};
  });
  if(state?.value)return {...state.value,reused:true};
  const value=await compute();
