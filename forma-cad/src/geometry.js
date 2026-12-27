@@ -35,6 +35,22 @@ export const evaluator = new Evaluator(); evaluator.useGroups=false;
 // Boolean operations only need the attributes used by our solid materials.
 evaluator.attributes=['position','normal'];
 const enums={profile:['point','rect','circle','ellipse','line','region','spline','polyline'],mode:['solid','thin'],side:['inside','outside','center'],plane:['XY','XZ','YZ','CUSTOM'],operation:['new','join','cut']};
+// Keep validation on every edit and load, including a missing array slot.
+// Tight indexed scans also avoid a callback for every scalar of a large mesh.
+function finiteValues(values,limit=Infinity){
+ for(let i=0;i<values.length;i++)if(!Number.isFinite(values[i])||Math.abs(values[i])>limit)return false;
+ return true;
+}
+function validateCadMesh({id,vertices,triangles}){
+ if(typeof id!=='string'||!Array.isArray(vertices)||vertices.length>3000000||vertices.length%3||
+    !Array.isArray(triangles)||triangles.length>3000000||triangles.length%3||
+    !finiteValues(vertices,100000))throw Error('立体データが不正です');
+ const count=vertices.length/3;
+ for(let i=0;i<triangles.length;i++){
+  const index=triangles[i];
+  if(!Number.isInteger(index)||index<0||index>=count)throw Error('立体データが不正です');
+ }
+}
 export function validateFeature(f){
  if(f?.surfaceProjection!==undefined)validateSurfaceSketch(f);
  validateConstraintData(f);validateSketchMirrorLinkData(f);validateCountersink(f);validateCounterbore(f);validateHoleProfile(f);validateSolidBoundaryLink(f);
@@ -61,7 +77,7 @@ export function validateFeature(f){
   validateRegion(link.region);if(!link.region.overlapSource)throw Error('オフセット元の区切られた領域がありません');validateExtrusionOverlap({overlapOnly:true,mode:'solid',region:link.region,overlapTargets:link.region.overlapTargets});
  }
  if(f.sourceSketchIds!==undefined&&(!Array.isArray(f.sourceSketchIds)||f.sourceSketchIds.length>150||f.sourceSketchIds.some(id=>typeof id!=='string'||!id||id.length>100)))throw Error('押し出し元のスケッチ情報が不正です');
- if(f.kind==='referenceImage')return validateReferenceImage(f);if(f.cadResult)validateFeature({kind:'cadop',...f.cadResult});if(f.kind==='plane'){validateFrame(f.frame);if(f.anchor!==undefined&&(!Array.isArray(f.anchor)||f.anchor.length!==3||f.anchor.some(x=>!Number.isFinite(x)||Math.abs(x)>100000)||Math.abs(new THREE.Vector3(...f.anchor).dot(basisFor(f).n)-f.offset)>1e-4))throw Error('平面の中心位置が不正です');if(!Number.isFinite(f.offset)||Math.abs(f.offset)>10000)throw Error('平面位置が不正です');return f;}if(f.kind==='cadop'){if(!Array.isArray(f.outputs)||f.outputs.length>100||!Array.isArray(f.remove))throw Error('CAD工程が不正です');for(const o of f.outputs){if(typeof o.id!=='string'||!Array.isArray(o.vertices)||o.vertices.length>3000000||o.vertices.length%3||o.vertices.some(x=>!Number.isFinite(x)||Math.abs(x)>100000)||!Array.isArray(o.triangles)||o.triangles.length>3000000||o.triangles.length%3||o.triangles.some(x=>!Number.isInteger(x)||x<0||x>=o.vertices.length/3))throw Error('立体データが不正です');}return f;}if(f.contactOnly!==undefined&&typeof f.contactOnly!=='boolean')throw Error('接触部分だけの押し出し設定が不正です');if(f.untilSolid!==undefined&&typeof f.untilSolid!=='boolean')throw Error('ソリッド接触の設定が不正です');if(f.untilSolid&&(f.gridExtentPlane||f.throughAll||f.cutAllBodies))throw Error('ソリッド接触とグリッド・貫通は同時に使えません');if(f.targetBodies&&(f.targetAllBodies===true||f.cutAllBodies===true))throw Error('対象ボディの指定方法が不正です');if(f.targetBodies!==undefined&&(!Array.isArray(f.targetBodies)||!f.targetBodies.length||f.targetBodies.length>100||new Set(f.targetBodies).size!==f.targetBodies.length||f.targetBodies.some(id=>typeof id!=='string'||!id||id.length>100)))throw Error('加工する対象ボディを1個以上選択してください');if(f.targetAllBodies!==undefined&&typeof f.targetAllBodies!=='boolean')throw Error('全ての対象ボディ設定が不正です');if(f.cutAllBodies!==undefined&&typeof f.cutAllBodies!=='boolean')throw Error('全ボディ切り取りの設定が不正です');if(f.thinSourceFill!==undefined&&typeof f.thinSourceFill!=='boolean')throw Error('薄い押し出しの根元補完設定が不正です');if(f.skipHoleWalls!==undefined&&typeof f.skipHoleWalls!=='boolean')throw Error('穴側の薄い押し出し設定が不正です');if(f.gridExtentPlane!==undefined&&!['XY','XZ','YZ'].includes(f.gridExtentPlane))throw Error('グリッド平面の設定が不正です');if(f.plane==='CUSTOM')validateFrame(f.frame);if(['spline','polyline'].includes(f.profile)&&(!Array.isArray(f.points)||f.points.length<2||f.points.length>(f.profile==='polyline'?20000:200)||f.points.some(p=>!Array.isArray(p)||p.length!==2||p.some(x=>!Number.isFinite(x)||Math.abs(x)>25000))))throw Error('スプラインの点が不正です');
+ if(f.kind==='referenceImage')return validateReferenceImage(f);if(f.cadResult)validateFeature({kind:'cadop',...f.cadResult});if(f.kind==='plane'){validateFrame(f.frame);if(f.anchor!==undefined&&(!Array.isArray(f.anchor)||f.anchor.length!==3||f.anchor.some(x=>!Number.isFinite(x)||Math.abs(x)>100000)||Math.abs(new THREE.Vector3(...f.anchor).dot(basisFor(f).n)-f.offset)>1e-4))throw Error('平面の中心位置が不正です');if(!Number.isFinite(f.offset)||Math.abs(f.offset)>10000)throw Error('平面位置が不正です');return f;}if(f.kind==='cadop'){if(!Array.isArray(f.outputs)||f.outputs.length>100||!Array.isArray(f.remove))throw Error('CAD工程が不正です');for(const o of f.outputs)validateCadMesh(o);return f;}if(f.contactOnly!==undefined&&typeof f.contactOnly!=='boolean')throw Error('接触部分だけの押し出し設定が不正です');if(f.untilSolid!==undefined&&typeof f.untilSolid!=='boolean')throw Error('ソリッド接触の設定が不正です');if(f.untilSolid&&(f.gridExtentPlane||f.throughAll||f.cutAllBodies))throw Error('ソリッド接触とグリッド・貫通は同時に使えません');if(f.targetBodies&&(f.targetAllBodies===true||f.cutAllBodies===true))throw Error('対象ボディの指定方法が不正です');if(f.targetBodies!==undefined&&(!Array.isArray(f.targetBodies)||!f.targetBodies.length||f.targetBodies.length>100||new Set(f.targetBodies).size!==f.targetBodies.length||f.targetBodies.some(id=>typeof id!=='string'||!id||id.length>100)))throw Error('加工する対象ボディを1個以上選択してください');if(f.targetAllBodies!==undefined&&typeof f.targetAllBodies!=='boolean')throw Error('全ての対象ボディ設定が不正です');if(f.cutAllBodies!==undefined&&typeof f.cutAllBodies!=='boolean')throw Error('全ボディ切り取りの設定が不正です');if(f.thinSourceFill!==undefined&&typeof f.thinSourceFill!=='boolean')throw Error('薄い押し出しの根元補完設定が不正です');if(f.skipHoleWalls!==undefined&&typeof f.skipHoleWalls!=='boolean')throw Error('穴側の薄い押し出し設定が不正です');if(f.gridExtentPlane!==undefined&&!['XY','XZ','YZ'].includes(f.gridExtentPlane))throw Error('グリッド平面の設定が不正です');if(f.plane==='CUSTOM')validateFrame(f.frame);if(['spline','polyline'].includes(f.profile)&&(!Array.isArray(f.points)||f.points.length<2||f.points.length>(f.profile==='polyline'?20000:200)||f.points.some(p=>!Array.isArray(p)||p.length!==2||p.some(x=>!Number.isFinite(x)||Math.abs(x)>25000))))throw Error('スプラインの点が不正です');
  if(f.profile==='spline'&&f.tangents!==undefined&&(!f.tangents||typeof f.tangents!=='object'||Array.isArray(f.tangents)||Object.entries(f.tangents).some(([k,a])=>!['start','end'].includes(k)||a!==null&&(!Number.isFinite(a)||Math.abs(a)>360))))throw Error('接線の角度は−360〜360°で指定してください');
  if(f.profile==='spline'&&f.tangentLengths!==undefined&&(!f.tangentLengths||typeof f.tangentLengths!=='object'||Array.isArray(f.tangentLengths)||Object.entries(f.tangentLengths).some(([k,v])=>!['start','end'].includes(k)||!Number.isFinite(v)||v<.01||v>10000)))throw Error('接線ハンドルの長さは0.01〜10000 mmで指定してください');
  for(const [k,values] of Object.entries(enums)) if(!values.includes(f[k])) throw Error('設定が不正です: '+k);
@@ -149,6 +165,31 @@ if(f.holesOnly){const parts=f.region.holes.map(outer=>preciseRegionGeometry({...
  if(!f.frame&&f.plane==='YZ') g.rotateY(Math.PI/2);
  g.translate(f.x,f.y,f.z); return g;
 }
+// Populate the final GPU arrays directly. Rehydrated CAD arrays may have
+// millions of elements and can be slow inputs to typed-array constructors.
+function meshAttribute(values,Attribute,size){
+ const attribute=new Attribute(values.length,size),data=attribute.array;
+ for(let i=0;i<values.length;i++)data[i]=values[i];
+ return attribute;
+}
+function cadGeometry(o){
+ const g=new THREE.BufferGeometry();
+ g.setAttribute('position',meshAttribute(o.vertices,THREE.Float32BufferAttribute,3));
+ retainCadCoordinates(g,o.vertices);
+ // Match BufferGeometry.setIndex, including the reserved restart index.
+ const wide=o.vertices.length/3>65535&&o.triangles.some(index=>index>=65535);
+ g.setIndex(meshAttribute(o.triangles,wide?THREE.Uint32BufferAttribute:THREE.Uint16BufferAttribute,1));
+ if(Array.isArray(o.normals)&&o.normals.length===o.vertices.length&&finiteValues(o.normals)){
+  g.setAttribute('normal',meshAttribute(o.normals,THREE.Float32BufferAttribute,3));
+ }else{
+  g.computeVertexNormals();
+  g.userData.derivedCadNormals=true;
+ }
+ g.userData.cadCoordinatePrecision=o.cadCoordinatePrecision===true;
+ g.userData.faceGroups=o.faceGroups;
+ g.userData.planarFaces=o.planarFaces;
+ return g;
+}
 export function rebuild(features,{onLegacyStep,retain,retainLink}={}){
  const bodies=new Map(),snapshots=new Map(),lastBoolean=new Map();
  // Never pass references to the CSG evaluator or dispose them. A later
@@ -165,7 +206,7 @@ export function rebuild(features,{onLegacyStep,retain,retainLink}={}){
     if(links?.has(o.id)){bodies.set(o.id,{pendingLink:true});continue;}
     const reference=(lastBoolean.get(o.id)??-1)<i&&retain?.(o.id,f,o);
     if(reference){bodies.set(o.id,{retained:true,reference,walls:[]});continue;}
-    const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(o.vertices,3));retainCadCoordinates(g,o.vertices);g.setIndex(o.triangles);if(Array.isArray(o.normals)&&o.normals.length===o.vertices.length&&o.normals.every(Number.isFinite))g.setAttribute('normal',new THREE.Float32BufferAttribute(o.normals,3));else{g.computeVertexNormals();g.userData.derivedCadNormals=true;}g.userData.cadCoordinatePrecision=o.cadCoordinatePrecision===true;g.userData.faceGroups=o.faceGroups;g.userData.planarFaces=o.planarFaces;const b=new Brush(g);b.updateMatrixWorld(true);bodies.set(o.id,b);}continue;}
+    const b=new Brush(cadGeometry(o));b.updateMatrixWorld(true);bodies.set(o.id,b);}continue;}
    if((snapshots.get(f.operation==='new'?f.id:f.target)??-1)>i)continue;
    const reference=f.operation==='new'&&(lastBoolean.get(f.id)??-1)<i&&retain?.(f.id,f);
    if(reference){

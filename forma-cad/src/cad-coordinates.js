@@ -8,7 +8,13 @@ export function cadPosition(geometry){
  return geometry?(nativePositions.get(geometry)||geometry.attributes.position):undefined;
 }
 export function retainCadCoordinates(geometry,vertices){
- nativePositions.set(geometry,new THREE.BufferAttribute(new Float64Array(vertices),3));return geometry;
+ // Keep an independent, full precision copy even for large ordinary arrays.
+ let data;
+ if(Array.isArray(vertices)&&vertices.length>=512){
+  data=new Float64Array(vertices.length);
+  for(let i=0;i<vertices.length;i++)data[i]=vertices[i];
+ }else data=new Float64Array(vertices);
+ nativePositions.set(geometry,new THREE.BufferAttribute(data,3));return geometry;
 }
 export function preciseGeometry(geometry){
  const copy=geometry.clone(),position=cadPosition(geometry);

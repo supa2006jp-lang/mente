@@ -7,7 +7,9 @@ import init from '../node_modules/replicad-opencascadejs/dist/replicad_single.js
 import {runOperation} from '../src/kernel.js';
 import {localKernelHistory} from '../src/kernel-scope.js';
 import {bodyCacheStats,bodyScan,cachedBody,clearBodyCache} from '../src/body-cache.js';
-import {defaults} from '../src/geometry.js';
+import {defaults,rebuild,validateFeature} from '../src/geometry.js';
+import {cadPosition} from '../src/cad-coordinates.js';
+import {ownedProjectCopy} from '../src/document-history.js';
 import {encodePreview,encodeCommit,acknowledgePreview,restorePreview,ownsPreview} from '../src/preview-transfer.js';
 import {displayLanes,verifyDisplay} from '../src/display-repair-pool.js';
 import {readDisplayCheck,expandRepairRecords} from '../src/display-repair-store.js';
@@ -43,6 +45,24 @@ test('local commands keep all ancestors, mates and target references in history 
  assert.equal(bundle[0].outputs.length,2);
  assert.deepEqual(before,snapshot);
 });
+test('real editor defaults keep hole batches and their previews local, with the original stock in scope',()=>{
+ const a={...defaults,id:'a',kind:'extrusion',operation:'new'},b=part('b'),c=part('c');
+ const bore={...defaults,id:'bore',kind:'extrusion',hole:true,operation:'cut',target:'a',profile:'circle',depth:-5};
+ assert.equal(bore.thinSourceFill,true);
+ const history=[a,b,c];
+ for(const spec of [
+  {type:'extrusionBatch',features:[bore]},
+  {type:'exactExtrusionPreview',features:[bore]},
+  {type:'extrusionToolPreview',feature:bore},
+  {type:'preview',operation:{type:'extrusion',target:'a',feature:bore}}
+ ])assert.deepEqual(localKernelHistory(history,spec),[a]);
+ const multi={...bore,targetBodies:['a','c']};
+ assert.deepEqual(localKernelHistory(history,{type:'extrusionBatch',features:[multi]}),[a,c]);
+ const thin={...bore,operation:'join',mode:'thin',side:'outside',region:{bodyId:'c'}};
+ assert.equal(localKernelHistory(history,{type:'extrusionBatch',features:[thin]}),history);
+ assert.deepEqual(localKernelHistory([...history,bore],{type:'fillet',target:'a'}),[a,bore]);
+});
+
 test('global extents, unknown formats, links and successor replay keep the complete history',()=>{
  const history=[part('a'),part('b'),part('c')];
  for(const options of [{barrier:true},{untilSolid:true},{targetAllBodies:true},{cutAllBodies:true},{overlapOnly:true},{faceBatch:[1]},{region:{gapFill:{}}}]){
@@ -273,6 +293,68 @@ test('large Blob and compressed project reads transfer fresh buffers and retain 
  }
 });
 
+test('large restored CAD meshes retain exact positions, normal fallback and the GPU index boundary',()=>{
+ const f=part('large'),output=f.outputs[0],count=65537;
+ const vertices=new Array(count*3).fill(0),normals=new Array(count*3).fill(0);
+ vertices[0]=-0;vertices[3]=Math.PI;vertices[65534*3+1]=1;
+ vertices[65535*3+1]=2;vertices[65536*3+1]=3;
+ normals[0]=Math.PI/10;normals[5]=1;
+ Object.assign(output,{vertices,normals,faceGroups:[{faceId:7,start:0,count:3}],planarFaces:[7],cadCoordinatePrecision:true});
+ for(const high of [65534,65535,65536]){
+  output.triangles=[0,1,high];
+  const g=rebuild([f]).get('large').geometry;
+  const reference=new THREE.BufferGeometry().setIndex(output.triangles);
+  assert.equal(g.index.array.constructor,reference.index.array.constructor);
+  assert.deepEqual(g.index.array,reference.index.array);
+  assert.ok(g.attributes.position instanceof THREE.Float32BufferAttribute);
+  assert.deepEqual(g.attributes.position.array,new Float32Array(vertices));
+  assert.deepEqual(g.attributes.normal.array,new Float32Array(normals));
+  assert.deepEqual(cadPosition(g).array,new Float64Array(vertices));
+  assert.ok(Object.is(cadPosition(g).getX(0),-0));
+  assert.deepEqual(g.userData.faceGroups,output.faceGroups);
+  assert.deepEqual(g.userData.planarFaces,output.planarFaces);
+  assert.equal(g.userData.cadCoordinatePrecision,true);
+  const saved=vertices[3];vertices[3]=35;
+  assert.equal(cadPosition(g).getX(1),saved);vertices[3]=saved;
+  g.dispose();reference.dispose();
+ }
+ normals[5]=NaN;
+ const g=rebuild([f]).get('large').geometry;
+ assert.equal(g.userData.derivedCadNormals,true);
+ assert.equal(g.attributes.normal.getZ(1),1);g.dispose();
+ for(const bad of [1.1,-1,count,Infinity,'7']){
+  output.triangles=[0,1,bad];assert.throws(()=>validateFeature(f),/立体データ/);
+ }
+ output.triangles=[0,1,2];delete output.triangles[1];
+ assert.throws(()=>validateFeature(f),/立体データ/);
+ output.triangles[1]=1;
+ for(const bad of [NaN,-100001,100001,'2']){
+  vertices[3]=bad;assert.throws(()=>validateFeature(f),/立体データ/);
+ }
+ delete vertices[3];assert.throws(()=>validateFeature(f),/立体データ/);
+});
+
+test('draft packing does not narrow mixed or sparse data or detach the history or the saved snapshot',()=>{
+ const source={features:[part('one'),part('two')]};
+ const o=source.features[0].outputs[0];
+ const indices=Array.from({length:2200},(_,i)=>i%97);
+ indices[777]=2**32-1;indices[1433]=-0;indices[1629]=Math.PI;indices[1777]=2**33;
+ const vertices=new Array(3000).fill(Math.PI/3);vertices[829]=-0;
+ const normals=new Array(3000).fill(0);delete normals[990];normals[2010]={bad:true};
+ Object.assign(o,{vertices,triangles:indices,normals});
+ source.features[1].outputs[0].vertices=vertices;
+ const copy=ownedProjectCopy(source);
+ const {payload,transfer}=transferDocument({action:'draft',document:copy});
+ assert.equal(transfer.length,2);
+ const clone=structuredClone(payload,{transfer});restoreDocumentBuffers(clone.chunks);
+ assert.deepEqual(clone.document,source);
+ assert.equal(clone.document.features[0].outputs[0].vertices,clone.document.features[1].outputs[0].vertices);
+ assert.equal(990 in clone.document.features[0].outputs[0].normals,false);
+ assert.deepEqual(copy,source);
+ copy.features[0].outputs[0].normals[2010].bad=false;vertices[0]=55;
+ assert.equal(o.normals[2010].bad,true);
+ assert.equal(clone.document.features[0].outputs[0].vertices[0],Math.PI/3);
+});
 
 test('incoming buffers are consumed in blocks and preserve aliases and signed zero',async()=>{
  const data=new Float64Array(600000);

@@ -1,5 +1,24 @@
 import {separateMeshBuffers} from './document-history.js';
 
+// Fill the packet while checking its contents. Converting a large ordinary
+// array with a typed-array constructor can walk millions of boxed values
+// a second time. Keep invalid indices exact for the usual file validation.
+function meshPacket(values,indices){
+ let data=indices?new Uint32Array(values.length):new Float64Array(values.length);
+ for(let i=0;i<values.length;i++){
+  const v=values[i];
+  if(typeof v!=='number')return null;
+  if(indices&&!Object.is(v,v>>>0)){
+   const exact=new Float64Array(values.length);
+   exact.set(data.subarray(0,i));
+   data=exact;
+   indices=false;
+  }
+  data[i]=v;
+ }
+ return data;
+}
+
 // Transfer only new temporary buffers. The active model, comparison snapshot,
 // draft fallback and undo history retain their arrays even if the job fails.
 export function transferDocument(payload){
@@ -10,14 +29,8 @@ export function transferDocument(payload){
   if(!Array.isArray(value)){owner[key]=value;continue;}
   let data=copies.get(value);
   if(!data){
-   let integers=key==='triangles',dense=true;
-   for(let i=0;i<value.length;i++){
-    const v=value[i];
-    if(typeof v!=='number'){dense=false;break;}
-    if(integers&&!Object.is(v,v>>>0))integers=false;
-   }
-   if(!dense){owner[key]=value;continue;}
-   data=integers?new Uint32Array(value):new Float64Array(value);
+   data=meshPacket(value,key==='triangles');
+   if(!data){owner[key]=value;continue;}
    copies.set(value,data);transfer.push(data.buffer);
   }
   chunks.push([owner,key,data]);

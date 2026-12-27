@@ -85,6 +85,13 @@ export function copyHistoryForEdit(features){
  return next;
 }
 
+// A numeric loop also detects missing slots that Array.every would skip.
+function numericMeshArray(values){
+ if(!Array.isArray(values))return false;
+ for(let i=0;i<values.length;i++)if(typeof values[i]!=='number')return false;
+ return true;
+}
+
 // File loads and drafts need their own mutable data. Slice dense numeric
 // arrays directly instead of sending millions of numbers through the generic
 // structured clone algorithm. Duplicate body references stay aliases.
@@ -98,7 +105,7 @@ export function ownedProjectCopy(input){
  const seen=new Map();
  for(const [i,[,field,value]] of buffers.entries()){
   if(!seen.has(value)){
-   const simple=Array.isArray(value)&&value.every(n=>typeof n==='number');
+   const simple=numericMeshArray(value);
    seen.set(value,typeof value==='string'?value:simple?value.slice():structuredClone(value));
   }
   owners[i][field]=seen.get(value);

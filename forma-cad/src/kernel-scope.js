@@ -15,8 +15,11 @@ function reads(f){
  return ids;
 }
 function globalExtent(f){
+ // The default flag is also present on solid profiles and hole cuts.
+ // Only thin additions can actually extend the tool back to its source.
+ const fillsSource=f.mode==='thin'&&f.operation!=='cut'&&f.thinSourceFill;
  return f.barrier||f.untilSolid||f.overlapOnly||f.faceBatch||f.region?.overlapSource||
-  f.region?.gapFill||f.thinSourceFill||f.holesOnly||allExtrusionTargets(f);
+  f.region?.gapFill||fillsSource||f.holesOnly||allExtrusionTargets(f);
 }
 function inputs(s){
  if(s?.type==='preview'||s?.type==='filletRadiusSearch')s=s.operation;
