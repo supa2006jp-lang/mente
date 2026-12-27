@@ -354,7 +354,7 @@ import {ownedProjectCopy} from './document-history.js';
 import {detailConcurrency,runDetailQueue} from './detail-queue.js';
 import {hasSavedViewport} from './viewport-persistence.js';
 import {adaptiveDisplay} from './viewport-resolution.js';
-import {denseBody,prepareDetail,prepareDrawIndex,restoreOutline,warmSelection,queryRelated} from './viewport-details.js';
+import {denseBody,analyzeVerifiedPort,prepareDetail,prepareDrawIndex,restoreOutline,warmSelection,queryRelated} from './viewport-details.js';
 import {beginWork,measureWork,workOutcome} from './work-timings.js';
 import {readDrawingState} from './drawing-state.js';
 let unopenedDrawing=null;
@@ -540,7 +540,7 @@ import * as THREE from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 
 import {createDisplayStream,streamedMesh} from './display-stream.js';
-import {defaults,makeSketchGeometry,makeGeometry,validateProject,validateFeature,volume,cadGeometry} from './geometry.js';
+import {defaults,makeSketchGeometry,makeGeometry,validateProject,validateFeature,volume,cadGeometry,prepareOpeningBodies} from './geometry.js';
 import {createLegacyRebuilder} from './legacy-rebuild-client.js';
 const legacyRebuild=createLegacyRebuilder();
 import {preparedBodies,markRebuildSource} from './body-rebuild.js';
@@ -1353,11 +1353,11 @@ function renderBodyMeshes(next,{colorFeatures=features,progressive=false,display
   const task={mesh,run:prepare,bytes:background?geometry.attributes.position.array.byteLength*4+(geometry.index?.array.byteLength||0):0};
   const native=bodyRecords.get(id)?.output;
   const eligible=displayStream&&!displayStream.resident?.has(id)&&native?.brep&&!faceted&&!context.faceColors?.length&&!context.qr&&!context.volumes;
-  const held=eligible&&displayStream.register(id,task,async(data,lane,apply)=>{
+  const held=eligible&&displayStream.register(id,task,async(data,lane,apply,detail)=>{
    const g=cadGeometry({...data,cadCoordinatePrecision:true});
    try{
     const cached=detailIndex?.find(g,false);
-    const prepared=cached||(denseBody(g)?await prepareDetail(g,false,signal,lane):null);
+    const prepared=cached||detail||(denseBody(g)?await prepareDetail(g,false,signal,lane):null);
     return apply(()=>{
      if(meshes.get(id)!==mesh||mesh.geometry!==geometry||mesh.children.some(o=>!o.isLineSegments))return false;
      const snapshot=captureBodyRenderSource(g,context);
@@ -1884,9 +1884,9 @@ function filletInspectionOpen(){
 // History previews leave the viewport interactive and keep editing commands blocked.
 document.addEventListener('click',e=>{if((!filletInspectionOpen()&&!nutPocketController?.active)||(nutPocketController?.active&&e.target.closest('#snap-controls'))||e.target.closest('#forma-manual,#manual-coach,button[data-manual],#body-fillet-dialog,#fillet-history-dialog,#machining-history-dialog,#free-screw-dialog,#nut-pocket-dialog,#extrusion-join-confirm,.view-cube,#canvas-host,#fit,#fit-selection,#redraw-view,#grid-toggle,#edges-toggle'))return;e.preventDefault();e.stopImmediatePropagation();},{capture:true});
 function selectFeature(id,edgeIndex=0,filletBodyId=null){if(sketchSelectionLocked(features.find(f=>f.id===id))){notify('このスケッチは選択ロック中です。');return;}formTool?.close();++legacyUIRevision;if(editingCircularId){$('tools-dialog').close();clearCircularEdit();}if(editingRevolve){$('tools-dialog').close();clearRevolveEdit();}patternCenter=null;editingShellId=editingPipeId=editingEncloseId=editingCoilJointId=null;printQuality?.close();bodyDisplay?.stopExploded();if(editingSectionSplitId)sectionControl.cancel();$('center-pattern').hidden=true;clearEdgeSelection();selectedSurface=null;selectedFace=null;chosenRegion=null;pendingExtrude=false;finishSketch(false);selected=id;const f=features.find(f=>f.id===id);if(!f)return;const enteringSketch=f.kind==='sketch'&&(stage!=='sketch'||enteredSketchNumber!==f.groupNumber||editingSketchGroup!==f.groupId);workspaceImprovements?.history.open(id);if(f.spec?.type==='surfaceRelief'){selected=null;stage='model';syncFields();openSurfaceRelief(f.spec,f);return;}if(f.surfaceProjection){selected=null;stage='model';syncFields();showSurfaceSketch(f);return;}if(f.kind==='referenceImage'){selected=null;stage='model';syncFields();imageReferences.open(f.id);return;}if(f.kind==='plane'){chooseConstructionPlane(f);return;}if(f.kind==='cadop'){stage='model';selected=null;syncFields();if(f.spec?.type==='linkedCopy'){linkedCopies.open(f.spec.id);return;}if(f.spec?.type==='tSlotFrame'){tSlotFrameController.open(f.spec.target,f);return;}if(f.spec?.type==='form'){openFormTool(f);return;}if(isSectionSplit(f)){openSectionSplitEdit(f.id);return;}if(['storageTray','dovetail','offsetHinge','motionSetup','ratchet'].includes(f.spec?.type)){partWorkshop.open(f.spec.type,[],f);return;}if(f.spec?.type==='assemblyMate'){assemblyController.open(f);return;}if(f.spec?.type==='assemblyRelease'){assemblyController.open();return;}if(f.spec?.type==='reinforcementRibLayout'){getRibAutoLayout().open(f);return;}if(f.spec?.type==='reinforcementRibSupport'){getReinforcementRib().open(f.spec.target,f);return;}if(f.spec?.type==='printSupport'){getPrintSupport().open(f.spec.target,f);return;}if(['printLayout','printLayoutPlan'].includes(f.spec?.type)){printLayoutController.open(f);return;}if(f.spec?.type==='snapLid'){snapLidController.open(f);return;}if(f.spec?.type==='slideLid'){slideLidController.open(f);return;}if(f.spec?.type==='cylinderHinge'){cylinderHingeController.open(f);return;}if(f.spec?.type==='freeScrew'){openFreeScrew(f);return;}if(f.spec?.type==='nutPocket'){openNutPocket(f.spec.sourceBody,f);return;}if(f.spec?.type==='threadMate'){threadMateController.open(f.spec.target,f);return;}if(f.spec?.type==='ballJoint'){ballJointController.open(f);return;}if(f.spec?.type==='qrCode'){qrCodeController.open(f.spec,f);return;}if(f.spec?.type==='simpleBoss'){simpleBossController.open(f.spec,f);return;}if(f.spec?.type==='bossJoint'){bossJointController.open(f);return;}if(f.spec?.type==='honeycomb'){honeycombController.open(f.spec.target,f);return;}if(f.spec?.type==='svgWrap'){svgWrapController.open(null,f);return;}if(f.spec?.type==='fillet'){filletHistory.open(f.id,filletBodyId);return;}if(f.spec?.type==='shell'){openShellEdit(f.id);return;}if(f.spec?.type==='circular'){backgroundUI(()=>openCircularEdit(f.id));return;}if(f.spec?.type==='revolve'){backgroundUI(()=>openRevolveEdit(f.id));return;}if(f.spec?.type==='pipe'){backgroundUI(()=>openPipeEdit(f.id));return;}if(f.spec?.type==='enclose'){backgroundUI(()=>openEncloseEdit(f.id));return;}if(f.spec?.type==='coilJoint'){backgroundUI(()=>openCoilJointEdit(f.id));return;}notify(f.name+'：元に戻す、またはボディを選んで次の操作を行えます');return;}stage=f.kind==='sketch'?'sketch':'extrusion';if(f.kind==='sketch'){activeSketchGroup=f.groupId;editingSketchGroup=f.groupId;notifySketchEntered(f.groupNumber);}else enteredSketchNumber=null;fillForm(f);if(enteringSketch)viewSketchGroup(f);renderTree();showMeasurement(f,edgeIndex);}
-function setProject(next,{record=true,extruded=[],inheritConstraints=true,keepTextEditor=false,dimensions=namedDimensions,rules,progressive=false,opening=false,openingMeshes,displayStream}={}){
+function setProject(next,{record=true,extruded=[],inheritConstraints=true,keepTextEditor=false,dimensions=namedDimensions,rules,progressive=false,opening=false,openingMeshes,openingBodies,displayStream}={}){
  const beforeProject=features;
- validateSolidBoundaryLinks(next);guardSolidBoundaryEdits(next,features);partWorkshop?.close();if(inheritConstraints){next=inheritSketchConstraintSwitch(next,features);next=inheritBodyNames(inheritBodyColors(next,features),features);}next=reconcileSketchConstraints(next,features);const constrained=solveSketchConstraints(next,{before:features}),constraintStart=earliestSketchChange(next,constrained);if(constraintStart<next.length&&next.slice(constraintStart+1).some(f=>['cadop','extrusion'].includes(f.kind)))throw Error('拘束により他の線も変わります。スケッチ拘束の画面から変更するか、スケッチを再編集してください');next=constrained;for(const f of next)if(f.kind==='sketch')validateFeature(f);if(!keepTextEditor)textSketchController?.close();sketchMoveTool?.cancel();closeSolidFaceMenu();next=hideExtrudedSketches(inheritSketchHistoryGroups(assignSketchGroups(next)),extruded);selectedRegions=[];patternCenter=null;if(next.length>150)throw Error('工程数は150までです');selectedFace=null;selectedBody=null;selectedSurface=null;clearEdgeSelection();if(!needsBackgroundSketchAnalysis(next))findRegions(next,localSketchReuse);const added=next.at(-1),verifyCut=record&&next.length>features.length&&added?.operation==='cut'&&!added.cadResult;const generated=rebuildDisplay(next,record||inheritConstraints,verifyCut?added.target:undefined,openingMeshes?.ids);if(verifyCut){const before=meshes.get(added.target),after=generated.get(added.target);if(before&&after&&volume(before.geometry)-volume(after.geometry)<=Math.max(1e-6,volume(before.geometry)*1e-8))throw Error('切り取り形状がボディと重なっていません。対象ボディ・方向・深さを確認してください');}if(record){past.push(historySnapshot());if(past.length>40)past.shift();future=[];}$('center-pattern').hidden=true;$('measurement').hidden=true;filletGridReference.clear();next=remapBodyFaceColors(next,generated,inheritConstraints?meshes:null);features=record?restoreHistory(next,features):ownedProjectCopy(next,openingMeshes);namedDimensions=dimensions;if(rules!==undefined)setDimensionRules(rules);renderBodies(generated,{progressive,displayStream});modified=!opening;renderTree();
+ validateSolidBoundaryLinks(next);guardSolidBoundaryEdits(next,features);partWorkshop?.close();if(inheritConstraints){next=inheritSketchConstraintSwitch(next,features);next=inheritBodyNames(inheritBodyColors(next,features),features);}next=reconcileSketchConstraints(next,features);const constrained=solveSketchConstraints(next,{before:features}),constraintStart=earliestSketchChange(next,constrained);if(constraintStart<next.length&&next.slice(constraintStart+1).some(f=>['cadop','extrusion'].includes(f.kind)))throw Error('拘束により他の線も変わります。スケッチ拘束の画面から変更するか、スケッチを再編集してください');next=constrained;for(const f of next)if(f.kind==='sketch')validateFeature(f);if(!keepTextEditor)textSketchController?.close();sketchMoveTool?.cancel();closeSolidFaceMenu();next=hideExtrudedSketches(inheritSketchHistoryGroups(assignSketchGroups(next)),extruded);selectedRegions=[];patternCenter=null;if(next.length>150)throw Error('工程数は150までです');selectedFace=null;selectedBody=null;selectedSurface=null;clearEdgeSelection();if(!needsBackgroundSketchAnalysis(next))findRegions(next,localSketchReuse);const added=next.at(-1),verifyCut=record&&next.length>features.length&&added?.operation==='cut'&&!added.cadResult;const generated=openingBodies?.take(next)||rebuildDisplay(next,record||inheritConstraints,verifyCut?added.target:undefined,openingMeshes?.ids);if(verifyCut){const before=meshes.get(added.target),after=generated.get(added.target);if(before&&after&&volume(before.geometry)-volume(after.geometry)<=Math.max(1e-6,volume(before.geometry)*1e-8))throw Error('切り取り形状がボディと重なっていません。対象ボディ・方向・深さを確認してください');}if(record){past.push(historySnapshot());if(past.length>40)past.shift();future=[];}$('center-pattern').hidden=true;$('measurement').hidden=true;filletGridReference.clear();next=remapBodyFaceColors(next,generated,inheritConstraints?meshes:null);features=record?restoreHistory(next,features):ownedProjectCopy(next,openingMeshes);namedDimensions=dimensions;if(rules!==undefined)setDimensionRules(rules);renderBodies(generated,{progressive,displayStream});modified=!opening;renderTree();
  solidContinuation?.committed(beforeProject,record);
 }
 function applyFeature(){assertExtrusionReady();resolveAutoCut();assertExtrusionReady();if(stage==='extrusion'&&!selected)return applyCADExtrusion();if(stage==='extrusion'&&!selected&&selectedRegions.length>1){const batch=regionExtrusions(current(),selectedRegions,$('viewport-combine').value==='join');for(const f of batch)validateFeature(f);setProject([...features,...batch],{extruded:batch});finishExtrusionCommand(batch[0]);return {ids:batch.map(f=>f.id),bodies:meshes.size};}if(selected&&features.slice(features.findIndex(f=>f.id===selected)+1).some(f=>f.kind==='cadop'))throw Error('後続のCAD操作があります。元に戻してから寸法を変更してください');if(stage==='model'||pendingExtrude)throw Error('閉じた領域を選択してください');const f=current();validateFeature(f);if(features.length>=150&&!selected)throw Error('工程数は150までです。');const next=copyHistoryForEdit(features);let boundaryFill=null;if(selected)next[next.findIndex(x=>x.id===selected)]=f;else{const copies=drawingLineCopies(f);for(const [index,item] of copies.entries()){if(index){item.id=crypto.randomUUID();validateFeature(item);}next.push(item);}if(f.kind==='sketch'){boundaryFill=solidBoundaryFill?.complete(f);if(boundaryFill)next.push(...boundaryFill.added);}}setProject(next,{extruded:f.kind==='extrusion'?[f]:[]});finishSketch(false);selected=f.id;draftTouched=false;renderTree();$('editor-title').textContent='工程を編集';$('apply').textContent='変更を適用';$('delete').hidden=false;dropPreview();syncFields();dropPreview();$('status').textContent=stage==='sketch'?'スケッチを確定しました。押し出しを選ぶと立体化できます。':'形状を更新しました';if(f.kind==='extrusion'){finishExtrusionCommand(f);}else notify($('status').textContent);return {id:f.id,bodies:meshes.size,boundaryFill};}
@@ -2896,10 +2896,10 @@ const projectLoadPreview=createProjectLoadPreview({
  onChoose:()=>chooseProjectFile(),
  async onOpen(item){
   const current=()=>item.request===toolCancelRevision&&!projectFileTarget.busy&&(item.read===undefined||item.read===projectReadRevision);
-  if(!current())return;
+  if(!current()){item.openingBodies?.dispose();return;}
   notify('モデルを表示しています…');
   await new Promise(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)));
-  if(!current())return;
+  if(!current()){item.openingBodies?.dispose();return;}
   const end=beginWork('ファイルを開く・表示');
   try{
    projectDrafts?.leave();projectDrafts?.begin(item.draftSource,item.next);
@@ -2912,7 +2912,8 @@ const projectLoadPreview=createProjectLoadPreview({
    if(displayStream)displayStream.resident=item.displayCheck?.resident?.checks;
    delete host.dataset.displayStream;
    const openingMeshes=openingDisplayMeshes(item.next,item.displayCheck?.resident?.records||item.displayCheck?.records);
-   setProject(item.next,{record:false,opening:true,openingMeshes,displayStream,inheritConstraints:false,dimensions:item.dimensions,progressive:item.progressive||'dense'});
+   host.dataset.openingSlices=String(item.openingBodies?.turns||0);
+   setProject(item.next,{record:false,opening:true,openingMeshes,openingBodies:item.openingBodies,displayStream,inheritConstraints:false,dimensions:item.dimensions,progressive:item.progressive||'dense'});
    host.dataset.displayReuse=item.cacheResult||'none';
    loadDrawingState(item.drawingData);dimensionMeasure?.loadState(item.measurementData);
    selected=null;chosenRegion=null;regionPayload=null;stage='model';pendingExtrude=false;
@@ -2935,18 +2936,22 @@ const projectLoadPreview=createProjectLoadPreview({
    }else notify(item.displayRepair?.count?'作業データを読み込み、'+item.displayRepair.count+'ボディの面の表示を修復しました（寸法・履歴は保持）':item.displayRepair?.warnings?.length?'作業データを読み込みました。一部の表示確認を完了できませんでした':'作業データを読み込みました');
    end();
   }catch(error){end(workOutcome(error));notify('読み込みできません: '+error.message);}
+  finally{item.openingBodies?.dispose();}
  }
 });
 function displayStatistics(repair,verified=false){
  return {count:repair.records.length,warnings:repair.warnings,reusedParts:repair.reusedParts||0,
+  placedParts:repair.placedParts||0,routedParts:repair.routedParts||0,engineWarm:!!repair.engineWarm,engineBytes:repair.engineBytes||0,quickBatches:repair.quickBatches||0,
   lanes:repair.lanes||0,batches:repair.batches||0,reusedPackets:repair.reusedPackets||0,residentParts:repair.residentParts||0,
   learnedParts:repair.learnedParts||0,deferredParts:repair.deferredParts||0,fallbacks:repair.fallbacks||0,wholeFile:!!verified};
 }
-const projectDisplayVerifier=new KernelClient();
+import {displayEngineIdleMs,canKeepDisplayEngine,cancelDisplayVerification} from './display-engine.js';
+const projectDisplayVerifier=new KernelClient(undefined,{idleTimeoutMs:displayEngineIdleMs});
+document.addEventListener('visibilitychange',()=>{if(document.hidden)projectDisplayVerifier.releaseIfIdle();});
 async function verifyLoadedProjectDisplay(original,displayCheck,stream,source=original){
  const installed=new WeakMap(),resident=displayCheck?.resident?.checks;
  let alreadyShown=0;
- projectDisplayVerifier.reset();
+ cancelDisplayVerification(projectDisplayVerifier);
  const documentRevision=projectDocumentRevision,finishPreparation=projectCompactor.beginPreparation(original);
  let live=original,settled=false;
  const signal=detailController.signal;
@@ -2970,10 +2975,11 @@ async function verifyLoadedProjectDisplay(original,displayCheck,stream,source=or
   const view=watchDisplayView(controls,()=>displayView(camera,meshes,selectionBodyIds(),hiddenBodies),
    next=>{if(current())projectDisplayVerifier.updateDisplayView(next);});
   const packet=await projectDisplayVerifier.run(source,{type:'repairProjectDisplay',prepareSave:'early',
-   displayTicket:displayCheck?.ticket,streamDisplay:!!stream,view:view.initial},{
+   displayTicket:displayCheck?.ticket,streamDisplay:!!stream,directDetails:stream?.directSlots(),view:view.initial},{
    foreground:true,signal,onProgress({preparedSave,displayPart}){
     if(displayPart){
-     if(!current())return;
+     if(!current()){displayPart.port?.close();return;}
+     if(displayPart.port)return analyzeVerifiedPort(displayPart.port,signal,detailConcurrency());
      if(displayPart.resident&&resident){
       const f=original[displayPart.featureIndex],o=(f?.cadResult||f)?.outputs?.[displayPart.outputIndex];
       if(o&&resident.get(o.id)===displayPart.resident){
@@ -2988,7 +2994,10 @@ async function verifyLoadedProjectDisplay(original,displayCheck,stream,source=or
     if(current()&&!document.hidden)projectCompactor.prepare(live,preparedSave);
     finishPreparation();
    }
-  }).finally(()=>{view.close();projectDisplayVerifier.releaseIfIdle();});
+  }).then(result=>{
+   if(!canKeepDisplayEngine(result))projectDisplayVerifier.releaseIfIdle();
+   return result;
+  },error=>{projectDisplayVerifier.releaseIfIdle();throw error;}).finally(()=>view.close());
   if(!current())return;
   if(packet.reusedPackets)await stream?.settle();
   if(!current())return;
@@ -3067,7 +3076,14 @@ async function readProjectDocument(text,{deferDisplay=false}={}){
   signal?.throwIfAborted();
   const next=importBodyAppearance(applyProjectDisplayRepairs(validated,displayCheck?.resident?.records||repair.records),documentData.modelInfo);
   const cacheResult=await legacyRebuild.prepare(next,{signal,persist:true});
-  return {next,displayCheck,cacheResult:cacheResult||(displayCheck?.verified?(repair.records.length?'repaired':'verified'):null),preparedSave:repair.compacted,preview:repair.records.length?null:documentData.preview,
+  // Leave matching bodies in the existing renderer on a same-tab reopen.
+  const existing=meshes.size&&(displayCheck?.resident?.records||repair.records).some(({featureIndex,outputIndex})=>{
+   const feature=next[featureIndex];
+   return meshes.has((feature?.cadResult||feature)?.outputs?.[outputIndex]?.id);
+  });
+  const openingBodies=progressive&&!existing&&signal&&featureEnabled('incrementalDisplay')
+   ?await prepareOpeningBodies(next,signal):null;
+  return {next,displayCheck,openingBodies,cacheResult:cacheResult||(displayCheck?.verified?(repair.records.length?'repaired':'verified'):null),preparedSave:repair.compacted,preview:repair.records.length?null:documentData.preview,
    displaySource:progressive&&displayCheck?.ticket?validated:undefined,displayRepair:displayStatistics(repair,displayCheck?.verified)};
  }
  if(deferDisplay)return {...details,prepareDisplay};
@@ -7634,7 +7650,7 @@ $('move-tool').addEventListener('click',()=>{bodyDisplay?.stopExploded();if(edit
 
 // Cancel transient tools in one place so capture listeners cannot leave another selection active.
 function cancelAllTools(){cancelEditorOpen();publicSculpt?.cancelOpen?.();supportTool.cancel();selectionAssist?.reset();sketchProjection.close();ribRemovalController?.close();layoutHistoryRepair?.close();reinforcementRibController?.close();tSlotFrameController?.close();offsetExtrusionDialog?.close();formTool?.close();perpendicularSketchTool?.close(false);solidBoundaryFill?.close();sketchConnectionsView?.closeRepair();partWorkshop?.close();honeycombController?.close();dimensionMeasure?.close();outputDialog?.current?.cancel();printSupportController?.close();assemblyController?.close();stlInspection?.close();stlImport?.close();selectionLibrary?.cancel();textSketchController?.close();sketchMoveTool?.cancel();cancelExtrusionJoinConfirmation();faceExtrudeShortcut?.cancel();historyOrganizer?.close();workspaceImprovements?.beforeModelChange();qrCodeController?.close();simpleBossController?.close();printDimensionsView?.close();selectionPicker?.close();pointDistance.reset();bodyDisplay?.reset();
- ++toolCancelRevision;middleConfirm.cancel();projectLoadPreview.cancel();projectLibrary.cancel();kernelClient.reset();projectDisplayVerifier.reset();
+ ++toolCancelRevision;middleConfirm.cancel();projectLoadPreview.cancel();projectLibrary.cancel();kernelClient.reset();cancelDisplayVerification(projectDisplayVerifier);
  boxSelection?.cancel();cancelPanelDrags();cancelDialogDrags();moveTool?.cancel(true);imageReferences?.cancel();sectionControl?.cancel();drawingController?.cancel();
  if(extrusionDrag)endExtrusionDrag({pointerId:extrusionDrag.id});if(taperDrag)endTaperDrag({pointerId:taperDrag.id});
  if(shiftOrbit){const id=shiftOrbit.id;shiftOrbit=null;if(renderer.domElement.hasPointerCapture(id))renderer.domElement.releasePointerCapture(id);}

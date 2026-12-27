@@ -3,7 +3,7 @@ import {inspectStlMesh,closedIndexedMeshAtStlPrecision} from './stl-mesh-health.
 
 // 3MF edges share vertex indices, unlike STL's independent triangles. Merge
 // identical positions only, per part. Never bridge a gap with a distance tolerance.
-export function inspectIndexed3mfMesh(mesh,{verifiedVolume,confirmed}={}){
+export function inspectIndexed3mfMesh(mesh,{verifiedVolume,confirmed,removedFace}={}){
  const v=mesh?.vertices,t=mesh?.triangles;
  const positions=Array.isArray(v)||v instanceof Float64Array||v instanceof Float32Array;
  const indices=Array.isArray(t)||t instanceof Uint32Array||t instanceof Uint16Array||t instanceof Uint8Array;
@@ -17,7 +17,7 @@ export function inspectIndexed3mfMesh(mesh,{verifiedVolume,confirmed}={}){
   const x=t[i],y=t[i+1],z=t[i+2];
   if(!validMeshIndex(x,map.length)||!validMeshIndex(y,map.length)||!validMeshIndex(z,map.length))throw Error('3MFの三角形の参照先が不正です');
   const a=map[x],b=map[y],c=map[z];
-  if(zeroArea(vertices,a,b,c))continue;
+  if(zeroArea(vertices,a,b,c)){removedFace?.(i/3);continue;}
   triangles[kept++]=a;triangles[kept++]=b;triangles[kept++]=c;
   colors?.push(mesh.colors[i/3]);
  }

@@ -1,3 +1,4 @@
+import {displayPlacement} from './display-placement.js';
 import {takeDisplayInput} from './display-input.js';
 // Only the disposable, freshly restored repair records of a confirmed
 // opening can be handed over. They are independent from the saved input,
@@ -67,7 +68,9 @@ export function displayRepairRequest(features,ticket){
   }
   const vertices=new Float64Array(o.vertices),triangles=new Uint32Array(o.triangles);
   transfer.push(vertices.buffer,triangles.buffer);
-  entries.push({featureIndex,outputIndex,output:{id:o.id,brep:o.brep,displayMesh:o.displayMesh,vertices,triangles}});
+  const placement=displayPlacement(features[featureIndex],outputIndex);
+  entries.push({featureIndex,outputIndex,output:{id:o.id,brep:o.brep,displayMesh:o.displayMesh,vertices,triangles},
+   ...(typeof placement?.id==='string'?{placement}:{})});
  }
  return {entries,transfer};
 }

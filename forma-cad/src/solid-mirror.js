@@ -1,5 +1,6 @@
 import * as R from 'replicad';
 import * as THREE from 'three';
+import {rigidReflection} from './placement-mesh.js';
 import {nativeMirrorPlane} from './mirror-reference.js';
 import {fuseSolids} from './solid-fuse.js';
 
@@ -27,7 +28,7 @@ export function mirrorSolids(bodies,spec,emit,onProgress){
     finally{parts.forEach(part=>part.delete());}
    }
    const outputId=mode==='反転移動'?id:index?spec.id+'-mirror-'+index:spec.id;
-   emit(outputId,mirrored,id,{ids:[id],transform:shape=>shape.clone().mirror(plane),copyColor:outputId!==id});results.push({bodyId:id,outputId,action:mode==='反転移動'?'moved':'copied'});
+   emit(outputId,mirrored,id,{ids:[id],transform:shape=>shape.clone().mirror(plane),copyColor:outputId!==id},rigidReflection(n.toArray(),origin.toArray()));results.push({bodyId:id,outputId,action:mode==='反転移動'?'moved':'copied'});
   }finally{joined?.delete();mirrored?.delete();}
  }}finally{plane.delete();}
  return {...(exact?{mirrorPlane:exact}:{}),mirrors:results};

@@ -51,9 +51,9 @@ function estimatedBytes(value,limit){
  return bytes;
 }
 export class ExportRepairCache{
- constructor(maxBytes=64*1024*1024){this.maxBytes=maxBytes;this.entries=new Map();this.bytes=0;this.checks=maxBytes>=1024*1024?new Map():null;}
+ constructor(maxBytes=64*1024*1024,maxEntries=96){this.maxEntries=Math.max(1,maxEntries);this.maxBytes=maxBytes;this.entries=new Map();this.bytes=0;this.checks=maxBytes>=1024*1024?new Map():null;}
  get(key){const e=this.entries.get(key);if(!e)return null;this.entries.delete(key);this.entries.set(key,e);return structuredClone(e.value);}
- set(key,value){const bytes=estimatedBytes(value,this.maxBytes);if(bytes>this.maxBytes)return;this.delete(key);while(this.bytes+bytes>this.maxBytes||this.entries.size>=96)this.delete(this.entries.keys().next().value);this.entries.set(key,{value:structuredClone(value),bytes});this.bytes+=bytes;}
+ set(key,value){const bytes=estimatedBytes(value,this.maxBytes);if(bytes>this.maxBytes)return;this.delete(key);while(this.bytes+bytes>this.maxBytes||this.entries.size>=this.maxEntries)this.delete(this.entries.keys().next().value);this.entries.set(key,{value:structuredClone(value),bytes});this.bytes+=bytes;}
  delete(key){const old=this.entries.get(key);if(old){this.bytes-=old.bytes;this.entries.delete(key);}}
  clear(){this.entries.clear();this.bytes=0;this.checks?.clear();}
 }

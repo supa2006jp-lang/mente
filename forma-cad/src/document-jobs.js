@@ -43,7 +43,7 @@ export function encodeProjectDocument(document,{draft=false,...options}={}){
   const preview=await pendingPreview;
   const data=preview?{...document,preview}:document;
   const full=()=>perform(draft?drafts:files,{action:'encode',document:data,options:settings},()=>encode(data,settings));
-  if(draft||settings.compress)return full();
+  if(draft)return full();
   const plan=saves.prepare(data);
   if(!plan)return full();
   clearTimeout(releaseSave);

@@ -62,7 +62,7 @@ export function partitionDisplay(entries,count,cost=entry=>displayEstimate(entry
  if(!entries.length||count<1)return [];
  const byShape=new Map(),tier=classifier(view);
  for(const entry of entries){
-  const key=entry.output.brep;
+  const key=entry.family||entry.output.brep;
   if(!byShape.has(key))byShape.set(key,[]);
   byShape.get(key).push(entry);
  }
@@ -71,7 +71,7 @@ export function partitionDisplay(entries,count,cost=entry=>displayEstimate(entry
   const settings=new Set();
   for(const entry of batch){
    const key=JSON.stringify(entry.output.displayMesh||null);
-   if(!settings.has(key)){settings.add(key);weight+=cost(entry);}
+   if(entry.family||!settings.has(key)){settings.add(key);weight+=cost(entry);}
   }
   return {weight,batch,priority:tier(batch)};
  });
@@ -96,7 +96,9 @@ export function partitionDisplay(entries,count,cost=entry=>displayEstimate(entry
 
 export function scheduleDisplay(entries,count,cost,getView,quick){
  let view=getView?.();
- const batches=partitionDisplay(entries,Math.max(1,count*12),cost,view);
+ // Extra bins keep small visible groups from being tied to a long
+ // triangulation. Only the streaming path needs these early replies.
+ const batches=partitionDisplay(entries,Math.max(1,count*(quick&&count>1?32:12)),cost,view);
  const tier=classifier(view);
  const deferred=batches.reduce((n,b)=>n+(tier(b)>=2?b.length:0),0);
  if(quick&&batches.length>count){
@@ -106,19 +108,57 @@ export function scheduleDisplay(entries,count,cost,getView,quick){
   let i=0;
   while(i+1<batches.length&&tier(batches[i+1])===first)i++;
   if(i>=count){
-   const [last]=batches.splice(i,1),key=last.at(-1).output.brep;
-   const a=last.filter(e=>e.output.brep===key),b=last.filter(e=>e.output.brep!==key);
+   const [last]=batches.splice(i,1),key=last.at(-1).family||last.at(-1).output.brep;
+   const a=last.filter(e=>(e.family||e.output.brep)===key),b=last.filter(e=>(e.family||e.output.brep)!==key);
    if(b.length)batches.splice(i,0,b);
    batches.splice(count-1,0,a);
   }
  }
- function refresh(cursor){
-  const next=getView?.();
-  if(next===view||cursor>=batches.length-1)return;
-  view=next;
-  const rank=classifier(view);
-  const rest=batches.slice(cursor).map(batch=>({batch,p:rank(batch)})).sort((a,b)=>a.p-b.p);
-  for(const [i,row] of rest.entries())batches[cursor+i]=row.batch;
+ // Keep slow native jobs running on the helpers while the parent makes
+ // progress on many cheap visible parts. Stop borrowing that lane in time
+ // to finish the large tail. A selection always wins, even on a helper.
+ let rank=tier,shortWork=0,quickBatches=0;
+ const weights=new Map();
+ let budget=0;
+ if(quick&&batches.length>=Math.max(6,count*3)){
+  for(const batch of batches){
+   const sources=new Map();
+   let weight=0;
+   for(const e of batch){
+    const {brep,displayMesh}=e.output;
+    if(!sources.has(brep))sources.set(brep,new Set());
+    const seen=sources.get(brep),key=JSON.stringify(displayMesh||null);
+    if(!seen.has(key)){seen.add(key);weight+=cost?cost(e):displayEstimate(e.output);}
+   }
+   weights.set(batch,weight);
+   if(rank(batch)===1)budget+=weight;
+  }
+  budget*=count===1 ? .14 : .65/count;
  }
- return {batches,deferred,refresh};
+ function refresh(cursor,helper){
+  const next=getView?.();
+  if(cursor>=batches.length-1)return;
+  if(next!==view){
+   view=next;
+   rank=classifier(view);
+   const rest=batches.slice(cursor).map(batch=>({batch,p:rank(batch)})).sort((a,b)=>a.p-b.p);
+   for(const [i,row] of rest.entries())batches[cursor+i]=row.batch;
+  }
+  if(helper||!budget||shortWork>=budget||cursor<count||batches.length-cursor<=count*2||
+    count===1&&cursor%3!==1||rank(batches[cursor])!==1)return;
+  let best=cursor,score=0;
+  for(let i=cursor;i<batches.length&&rank(batches[i])===1;i++){
+   const group=batches[i],weight=weights.get(group);
+   if(weight>budget-shortWork)continue;
+   const efficiency=group.length/weight;
+   if(efficiency>score){best=i;score=efficiency;}
+  }
+  if(score){
+   const [picked]=batches.splice(best,1);
+   batches.splice(cursor,0,picked);
+   shortWork+=weights.get(picked);
+   quickBatches++;
+  }
+ }
+ return {batches,deferred,refresh,quickBatches:()=>quickBatches};
 }

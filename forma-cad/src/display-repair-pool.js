@@ -1,3 +1,4 @@
+import {groupDisplayPlacements} from './display-placement.js';
 import {displayReceipts} from './display-receipts.js';
 import {omitResidentMeshes} from './display-memory.js';
 import {displayMeasures,repairDisplayEntries,streamDisplayEntries,prepareDisplaySave} from './project-display-repair.js';
@@ -32,8 +33,8 @@ function remoteLane(){
  const worker=new Worker(self.location.href,{type:'module'});
  let serial=0;
  const run=batch=>{
-  const rows=batch.map(({featureIndex,outputIndex,output})=>({
-   featureIndex,outputIndex,measures:displayMeasures(output),
+  const rows=batch.map(({featureIndex,outputIndex,output,placement})=>({
+   featureIndex,outputIndex,placement,measures:displayMeasures(output),
    output:{brep:output.brep,displayMesh:output.displayMesh,id:output.id}
   }));
   return new Promise((resolve,reject)=>{
@@ -56,7 +57,7 @@ function remoteLane(){
      const records=p?p.slots.map(([featureIndex,outputIndex,k])=>({featureIndex,outputIndex,mesh:p.meshes[k]})):result.records;
      const expected=new Set(rows.map(slot));
      if(!records||records.some(r=>!r.mesh||!expected.delete(slot(r))))throw Error('表示形状が不足しています');
-     resolve({records,warnings:result.warnings,costs:result.costs});
+     resolve({records,warnings:result.warnings,costs:result.costs,placedParts:result.placedParts});
     }catch(error){reject(error);}
    };
    // Each batch only needs one reply. The parent streams the returned
@@ -79,7 +80,7 @@ export async function runDisplayBatches(batches,count,local,remote,makeLane=remo
   let work;
   try{
    while(cursor<batches.length){
-    refresh?.(cursor);
+    refresh?.(cursor,child);
     const i=cursor++,batch=batches[i];
     if(child){
      try{
@@ -91,7 +92,7 @@ export async function runDisplayBatches(batches,count,local,remote,makeLane=remo
     }else{
      results[i]=await local(batch);
      // Let pending replies run even when each individual job is short.
-     if(concurrency>1&&cursor<batches.length)await new Promise(resolve=>setTimeout(resolve,0));
+     if(concurrency>1&&cursor<batches.length)await (globalThis.scheduler?.yield?.()??new Promise(resolve=>setTimeout(resolve,0)));
     }
    }
   }finally{work?.close?.();}
@@ -118,6 +119,10 @@ export async function verifyDisplay(entries,spec,progress,{store=displayStore,ha
  const notify=spec.streamDisplay&&progress?progress:null;
  const receipts=notify&&spec.streamReceipts?displayReceipts():null;
  const emit=entry=>sendDisplayPart(notify,entry,receipts);
+ // Completed parts usually have a persisted viewport analysis too. Let
+ // them use the existing grouped key-only lookups, reserving direct
+ // analysis lanes for meshes which actually needed a new native check.
+ const cached=packet=>notify({...packet,cachedDisplay:true});
  const available=new Set(spec.available);
  let residentParts=0;
  for(const [i,entry] of entries.entries()){
@@ -131,16 +136,17 @@ export async function verifyDisplay(entries,spec,progress,{store=displayStore,ha
    if(receipts&&hit.mesh&&hit.check&&available.has(hit.check)){
     receipts.send(entry,hit.mesh,notify,hit.check);
     residentParts++;
-   }else if(notify)emit(entry);
+   }else if(notify)sendDisplayPart(cached,entry,receipts);
   }
  }
  const reusedParts=entries.length-pending.length;
  const early=spec.prepareSave==='early';
  const count=early?displayLanes(pending,hardware):1;
  const costs=displayWorkCosts(entries,plan,await prior);
- const {batches,deferred,refresh}=early
-  ?scheduleDisplay(pending,count,costs.cost,getView||(()=>spec.view),!!notify)
-  :{batches:pending.length?[pending]:[],deferred:0};
+ const grouped=groupDisplayPlacements(pending);
+ const {batches,deferred,refresh,quickBatches}=early
+  ?scheduleDisplay(grouped,count,costs.cost,getView||(()=>spec.view),!!notify)
+  :{batches:grouped.length?[grouped]:[],deferred:0};
  let current=reusedParts;
  const next=()=>progress?.({stage:'保存された面の表示を確認しています',current:++current,total:entries.length});
  const options={prepareSave:early?false:spec.prepareSave,measure:!!plan};
@@ -182,7 +188,7 @@ export async function verifyDisplay(entries,spec,progress,{store=displayStore,ha
  }
  const transferred=await prepareRepairTransfer({
   records,checked:entries.length,warnings,compacted:results[0]?.compacted,
-  reusedParts,residentParts,lanes,batches:batches.length,fallbacks,learnedParts:costs.learned(),deferredParts:deferred
+  reusedParts,residentParts,placedParts:results.reduce((n,r)=>n+(r.placedParts||0),0),lanes,batches:batches.length,quickBatches:quickBatches?.()||0,fallbacks,learnedParts:costs.learned(),deferredParts:deferred
  },ticket,store,plan);
  await saveCosts;
  return receipts?receipts.finish(transferred,records):omitResidentMeshes(transferred,spec.available);

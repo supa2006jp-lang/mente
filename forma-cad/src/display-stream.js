@@ -92,6 +92,12 @@ export function createDisplayStream(features,{eligible=()=>true}={}){
    bodies.set(id,{task,install,waiting});
    return waiting;
   },
+  directSlots(){
+   if(typeof MessageChannel!=='function'||typeof Worker!=='function')return [];
+   const result=[];
+   for(const [key,output] of slots)if(bodies.has(output.id))result.push(key);
+   return result;
+  },
   bind(options){
    signal=options.signal;apply=options.apply;
    // Wait for fit() before choosing the most useful provisional mesh. The
@@ -112,7 +118,7 @@ export function createDisplayStream(features,{eligible=()=>true}={}){
    }
    signal.addEventListener('abort',cleanup,{once:true});
   },
-  accept({featureIndex,outputIndex,mesh,receipt}){
+  accept({featureIndex,outputIndex,mesh,receipt,detail}){
    if(stopped||signal.aborted)return;
    const output=slots.get(featureIndex+':'+outputIndex),item=output&&bodies.get(output.id);
    if(!item||item.received)return;
@@ -131,7 +137,7 @@ export function createDisplayStream(features,{eligible=()=>true}={}){
       delete mesh.vertices;delete mesh.triangles;delete mesh.normals;
      }
      const record={featureIndex,outputIndex,mesh:data};
-     const installed=await item.install(data,lane,commit=>!stopped&&!signal.aborted&&apply(record,commit));
+     const installed=await item.install(data,lane,commit=>!stopped&&!signal.aborted&&apply(record,commit),detail);
      if(installed){item.done=true;shown++;}
     }catch{/* The authoritative result below handles any skipped packet. */}
    },bytes*2);

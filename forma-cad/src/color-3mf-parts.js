@@ -80,7 +80,7 @@ export async function prepareColor3mfParts(parts,{remesh,repair,isCurrent=()=>tr
   checkCurrent();
   if(reuse)rememberChecks(cache,result.proofs);
   checks=result.results;
-  onReuse?.(result.reused,result.sharedBodies);
+  onReuse?.(result.reused,result.sharedBodies,result.geometryReused);
  }
  let lastYield=performance.now();
  for(const [key,part] of parts.entries()){

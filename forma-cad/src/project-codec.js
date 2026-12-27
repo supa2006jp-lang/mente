@@ -137,9 +137,9 @@ async function gzipPieces(pieces,{maxBytes,allowBlobOnly}){
 
 // The worker owns this immutable job. It can regenerate the fragments for
 // the rare case where the ordinary file is smaller than the gzip envelope.
-export async function encodeWorkerProject(document,options,chunks){
- const packed=await gzipPieces(projectJsonPieces(document,chunks),options);
- return packed??encodeProjectParts([...projectJsonPieces(document,chunks)],{...options,compress:false});
+export async function encodeWorkerProject(document,options,chunks,pieces){
+ const packed=await gzipPieces(pieces??projectJsonPieces(document,chunks),options);
+ return packed??encodeProjectParts([...(pieces??projectJsonPieces(document,chunks))],{...options,compress:false});
 }
 
 // Ordinary saves remain version-1 JSON. Lightweight saves retain the complete

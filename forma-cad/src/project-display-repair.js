@@ -1,3 +1,4 @@
+import {placementBatch} from './verified-placement.js';
 import * as R from 'replicad';
 import {verifiedCadMesh} from './verified-cad-mesh.js';
 import {liveCadOutputs} from './project-display-data.js';
@@ -55,7 +56,8 @@ export async function streamDisplayEntries(entries,onProgress,options,send){
 }
 function* displaySteps(entries,onProgress,{prepareSave=false,measure=false}={}){
  const records=[],warnings=[],cache=new Map(),compacted=[],costs=[];
- let remaining=4*1024*1024;
+ const placements=placementBatch(entries);
+ let remaining=4*1024*1024,placedParts=0;
  function remember(entry,brep){
   if(!brep||brep.length>=entry.output.brep.length||brep.length>remaining)return;
   compacted.push({featureIndex:entry.featureIndex,outputIndex:entry.outputIndex,brep});
@@ -77,7 +79,10 @@ function* displaySteps(entries,onProgress,{prepareSave=false,measure=false}={}){
      const started=measure?performance.now():0;
      const shape=R.deserializeShape(output.brep).asShape3D();
     try{
-     const summary={},mesh=verifiedCadMesh(shape,output.displayMesh||undefined,{summary});
+     const summary={},copy=placements?.tryMesh(entry,shape,summary);
+     const mesh=copy||verifiedCadMesh(shape,output.displayMesh||undefined,{summary});
+     if(copy)placedParts++;
+     else placements?.remember(output,shape,mesh);
      reference={mesh,measures:summary.measures??displayMeasures(mesh)};
      shapes.set(key,reference);
      if(prepareSave==='reuse'&&remaining&&!alreadyCompact(output.brep)){
@@ -92,5 +97,5 @@ function* displaySteps(entries,onProgress,{prepareSave=false,measure=false}={}){
   }catch(error){warnings.push({bodyId:output.id,message:error.message});}
   yield records[before]||{featureIndex,outputIndex};
  }
- return {records,checked:entries.length,warnings,...(measure?{costs}:{}),...(prepareSave==='reuse'?{compacted}:{})};
+ return {records,checked:entries.length,warnings,...(placedParts?{placedParts}:{}),...(measure?{costs}:{}),...(prepareSave==='reuse'?{compacted}:{})};
 }

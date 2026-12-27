@@ -1,3 +1,6 @@
+import {fingerprint} from './display-store.js';
+import {projectByteLimit} from './project-limits.js';
+
 // A bounded comparison snapshot in the editor plus serialized fragments in
 // the worker. Never trust just a feature ID or object identity: coordinates
 // and nested settings can be changed in place between saves.
@@ -48,7 +51,7 @@ export function createSavePlanner({capacity=128*1024*1024}={}){
   const source=document?.features;
   if(!Array.isArray(source)||!source.length||!source.every(f=>typeof f?.id==='string')||
      new Set(source.map(f=>f.id)).size!==source.length)return;
-  const next=new Map(),budget={left:capacity},token=++serial,rows=[];
+  const next=new Map(),budget={left:capacity},token=++serial,rows=[],ids=source.map(f=>f.id);
   const features=source.map((feature,i)=>{
    const old=previous?.items.get(feature.id);
    const whole=old&&same(feature,old.value);
@@ -61,7 +64,8 @@ export function createSavePlanner({capacity=128*1024*1024}={}){
     try{
      const value=snapshot(feature,budget);
      if(budget.left>=0)item={index:i,size:start-budget.left,value};
-    }catch{budget.left=-1;}
+    }catch{/* An unusual or oversized row must not evict later rows. */}
+    if(!item)budget.left=start;
    }
    if(item)next.set(feature.id,item);
    rows.push({before:whole||keep.length?old.index:-1,keep,cache:!!item});
@@ -73,7 +77,9 @@ export function createSavePlanner({capacity=128*1024*1024}={}){
   });
   const job={document:{...document,features},parts:{base:previous?.token,token,rows}};
   function commit(response){
-   if(token===serial)previous=response?.savedToken===token?{items:next,token}:null;
+   if(token!==serial)return;
+   for(const index of response?.uncached||[])next.delete(ids[index]);
+   previous=response?.savedToken===token?{items:next,token}:null;
   }
   return {job,commit};
  }
@@ -102,12 +108,16 @@ function objectParts(object,encode){
 // Yield the same JSON as JSON.stringify for a version-1 project. Only walk
 // the mesh-bearing paths used by separateMeshBuffers. Other values retain
 // JSON's normal escaping, key order and undefined / null behaviour.
-export function* projectJsonPieces(document,chunks){
- const fields=new WeakMap(),path=new Set();
+function meshFields(chunks){
+ const fields=new WeakMap();
  for(const [owner,key,values] of chunks||[]){
   if(!fields.has(owner))fields.set(owner,new Map());
   fields.get(owner).set(key,values);
  }
+ return fields;
+}
+export function* projectJsonPieces(document,chunks){
+ const fields=chunks instanceof WeakMap?chunks:meshFields(chunks),path=new Set();
  function* numbers(values,transferred){
   yield '[';
   const batch=16384;
@@ -156,43 +166,125 @@ export function* projectJsonPieces(document,chunks){
   yield '}';
   path.delete(obj);
  }
- yield* record(document);
+ if(Array.isArray(document)){
+  yield '[';
+  for(let i=0;i<document.length;i++){
+   if(i)yield ',';
+   yield* record(document[i]);
+  }
+  yield ']';
+ }else yield* record(document);
 }
 
 // Worker lifetime is independent of the editor. A missing base must always
 // ask the caller for a complete document, never write an incomplete file.
 export function createSaveFragments({maxChars=160*1024*1024}={}){
  let current;
- return function assemble(document,{base,token,rows},{split=false}={}){
-  if(rows.some(row=>row.before>=0)&&(!current||current.token!==base))return;
-  let reused=0,retained=0,chars=0;
-  const next=[],features=['['];
-  for(let i=0;i<document.features.length;i++){
-   const {before,keep,cache}=rows[i],old=before>=0?current.items[before]:null;
-   let part;
-   if(keep===null){
-    part=old;reused++;
-   }else{
-    const fields={};
-    const pieces=objectParts(document.features[i],(k,value)=>{
-     if(!heavy.includes(k))return JSON.stringify(value);
-     if(keep.includes(k)){retained++;return fields[k]=old.fields[k];}
-     return fields[k]=JSON.stringify(value);
-    });
-    part={fields,pieces};
-   }
-   if(cache)next[i]=part;
-   if(i)features.push(',');
-   for(const piece of part.pieces){
-    if(cache)chars+=piece.length;
-    features.push(piece);
-   }
+ return function assemble(document,{base,token,rows},{split=false,stream=false,chunks}={}){
+  const prior=current;
+  if(rows.some(row=>row.before>=0&&(!prior||prior.token!==base||!prior.items[row.before])))return;
+  const index=stream&&meshFields(chunks);
+  const marker=Symbol('features');
+  const shell=objectParts(document,(k,v)=>k==='features'?marker:JSON.stringify(v));
+  let completed,sign=false;
+  function makePart(i,keep,old){
+   const fields={};
+   const pieces=objectParts(document.features[i],(k,value)=>{
+    if(!heavy.includes(k))return JSON.stringify(value);
+    if(keep.includes(k))return fields[k]=old.fields[k];
+    if(stream&&value!=null&&(k==='outputs'||k==='cadResult')){
+     return fields[k]=[...projectJsonPieces(value,index)];
+    }
+    return fields[k]=JSON.stringify(value);
+   });
+   return {fields,pieces};
   }
-  features.push(']');
-  const pieces=objectParts(document,(key,value)=>key==='features'?features:JSON.stringify(value));
-  // Only rows also retained by the editor count against the worker budget.
-  // Field references point at the same serialized strings in part.pieces.
-  current=chars<=maxChars?{items:next,token}:null;
-  return {...(split?{pieces}:{text:pieces.join('')}),savedToken:current?.token,reusedFeatures:reused,reusedFields:retained};
+  // Uncached rows get no retained JSON or model snapshot. For a repeat
+  // download compare their exact serialized contents, in order. Limit
+  // temporary allocations. Missing WebCrypto falls through to normal saving.
+  async function signature(pieces){
+   // A single curved part can exceed 30 MB. Bound each digest allocation
+   // and avoid splitting the surrogate pair of a non-BMP character.
+   const block=1024*1024,keys=[];
+   let text='';
+   try{
+    for(const piece of pieces){
+     for(let i=0;i<piece.length;){
+      const end=Math.min(piece.length,i+block-text.length);
+      text+=piece.slice(i,end);i=end;
+      if(text.length<block)continue;
+      const last=text.charCodeAt(block-1),keep=last>=0xd800&&last<=0xdbff;
+      keys.push(await fingerprint(keep?text.slice(0,-1):text));
+      text=keep?text.slice(-1):'';
+     }
+    }
+    if(text)keys.push(await fingerprint(text));
+    return keys.join('.');
+   }catch{return undefined;}
+  }
+  // Keep only one changed feature in flight during gzip. A plain save
+  // and a lightweight save can both consume the same immutable fragments.
+  function* generate(){
+   let reused=0,retained=0,chars=0;
+   const next=[],uncached=[],proofs=new Map();
+   for(const item of shell){
+    if(item!==marker){yield item;continue;}
+    yield '[';
+    for(let i=0;i<document.features.length;i++){
+     if(i)yield ',';
+     const {before,keep,cache}=rows[i],old=before>=0?prior.items[before]:null;
+     const part=keep===null?old:makePart(i,keep,old);
+     if(keep===null)reused++;
+     else retained+=keep.length;
+     if(cache){
+      const size=part.pieces.reduce((sum,p)=>sum+p.length,0);
+      if(size+chars<=maxChars){next[i]=part;chars+=size;}
+      else uncached.push(i);
+     }
+     if(sign&&!next[i]&&proofs.size<4096)proofs.set(i,signature(part.pieces));
+     yield* part.pieces;
+    }
+    yield ']';
+   }
+   completed={items:next,token,count:rows.length,uncached,proofs,reusedFeatures:reused,reusedFields:retained};
+  }
+  function commit(){
+   const {uncached,reusedFeatures,reusedFields}=completed;
+   current=uncached.length&&!completed.items.length&&!completed.archive?null:completed;
+   return {savedToken:current?.token,reusedFeatures,reusedFields,...(uncached.length?{uncached}:{})};
+  }
+  if(stream){
+   // A whole compressed Blob is safe only for the same ordered feature
+   // list AND byte-identical metadata, preview and output options.
+   const envelope=JSON.stringify(shell);
+   async function identical(mode){
+    if(!prior?.archive||prior.token!==base||prior.mode!==mode||
+       prior.count!==rows.length||prior.envelope!==envelope)return false;
+    for(const [i,row] of rows.entries()){
+     if(row.before===i&&row.keep===null)continue;
+     // Only a full fresh row can be compared to a previously uncached one.
+     if(row.before!==-1||row.keep?.length)return false;
+     const old=await prior.proofs.get(i);
+     if(!old||old!==await signature(makePart(i,[],null).pieces))return false;
+    }
+    return true;
+   }
+   return {pieces:{[Symbol.iterator]:generate},async encode(options,write){
+    const mode=JSON.stringify([projectByteLimit(options.maxBytes),!!options.allowBlobOnly,!!options.download]);
+    if(await identical(mode)){
+     const uncached=rows.flatMap((row,i)=>row.cache&&!prior.items[i]?[i]:[]);
+     completed={...prior,token,uncached,reusedFeatures:rows.length,reusedFields:0};
+     return {...prior.archive,...commit(),reusedArchive:true};
+    }
+    sign=options.allowBlobOnly&&envelope.length<=1024*1024&&!!globalThis.crypto?.subtle;
+    const result=await write(this.pieces);
+    if(result.compressed&&result.blob&&result.bytes<=96*1024*1024&&envelope.length<=1024*1024){
+     Object.assign(completed,{mode,envelope,archive:result});
+    }
+    return {...result,...commit()};
+   }};
+  }
+  const pieces=[...generate()];
+  return {...(split?{pieces}:{text:pieces.join('')}),...commit()};
  };
 }

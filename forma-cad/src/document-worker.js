@@ -1,3 +1,4 @@
+import {decodedFileCache} from './decoded-file.js';
 import {calculationVersion} from './calculation-version.js';
 import {omitResidentMeshes} from './display-memory.js';
 import {restoreDocumentBuffers,transferDocument} from './document-transfer.js';
@@ -38,7 +39,7 @@ export function displayPrefetch(store=displayStore,read=readDisplayCheck){
  }
  return {start,take};
 }
-const prefetch=displayPrefetch();
+const prefetch=displayPrefetch(),files=decodedFileCache();
 
 // Use one exact UTF-8 snapshot for the lookup and draft. Keep the previous
 // decoder's BOM and invalid-byte behaviour and avoid pinning very large files.
@@ -57,8 +58,11 @@ async function openingSource(input,options){
 }
 
 export async function processDocument({action,text,document,options,parts,chunks},version,lookup){
- if(action==='encode'&&options?.compress&&!parts&&!options.documentOnly&&!options.pendingPreview)
-  return encodeWorkerProject(document,options,chunks);
+ if(action==='encode'&&options?.compress&&!options.documentOnly&&!options.pendingPreview){
+  if(!parts)return encodeWorkerProject(document,options,chunks);
+  const plan=assemble(document,parts,{stream:true,chunks});
+  return plan?plan.encode(options,pieces=>encodeWorkerProject(document,options,chunks,pieces)):{needFull:true};
+ }
  if(chunks)restoreDocumentBuffers(chunks);
  if(action==='encode'&&parts){
   const result=assemble(document,parts,{split:true});
@@ -82,9 +86,19 @@ export async function processDocument({action,text,document,options,parts,chunks
  const identity=version&&typeof text==='string'&&text.length<=projectByteLimit(options?.maxBytes)&&
   (text.includes('"brep"')||text.includes('"forma-cad-compressed"'))
   ?optionalStore(()=>fingerprint(source.bytes||text),3000).then(hash=>{
-   if(hash&&options?.draftSource)lookup?.start('verified:'+version+':'+hash);
+   if(hash&&options?.draftSource)lookup?.start('verified:'+version+':'+hash,!!source.bytes);
    return hash;
   }):null;
+ // Only a well-formed, complete UTF-8 snapshot from a real file is
+ // eligible. Filename, modification time and file size alone prove nothing.
+ if(source.bytes&&identity&&lookup?.files?.possible(source.bytes.byteLength)){
+  const hash=await identity;
+  const hit=hash&&lookup.files.get('verified:'+version+':'+hash,source.bytes.byteLength,options.maxBytes);
+  if(hit){
+   hit.draftSource={...hit.draftSource,file:new Blob([source.bytes],{type:'application/json'})};
+   return hit;
+  }
+ }
  const decoded=await decodeProjectDocument(text,options);
  if(version&&Array.isArray(decoded.document?.features)&&decoded.document.features.some(f=>
   (f?.cadResult?.outputs||f?.outputs)?.some?.(o=>o?.brep))){
@@ -103,13 +117,13 @@ export async function processDocument({action,text,document,options,parts,chunks
 }
 if(typeof self!=='undefined'&&typeof document==='undefined')self.onmessage=async({data:{id,payload}})=>{
  try{
-  let opening;
+  let opening,cacheable=false;
   const result=await processDocument(payload,calculationVersion,{
-   start:key=>{opening=prefetch.start(key);},take:prefetch.take
+   start:(key,validBytes)=>{opening=prefetch.start(key);cacheable=validBytes;},take:prefetch.take,files
   });
   if(payload.action==='decode'||payload.action==='restoreDraft'){
-   const wire=transferDocument(result);
-   const draft=result.draftSource&&optionalStore(()=>describeDraftSource(wire.payload,wire.payload.chunks),1000);
+   const wire=result.decodedReuse?{payload:result}:transferDocument(result);
+   const draft=result.decodedReuse?Promise.resolve(result.draftSource):result.draftSource&&optionalStore(()=>describeDraftSource(wire.payload,wire.payload.chunks),1000);
    let prepareKeys;
    if(opening&&wire.payload.chunks&&opening.key===result.displayKey){
     // Never hold the first view for an IndexedDB miss or a slow disk.
@@ -128,7 +142,8 @@ if(typeof self!=='undefined'&&typeof document==='undefined')self.onmessage=async
     if(seed)wire.payload.draftSource=seed;
     else delete wire.payload.draftSource;
    }
-   self.postMessage({id,result:wire.payload},wire.transfer||[]);
+   const retained=result.decodedReuse||cacheable&&payload.action==='decode'&&files.remember(wire.payload);
+   self.postMessage({id,result:wire.payload},retained?[]:wire.transfer||[]);
    if(prepareKeys)opening.inputKeys=prepareKeys();
    return;
   }

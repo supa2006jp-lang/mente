@@ -130,8 +130,9 @@ export function createProjectLoadPreview({onOpen,onChoose}){
  const status=document.createElement('p'),open=q('project-preview-open');
  status.id='project-preview-status';status.setAttribute('role','status');status.hidden=true;
  q('project-preview-details').after(status);
- function clear(){
+ function clear(committing=false){
   const previous=pending;pending=null;
+  if(committing!==true)previous?.item.openingBodies?.dispose();
   previous?.controller?.abort();
   image.hidden=true;image.onerror=null;image.removeAttribute('src');
   status.hidden=true;status.textContent='';open.disabled=false;
@@ -140,14 +141,14 @@ export function createProjectLoadPreview({onOpen,onChoose}){
  function commit(){
   if(!pending?.ready||!dialog.open)return;
   const {item}=pending,restoreSupport=!!item.supportFailure&&q('project-preview-support-restore').checked;
-  clear();dialog.close();onOpen({...item,restoreSupport});
+  clear(true);dialog.close();onOpen({...item,restoreSupport});
  }
  async function prepare(entry,prepareDisplay){
   const controller=entry.controller=new AbortController();
   status.textContent='形状を確認しています。先に「このファイルを開く」を押せます。';status.hidden=false;
   try{
    const data=await prepareDisplay(controller.signal);
-   if(pending!==entry||!dialog.open)return;
+   if(pending!==entry||!dialog.open){data.openingBodies?.dispose();return;}
    entry.controller=null;
    Object.assign(entry.item,data);entry.ready=true;
    status.hidden=true;

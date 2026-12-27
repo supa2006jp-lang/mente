@@ -185,6 +185,20 @@ export class KernelClient {
   if(data.progress){
    if(pending.supportSuperseded)return;
    const part=data.progress.displayPart;
+   if(part?.port){
+    // A port carries only a receipt until the analysis worker returns the
+    // original mesh. Let other progress run; join outstanding deliveries
+    // before validating the final receipt. A miss uses the normal full retry.
+    const {port,...slot}=part;
+    const routes=pending.routes??=new Set();
+    const job=Promise.resolve().then(()=>pending.onProgress?.(data.progress)).then(reply=>{
+     if(!reply?.mesh||this.worker!==worker||this.pending.get(data.id)!==pending)return;
+     if(reply.detail)pending.routedParts=(pending.routedParts||0)+1;
+     this.receive(worker,{id:data.id,progress:{displayPart:{...slot,mesh:reply.mesh,detail:reply.detail}}});
+    }).catch(()=>{}).finally(()=>{routes.delete(job);port.close();});
+    routes.add(job);
+    return;
+   }
    if(part){
     if(part.resident){
      part.mesh=displayMemory.get(part.resident);
@@ -197,6 +211,11 @@ export class KernelClient {
    const progress=pending.filletGuard.progress(data.progress);
    activity(this,data.id,pending,'progress',{progress});pending.onProgress?.(progress);return;
   }
+  if(!data.error&&pending.routes?.size){
+   Promise.all([...pending.routes]).then(()=>this.receive(worker,data));
+   return;
+  }
+  if(pending.routedParts&&data.result)data.result.routedParts=pending.routedParts;
   clearTimeout(pending.timer);pending.filletGuard?.clear();
   if(data.result?.needDisplayGeometry&&pending.payload.spec?.type==='repairProjectDisplay'){
    if(pending.fullGeometry){this.reset(Error('表示用の形状を再確認できませんでした'));return;}

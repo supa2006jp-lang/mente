@@ -13,6 +13,17 @@ import {viewportQuery} from './viewport-persistence.js';
 const makeLane=()=>jobWorker(()=>versionedWorker('viewport-analysis-worker.js'));
 const analysis=makeLane(),lanes=[analysis];
 const warmed=new WeakMap();
+const routed=[];
+export async function analyzeVerifiedPort(port,signal,capacity){
+ // Share the same bounded lanes as normal jobs. Prefer the least busy one.
+ let lane=0;
+ for(let i=1;i<capacity;i++)if((routed[i]||0)<(routed[lane]||0))lane=i;
+ routed[lane]=(routed[lane]||0)+1;
+ try{
+  const worker=lanes[lane]??=makeLane();
+  return await worker.run(()=>({payload:{displayPort:port},transfer:[port]}),{signal});
+ }finally{routed[lane]--;port.close();}
+}
 const count=g=>(g.index?.count??g.attributes.position.count)/3;
 export function denseBody(g){return count(g)>=2048;}
 function key(g){

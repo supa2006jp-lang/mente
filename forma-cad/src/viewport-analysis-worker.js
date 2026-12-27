@@ -1,3 +1,4 @@
+import {receiveDisplayMesh,verifiedViewportInput} from './display-routing.js';
 import {calculationVersion} from './calculation-version.js';
 import {buildPickingIndex} from './mesh-picking.js';
 import {displayIndex} from './viewport-simplify.js';
@@ -62,14 +63,23 @@ export function analyzeViewport(payload){
 }
 if(typeof self!=='undefined'&&typeof document==='undefined')self.onmessage=async({data:{id,payload}})=>{
  try{
-  const result=payload.viewportQueries?{viewportResults:await cachedViewportBatch(payload.viewportQueries,calculationVersion)}:
-   payload.related?analyzeRelated(payload.related):await cachedViewport(payload,calculationVersion,async data=>{
-    const detail=analyzeViewport(data);
-    if(!data.warmOnly)detail.level=await displayIndex(data);
-    return detail;
-   });
+  const compute=request=>cachedViewport(request,calculationVersion,async data=>{
+   const detail=analyzeViewport(data);
+   if(!data.warmOnly)detail.level=await displayIndex(data);
+   return detail;
+  });
   const buffers=new Set();
-  for(const row of result.viewportResults||[result]){
+  let result;
+  if(payload.displayPort){
+   const mesh=await receiveDisplayMesh(payload.displayPort);
+   let detail;
+   try{detail=await compute(verifiedViewportInput(mesh));}
+   catch{/* The editor can always prepare the outline locally. */}
+   result={mesh,detail};
+   for(const a of [mesh.vertices,mesh.triangles,mesh.normals])buffers.add(a.buffer);
+  }else result=payload.viewportQueries?{viewportResults:await cachedViewportBatch(payload.viewportQueries,calculationVersion)}:
+   payload.related?analyzeRelated(payload.related):await compute(payload);
+  for(const row of result.viewportResults||[result.detail||result]){
    for(const a of [row.positions,row.native,row.level?.index,row.picking?.indirectBuffer,...(row.picking?.roots??[])])if(a)buffers.add(a.buffer);
   }
   self.postMessage({id,result},[...buffers]);

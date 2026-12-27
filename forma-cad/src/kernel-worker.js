@@ -1,3 +1,4 @@
+import {forwardDisplayMesh} from './display-routing.js';
 import {calculationVersion} from './calculation-version.js';
 import {startDrawingSession} from './drawing-projection-store.js';
 import {verifyDisplay,sendDisplayPart} from './display-repair-pool.js';
@@ -14,7 +15,7 @@ import {meshCombinePreview} from './combine-mesh-preview.js';
 import {autoRepairStl} from './stl-auto-repair.js';
 import {repairPrintModel} from './print-model-repair.js';
 import init from '../node_modules/replicad-opencascadejs/dist/replicad_single.js';
-import {setOC} from 'replicad';
+import {setOC,getOC} from 'replicad';
 import {runOperation,runOperationSteps} from './kernel.js';
 import {PhaseTimings,withPhaseTimings,barrierTimingRequest} from './phase-timings.js';
 import {cancelledCadJob} from './cad-steps.js';
@@ -53,7 +54,12 @@ self.onmessage=({data})=>{
  activeSupport=job;
  let timing;
  let lastStage,lastFace;
+ const direct=data.spec?.streamReceipts&&data.spec.directDetails?.length?
+  new Set(data.spec.directDetails):null;
  function progress(update){
+  const part=update.displayPart;
+  if(direct&&!update.cachedDisplay&&part?.mesh&&direct.has(part.featureIndex+':'+part.outputIndex)&&
+    forwardDisplayMesh(part,(displayPart,ports)=>self.postMessage({id:data.id,progress:{displayPart}},ports)))return;
   if(update.layoutCheckpoint){self.postMessage({id:data.id,layoutCheckpoint:update.layoutCheckpoint});return;}
   const face=update.supportFace?.number;
   if(update.stage&&update.stage===lastStage&&face===lastFace&&Object.keys(update).every(k=>k==='stage'||k==='supportFace'))return;
@@ -83,11 +89,16 @@ self.onmessage=({data})=>{
   if(data.type==='displayShard'||data.spec?.type==='repairProjectDisplay'){
    const job=activeDisplay={id:data.id,view:data.spec?.view};
    try{
+    const engineWarm=!!ready;
     const result=data.type==='displayShard'
      ?await prepareRepairTransfer(data.stream?
       await streamDisplayEntries(data.displayEntries,null,{measure:true},entry=>sendDisplayPart(progress,entry)):
       repairDisplayEntries(data.displayEntries,null,{measure:true}))
      :await verifyDisplay(data.displayEntries??liveCadOutputs(data.features),data.spec,progress,{ensureReady,getView:()=>job.view});
+    if(data.spec?.type==='repairProjectDisplay'&&!result.needDisplayGeometry){
+     result.engineWarm=engineWarm;
+     result.engineBytes=ready?getOC().wasmMemory?.buffer?.byteLength||getOC().HEAPU8?.byteLength||0:0;
+    }
     self.postMessage({id:data.id,result},repairBuffers(result.packed));
    }finally{activeDisplay=null;}
    return;

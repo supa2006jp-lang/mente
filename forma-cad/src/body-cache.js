@@ -77,5 +77,5 @@ export function cachedBody(key,build,reserved=null){
  if(key.startsWith('brep:'))projectionSources.set(result.shape,key.slice(5));
  return result;
 }
-export function rememberBody(brep,shape){const result=cachedBody('brep:'+brep,()=>shape.clone());result.shape.delete();}
+export function rememberBody(brep,shape){const result=cachedBody('brep:'+brep,()=>shape.clone());result.shape.delete();return result.token;}
 export function clearBodyCache(){for(const entry of entries.values())entry.shape.delete();entries.clear();recent.clear();bytes=clock=0;bodyCacheStats.hits=bodyCacheStats.misses=0;}

@@ -36,6 +36,23 @@ export function bambuA1MiniProject(swatches,printProfile){
  project.flush_volumes_vector=swatches.flatMap(()=>[unload,load]);
  const purge=preset.project.flush_volumes_matrix[1];
  project.flush_volumes_matrix=swatches.flatMap((_,i)=>swatches.map((__,j)=>i===j?'0':purge));
- if(profile){const min=Number(project.min_layer_height?.[0]||.02),max=Number(project.max_layer_height?.[0]||profile.nozzleDiameter);if(profile.layerHeight<min||profile.layerHeight>max)throw Error('このノズルの積層ピッチは '+min+'〜'+max+' mmです。印刷条件を変更してください。');project.layer_height=String(profile.layerHeight);project.wall_loops=String(Math.max(2,Math.ceil(profile.minWall/profile.nozzleDiameter)));project.print_settings_id='FORMA CAD '+profile.material+' '+profile.nozzleDiameter+' / '+profile.layerHeight;project.inherits_group=[variant.project.print_settings_id,...Array(count).fill(variant.filament.filament_settings_id),variant.project.printer_settings_id];}
+ if(profile){
+  const min=Number(project.min_layer_height?.[0]||.02),max=Number(project.max_layer_height?.[0]||profile.nozzleDiameter);
+  if(profile.layerHeight<min||profile.layerHeight>max)throw Error('このノズルの積層ピッチは '+min+'〜'+max+' mmです。印刷条件を変更してください。');
+  // Keep the actual system printer, process and filament IDs. Record the
+  // project's overrides separately so Studio can update the stock presets
+  // without replacing the user's chosen layer height, walls or PETG bed.
+  const overrides={layer_height:String(profile.layerHeight),wall_loops:String(Math.max(2,Math.ceil(profile.minWall/profile.nozzleDiameter)))};
+  const process=Object.keys(overrides).filter(k=>project[k]!==overrides[k]);
+  Object.assign(project,overrides);
+  const filament=['textured_plate_temp','textured_plate_temp_initial_layer']
+   .filter(k=>project[k]?.[0]!==undefined&&project[k][0]!==variant.filament[k]).join(';');
+  // The base preset is Generic PLA. The PETG overlay names the filament
+  // but has no filament_ids field of its own.
+  const materialId={'Generic PETG @BBL A1M':'GFG99','Generic PLA @BBL A1M':'GFL99'}[variant.filament.filament_settings_id];
+  if(materialId)project.filament_ids=Array(count).fill(materialId);
+  project.inherits_group=Array(count+2).fill('');
+  project.different_settings_to_system=[process.join(';'),...Array(count).fill(filament),''];
+ }
  return project;
 }
