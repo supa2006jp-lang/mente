@@ -47,7 +47,11 @@ export function createSelectionSwitch({project,choose,highlight}){
    finally{ref.switching=false;}
   }};
  }
- return {remember,options};
+ async function selectWall(hit){
+  remember(null);
+  await choose({kind:'face',bodyId:hit.object.userData.bodyId,hit});
+ }
+ return {remember,options,selectWall};
 }
 
 export function dockRight(x,width,panelWidth,gap=28){
@@ -98,13 +102,16 @@ export function solidDock({host,panel,nav,meshes,camera,project}){
 
 const setting='forma.solid.continue.v1';
 export function createSolidContinuation({history,restore,ready,available}){
- let enabled=true,pending=null,waiting=null;
+ let enabled=true,pending=null,waiting=null,latestRevision=null;
  try{enabled=localStorage.getItem(setting)!=='off';}catch{}
  function remember(ids){
   pending=enabled&&ids?.length?{ids:[...ids],before:history()}:null;
  }
  function committed(before,record){
   const plan=pending;pending=waiting=null;
+  const after=history();
+  latestRevision=record&&Array.isArray(before)&&after.length>before.length&&
+   !before.some(f=>f.id===after.at(-1)?.id)?new WeakSet([after]):null;
   if(!record||!plan||plan.before!==before||!enabled)return;
   resume(plan.ids);
  }
@@ -121,7 +128,9 @@ export function createSolidContinuation({history,restore,ready,available}){
   if(ids.length)restore(ids);
  }
  function cancel(){pending=waiting=null;}
- return {remember,committed,cancel,update,resume,get enabled(){return enabled;},set enabled(on){
+ return {remember,committed,cancel,update,resume,
+  latest:revision=>latestRevision?.has(revision)&&revision===history()?revision.at(-1):null,
+  get enabled(){return enabled;},set enabled(on){
   enabled=on;if(!on)cancel();
   try{localStorage.setItem(setting,on?'on':'off');}catch{}
  }};

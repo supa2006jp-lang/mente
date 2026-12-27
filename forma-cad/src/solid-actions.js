@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {basisFor} from './frames.js';
+import {cadFaceGroup} from './face-selection.js';
 import {commandAvailability} from './command-selection.js';
 import {commandInScope,selectionScope} from './solid-suggestions.js';
 import {solidActionTargets} from './solid-action-targets.js';
@@ -206,7 +207,7 @@ export function solidCommands(ctx){
   const label=button.textContent.trim();
   if(!label)continue;
   used.add(aliases[id]||id);
-  items.push({id,label,button,group:controlGroup(id),keywords:button.title+(id==='hole'?' 皿ねじ キャップボルト 座ぐり 長穴 新規':'')});
+  items.push({id,label,button,group:controlGroup(id),keywords:button.title+' '+(directory.find(t=>t.id===id)?.keywords||'')+(id==='hole'?' 皿ねじ キャップボルト 座ぐり 長穴 新規':'')});
  }
  const edits=solidHistory(history,ids);
  for(const [group,id,label,mode,keywords=''] of tools){
@@ -244,19 +245,53 @@ export function matchSolidCommands(items,query){
  });
 }
 
+const stockCommands=new Set(['slide-lid-tool','ball-joint-tool','cylinder-hinge-tool','honeycomb-tool','direct-coil-joint']);
+const directory=tools.concat([
+ ['select','extrude','押し出し','plane','押出し'],['select','sketch-on-face-grid','スケッチ','plane','この面にスケッチ'],
+ ['holes','thread-selected-surface','ねじ','cylinder','ねじ山 めねじ おねじ ねじ化'],
+ ['select','mirror-selected-face','面をミラー','plane'],['select','color-selected-faces','面の色','face','面を着色'],
+ ['select','align','面を合わせる','plane','面合わせ']
+]).map(([,id,label,mode,keywords])=>({id,label,mode,keywords}));
+function searchedTool(query){
+ const text=normalize(query.trim());
+ if(!text)return;
+ const hits=matchSolidCommands(directory,query);
+ return hits.find(i=>normalize(i.label)===text)||hits[0];
+}
+
+// Offer only a change of selection on the original ray. Never execute a
+// command from a stale search result or bypass pairing / stock checks.
+export function searchSwitch(ctx,query,actions,choices,lookup){
+ const scope=selectionScope(ctx);
+ if(!scope||ctx.ids.length!==1||!choices)return;
+ if(matchSolidCommands(actions,query).some(a=>!a.editId&&!a.thread&&!a.holeId))return;
+ const tool=searchedTool(query);
+ if(!tool||commandInScope(tool.id,scope)||actions.some(a=>a.id===tool.id||normalize(a.label)===normalize(tool.label)))return;
+ const {id,mode,label}=tool;
+ const kind=scope==='face'?'body':'face',candidate=choices.get(kind);
+ if(!candidate||candidate.bodyId!==ctx.ids[0])return;
+ if(kind==='body'){
+  if(['pair','pairSelect','snapPair'].includes(mode)&&ctx.count<2)return;
+  if(mode==='circle'||mode==='fillets'&&!hasBodyFillet(ctx.history,ctx.ids))return;
+  const control=lookup(id);
+  if(!control||control.disabled||control.getAttribute('aria-disabled')==='true'||mode==='restore'&&control.hidden)return;
+  if((mode==='snapPair'||mode==='pairSelect'||stockCommands.has(id))&&solidActionTargets(ctx).excluded?.has(id))return;
+ }else{
+  const hit=candidate.hit;
+  const cylinder=candidate.key?.includes(':cylinder:')||hit?.object?.geometry&&
+   cadFaceGroup(hit.object.geometry,hit.faceIndex)?.cylinder;
+  const curved=cylinder||candidate.label?.startsWith('曲面');
+  if(id==='align'&&ctx.count<2||mode==='plane'&&curved||mode==='cylinder'&&!cylinder||mode==='pull'&&curved&&!cylinder)return;
+ }
+ return {kind,candidate,label};
+}
+
 // Explain a missing search result without putting disabled commands in the
 // list or allowing a favourite to bypass selection and visibility rules.
 export function missingActionHint(ctx,query,actions){
  const text=normalize(query.trim());
  if(!text)return '';
- const extra=[
-  ['select','extrude','押し出し','','押出し'],['select','sketch-on-face-grid','スケッチ','','この面にスケッチ'],
-  ['holes','thread-selected-surface','ねじ','','ねじ山 めねじ おねじ'],
-  ['select','align','面を合わせる','','面合わせ']
- ];
- const entries=tools.concat(extra).map(([,id,label,mode,keywords])=>({id,label,mode,keywords}));
- const hits=matchSolidCommands(entries,query);
- const match=hits.find(i=>normalize(i.label)===text)||hits[0];
+ const match=searchedTool(query);
  if(/位置変更|穴の位置|同径|同じ直径/.test(text))return '「穴あけ」で作った穴の入口を選んでください。同径の一括変更には同じ部品に編集できる同径の穴が2個以上必要です。';
  if(/すぽいと|加工をこぴー|加工だけ削除/.test(text))return '元の加工を選びます。穴の入口、ねじ面、フィレットまたは面取りの面をクリックしてください。';
  if(/平行な辺/.test(text))return '同じ部品に平行な辺が2本以上あるとき、直線の辺を1本選んでください。';

@@ -46,13 +46,13 @@ body:has(#canvas-host > .hole-snap-guide:not([hidden])):has(#canvas-host canvas:
    docking, pointer offsets and the bottom toolbar still share coordinates. */
 #measurement:has(> #solid-actions:not([hidden])):not([data-collapsed]) {
  --menu-scale:.75; width:min(calc(312px * var(--menu-scale)),100% - 32px);
- max-height:min(48%,calc(100% - var(--measurement-bottom) - 12px));
- padding:4.5px 6px; gap:2.25px; z-index:8;
+ max-height:min(calc(64% * var(--menu-scale)),calc(100% - var(--measurement-bottom) - 12px));
+ padding:calc(6px * var(--menu-scale)) calc(8px * var(--menu-scale)); gap:calc(3px * var(--menu-scale)); z-index:8;
 }
 #measurement:has(> #solid-actions:not([hidden])):not([data-collapsed]) > * { zoom:var(--menu-scale); }
 /* Keep the canvas visible and let the list use as many columns as fit.
    Inline editing keeps its compact layout and separate scrolling. */
-#measurement:has(> #solid-actions[data-flat]:not([hidden]) .solid-overview:not([hidden])):not([data-collapsed]) {
+#measurement:has(> #solid-actions[data-flat]:not([hidden]) .solid-overview:not([hidden]),> #solid-actions[data-organizing]):not([data-collapsed]) {
  width:calc(clamp(304px,46%,580px) * var(--menu-scale)); max-width:calc(100% - 26px); z-index:20!important;
  max-height:calc((100% - var(--measurement-bottom,60px) - 16px) * var(--menu-scale));
 }
@@ -430,4 +430,89 @@ body:has(#canvas-host > .hole-snap-guide:not([hidden])):has(#canvas-host canvas:
  #canvas-host[data-solid-mode=hole] .solid-action-guide { top:66px; }
  #canvas-host[data-solid-mode=hole] .solid-preview-caption { top:auto; bottom:65px; }
 }
+/* Keep the native opening editor, but summarize the body and measurement once. */
+#measurement:has(> #solid-actions:not([hidden])) :is(#measurement-face-body,#measurement-title,#measurement-angle,#selected-surface-type),
+#measurement:has(> #solid-actions:not([hidden])) > #measurement-length:empty,
+#measurement:has(> #solid-actions:not([hidden])) > #measurement-length:not(:has(*)) { display:none!important; }
+#measurement:has(> #solid-actions:not([hidden])) > #measurement-length:has(*) { font-size:0; }
+#measurement > #measurement-length > .measurement-face-detail { font-size:12px; }
+#measurement #solid-actions .solid-owner {
+ display:inline-block; max-width:46%; vertical-align:bottom; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+ margin-right:7px; padding-right:7px; border-right:1px solid #99c7d1; color:#19405a;
+}
+#measurement-header :is(.solid-scale,.solid-organize-open) { display:none; }
+#measurement:not([data-collapsed]):has(> #solid-actions:not([hidden])) #measurement-header .solid-scale,
+#measurement:not([data-collapsed]):has(> #solid-actions:not([hidden]) .solid-overview:not([hidden])) #measurement-header .solid-organize-open:not([hidden]) {
+ display:inline-flex; width:auto; flex:none; min-width:0; min-height:25px; height:25px; padding:2px 5px;
+ font:inherit; color:#12546b; background:#f5fbfd; border:1px solid #a1c2cd; border-radius:5px; cursor:pointer; color-scheme:light;
+}
+#measurement #solid-actions .solid-command-icon {
+ display:inline-grid; place-items:center; flex:0 0 16px; height:16px; width:16px;
+ font:500 16px/1 system-ui,sans-serif; pointer-events:none; color:inherit;
+}
+#measurement #solid-actions .solid-command-icon::before { content:attr(data-glyph); }
+#measurement #solid-actions .solid-command-icon:not([data-glyph])::before { content:none; }
+#measurement #solid-actions .solid-command-icon svg { width:16px; height:16px; margin:0; }
+#measurement #solid-actions button[data-detail] { position:relative; padding-left:25px; }
+#measurement #solid-actions button[data-detail] .solid-command-icon { position:absolute; top:5px; left:5px; }
+/* Reveal the pin without making the label shift under the pointer. Keyboard
+   focus also reveals the star. It stays visible on touch-only devices. */
+@media (hover:hover) and (pointer:fine) {
+ #measurement #solid-actions .solid-row:has(.solid-pin[aria-pressed=false]) { position:relative; gap:0; }
+ #measurement #solid-actions .solid-row > button:first-child:has(+ .solid-pin[aria-pressed=false]) {
+  border:1px solid #b4cbd4; border-radius:5px; padding-right:19px;
+ }
+ #measurement #solid-actions .solid-row > button.solid-pin[aria-pressed=false] {
+  position:absolute; right:1px; top:1px; bottom:1px; min-height:0; min-width:18px; width:18px; height:auto;
+  border-width:0 0 0 1px; border-radius:0 4px 4px 0; font-size:14px; opacity:0;
+ }
+ #measurement #solid-actions .solid-row:is(:hover,:focus-within) > button.solid-pin[aria-pressed=false] { opacity:1; }
+}
+#measurement #solid-actions .solid-next { display:flex; gap:4px; align-items:center; flex-wrap:wrap; }
+#measurement #solid-actions .solid-next strong { color:#176550; padding:2px 5px; }
+#measurement #solid-actions .solid-next button:not(.solid-pin),
+#measurement #solid-actions button[data-search-target] {
+ width:auto; flex:1 1 auto; color:#155740; background:#e1f5e9; border-color:#99c7b1; font-weight:600;
+}
+#measurement #solid-actions .solid-next button:hover,#measurement #solid-actions button[data-search-target]:hover { background:#c9eada; }
+#measurement #solid-actions button[data-search-target] { grid-column:1/-1; }
+#measurement #solid-actions .solid-other-items[popover] {
+ position:fixed; inset:auto; margin:0; box-sizing:border-box; padding:0 8px 9px; overflow:auto; overscroll-behavior:contain;
+ color:#17394f; background:#fffef8; border:1px solid #93b6c1; border-radius:8px;
+ box-shadow:0 6px 20px #182f4224; align-content:flex-start;
+}
+#measurement #solid-actions .solid-edge-options { flex:1 0 100%; min-width:0; color:#294e62; font-size:11.5px; }
+#measurement #solid-actions .solid-edge-options :is(.interior-edge-actions,#select-exterior-vertical-edges,#interior-edge-selection-status:empty) { display:none!important; }
+#measurement #solid-actions .solid-edge-options select { min-width:0; color:#18445b; background:white; border:1px solid #b4cbd4; }
+#measurement #solid-actions .solid-other-head { display:none; }
+#measurement #solid-actions [popover] .solid-other-head {
+ display:flex; position:sticky; top:0; z-index:2; flex:1 0 100%; align-items:center; justify-content:space-between;
+ padding:6px 0; background:#fffef8; border-bottom:1px solid #c9d8dc;
+}
+#measurement #solid-actions .solid-other-head button { min-height:24px; width:auto; padding:2px 8px; }
+#measurement #solid-actions button.solid-other-toggle[data-side=right]::after { transform:rotate(-45deg); }
+#measurement #solid-actions button.solid-other-toggle[data-side=left]::after { transform:rotate(135deg); }
+#measurement #solid-actions[data-organizing] > .solid-size { display:none; }
+#measurement:has(> #solid-actions[data-organizing]) #measurement-header .solid-organize-open { display:none; }
+#measurement #solid-actions .solid-organize { display:grid; gap:6px; min-width:0; }
+#measurement #solid-actions :is(.solid-organize-head,.solid-organize-controls) {
+ display:flex; flex-wrap:wrap; align-items:center; gap:4px; position:sticky; z-index:2; padding:4px 0; background:#fffef6;
+}
+#measurement #solid-actions .solid-organize-head { top:var(--measurement-header-height,34px); }
+#measurement #solid-actions .solid-organize-controls { bottom:-5px; border-top:1px solid #b5d1d6; }
+#measurement #solid-actions .solid-organize-controls span { flex:1 0 100%; color:#07586b; font-weight:600; }
+#measurement #solid-actions .solid-organize button { width:auto; flex:1 1 auto; padding:4px 6px; }
+#measurement #solid-actions .solid-organize-head button:last-child,
+#measurement #solid-actions .solid-organize button[aria-pressed=true] { background:#086b7d; color:white; border-color:#055b70; }
+#measurement #solid-actions .solid-organize-tip { color:#496674; font-size:11.5px; line-height:1.5; }
+#measurement #solid-actions .solid-arrange-group {
+ display:flex; flex-wrap:wrap; gap:5px; margin-bottom:6px; padding:6px; min-height:50px; background:#edf7fa; border:1px dashed #a3c4cf; border-radius:6px;
+}
+#measurement #solid-actions .solid-arrange-group strong { flex:1 0 100%; }
+#measurement #solid-actions .solid-arrange-group[data-zone=other] { background:#f4f3ee; }
+#measurement #solid-actions button[data-arrange] { cursor:grab; scroll-margin-block:85px 70px; }
+#measurement #solid-actions button[data-arrange]::before { content:"⠿"; opacity:.72; }
+#measurement #solid-actions [data-drop=before] { box-shadow:-4px 0 #ef872a; }
+#measurement #solid-actions [data-drop=after] { box-shadow:4px 0 #ef872a; }
+#measurement #solid-actions [data-drop=end] { outline:2px solid #ef872a; }
 `;
