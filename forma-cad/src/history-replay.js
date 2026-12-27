@@ -4,6 +4,7 @@ import {validateSolidBoundaryLinks,guardSolidBoundaryEdits} from './solid-bounda
 import {refreshPipePath} from './pipe-path.js';
 import {solveSketchConstraints,earliestSketchChange} from './sketch-constraints.js';
 import {findRegions} from './regions.js';
+import {fillRectangleGap,gapSources} from './extrusion-gap.js';
 import {filletSuppressionState,isFilletBodySuppressed,filletBodyTargets} from './fillet-state.js';
 import {basisFor,worldPoint} from './frames.js';
 import {depthToGridPlane} from './extrusion-extent.js';
@@ -43,6 +44,13 @@ function remapFillet(before,after,spec,previous,remap){
  return {...mapped,edges:[...spec.edges.filter(edge=>restored.has(edge.bodyId)),...mapped.edges]};
 }
 export function refreshRegion(region,before,after){
+ if(region?.gapFill){
+  const sources=gapSources(region),updated=sources.map(r=>refreshRegion(r,before,after));
+  if(updated.every((r,i)=>r===sources[i]))return region;
+  const joined=fillRectangleGap(updated);
+  if(!joined)throw Error('長方形の位置や形が変わり、隙間を埋められません。同じ平面で、平行な辺が向かい合うようにしてください。');
+  return joined;
+ }
  if(region?.overlapSource){
   let source=refreshRegion(region.overlapSource,before,after);if(source===region.overlapSource)return region;
   const old=region.overlapSource,oldBasis=basisFor(old),nextBasis=basisFor(source);

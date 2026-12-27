@@ -14,10 +14,10 @@ export function sketchExtrusionProgress(features,extrusions=[]){
   if(f.profileOffset<0)continue;
   if(f.overlapOnly&&!f.unextrudedOnly)continue;
   if(f.region.overlapSource)continue; // A partial section leaves the original outline unfinished.
-  for(const sourceId of f.region.sourceIds||[]){
+  for(const region of f.region.gapFill?.sources||[f.region])for(const sourceId of region.sourceIds||[]){
    const source=byId.get(sourceId);if(!source)continue;
    const id=groupKey(source);if(!completed.has(id))completed.set(id,new Set());
-   completed.get(id).add(f.region.id);
+   completed.get(id).add(region.id);
   }
  }
  return new Map([...groups].map(([id,members])=>{

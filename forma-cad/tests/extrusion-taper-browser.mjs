@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import {defaults} from '../src/geometry.js';
+import {decodeProjectDocument} from '../src/project-codec.js';
 import {chromium} from 'playwright';
 import http from 'node:http';
 import fs from 'node:fs/promises';
@@ -26,11 +27,13 @@ try{
 
  const rect={...defaults,id:'s',name:'四角',kind:'sketch',width:40,height:30,groupId:'g',groupNumber:1};
  async function load(features){await page.locator('#file').setInputFiles({name:'taper.forma.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({format:'forma-cad',version:1,features}))});await page.locator('#project-preview-open').click();await page.waitForFunction(()=>!document.getElementById('project-load-preview').open);await page.locator('#fit').click();}
- async function save(){const event=page.waitForEvent('download');await page.locator('#save').click();return JSON.parse(await fs.readFile(await(await event).path(),'utf8'));}
+ async function save(){const event=page.waitForEvent('download');await page.locator('#save').click();return (await decodeProjectDocument(await fs.readFile(await(await event).path(),'utf8'))).document;}
  async function preview(){await page.waitForFunction(()=>document.getElementById('canvas-host').dataset.extrusionPreviewCount==='1'&&!document.getElementById('viewport-depth-error').textContent,null,{timeout:30000});}
  async function confirm(){await page.locator('#extrude-distance button[type=submit]').click();await page.locator('#extrude-distance').waitFor({state:'hidden',timeout:30000});}
  await load([rect]);await page.locator('[data-view=top]').dispatchEvent('keydown',{key:'Enter'});await page.waitForTimeout(150);
  const r=await canvas.boundingBox(),state=JSON.parse(await page.locator('#canvas-host').getAttribute('data-camera-state')),c=new THREE.OrthographicCamera(-100*r.width/r.height,100*r.width/r.height,100,-100,.1,100000);c.position.fromArray(state);c.quaternion.fromArray(state,3);c.zoom=state[7];c.updateProjectionMatrix();c.updateMatrixWorld(true);const q=new THREE.Vector3(8,0,0).project(c);await page.mouse.click(r.x+(q.x+1)*r.width/2,r.y+(1-q.y)*r.height/2);await page.locator('#solid-tool').click();await page.locator('#extrude-distance').waitFor();
+ assert.equal(await page.locator('#viewport-fill-gap-label').isVisible(),false,'a single rectangle has no gap');
+ await page.locator('#extrude-distance [data-guide-view=detail]').click();
  await page.locator('#viewport-taperReference').selectOption('normal');
  assert.equal(await page.locator('#viewport-taper-angle').inputValue(),'0');await page.locator('[data-view=iso]').click();await page.locator('#viewport-depth').fill('10');await page.locator('#viewport-taper-angle').fill('10');assert.equal(await page.locator('#taperAngle').inputValue(),'10');await preview();await page.screenshot({path:'.sites-runtime/extrusion-taper.png'});await confirm();
  let data=await save(),f=data.features.at(-1);assert.equal(f.taperAngle,10);assert.ok(f.cadResult.outputs[0].brep);const vertices=f.cadResult.outputs[0].vertices,top=[];for(let i=0;i<vertices.length;i+=3)if(Math.abs(vertices[i+2]-10)<1e-5)top.push(vertices[i]);assert.ok(Math.abs(Math.max(...top)-Math.min(...top)-(40+20*Math.tan(Math.PI/18)))<.001);

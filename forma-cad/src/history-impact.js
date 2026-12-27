@@ -7,6 +7,7 @@ export function featureReads(feature){
  if(feature.sketchMirrorLink?.enabled){add(feature.sketchMirrorLink.source.featureId);add(feature.sketchMirrorLink.axis.featureId);}
  if(feature.solidBoundaryLink?.enabled){add(feature.solidBoundaryLink.bodyId);add(feature.solidBoundaryLink.sourceIds);}
  add(feature.endPlane?.bodyId);add(feature.gridExtentPlane?.bodyId);add(spec.pinTarget);add(spec.lidTarget);
+ for(const r of feature.region?.gapFill?.sources||[]){add(r.sourceIds);add(r.bodyId);add(r.cadFace?.bodyId);add(r.gridSourceBodyId);}
  for(const key of ['target','targets','cutTargets','other','others','path','sourceBody'])add(spec[key]);
  for(const ref of [...(spec.edges||[]),...(spec.faces||[]),spec.face,spec.rim,spec.placement,spec.source,spec.destination].filter(Boolean))add(ref.bodyId);
  for(const region of [feature.region,spec.region,...(spec.sections||[])].filter(Boolean)){add(region.sourceIds);add(region.bodyId);add(region.gridSourceBodyId);add(region.cadFace?.bodyId);add(region.overlapTargets);add(region.overlapSource?.sourceIds);}

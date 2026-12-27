@@ -8,6 +8,9 @@ export function faceExtrusionRegions(entries,resolve=entry=>entry.plane){
 }
 
 export function regionExtrusions(template,regions,join=false){
+ // The bridged outline already contains both selected regions. Use the
+ // very same tool for preview, boundary snapping, join inspection and OK.
+ if(template.region?.gapFill)return [template];
  const batch=regions.map((r,i)=>({...template,id:crypto.randomUUID(),name:template.name+' '+(i+1),region:structuredClone(r),...(r.overlapSource?{overlapOnly:template.mode!=='thin',overlapTargets:[...r.overlapTargets]}:{}),plane:r.plane,frame:r.frame,x:r.plane==='YZ'?r.offset:0,y:r.plane==='XZ'?r.offset:0,z:r.plane==='XY'?r.offset:0}));
  // Each solid face uses its outline at command entry. Earlier members must
  // not enlarge a neighbouring face before that face's tool is constructed.

@@ -26,6 +26,7 @@ import {basisFor,frameMatrix,validateFrame,worldPoint} from './frames.js';
 import {retainCadCoordinates,preciseGeometry,cadPosition} from './cad-coordinates.js';
 import {sketchPoints,planeCoordinates} from './regions.js';
 import {extrudeRegion,validateRegion} from './regions.js';
+import {gapSources} from './extrusion-gap.js';
 import * as THREE from 'three';
 import {validateFrameBox} from './t-slot-frame.js';
 import {Brush,Evaluator,ADDITION,SUBTRACTION} from 'three-bvh-csg';
@@ -73,7 +74,7 @@ export function validateFeature(f){
  if(f.profile==='line'&&f.mode!=='thin') throw Error('直線には薄い押し出しを使用してください。');
  if(f.profile==='point'&&f.kind!=='sketch')throw Error('点は押し出せません');
  if(f.kind==='sketch'&&f.profile==='region')throw Error('領域は押し出し工程にのみ使用できます');
- if(f.profile==='region'){validateRegion(f.region);if(f.region.plane!==f.plane)throw Error('領域の平面が一致しません');}
+ if(f.profile==='region'){validateRegion(f.region);if(f.region.gapFill)gapSources(f.region);if(f.region.plane!==f.plane)throw Error('領域の平面が一致しません');}
  if(f.mode==='thin'&&f.profile!=='line'&&f.profile!=='region'){
   const inward=f.side==='inside'?f.wall:f.side==='center'?f.wall/2:0;
   if((f.profile==='circle'?f.diameter:Math.min(f.width,f.height))-2*inward<0.1) throw Error('壁厚が大きすぎます。内側に0.1mm以上の空間を残してください。');
