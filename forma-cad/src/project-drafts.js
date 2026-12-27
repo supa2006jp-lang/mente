@@ -19,10 +19,10 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
  dialog.innerHTML='<h3>前回の作業を復元</h3><p>このブラウザーに自動保存した下書きです。</p><p data-status role="status"></p><div data-list></div><button type="button" data-close>閉じる</button>';
  document.body.append(dialog);
  const list=dialog.querySelector('[data-list]'),status=dialog.querySelector('[data-status]');
- let id=crypto.randomUUID(),replaceId=null,latest=null,last=null,timer=null,queue=Promise.resolve(),restoring=false;
+ let id=crypto.randomUUID(),replaceId=null,latest=null,last=null,timer=null,queue=Promise.resolve(),restoring=null;
 
  async function refresh(){
-  const rows=(await store.list()).filter(row=>row.id!==id).sort((a,b)=>b.savedAt-a.savedAt);
+  const rows=(await store.list()).filter(row=>row.id!==id&&row.id!==replaceId).sort((a,b)=>b.savedAt-a.savedAt);
   button.hidden=!rows.length;
   list.replaceChildren();
   for(const entry of rows){
@@ -33,15 +33,16 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
    load.type=remove.type='button';load.textContent='この作業を復元';remove.textContent='破棄';
    load.onclick=async()=>{
     if(restoring)return;
-    restoring=true;load.disabled=remove.disabled=true;
+    restoring=entry.id;load.disabled=remove.disabled=true;
     try{
      const snapshot=await store.readDraft(entry.id);
      const text=await restoreDraft(snapshot);
      if(!text)throw Error('下書きが見つかりません');
      await restore(snapshot.entry,text,()=>dialog.open);
+     if(replaceId===snapshot.entry.id)rememberRestored(snapshot.entry);
      dialog.close();notify('下書きから作業を復元しました');
     }catch(error){status.textContent=error.message;}
-    finally{restoring=false;load.disabled=remove.disabled=false;}
+    finally{restoring=null;load.disabled=remove.disabled=false;}
    };
    remove.onclick=async()=>{
     if(restoring||!window.confirm('この下書きを破棄しますか？'))return;
@@ -61,7 +62,7 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
   const generation=last,snapshot={...latest,source,index,document:index?.document||ownedProjectCopy(latest.document)};
   latest=null;
   enqueue(async()=>{
-   const {document,name,compressed,id:entryId,replaceId,index}=snapshot;
+   const {document,name,compressed,id:entryId,index}=snapshot;
    const token=crypto.randomUUID(),prior=base?.id===entryId?base:null;
    let encoded,plain;
    const full=()=>plain??=index?plainDraft(document):document;
@@ -88,7 +89,7 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
    }
    if(!written){
     if(encoded.delta)encoded=await encodeProjectDocument(full(),{compress:true,draft:true});
-    const save=()=>store.write({...entry,base:token,seeded:!!encoded.seed,bytes:encoded.bytes},encoded.text,{replaceId,seed:encoded.seed});
+    const save=()=>store.write({...entry,base:token,seeded:!!encoded.seed,bytes:encoded.bytes},encoded.text,{replaceId:snapshot.replaceId,seed:encoded.seed});
     try{await save();}catch(error){
      if(!encoded.seed)throw error;
      encoded=await encodeProjectDocument(full(),{compress:true,draft:true});await save();
@@ -106,7 +107,8 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
     indicator.title=new Date(snapshot.savedAt).toLocaleString('ja-JP');
    }
    const older=(await store.list()).sort((a,b)=>b.savedAt-a.savedAt).slice(5);
-   for(const row of older)await store.remove(row.id);
+   // A previous save may finish while the oldest draft is being opened.
+   for(const row of older)if(row.id!==replaceId&&row.id!==restoring&&row.id!==id)await store.remove(row.id);
   }).catch(error=>{
    status.textContent='下書きを保存できません：'+error.message;
    if(last===generation){last=null;indicator.hidden=false;indicator.textContent='下書き保存失敗';indicator.title=error.message;}
@@ -129,9 +131,24 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
   clearTimeout(timer);
   timer=setTimeout(flush,700);
  }
+ // The successful restore is already persisted. Keep that row until a
+ // real edit atomically replaces it or an explicit file save removes it.
+ // Capture only the ordinary observation key, never another geometry copy.
+ function rememberRestored(entry){
+  observe();
+  if(!last||last.id!==id)return;
+  clearTimeout(timer);timer=null;latest=null;
+  indicator.dataset.saveRevision=entry.patch||entry.base||entry.id;
+  indicator.dataset.saveMode='restored';
+  indicator.dataset.writtenBytes='0';
+  indicator.dataset.sourceReuse=String(!!entry.seeded);
+  indicator.hidden=false;
+  indicator.textContent='下書き保存済み';
+  indicator.title=new Date(entry.savedAt).toLocaleString('ja-JP');
+ }
  function leave(previousId=null){
   flush();
-  base=null;source=null;
+  base=null;source=null;last=null;
   id=crypto.randomUUID();replaceId=previousId;indicator.hidden=true;
   queue.then(refresh).catch(()=>{});
  }

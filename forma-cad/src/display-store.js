@@ -144,6 +144,27 @@ function promoteMany(keys,revision){
 }
 export const displayStore={
  readMany,writeMany,promoteMany,
+ readViewportMany:keys=>transact('readonly',({rows,settings,done})=>{
+  if(!settings.enabled)return;
+  const contents=new Map();
+  for(const key of new Set(keys)){
+   const request=rows.get(key);
+   request.onsuccess=()=>{if(request.result)contents.set(key,request.result);};
+  }
+  done({contents,revision:settings.revision});
+ }),
+ partHints:revision=>transact('readonly',({usage,settings,done})=>{
+  if(!settings.enabled||settings.revision!==revision)return;
+  const all=usage.getAll();
+  all.onsuccess=()=>{
+   const keys=new Set();
+   for(const {id,clean} of all.result){
+    if(typeof id==='string'&&id.startsWith('part:'))keys.add(id);
+    if(Array.isArray(clean))for(const pair of clean)if(Array.isArray(pair)&&typeof pair[0]==='string')keys.add(pair[0]);
+   }
+   done(keys);
+  };
+ }),
  // A hint only. Never deserialize mesh rows in the editor or trust a key
  // without the worker checking its own version and the complete result.
  viewportHints:()=>transact('readonly',({usage,settings,done})=>{

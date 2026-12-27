@@ -4,7 +4,7 @@ import {createSaveFragments} from './save-fragments.js';
 import {readDisplayCheck,repairBuffers} from './display-repair-store.js';
 import {encodeProjectDocument,encodeProjectParts,decodeProjectDocument,projectText} from './project-codec.js';
 import {fingerprint,optionalStore} from './display-store.js';
-import {createDraftEncoder,mergeDraft} from './draft-changes.js';
+import {createDraftEncoder,mergeDraftDocument} from './draft-changes.js';
 import {describeDraftSource,encodeSeededDraft} from './draft-seed.js';
 const draftEncoder=createDraftEncoder(),assemble=createSaveFragments();
 
@@ -23,7 +23,7 @@ export async function processDocument({action,text,document,options,parts,chunks
   return {...encoded,delta:true};
  }
  if(action==='draft')return draftEncoder(document,options);
- if(action==='restoreDraft')return mergeDraft(options);
+ if(action==='restoreDraft')return {document:await mergeDraftDocument(options)};
  if(action==='encode')return encodeProjectDocument(document,options);
  text=await projectText(text,options);
  const decoded=await decodeProjectDocument(text,options);
@@ -45,7 +45,7 @@ export async function processDocument({action,text,document,options,parts,chunks
 if(typeof self!=='undefined'&&typeof document==='undefined')self.onmessage=async({data:{id,payload}})=>{
  try{
   const result=await processDocument(payload,calculationVersion);
-  if(payload.action==='decode'){
+  if(payload.action==='decode'||payload.action==='restoreDraft'){
    const wire=transferDocument(result);
    if(result.draftSource){
     const seed=await optionalStore(()=>describeDraftSource(wire.payload,wire.payload.chunks),1000);

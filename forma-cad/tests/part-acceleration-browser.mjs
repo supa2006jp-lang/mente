@@ -28,20 +28,38 @@ const errors=[],q=s=>page.locator(s);
 page.on('pageerror',err=>errors.push(err.message));
 page.on('dialog',d=>d.accept(d.defaultValue()));
 await page.addInitScript(()=>{
- const Base=window.Worker,stats=window.checks={repair:0,file:0,buffers:0,picking:0,hits:0};
+ const Base=window.Worker,stats=window.checks={repair:0,file:0,buffers:0,picking:0,hits:0,sent:0,refs:0,requests:[]};
  window.Worker=class extends Base{
   constructor(url,options){
    super(url,options);
    this.addEventListener('message',({data})=>{
     if(data.result?.chunks?.length)stats.buffers+=data.result.chunks.length;
-    if(data.result?.picking?.indirectBuffer){
+    for(const row of data.result?.viewportResults||[data.result])if(row?.picking?.indirectBuffer){
      stats.picking++;
-     if(data.result.reused)stats.hits++;
+     if(row.reused)stats.hits++;
     }
    });
   }
   postMessage(data,...rest){
-   if(data.spec?.type==='repairProjectDisplay')stats.repair++;
+   if(data.spec?.type==='repairProjectDisplay'){
+    stats.repair++;
+    for(const e of data.displayEntries){
+     if(e.reference)stats.refs++;
+     if(e.output.brep&&e.output.vertices&&e.output.triangles)stats.sent++;
+    }
+    if(window.loseOneEntry&&data.displayEntries.some(e=>e.reference)){
+     window.loseOneEntry=false;
+     data.displayEntries.find(e=>e.reference).reference.key='part:evicted';
+    }
+    if(window.pauseCheck){
+     window.startCheck=()=>super.postMessage(data,...rest);
+     return;
+    }
+   }
+   if(data.payload?.positions&&!data.payload.drawOnly){
+    const p=data.payload.positions;
+    stats.requests.push(Math.round(p[0]/24)+4*Math.round(p[1]/24));
+   }
    if(data.payload?.action==='decode'&&data.payload.text instanceof Blob)stats.file++;
    return super.postMessage(data,...rest);
   }
@@ -57,9 +75,22 @@ const go=async()=>{
 async function open(name,doc){
  const {text}=await encodeProjectDocument(doc,{compress:true});
  await go();
+ const prioritize=name==='first.forma';
+ if(prioritize)await page.evaluate(()=>window.pauseCheck=true);
+ if(name==='eviction.forma')await page.evaluate(()=>window.loseOneEntry=true);
  await q('#file').setInputFiles({name,mimeType:'application/json',buffer:Buffer.from(text)});
  await q('#project-preview-open').waitFor({state:'visible'});
  await q('#project-preview-open').evaluate(el=>el.click());
+ if(prioritize){
+  await page.waitForFunction(()=>window.startCheck&&checks.requests.length>0);
+  await q('#project-file-name').dispatchEvent('pointerdown',{button:0});
+  const id=await page.evaluate(()=>[0,3,8,11].find(i=>!checks.requests.includes(i)));
+  const target=q('#bodies [data-body-id="b'+id+'"] .row-label');
+  await target.dispatchEvent('pointerdown',{button:0});
+  await page.waitForFunction(i=>checks.requests.includes(i),id);
+  assert.ok(await page.evaluate(()=>checks.requests.length<=3));
+  await page.evaluate(()=>window.startCheck());
+ }
  await page.waitForFunction(({name,n})=>{
   const h=document.getElementById('canvas-host');
   return document.getElementById('project-file-name').textContent===name&&
@@ -119,6 +150,7 @@ try{
  assert.ok(first.picking>0);
   assert.equal(first.shown,12);
   assert.ok(first.held>=10);
+  assert.equal(first.requested,1);assert.equal(first.sent,12);
  const changed=structuredClone(doc);
  changed.features.reverse();
  const last=changed.features[0].outputs[0];
@@ -126,6 +158,7 @@ try{
  const second=await open('one-change.forma',changed);
  assert.equal(second.repair,1);assert.equal(second.reusedParts,11);assert.equal(second.lanes,1);
  assert.equal(second.triangles,first.triangles);assert.ok(second.hits>0);
+ assert.equal(second.sent,1);assert.equal(second.refs,11);
  const again=await open('rename.forma',changed);
  assert.equal(again.repair,0);assert.equal(again.wholeFile,true);
  assert.equal(again.triangles,first.triangles);
@@ -146,6 +179,14 @@ try{
  const proof=await page.evaluate(()=>JSON.parse(document.getElementById('canvas-host').dataset.projectDisplayRepair));
  assert.equal(proof.count,0);assert.equal(proof.reusedParts,12);assert.equal(proof.lanes,0);
  console.log('PASS Save As / reuse repaired parts',proof.reusedParts);
+ const renamed=structuredClone(changed);
+ renamed.features[0].name='retry after eviction';
+ const retry=await open('eviction.forma',renamed);
+ assert.equal(retry.repair,2);
+ assert.equal(retry.sent,12);
+ assert.equal(retry.refs,12);
+ assert.equal(retry.triangles,first.triangles);
+ assert.equal(retry.reusedParts,12);
  const model=parts.slice(0,1);
  const a=await draw(model),b=await draw(model);
  assert.equal(a.stats.length,3);assert.equal(b.stats.length,3);

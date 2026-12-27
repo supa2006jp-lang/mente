@@ -1,7 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {captureDraft,plainDraft,snapshotChanges} from '../src/draft-index.js';
-import {mergeDraft} from '../src/draft-changes.js';
+import {restoreDraft} from '../src/document-jobs.js';
+import {mergeDraft,checkDraftSize} from '../src/draft-changes.js';
 import {describeDraftSource,draftSource,planSeededDraft,encodeSeededDraft} from '../src/draft-seed.js';
 import {transferDocument,restoreLoadedBuffers} from '../src/document-transfer.js';
 import {encodeProjectDocument,decodeProjectDocument} from '../src/project-codec.js';
@@ -76,11 +77,34 @@ test('repaired data including unaligned binary arrays survives a cold restore pl
   }
   const encoded=await processDocument({action:'draft',document:changes,options:{prepared:true}});
   assert.ok(encoded.delta);
-  const restored=await mergeDraft({text,seed,changes:encoded.text,entry:{...entry,patch:'p'+i}});
+  const snapshot={text,seed,changes:encoded.text,entry:{...entry,patch:'p'+i}};
+  const restored=await mergeDraft(snapshot);
+  const raw=await processDocument({action:'restoreDraft',options:snapshot});
+  assert.equal(typeof raw.document,'object');
+  assert.deepEqual(raw.document,document);
+  const wire=transferDocument(raw);
+  assert.ok(wire.transfer.length>=6);
+  const response=structuredClone(wire.payload,{transfer:wire.transfer});
+  await restoreLoadedBuffers(response.chunks);
+  assert.deepEqual(response.document,document);
+  assert.deepEqual(await restoreDraft(snapshot),document);
   assert.deepEqual(JSON.parse(restored),document);
  }
  assert.deepEqual(plainDraft(index.document),original);
  assert.equal(snapshotChanges({...prior,count:8},index),undefined);
+});
+test('restored draft limits use combined UTF-8 size, including escaped BREP, pairs and array chunk boundaries',async()=>{
+ const value=model();
+ const a=value.features[0].outputs[0];
+ a.brep='雪'.repeat(65534)+'\ud800🧊'+'雪'.repeat(65534)+'🧊'+'\\"\n'.repeat(8700)+'\udc00';
+ a.vertices=Array.from({length:32770},(_,i)=>i%2?Number.MIN_VALUE:-1.1234567890123456e-6);
+ a.triangles[14]=1000001;
+ const size=Buffer.byteLength(JSON.stringify(value));
+ assert.doesNotThrow(()=>checkDraftSize(value,size));
+ assert.throws(()=>checkDraftSize(value,size-1));
+ assert.throws(()=>checkDraftSize(value,65536));
+ const legacy={text:JSON.stringify(value),entry:{}};
+ assert.equal(await restoreDraft(legacy),legacy.text);
 });
 test('source capture never aliases edits or coerces sparse arrays and invalid references',async()=>{
  const doc=model();

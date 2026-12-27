@@ -139,7 +139,7 @@ async function boot(deviceScaleFactor=1){
    constructor(url,options){
     super(url,options);this.path=String(url);
     if(this.path.includes('viewport-analysis-worker'))this.addEventListener('message',({data})=>{
-     if(data.result?.reused)window.hits.push(data.result.rims?'cylinders':'edges');
+     for(const row of data.result?.viewportResults||[data.result])if(row?.reused)window.hits.push(row.rims?'cylinders':'edges');
     });
    }
    postMessage(data,...rest){

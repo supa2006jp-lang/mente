@@ -1,3 +1,4 @@
+import {compactDisplayRequest} from './display-repair-store.js';
 import {displayInbox} from './display-receipts.js';
 import {assetUrl} from './asset-url.js';
 import {LayoutCheckpoints} from './rib-layout-checkpoints.js';
@@ -138,12 +139,25 @@ export class KernelClient {
    // cannot leave a queued request referring to a discarded input.
    const payload=preview?encodePreview(worker,id,p.payload,p.activityFeatures):encodeCommit(worker,p.payload);
    p.inputReuse=payload.commitInputs?.reused||((payload.previewTransfer?.reused||0)+(payload.previewTransfer?.deltaBytesSaved||0));
+   if(payload.spec?.type==='sketchRegionAnalysis'&&payload.spec.ownedBuffers){
+    // The caller provided disposable copies. Never detach viewport attributes.
+    const transfer=payload.spec.bodies.flatMap(b=>b.indices?[b.positions.buffer,b.indices.buffer]:[b.positions.buffer]);
+    worker.postMessage({...payload,id},transfer);
+    return;
+   }
    if(payload.spec?.type==='repairProjectDisplay'){
     const wire=displayRepairRequest(p.payload.features);
     if(wire){
      const receipts=payload.spec.streamDisplay&&!p.fullDisplay;
      p.display=receipts?displayInbox():null;
-     worker.postMessage({id,spec:{...payload.spec,streamReceipts:!!receipts,streamDisplay:!!receipts},displayEntries:wire.entries},wire.transfer);
+     const post=packet=>worker.postMessage({id,spec:{...payload.spec,streamReceipts:!!receipts,streamDisplay:!!receipts},displayEntries:packet.entries},packet.transfer);
+     const ticket=payload.spec.displayTicket;
+     if(ticket&&!p.fullGeometry&&wire.entries.length>1){
+      const current=()=>this.active===id&&this.worker===worker&&this.pending.get(id)===p;
+      compactDisplayRequest(wire,ticket,{current}).then(packet=>{
+       if(current())post(packet);
+      }).catch(error=>{if(current())this.reset(error);});
+     }else post(wire);
      return;
     }
    }
@@ -164,6 +178,10 @@ export class KernelClient {
    activity(this,data.id,pending,'progress',{progress});pending.onProgress?.(progress);return;
   }
   clearTimeout(pending.timer);pending.filletGuard?.clear();
+  if(data.result?.needDisplayGeometry&&pending.payload.spec?.type==='repairProjectDisplay'){
+   if(pending.fullGeometry){this.reset(Error('表示用の形状を再確認できませんでした'));return;}
+   pending.fullGeometry=true;this.active=null;this.dispatch();return;
+  }
   if(data.result?.packed?.early&&!pending.display?.restore(data.result)){
    // A dropped/invalid progress message must not produce a partial model.
    if(!pending.fullDisplay){

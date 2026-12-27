@@ -16,17 +16,18 @@ export function createDisplayStream(features,{eligible=()=>true}={}){
   if(!eligible(item.output.id))continue;
   slots.set(item.featureIndex+':'+item.outputIndex,item.output);
  }
- let active,stopped=false,signal,apply,shown=0,held=0;
- const progress=()=>({shown,held});
- function schedule(run,bytes){
+ let active,stopped=false,signal,apply,shown=0,held=0,requested=0,events,pointed,selected,frame;
+ const progress=()=>({shown,held,requested});
+ function schedule(run,bytes,urgent=false){
   // Keep only the task that is in flight. Do not retain the raw progress
   // packets in the queue after installation.
-  const task={bytes,run(lane){
+  const task={bytes,urgent,run(lane){
    const work=run;
    run=null;
    return work(lane);
   }};
-  queue.push(task);
+  if(urgent)queue.unshift(task);
+  else queue.push(task);
   // Coalesce arrivals in the same turn and drain later arrivals after each batch.
   if(!active)active=Promise.resolve().then(pump);
  }
@@ -34,18 +35,53 @@ export function createDisplayStream(features,{eligible=()=>true}={}){
   try{
    while(queue.length&&!stopped&&!signal.aborted){
     const batch=queue.splice(0);
-    await runDetailQueue(batch,{signal,order(){},progress(){},onError(){}});
+    // A new click may arrive while the current batch is already in
+    // flight. Use the next free lane before the remaining background jobs.
+    await runDetailQueue(batch,{signal,order(first){
+     while(queue[0]?.urgent)batch.splice(first,0,queue.shift());
+    },progress(){},onError(){}});
    }
   }finally{active=null;}
  }
- function release(item){
+ function release(item,urgent=false){
   if(!item.waiting||item.done)return;
   item.waiting=false;
-  schedule(item.task.run,item.task.bytes);
+  schedule(item.task.run,item.task.bytes,urgent);
  }
+ // Only an unsuccessful verification needs all provisional detail. For
+ // interaction, promote one pointed body and the actual current selection.
  function demand(){
   if(stopped||signal.aborted)return;
   for(const item of bodies.values())release(item);
+ }
+ function request(id){
+  if(stopped||!signal||signal.aborted)return;
+  const item=bodies.get(id);
+  if(!item?.waiting||item.done)return;
+  requested++;
+  release(item,true);
+ }
+ function press(event){request(pointed?.(event));}
+ function selectedAfter(event){
+  if(!selected||frame!=null||signal.aborted)return;
+  if(event.type==='keydown'&&(event.repeat||event.target?.matches?.('input,textarea,select,[contenteditable]')))return;
+  // Let the normal click / keyboard handler decide which face actually won.
+  const update=()=>{
+   frame=null;
+   if(stopped||signal.aborted)return;
+   const ids=selected();
+   if(ids?.length)request(ids.at(-1));
+  };
+  if(typeof requestAnimationFrame==='function')frame=requestAnimationFrame(update);
+  else queueMicrotask(update);
+ }
+ function cleanup(){
+  events?.removeEventListener?.('pointerdown',press,true);
+  events?.removeEventListener?.('click',selectedAfter,true);
+  events?.removeEventListener?.('keydown',selectedAfter,true);
+  if(frame!=null)globalThis.cancelAnimationFrame?.(frame);
+  signal?.removeEventListener('abort',cleanup);
+  frame=events=pointed=selected=null;
  }
  return {
   // Give the nearest dense sources early edges, even on a slow device.
@@ -67,8 +103,14 @@ export function createDisplayStream(features,{eligible=()=>true}={}){
     // Leave one lane free for the first verified packet on larger devices.
     for(const {item} of closest.slice(0,Math.min(2,detailConcurrency()))){held--;release(item);}
    }
-   globalThis.addEventListener?.('pointerdown',demand,{once:true,capture:true});
-   globalThis.addEventListener?.('keydown',demand,{once:true,capture:true});
+   if(signal.aborted)return;
+   events=options.events||globalThis;pointed=options.pointed;selected=options.selected;
+   if(pointed)events.addEventListener?.('pointerdown',press,true);
+   if(selected){
+    events.addEventListener?.('click',selectedAfter,true);
+    events.addEventListener?.('keydown',selectedAfter,true);
+   }
+   signal.addEventListener('abort',cleanup,{once:true});
   },
   accept({featureIndex,outputIndex,mesh,receipt}){
    if(stopped||signal.aborted)return;
@@ -101,8 +143,7 @@ export function createDisplayStream(features,{eligible=()=>true}={}){
   },
   close(){
    stopped=true;queue.length=0;slots.clear();bodies.clear();
-   globalThis.removeEventListener?.('pointerdown',demand,true);
-   globalThis.removeEventListener?.('keydown',demand,true);
+   cleanup();
   },
   progress
  };

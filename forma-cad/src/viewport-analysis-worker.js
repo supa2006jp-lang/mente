@@ -3,7 +3,7 @@ import {buildPickingIndex} from './mesh-picking.js';
 import {displayIndex} from './viewport-simplify.js';
 import * as THREE from 'three';
 import {analyzeRelated} from './related-analysis.js';
-import {cachedViewport} from './viewport-persistence.js';
+import {cachedViewport,cachedViewportBatch} from './viewport-persistence.js';
 import {cadPosition,adoptCadCoordinates} from './cad-coordinates.js';
 import {bodyEdges} from './body-edges.js';
 import {solidReferencePoints} from './reference-points.js';
@@ -62,11 +62,16 @@ export function analyzeViewport(payload){
 }
 if(typeof self!=='undefined'&&typeof document==='undefined')self.onmessage=async({data:{id,payload}})=>{
  try{
-  const result=payload.related?analyzeRelated(payload.related):await cachedViewport(payload,calculationVersion,async data=>{
+  const result=payload.viewportQueries?{viewportResults:await cachedViewportBatch(payload.viewportQueries,calculationVersion)}:
+   payload.related?analyzeRelated(payload.related):await cachedViewport(payload,calculationVersion,async data=>{
     const detail=analyzeViewport(data);
     if(!data.warmOnly)detail.level=await displayIndex(data);
     return detail;
    });
-  self.postMessage({id,result},[result.positions,result.native,result.level?.index,result.picking?.indirectBuffer,...(result.picking?.roots??[])].filter(Boolean).map(a=>a.buffer));
+  const buffers=new Set();
+  for(const row of result.viewportResults||[result]){
+   for(const a of [row.positions,row.native,row.level?.index,row.picking?.indirectBuffer,...(row.picking?.roots??[])])if(a)buffers.add(a.buffer);
+  }
+  self.postMessage({id,result},[...buffers]);
  }catch(e){self.postMessage({id,error:e.message||String(e)});}
 };

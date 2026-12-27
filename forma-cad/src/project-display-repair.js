@@ -76,12 +76,9 @@ function* displaySteps(entries,onProgress,{prepareSave=false}={}){
    if(!reference){
     const shape=R.deserializeShape(output.brep).asShape3D();
     try{
-     const mesh=verifiedCadMesh(shape,output.displayMesh||{tolerance:.08,angularTolerance:.15}),faces=shape.faces;
-     try{
-      const planarFaces=mesh.planarFaces||faces.filter(f=>f.geomType==='PLANE').map(f=>f.hashCode);
-      reference={mesh:{...mesh,planarFaces},measures:displayMeasures(mesh)};
-      shapes.set(key,reference);
-     }finally{faces.forEach(f=>f.delete());}
+     const summary={},mesh=verifiedCadMesh(shape,output.displayMesh||undefined,{summary});
+     reference={mesh,measures:summary.measures??displayMeasures(mesh)};
+     shapes.set(key,reference);
      if(prepareSave==='reuse'&&remaining&&!alreadyCompact(output.brep)){
       try{reference.compact=serializeWithoutMesh(shape);}catch{/* Optional save optimization. */}
      }

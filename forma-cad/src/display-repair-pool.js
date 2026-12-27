@@ -114,6 +114,9 @@ export async function runDisplayBatches(batches,count,local,remote,makeLane=remo
 }
 export async function verifyDisplay(entries,spec,progress,{store,hardware,delegate,ensureReady}={}){
  const plan=await matchDisplayParts(entries,spec.displayTicket,store);
+ // Hints are not proof. Verify the stored checksums and revision before
+ // reporting even one result, or request a complete retry from the client.
+ if(entries.some((e,i)=>e.reference&&!plan?.hits.has(plan.keys[i])))return {needDisplayGeometry:true};
  const records=[],pending=[],warnings=[],order=new Map();
  const notify=spec.streamDisplay&&progress?progress:null;
  const receipts=notify&&spec.streamReceipts?displayReceipts():null;

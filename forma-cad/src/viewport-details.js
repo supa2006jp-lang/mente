@@ -37,18 +37,49 @@ export function restoreOutline(record){
  g.userData.circularEdges=record.circles;g.userData.arcEdges=record.arcs;
  return g;
 }
-async function viewportJob(worker,build,options){
- const query=await viewportQuery(build(),options.signal);
- if(query&&!options.signal.aborted){
-  const cached=await worker.run(()=>({payload:{viewportQuery:query}}),options);
-  if(!cached.needGeometry)return cached;
+// Group requests scheduled together, before their async digests complete.
+// A cold or missing item still uses its own analysis lane. Never wait for
+// another frame to fill a batch or share it across document revisions.
+const lookups=new WeakMap();
+function lookupDetail(worker,request,options){
+ const {signal}=options;
+ if(!signal||signal.aborted)return;
+ if(!lookups.has(signal))lookups.set(signal,new Map());
+ const groups=lookups.get(signal),key=options.groupedReads?worker:null;
+ let batch=groups.get(key);
+ if(!batch||batch.length>=6||batch.priority!==!!options.priority){
+  batch=[];
+  batch.priority=!!options.priority;
+  groups.set(key,batch);
+  queueMicrotask(async()=>{
+   if(groups.get(key)===batch)groups.delete(key);
+   try{
+    const rows=(await Promise.all(batch.map(async item=>{
+     const query=await item.query;
+     if(!query){item.resolve();return;}
+     return {...item,query};
+    }))).filter(Boolean);
+    if(!rows.length||signal.aborted)return;
+    const single=rows.length===1;
+    const payload=single?{viewportQuery:rows[0].query}:{viewportQueries:rows.map(item=>item.query)};
+    const result=await rows[0].worker.run(()=>({payload}),options);
+    const values=single?[result]:result.viewportResults;
+    if(values?.length===rows.length)rows.forEach((row,i)=>row.resolve(values[i]));
+   }catch{/* The individual analysis jobs below are authoritative. */}
+   finally{for(const item of batch)item.resolve();}
+  });
  }
+ return new Promise(resolve=>batch.push({worker,resolve,query:viewportQuery(request,signal)}));
+}
+async function viewportJob(worker,build,options){
+ const cached=await lookupDetail(worker,build(),options);
+ if(cached&&!cached.needGeometry)return cached;
  return worker.run(()=>({payload:build()}),options);
 }
-export async function prepareDetail(g,faceted,signal,lane=0){
+export async function prepareDetail(g,faceted,signal,lane=0,groupedReads=false){
  const end=beginWork('辺と基準点の準備'),signature=key(g);
  try{
-  const result=await viewportJob(lanes[lane]??=makeLane(),()=>viewportSnapshot(g,{faceted}),{signal,priority:true});
+  const result=await viewportJob(lanes[lane]??=makeLane(),()=>viewportSnapshot(g,{faceted}),{signal,priority:true,groupedReads});
   if(signal.aborted||!matches(g,signature)){end('cancelled');return null;}
   end('done',result.reused?'辺と基準点を再利用':undefined);return result;
  }catch{

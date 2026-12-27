@@ -58,9 +58,29 @@ export function mergeAdjacentRegionHoles(holes){
  const original=new Map(),paths=holes.map(r=>{const p=r.map(point=>{const X=Math.round(point[0]*SCALE),Y=Math.round(point[1]*SCALE);original.set(X+','+Y,point);return {X,Y};});if(!Clipper.Clipper.Orientation(p))p.reverse();return p;}),clip=new Clipper.Clipper();clip.StrictlySimple=true;clip.PreserveCollinear=true;clip.AddPaths(paths,Clipper.PolyType.ptSubject,true);const tree=new Clipper.PolyTree();clip.Execute(Clipper.ClipType.ctUnion,tree,Clipper.PolyFillType.pftNonZero,Clipper.PolyFillType.pftNonZero);
  const result=[];for(let node=tree.GetFirst();node;node=node.GetNext())if(!node.IsHole())result.push(node.Contour().map(({X,Y})=>original.get(X+','+Y)||[X/SCALE,Y/SCALE]));return result;
 }
+// Broad-phase selection and the region solver must agree on the first
+// plane of each group, including reversed normals and near-axis frames.
+export function sketchPlaneGroups(features,withPaths=false){
+ const groups=new Map();
+ for(const f of features){
+  if(f.kind!=='sketch'||f.construction)continue;
+  const fb=basisFor(f),o=planeCoordinates(f),n=fb.n.clone(),components=n.toArray(),dominant=components.reduce((j,x,i)=>Math.abs(x)>Math.abs(components[j])?i:j,0);
+  if(components[dominant]<0)n.negate();
+  const offset=o.offset*fb.n.dot(n),k=n.toArray().map(x=>Math.round(x/EPS)).join(',')+':'+Math.round(offset/EPS);
+  if(!groups.has(k)){
+   let plane='CUSTOM',frame;
+   for(const name of ['XY','XZ','YZ'])if(basisFor({plane:name}).n.distanceTo(n)<EPS)plane=name;
+   if(plane==='CUSTOM'){const ref=Math.abs(n.z)<.9?new THREE.Vector3(0,0,1):new THREE.Vector3(0,1,0),u=ref.cross(n).normalize(),v=n.clone().cross(u);frame={u:u.toArray(),v:v.toArray(),n:n.toArray()};}
+   groups.set(k,{plane,frame,offset,segments:[],sourceIds:[]});
+  }
+  if(!withPaths)continue;
+  const g=groups.get(k),gb=basisFor(g),p=sketchPoints(f).map(([u,v])=>{const world=fb.u.clone().multiplyScalar(u).addScaledVector(fb.v,v).addScaledVector(fb.n,o.offset);return [world.dot(gb.u),world.dot(gb.v)];});if(f.profile==='ellipse')(g.ellipses??=[]).push(ellipseInFrame(f,g));g.sourceIds.push(f.id);for(let i=1;i<p.length;i++)if(Math.hypot(...sub(p[i],p[i-1]))>EPS)g.segments.push({a:p[i-1],b:p[i],sourceId:f.id});
+ }
+ return groups;
+}
 export function findRegions(features){
  const textHoles=new Set(features.filter(f=>f.textOutline?.hole===true&&typeof f.textOutline.id==='string').map(f=>f.id));
- const groups=new Map();for(const f of features.filter(f=>f.kind==='sketch'&&!f.construction)){const fb=basisFor(f),o=planeCoordinates(f),n=fb.n.clone(),components=n.toArray(),dominant=components.reduce((j,x,i)=>Math.abs(x)>Math.abs(components[j])?i:j,0);if(components[dominant]<0)n.negate();const offset=o.offset*fb.n.dot(n),k=n.toArray().map(x=>Math.round(x/EPS)).join(',')+':'+Math.round(offset/EPS);if(!groups.has(k)){let plane='CUSTOM',frame;for(const name of ['XY','XZ','YZ'])if(basisFor({plane:name}).n.distanceTo(n)<EPS)plane=name;if(plane==='CUSTOM'){const ref=Math.abs(n.z)<.9?new THREE.Vector3(0,0,1):new THREE.Vector3(0,1,0),u=ref.cross(n).normalize(),v=n.clone().cross(u);frame={u:u.toArray(),v:v.toArray(),n:n.toArray()};}groups.set(k,{plane,frame,offset,segments:[],sourceIds:[]});}const g=groups.get(k),gb=basisFor(g),p=sketchPoints(f).map(([u,v])=>{const world=fb.u.clone().multiplyScalar(u).addScaledVector(fb.v,v).addScaledVector(fb.n,o.offset);return [world.dot(gb.u),world.dot(gb.v)];});if(f.profile==='ellipse')(g.ellipses??=[]).push(ellipseInFrame(f,g));g.sourceIds.push(f.id);for(let i=1;i<p.length;i++)if(Math.hypot(...sub(p[i],p[i-1]))>EPS)g.segments.push({a:p[i-1],b:p[i],sourceId:f.id});}
+ const groups=sketchPlaneGroups(features,true);
  const regions=[];for(const [groupKey,g] of groups){if(g.segments.length>20000)throw Error('スケッチが複雑すぎます。線の数を減らしてください。');const rings=facesForSegments(g.segments);const entries=rings.map(outer=>({outer,holes:[],area:ringArea(outer),parent:null}));for(const child of entries){const p=interiorPoint(child.outer);const parents=entries.filter(r=>r.area>child.area+EPS&&pointInRing(p,r.outer));if(parents.length){child.parent=parents.sort((a,b)=>a.area-b.area)[0];child.parent.holes.push(child.outer);}}
   for(const e of entries){e.holes=mergeAdjacentRegionHoles(e.holes);
    const ellipses=[];

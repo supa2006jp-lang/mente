@@ -11,7 +11,7 @@ import {checkColorDetails} from './four-color-detail-scenario.mjs';
 import {checkFoldAndLayers} from './four-color-fold-scenario.mjs';
 import {checkSurfaceBrush} from './four-color-surface-scenario.mjs';
 
-const dist=path.resolve('dist'),types={'.js':'text/javascript','.json':'application/json','.html':'text/html;charset=utf-8','.css':'text/css','.wasm':'application/wasm'};
+const dist=path.resolve(process.env.TEST_BUILD||'dist'),types={'.js':'text/javascript','.json':'application/json','.html':'text/html;charset=utf-8','.css':'text/css','.wasm':'application/wasm'};
 const server=http.createServer(async(req,res)=>{
  try{
   const pathname=decodeURIComponent(new URL(req.url,'http://localhost').pathname);
@@ -43,6 +43,8 @@ try{
   if(bambu){await page.locator('#export-format').selectOption('bambu3mf');await page.locator('#bambu-four-colors').check();}
   else await page.locator('#export-four-colors').click();
   await page.locator('[data-paint-slot="3"]').waitFor();
+  const details=page.locator('[data-command-view=basic]:has(#export-preview-top) [data-guide-view=detail]').first();
+  if(await details.isVisible())await details.click();
  };
  const close=()=>page.locator('#export-cancel').click();
  const swatch=i=>page.locator('[data-paint-slot="'+i+'"]');
@@ -62,7 +64,12 @@ try{
   return page.screenshot({clip:{x:Math.floor(b.x+b.width*(.5+.8*x/56))-2,y:Math.floor(b.y+b.height/2)-2,width:5,height:5}});
  };
  const canvas=page.locator('#export-viewport canvas');
- const frame=async()=>{await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));return canvas.screenshot();};
+ // Capture every canvas pixel. Compositing the CSS corner mask against the
+ // dialog can otherwise change 4–5 border pixels between identical views.
+ const frame=async()=>{
+  await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  return canvas.screenshot({style:'#export-viewport{border-radius:0!important}'});
+ };
  const preset=async key=>{
   const button=page.locator('#export-preview-'+key);await button.click();
   await page.locator('#export-preview-'+key+'[aria-pressed="true"]').waitFor();

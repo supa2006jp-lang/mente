@@ -55,8 +55,12 @@ export function prepareDraft(document,options){
 }
 export async function restoreDraft(snapshot){
  if(!snapshot?.entry.patch&&!snapshot?.entry.seeded)return snapshot?.text;
- const fallback=async()=>(await import('./draft-changes.js')).mergeDraft(snapshot);
- return supported()?perform(drafts,{action:'restoreDraft',options:snapshot},fallback):fallback();
+ const fallback=async()=>({document:await (await import('./draft-changes.js')).mergeDraftDocument(snapshot)});
+ const result=await (supported()?perform(drafts,{action:'restoreDraft',options:snapshot},fallback):fallback());
+ // During an upgrade an older worker may still answer in the text format.
+ if(typeof result==='string')return result;
+ if(result.chunks)await restoreLoadedBuffers(result.chunks);
+ return result.document;
 }
 async function receiveRepairRecords(packed,features,fromStream){
  const chunks=[],records=queueRepairRecords(packed,features,chunks,fromStream);

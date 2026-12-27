@@ -2,7 +2,8 @@ import {test} from 'node:test';
 import * as THREE from 'three';
 import {viewportSnapshot} from '../src/viewport-details.js';
 import {analyzeViewport} from '../src/viewport-analysis-worker.js';
-import {cachedViewport} from '../src/viewport-persistence.js';
+import {pointedDetail} from '../src/viewport-priority.js';
+import {cachedViewport,cachedViewportBatch,viewportQuery,hasSavedViewport} from '../src/viewport-persistence.js';
 import assert from 'node:assert/strict';
 import {createDraftEncoder,mergeDraft} from '../src/draft-changes.js';
 import {decodeProjectDocument} from '../src/project-codec.js';
@@ -159,6 +160,87 @@ test('a failed stream falls back to missing original detail tasks once',async()=
  stream.accept({featureIndex:0,outputIndex:0,mesh:{}});
  await stream.settle({fallback:true});await stream.settle({fallback:true});stream.close();
  assert.deepEqual(prepared.sort(),['a','b','c']);
+});
+test('a pointer prioritizes one visible body and actual selection, never the entire held assembly',async()=>{
+ const events=new EventTarget(),controller=new AbortController(),prepared=[];
+ const stream=createDisplayStream(doc().features);
+ for(const id of ['a','b','c'])stream.register(id,{bytes:1,run(){prepared.push(id);}},()=>false);
+ let hovered,selected=[];
+ stream.bind({events,signal:controller.signal,pointed:()=>hovered,selected:()=>selected,apply:()=>false});
+ events.dispatchEvent(new Event('pointerdown'));events.dispatchEvent(new Event('click'));
+ await stream.settle();assert.deepEqual(prepared,[]);
+ hovered='b';events.dispatchEvent(new Event('pointerdown'));events.dispatchEvent(new Event('pointerdown'));
+ await stream.settle();assert.deepEqual(prepared,['b']);
+ selected=['b','a'];events.dispatchEvent(new Event('click'));await Promise.resolve();
+ assert.equal((await stream.settle()).requested,2);
+ assert.deepEqual(prepared,['b','a']);
+ controller.abort();hovered='c';events.dispatchEvent(new Event('pointerdown'));await stream.settle({fallback:true});
+ assert.deepEqual(prepared,['b','a']);stream.close();
+});
+test('pointed body uses fitted bounds and keeps gestures, hidden solids, and toolbar clicks separate',()=>{
+ const camera=new THREE.OrthographicCamera(-5,5,5,-5,.1,40);camera.position.z=10;
+ const canvas={getBoundingClientRect:()=>({left:30,top:20,width:100,height:100})};
+ const geometry=new THREE.BoxGeometry(1,1,1);geometry.computeBoundingBox();
+ const meshes=new Map(['behind','front','hidden','other'].map((id,i)=>{
+  const m=new THREE.Mesh(geometry);m.position.set(i===3?3:0,0,i);m.visible=i!==2;return [id,m];
+ }));
+ const hit=more=>pointedDetail({target:canvas,button:0,clientX:80,clientY:70,...more},canvas,camera,meshes);
+ assert.equal(hit({}),'front');assert.equal(hit({clientX:110}),'other');assert.equal(hit({clientY:115}),undefined);
+ assert.equal(hit({button:1}),undefined);assert.equal(hit({shiftKey:true}),undefined);
+ assert.equal(hit({target:{}}),undefined);assert.equal(hit({target:{closest:()=>({dataset:{bodyId:'behind'}})}}),'behind');
+ geometry.dispose();for(const m of meshes.values())m.material.dispose();
+});
+test('grouped reads share one hints lookup and stop on cancellation or unavailable storage',async()=>{
+ const ctrl=new AbortController(),ready=new Set(['a','b','c','d']);
+ let calls=0;
+ const store={viewportHints:async()=>{calls++;return ready;}};
+ assert.ok(await hasSavedViewport(ctrl.signal,store));
+ assert.equal(await viewportQuery({positions:new Float32Array(3)},ctrl.signal,store),undefined);
+ assert.equal(calls,1);
+ ctrl.abort();
+ assert.equal(await hasSavedViewport(ctrl.signal,store),false);
+ assert.equal(await hasSavedViewport(new AbortController().signal,{viewportHints:async()=>{throw Error('no db');}}),false);
+ const recent=new AbortController();
+ ready.delete('c');
+ assert.equal(await hasSavedViewport(recent.signal,store),false);
+ const running=new AbortController(),pending=hasSavedViewport(running.signal,store);
+ running.abort();
+ assert.equal(await pending,false);
+});
+
+test('one cache read serves outlines, drawing indices and warm results with independent duplicate instances',async()=>{
+ const g=new THREE.BoxGeometry(6,7,8,17,17,17),data=new Map(),promoted=[],reads=[];
+ try{
+  const store={
+   read:async key=>({revision:2,data:data.get(key)}),
+   write:async(key,revision,value)=>data.set(key,structuredClone(value)),
+   viewportHints:async()=>new Set([...data.keys()].map(k=>k.split(':').at(-1))),
+   readViewportMany:async keys=>{reads.push([...keys]);return {contents:structuredClone(data),revision:2};},
+   promoteMany:(keys,revision)=>promoted.push({keys,revision})
+  };
+  g.clearGroups();
+  const source=viewportSnapshot(g),warm=viewportSnapshot(g,{warmOnly:true});
+  const original=await cachedViewport(source,'batch',analyzeViewport,store);
+  await cachedViewport(warm,'batch',analyzeViewport,store);
+  const signal=new AbortController().signal;
+  const query=await viewportQuery(source,signal,store);
+  const warmQuery=await viewportQuery(warm,signal,store);
+  const draw=await viewportQuery({...source,drawOnly:true,indexFromDetail:true},signal,store);
+  const jobs=[query,warmQuery,query,draw,{...query,direct:'not-saved'}];
+  const reply=await cachedViewportBatch(jobs,'batch',store);
+  assert.equal(reads.length,1);assert.equal(reads[0].length,4);
+  assert.equal(promoted.length,1);assert.equal(promoted[0].keys.length,2);
+  assert.equal(promoted[0].revision,2);assert.deepEqual(reply[0].positions,original.positions);
+  assert.ok(reply[1].reused&&reply[1].rims);assert.ok(reply[4].needGeometry);
+  assert.notEqual(reply[0].positions.buffer,reply[2].positions.buffer);
+  assert.notEqual(reply[0].picking.indirectBuffer.buffer,reply[3].picking.indirectBuffer.buffer);
+  assert.equal(reply[3].positions,undefined);assert.deepEqual(reply[3].picking,original.picking);
+  data.get('viewport:batch:'+query.direct).check='broken';
+  const damaged=await cachedViewportBatch(jobs,'batch',store);
+  assert.deepEqual(damaged.map(r=>!!r.needGeometry),[true,false,true,true,true]);
+  assert.ok((await cachedViewportBatch(jobs,'changed',store)).every(row=>row.needGeometry));
+  assert.ok((await cachedViewportBatch(jobs,'batch',{})).every(row=>row.needGeometry));
+ }finally{g.dispose();}
 });
 test('a copied outline reuses a previously verified full picking index and rejects stale or damaged entries',async()=>{
  const g=new THREE.TorusGeometry(5,2,48,60);

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 import {fitSelectionBox} from './selection-view.js';
+import {fillFaceColors} from './face-paint-buffer.js';
 import {colorChoiceRgb} from './color-choice.js';
 import {mappedColor} from './filament-palette.js';
 import {meshBounds} from './export-repair-comparison.js';
@@ -12,17 +13,6 @@ const directions={
  top:new THREE.Vector3(0,-.0001,1).normalize(),bottom:new THREE.Vector3(0,-.0001,-1).normalize()
 };
 
-function fillFaceColors(attribute,shades,palette,base,override,slots,filaments){
- const values=new Map();
- for(let i=0;i<attribute.count/3;i++){
-  const source=shades?.[i]??base,slot=slots?.[i];
-  const shade=slot>=0?filaments[slot]:override??(palette?mappedColor(source,palette):source);
-  let paint=values.get(shade);
-  if(!paint){paint=new THREE.Color(colorChoiceRgb(shade));values.set(shade,paint);}
-  for(let j=0;j<3;j++)paint.toArray(attribute.array,i*9+j*3);
- }
- attribute.needsUpdate=true;
-}
 
 export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange){
  const scene=new THREE.Scene(),objects=new THREE.Group(),bounds=new THREE.Box3(),target=new THREE.Vector3();
@@ -345,7 +335,10 @@ export function createExport3mfPreview(viewport,onPick=()=>{},onDirectionChange)
     mesh.geometry.setAttribute('color',new THREE.BufferAttribute(new Float32Array(faceSlots.length*9),3));
    }
    const material=mesh.material,vertexColors=!inspection&&(!!faceSlots||(!override&&!!d.shades));
-   if(vertexColors)fillFaceColors(mesh.geometry.getAttribute('color'),d.shades,palette,d.base,override,faceSlots,paint?.filaments);
+   if(vertexColors)fillFaceColors(mesh.geometry.getAttribute('color'),d.shades,palette,d.base,override,faceSlots,paint?.filaments,{
+    partial:!!material.vertexColors&&previousPalette===palette&&previousInspect===null&&d.override===override,
+    previous:d.faceSlots
+   });
    if(material.vertexColors!==vertexColors){material.vertexColors=vertexColors;material.needsUpdate=true;}
    const faded=!!inspection&&!markFaces(mesh,inspection,bodySlot,faceSlots);
    if(material.transparent!==faded){material.transparent=faded;material.needsUpdate=true;}

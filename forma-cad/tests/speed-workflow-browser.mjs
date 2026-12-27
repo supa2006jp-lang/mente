@@ -114,6 +114,18 @@ try{
  await page.waitForFunction(()=>document.querySelector('#body-count').textContent==='100');
  const restored=await q('#bodies [data-body-id] .row-label').allTextContents();
  assert.deepEqual(restored,names.map((name,i)=>({0:'基準名',1:'更新後 2',99:'更新後'}[i]||name)));
+ // A restore is already backed up. The timer must not replace it until
+ // the first real edit; that edit must survive another cold reload.
+ await page.waitForTimeout(900);
+ assert.equal(await status.getAttribute('data-save-mode'),'restored');
+ assert.equal(await status.getAttribute('data-written-bytes'),'0');
+ await change(4,'復元して変更','full');
+ await page.reload();await q('#project-draft-open').click();
+ await q('#project-draft-dialog').getByRole('button',{name:'この作業を復元'}).first().waitFor();
+ assert.equal(await q('#project-draft-dialog').getByRole('button',{name:'この作業を復元'}).count(),1);
+ await q('#project-draft-dialog').getByRole('button',{name:'この作業を復元'}).click();
+ await q('#project-draft-dialog').waitFor({state:'hidden'});
+ assert.equal(await row(4).textContent(),'復元して変更');
  await openSpeed();await speed.locator('[data-forget]').click();
  assert.equal(await page.evaluate(()=>localStorage.getItem('forma.interaction.medians.v1')),null);
  await page.keyboard.press('Escape');

@@ -349,7 +349,8 @@ import {accelerateMeshPicking} from './mesh-picking.js';
 import {pickBodies} from './body-picking.js';
 import {nearbyPoints} from './screen-locality.js';
 import {ownedProjectCopy} from './document-history.js';
-import {runDetailQueue} from './detail-queue.js';
+import {detailConcurrency,runDetailQueue} from './detail-queue.js';
+import {hasSavedViewport} from './viewport-persistence.js';
 import {adaptiveDisplay} from './viewport-resolution.js';
 import {denseBody,prepareDetail,prepareDrawIndex,restoreOutline,warmSelection,queryRelated} from './viewport-details.js';
 import {beginWork,measureWork,workOutcome} from './work-timings.js';
@@ -434,7 +435,7 @@ import {warmKernelOnInteraction} from './kernel-warmup.js';
 import {createBodyBatches} from './body-batches.js';
 import {createBodyDetailIndex} from './body-details.js';
 import {hoverRect,invalidateHoverRects} from './hover-layout.js';
-import {detailOrder,priorityAt,prioritizeDetails} from './viewport-priority.js';
+import {detailOrder,pointedDetail,priorityAt,prioritizeDetails} from './viewport-priority.js';
 import {installMotionQuality,prepareViewportShaders} from './viewport-quality.js';
 import {hideShellProfiles} from './shell-profile-visibility.js';
 import {dimensionPositions} from './dimension-layout.js';
@@ -1274,6 +1275,7 @@ function renderBodyMeshes(next,{colorFeatures=features,progressive=false,display
  const {signal}=detailController;
  const detailRevision=++projectDetailRevision,detailQueue=[],bodyRecords=currentBodyMeshRecords(colorFeatures);delete host.dataset.projectDetail;
  const detailIndex=next.size>1?createBodyDetailIndex():null;
+ let readWidth=1;
  const {circular}=bodyIndex(colorFeatures);
  function finishBodyDetails(final=!displayStream){
   host.dataset.detailReuse=String(detailIndex?.reused||0);
@@ -1335,7 +1337,7 @@ function renderBodyMeshes(next,{colorFeatures=features,progressive=false,display
   const prepare=lane=>{
    if(signal.aborted||mesh.geometry!==geometry||mesh.userData.renderDetailReady)return;
    const cached=detailIndex?.find(geometry,faceted);
-   if(!cached&&background)return prepareDetail(geometry,faceted,signal,lane).then(addDetail);
+   if(!cached&&background)return prepareDetail(geometry,faceted,signal,Math.floor(lane/readWidth),readWidth>1).then(addDetail);
    addDetail(cached);
   };
   const task={mesh,run:prepare,bytes:background?geometry.attributes.position.array.byteLength*4+(geometry.index?.array.byteLength||0):0};
@@ -1375,9 +1377,15 @@ function renderBodyMeshes(next,{colorFeatures=features,progressive=false,display
   const ready=new Promise(resolve=>{finishDetails=resolve;});
   signal.addEventListener('abort',finishDetails,{once:true});
   warmSelection(meshes,signal,ready,()=>priorityAt(camera,selectionBodyIds()));
+  // Keep the same worker and memory caps. When previous results exist,
+  // give each worker a few independent lookups in its own transaction.
+  const capacity=detailConcurrency();
+  const stored=detailQueue.length>=6&&detailQueue.some(task=>task.bytes)&&hasSavedViewport(signal);
   const advance=async()=>{
-   if(detailRevision!==projectDetailRevision)return;
+   readWidth=await stored?(capacity>1?3:2):1;
+   if(detailRevision!==projectDetailRevision||signal.aborted)return;
    await runDetailQueue(detailQueue,{
+    lanes:capacity*readWidth,
     signal,order(added){
      const picked=selectionBodyIds(),stamp=detailOrder(camera,picked);
      if(lastOrder!==stamp){prioritizeDetails(detailQueue,added,camera,picked);lastOrder=stamp;}
@@ -2108,7 +2116,7 @@ $('delete').onclick=async()=>{if(!selected)return;if(features.slice(features.fin
 async function travel(isRedo){
  const from=isRedo?future:past,to=isRedo?past:future;
  if(!from.length)return;
- textSketchController?.close();if(editingSectionSplitId)sectionControl.cancel();closeSolidFaceMenu();activeSketchGroup=null;editingSketchGroup=null;enteredSketchNumber=null;patternCenter=null;selectedFace=null;selectedBody=null;chosenRegion=null;stage='model';const next=from[from.length-1],original=features;try{await prepareLegacyForUI(next);if(features!==original||from.at(-1)!==next)return;const generated=rebuildDisplay(next);clearEdgeSelection();hoverEdge=null;selectedSurface=null;$('edge-overlay').hidden=true;to.push(historySnapshot(next));$('measurement').hidden=true;features=restoreHistory(from.pop(),features);namedDimensions=dimensionHistory.get(next)||readNamedDimensions();setDimensionRules(formulaHistory.get(next)||{});dimensionBindings.clear();restoreWorkflowHistory(workflowHistory.get(next));hiddenBodies.clear();for(const id of workflowState().hiddenBodies)if(generated.has(id))hiddenBodies.add(id);renderBodies(generated);selected=null;dropPreview();finishSketch(false);modified=true;renderTree();updateTargets();$('delete').hidden=true;$('apply').textContent='作成';$('editor-title').textContent='新しい工程';}catch(e){notify(appErrorMessage(e));}}
+ textSketchController?.close();if(editingSectionSplitId)sectionControl.cancel();closeSolidFaceMenu();activeSketchGroup=null;editingSketchGroup=null;enteredSketchNumber=null;patternCenter=null;selectedFace=null;selectedBody=null;chosenRegion=null;stage='model';const next=from[from.length-1],original=features;try{await prepareLegacyForUI(next);if(features!==original||from.at(-1)!==next)return;const generated=rebuildDisplay(next);clearEdgeSelection();hoverEdge=null;selectedSurface=null;$('edge-overlay').hidden=true;to.push(historySnapshot(next));$('measurement').hidden=true;features=restoreHistory(from.pop(),features);namedDimensions=dimensionHistory.get(next)||readNamedDimensions();setDimensionRules(formulaHistory.get(next)||{});dimensionBindings.clear();restoreWorkflowHistory(workflowHistory.get(next));hiddenBodies.clear();for(const id of workflowState().hiddenBodies)if(generated.has(id))hiddenBodies.add(id);renderBodies(generated,{progressive:generated.size>=30?true:'dense'});selected=null;dropPreview();finishSketch(false);modified=true;renderTree();updateTargets();$('delete').hidden=true;$('apply').textContent='作成';$('editor-title').textContent='新しい工程';}catch(e){notify(appErrorMessage(e));}}
 $('undo').onclick=()=>travel(false);$('redo').onclick=()=>travel(true);
 const sketchProjection=installSketchProjection({
  after:$('select-sketch-edge'),scene,camera,canvas:renderer.domElement,getControls:()=>controls,
@@ -2924,7 +2932,8 @@ async function verifyLoadedProjectDisplay(original,displayCheck,stream){
  // Replacing that list during the import would discard a valid first click.
  const busy=()=>stage!=='model'||selectionBodyIds().length||isEditorOpening()||drawingTool.pending||supportTool.pending||
   document.querySelector('dialog[open]')||moveTool?.active||projectSaving||color3mfBusy||stlExportBusy||$('section-panel')?.hidden===false;
- stream?.bind({signal,priority:priorityAt(camera,selectionBodyIds()),apply(record,commit){
+ stream?.bind({signal,priority:priorityAt(camera,selectionBodyIds()),
+  pointed:event=>pointedDetail(event,renderer.domElement,camera,meshes),selected:selectionBodyIds,apply(record,commit){
   if(!current()||modified||busy())return false;
   const next=applyProjectDisplayRepairs(live,[record]);
   if(!commit())return false;
@@ -2949,7 +2958,7 @@ async function verifyLoadedProjectDisplay(original,displayCheck,stream){
   const repair=await restoredDisplay(packet,original,streamedMesh);
   if(!current())return;
   void displayCheck?.remember(repair);
-  const progress=await stream?.settle({fallback:!repair.records.length||busy()});
+  const progress=await stream?.settle({fallback:!repair.records.length});
   if(!current())return;
   const statistics={...displayStatistics(repair),...progress};
   if(!repair.records.length){
@@ -8629,7 +8638,7 @@ projectDrafts=installProjectDrafts({
   projectDrafts.leave(entry.id);
   cancelAllTools();
   sectionControl?.reset();
-  setProject(data.next,{inheritConstraints:false,dimensions:data.dimensions});
+  setProject(data.next,{inheritConstraints:false,dimensions:data.dimensions,progressive:data.progressive||'dense'});
   loadDrawingState(data.drawingData);
   dimensionMeasure?.loadState(data.measurementData);
   hiddenBodies.clear();for(const mesh of meshes.values())mesh.visible=true;

@@ -64,12 +64,21 @@ function splitRequest(payload){
 const viewportStamp=async input=>(await digest(viewportKeyInput(input))).key;
 const hints=new WeakMap();
 
+function queryHints(signal,store){
+ if(!hints.has(signal))hints.set(signal,optionalStore(()=>store.viewportHints()));
+ return hints.get(signal);
+}
+export async function hasSavedViewport(signal,store=displayStore){
+ if(!signal||signal.aborted)return false;
+ const known=await queryHints(signal,store);
+ return !signal.aborted&&known?.size>=4;
+}
+
 // Only the input digest crosses the worker boundary on a warm hit. A
 // missing, corrupt, evicted or expired row falls back to a real snapshot.
 export async function viewportQuery(request,signal,store=displayStore){
  if(!signal||signal.aborted||!request.positions||request.positions.byteLength>DISPLAY_BYTES/2)return;
- if(!hints.has(signal))hints.set(signal,optionalStore(()=>store.viewportHints()));
- const known=await hints.get(signal);
+ const known=await queryHints(signal,store);
  if(!known?.size||signal.aborted)return;
  return optionalStore(async()=>{
   const {payload,detail}=splitRequest(request);
@@ -95,6 +104,41 @@ async function readResult({direct,full,warm,draw},version,store){
  if(!hit?.value||!compatible(hit.value,false,true))return state;
  const {picking,level}=hit.value;
  return {value:{picking,level}};
+}
+// Read a small group of exact keys in one transaction. Validate each row
+// independently so one damaged body cannot invalidate a neighbour.
+export async function cachedViewportBatch(queries,version,store=displayStore){
+ const prefix='viewport:'+version+':';
+ const keys=new Set();
+ for(const q of queries){
+  keys.add(prefix+q.direct);
+  if(q.draw&&q.full)keys.add(prefix+q.full);
+ }
+ const batch=await optionalStore(()=>store.readViewportMany(keys),600);
+ const used=new Set(),checked=new Map();
+ async function load(stamp,warm,draw){
+  const key=prefix+stamp,data=batch?.contents.get(key);
+  if(!data||!compatible(data.value,warm,draw))return;
+  if(!checked.has(key))checked.set(key,optionalStore(async()=>data.check===(await digest([key,data.value])).key,600));
+  if(!await checked.get(key))return;
+  // Identical instances must own independent editable attributes and indices.
+  if(used.has(key))return structuredClone(data.value);
+  used.add(key);
+  return data.value;
+ }
+ const replies=await Promise.all(queries.map(async({direct,full,warm,draw})=>{
+  try{
+   let value=await load(direct,warm,draw);
+   if(!value&&draw&&full){
+    const detail=await load(full,false,false);
+    if(compatible(detail,false,true))value={picking:detail.picking,level:detail.level};
+   }
+   if(value)return {...value,reused:true,fromKey:true};
+  }catch{/* A missed slot can be rebuilt from the original geometry. */}
+  return {needGeometry:true};
+ }));
+ if(used.size)store.promoteMany?.([...used],batch.revision);
+ return replies;
 }
 export async function cachedViewport(request,version,analyze,store=displayStore){
  if(request.viewportQuery){

@@ -4,11 +4,22 @@
 import * as R from 'replicad';
 import {measurePhase} from './phase-timings.js';
 import {cadSubshapes} from './cad-topology.js';
-export function cadMesh(shape,options={tolerance:.08,angularTolerance:.15}){return measurePhase('display',()=>{
- const mesh=shape.mesh(options),faces=cadSubshapes(shape,'face');
- try{return {...mesh,vertices:cadMeshPositions(faces,mesh.vertices)};}
- finally{faces.forEach(face=>face.delete());}
-});}
+export function cadMesh(shape,options){
+ return withCadMesh(shape,options,mesh=>mesh);
+}
+// Face wrappers belong to this synchronous extraction, including when the
+// inspection rejects the mesh or throws. Never retain them on a result.
+export function withCadMesh(shape,options={tolerance:.08,angularTolerance:.15},inspect){
+ let faces;
+ try{
+  const mesh=measurePhase('display',()=>{
+   const data=shape.mesh(options);
+   faces=cadSubshapes(shape,'face');
+   return {...data,vertices:cadMeshPositions(faces,data.vertices)};
+  });
+  return inspect(mesh,faces);
+ }finally{faces?.forEach(face=>face.delete());}
+}
 
 export function cadMeshPositions(faces,rounded){
  const vertices=[],oc=R.getOC();

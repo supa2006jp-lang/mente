@@ -7,7 +7,7 @@ import path from 'node:path';
 import * as THREE from 'three';
 import * as R from 'replicad';
 import init from '../node_modules/replicad-opencascadejs/dist/replicad_single.js';
-import {validateProject} from '../src/geometry.js';
+import {defaults,validateProject} from '../src/geometry.js';
 import {decodeProjectDocument,encodeProjectDocument} from '../src/project-codec.js';
 
 const dir=path.resolve(process.env.TEST_BUILD||'dist'),remote=process.env.FORMA_TEST_URL;
@@ -32,22 +32,26 @@ await page.addInitScript(()=>{
  Object.defineProperty(window,'showSaveFilePicker',{value:undefined,configurable:true});
  const Base=window.Worker;
  let next=0;
- window.performanceChecks={lanes:[],repairs:0,saves:[],hits:0};
+ window.performanceChecks={lanes:[],repairs:0,saves:[],hits:0,planes:[],batches:0};
  window.Worker=class extends Base{
   constructor(url,options){
    super(url,options);
    const viewport=String(url).includes('viewport-analysis-worker'),lane=++next;
    this.addEventListener('message',event=>{
     const result=event.data.result;
-    if(viewport&&result?.positions){
+    if(result?.viewportResults)window.performanceChecks.batches++;
+    if(viewport)for(const row of result?.viewportResults||[result])if(row?.positions){
      window.performanceChecks.lanes.push(lane);
-     if(result.reused)window.performanceChecks.hits++;
+     if(row.reused)window.performanceChecks.hits++;
     }
     if(Number.isInteger(result?.savedToken))window.performanceChecks.saves.push([result.reusedFeatures,result.reusedFields]);
    });
   }
   postMessage(data,...rest){
    if(data.spec?.type==='repairProjectDisplay')window.performanceChecks.repairs++;
+   if(data.spec?.type==='sketchRegionAnalysis')window.performanceChecks.planes.push({
+    ids:data.spec.bodies.map(b=>b.id),transfers:rest[0]?.length
+   });
    return super.postMessage(data,...rest);
   }
  };
@@ -130,7 +134,20 @@ try{
  assert.equal(JSON.parse(hit.projectDisplayRepair).count,1);
  const miss=await open('changed.forma',text+' ');
  assert.equal(miss.stats.repairs,1);assert.equal(miss.triangles,hit.triangles);
+ const sketch={...defaults,id:'slice',kind:'sketch',name:'断面',plane:'XZ',profile:'rect',x:48,y:25,z:0,width:24,height:30,angle:0};
+ const sectionDoc={...doc,features:[...features,sketch]};
+ validateProject(sectionDoc);
+ await go();
+ await open('section.forma',(await encodeProjectDocument(sectionDoc,{compress:true})).text);
+ await page.waitForFunction(()=>window.performanceChecks.planes.length&&document.getElementById('canvas-host').dataset.sketchRegionAnalysis==='ready');
+ const stats=(await evidence()).stats;
+ for(const job of stats.planes){
+  assert.deepEqual(job.ids,['mesh4','mesh5','mesh6','mesh7']);
+  assert.equal(job.transfers,8);
+ }
+ assert.equal((await evidence()).triangles,first.triangles);
  assert.deepEqual(errors,[]);
+ console.log('Verified sketch section candidates',stats.planes.length,stats.planes[0],'reading batches',hit.stats.batches);
  console.log('Verified',first.triangles,{workers:new Set(first.stats.lanes).size,reduced:first.reducedBodies,
   saved:first.savedTriangles,hits:hit.stats.hits,repairs:hit.stats.repairs,ordinarySaves:saved.stats.saves});
 }finally{await browser.close();server.close();}

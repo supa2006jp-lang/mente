@@ -19,6 +19,31 @@ export function priorityAt(camera,selected=[]){
   return (inView?0:5)+Math.min(8,d)+.4*depth;
  };
 }
+// This is a scheduling hint, not a hit test. The real picker still sees
+// every body. Reuse bounds computed by fit/priority; do not raycast all
+// triangles or trigger a full mesh scan for an unrelated click.
+export function pointedDetail(event,canvas,camera,meshes){
+ const row=event.target?.closest?.('#bodies [data-body-id]');
+ if(row)return row.dataset.bodyId;
+ if(event.target!==canvas||event.button!==0||event.shiftKey)return;
+ const box=canvas.getBoundingClientRect();
+ if(!box.width||!box.height)return;
+ const pointer=new THREE.Vector2(2*(event.clientX-box.left)/box.width-1,1-2*(event.clientY-box.top)/box.height);
+ const ray=new THREE.Raycaster();
+ camera.updateMatrixWorld(true);
+ ray.setFromCamera(pointer,camera);
+ let distance=Infinity,nearest;
+ const bounds=new THREE.Box3(),point=new THREE.Vector3();
+ for(const [id,mesh] of meshes){
+  if(!mesh.visible||!mesh.geometry?.boundingBox)continue;
+  mesh.updateWorldMatrix(true,false);
+  bounds.copy(mesh.geometry.boundingBox).applyMatrix4(mesh.matrixWorld);
+  if(!ray.ray.intersectBox(bounds,point))continue;
+  const d=point.distanceToSquared(ray.ray.origin);
+  if(d<distance){nearest=id;distance=d;}
+ }
+ return nearest;
+}
 export function prioritizeDetails(queue,first,camera,selected){
  if(first+1>=queue.length)return;
  const cost=priorityAt(camera,selected);

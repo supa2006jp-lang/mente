@@ -12,9 +12,12 @@ import {cadPosition} from '../src/cad-coordinates.js';
 import {ownedProjectCopy} from '../src/document-history.js';
 import {encodePreview,encodeCommit,acknowledgePreview,restorePreview,ownsPreview} from '../src/preview-transfer.js';
 import {displayLanes,verifyDisplay} from '../src/display-repair-pool.js';
-import {readDisplayCheck,expandRepairRecords} from '../src/display-repair-store.js';
+import {readDisplayCheck,expandRepairRecords,compactDisplayRequest} from '../src/display-repair-store.js';
 import {displayRepairRequest,liveCadOutputs} from '../src/project-display-data.js';
-import {repairProjectDisplay} from '../src/project-display-repair.js';
+import {verifiedCadMesh} from '../src/verified-cad-mesh.js';
+import {solidMeshComplete} from '../src/solid-mesh.js';
+import {cadPlanarFaceIds} from '../src/cad-topology.js';
+import {repairProjectDisplay,displayMeasures} from '../src/project-display-repair.js';
 import {accelerateMeshPicking} from '../src/mesh-picking.js';
 import {analyzeViewport} from '../src/viewport-analysis-worker.js';
 import {cachedViewport} from '../src/viewport-persistence.js';
@@ -158,6 +161,7 @@ function storeFixture(){
  const state={enabled:true,revision:1,data,
   async read(key){if(this.enabled)return {data:structuredClone(data.get(key)),revision:this.revision};},
   async write(key,rev,value){if(this.enabled&&rev===this.revision)data.set(key,structuredClone(value));},
+  async partHints(rev){if(this.enabled&&rev===this.revision)return new Set([...data.keys(),...clean.keys()]);},
   async readMany(keys,rev){
    if(this.enabled&&rev===this.revision)return new Map(keys.filter(k=>data.has(k)||clean.has(k))
     .map(k=>[k,structuredClone(data.get(k)??{mesh:null,check:clean.get(k)})]));
@@ -182,6 +186,53 @@ function boxPart(i){
   return f;
  }finally{shape.delete();}
 }
+test('one live CAD face list gives exact IDs and identical display and inspection measures',()=>{
+ for(const shape of [R.makeBox([1234,3456,-600],[1242,3462,-590]),R.makeCylinder(5.2,9.5)]){
+  try{
+   const summary={},mesh=verifiedCadMesh(shape,undefined,{summary});
+   assert.deepEqual(mesh.planarFaces,cadPlanarFaceIds(shape));
+   assert.deepEqual(summary.measures,displayMeasures(mesh));
+   assert.equal(solidMeshComplete(shape,mesh),true);
+   const unordered={...mesh,faceGroups:mesh.faceGroups.slice().reverse()},extra={};
+   assert.ok(solidMeshComplete(shape,unordered,{summary:extra}));
+   assert.equal(extra.measures,null);
+   const invalid={...mesh,faceGroups:mesh.faceGroups.slice(1)};
+   assert.equal(solidMeshComplete(shape,invalid,{summary:{}}),false);
+  }finally{shape.delete();}
+ }
+});
+test('only one changed native part is transferred and a lost reference retries before any progress',async()=>{
+ const store=storeFixture(),features=[0,1,2,3].map(boxPart);
+ const ticket=i=>({key:'verified:v1:'+i,revision:1});
+ const prepare=(id=2)=>compactDisplayRequest(displayRepairRequest(features),ticket(id),{store});
+ const first=await prepare(1);
+ assert.equal(first.transfer.length,8);
+ await verifyDisplay(first.entries,{displayTicket:ticket(1)},null,{store});
+ features.reverse();
+ features[1].outputs[0].displayMesh={tolerance:.03,angularTolerance:.1};
+ const delta=await prepare();
+ assert.equal(delta.transfer.length,2);
+ const packet=structuredClone(delta.entries,{transfer:delta.transfer});
+ assert.deepEqual(packet.filter(e=>!e.reference).map(e=>e.featureIndex),[1]);
+ for(const row of packet.filter(e=>e.reference))assert.deepEqual(Object.keys(row.output),['id']);
+ assert.ok(features[1].outputs[0].vertices.length);
+ const result=await verifyDisplay(packet,{displayTicket:ticket(2)},null,{store});
+ assert.equal(result.reusedParts,3);assert.equal(result.checked,4);
+ for(const row of expandRepairRecords(result.packed,features)){
+  const fresh=repairProjectDisplay(features).records.find(r=>r.featureIndex===row.featureIndex);
+  assert.deepEqual(row.mesh.vertices,fresh.mesh.vertices);
+  assert.deepEqual(row.mesh.triangles,fresh.mesh.triangles);
+ }
+ const warm=await prepare(3);assert.equal(warm.transfer.length,0);
+ const retry=async()=>assert.deepEqual(await verifyDisplay(warm.entries,{displayTicket:ticket(3),streamDisplay:true},
+  ()=>assert.fail('no partial progress expected'),{store,ensureReady:()=>assert.fail('no work on missing inputs')}),{needDisplayGeometry:true});
+ const corrupt=store.data.get(warm.entries[0].reference.key);
+ corrupt.mesh.triangles[1]^=1;await retry();
+ corrupt.mesh.triangles[1]^=1;store.revision++;await retry();
+ assert.equal((await prepare()).transfer.length,8);
+ store.enabled=false;
+ assert.equal((await prepare()).transfer.length,8);
+});
 test('verified display meshes follow reordered parts and recover selectively from invalid or changed data',async()=>{
  const store=storeFixture(),input=[0,1,2,3].map(boxPart),progress=[];
  const ticket=id=>({key:'verified:?v=build:'+id,revision:1});

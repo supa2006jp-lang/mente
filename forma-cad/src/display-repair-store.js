@@ -75,11 +75,16 @@ async function meshKey(native,v,t){
  ]);
  return 'part:'+await fingerprint(JSON.stringify([native,vertices,triangles]));
 }
-async function bodyKeys(entries,ticket){
+async function bodyKeys(entries,ticket,current=()=>true){
  const version=ticket.key.slice(0,ticket.key.lastIndexOf(':'));
  const keys=[],shapes=new Map();
  for(let i=0;i<entries.length;i+=4){
-  const items=await Promise.all(entries.slice(i,i+4).map(async({output:o})=>{
+  if(!current())return;
+  const items=await Promise.all(entries.slice(i,i+4).map(async({output:o,reference})=>{
+   if(reference){
+    shapes.set(reference.key,reference.native);
+    return reference.key;
+   }
    const native=await fingerprint(JSON.stringify([version,await fingerprint(o.brep),o.displayMesh||null]));
    const key=await meshKey(native,o.vertices,o.triangles);
    shapes.set(key,native);
@@ -88,6 +93,31 @@ async function bodyKeys(entries,ticket){
   keys.push(...items);
  }
  return {keys,shapes};
+}
+// The UI has just made independent wire buffers. Hash that exact snapshot,
+// never live editor arrays. No mesh rows enter the UI just to check a hint.
+// Async digests are bounded; cancellation or eviction can always use wire.
+export async function compactDisplayRequest(wire,ticket,{store=displayStore,current=()=>true}={}){
+ if(!ticket||!store.partHints||wire.entries.length<2||wire.entries.length>2048)return wire;
+ let pending=true;
+ const result=await optionalStore(async()=>{
+  const hints=await store.partHints(ticket.revision);
+  if(!hints?.size||!pending||!current())return;
+  const ids=await bodyKeys(wire.entries,ticket,()=>pending&&current());
+  if(!ids||!pending||!current())return;
+  const transfer=[],entries=wire.entries.map((entry,i)=>{
+   const key=ids.keys[i];
+   if(!hints.has(key)){
+    transfer.push(entry.output.vertices.buffer,entry.output.triangles.buffer);
+    return entry;
+   }
+   const {featureIndex,outputIndex,output}=entry;
+   return {featureIndex,outputIndex,output:{id:output.id},reference:{key,native:ids.shapes.get(key)}};
+  });
+  return {entries,transfer};
+ },1500);
+ pending=false;
+ return result||wire;
 }
 async function partCheck(key,mesh){
  if(!mesh)return fingerprint(key+'|unchanged');

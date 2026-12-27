@@ -1,5 +1,5 @@
 import {fingerprint} from './display-store.js';
-import {PROJECT_MAX_BYTES} from './project-limits.js';
+import {PROJECT_MAX_BYTES,assertProjectBytes,utf8ByteLength} from './project-limits.js';
 import {encodeProjectDocument,decodeProjectDocument} from './project-codec.js';
 import {unpackSeededDraft} from './draft-seed.js';
 
@@ -154,15 +154,59 @@ export function createDraftEncoder({maxResidentBytes=96*1024*1024}={}){
   return encoded;
  };
 }
-export async function mergeDraft({text,changes,entry,seed}){
- if(!entry.patch&&!entry.seeded)return text;
+// The template and change set have separate input limits. Enforce the
+// combined limit too, without building the entire restored file as text.
+// A numeric JSON token, including its separator, fits in 27 bytes. Near
+// the limit count its actual bytes in small pieces instead of rejecting it.
+export function checkDraftSize(document,limit=PROJECT_MAX_BYTES){
+ const arrays=[];
+ let strings=0,upper=0;
+ const check=bytes=>assertProjectBytes(bytes,'復元後の作業データ',limit);
+ const metadata=JSON.stringify(document,(key,item)=>{
+  if(typeof item==='string'&&item.length>=4096){
+   for(let i=0;i<item.length;){
+    let end=Math.min(item.length,i+65536);
+    const c=item.charCodeAt(end-1);
+    if(c>=0xd800&&c<=0xdbff){
+     const next=item.charCodeAt(end);
+     if(next>=0xdc00&&next<=0xdfff)end++;
+    }
+    strings+=utf8ByteLength(JSON.stringify(item.slice(i,end)))-2;
+    check(strings);i=end;
+   }
+   return '';
+  }
+  if(Array.isArray(item)&&item.length>=512&&(key==='vertices'||key==='triangles'||key==='normals')){
+   const digits=key==='triangles'?7:27;
+   let small=true;
+   for(const v of item)if(!Number.isFinite(v)||digits===7&&(!Number.isInteger(v)||v<0||v>999999)){small=false;break;}
+   if(!small)return item;
+   upper+=digits*item.length;arrays.push(item);
+   return [];
+  }
+  return item;
+ });
+ let bytes=utf8ByteLength(metadata,limit)+strings;
+ check(bytes);
+ if(bytes+upper<=limit)return;
+ for(const values of arrays)for(let i=0;i<values.length;i+=32768){
+  bytes+=JSON.stringify(values.slice(i,i+32768)).length-2+(i?1:0);
+  check(bytes);
+ }
+}
+
+// Return owned objects to the editor through the same transferable-buffer
+// path as a file load. The string API remains available for portable recovery.
+export async function mergeDraftDocument({text,changes,entry,seed}){
+ if(!entry.patch&&!entry.seeded)return (await decodeProjectDocument(text)).document;
  const fail=()=>{throw Error('下書きの差分が壊れています。現在のモデルは変更していません。');};
  if(!entry.base||entry.patch&&!changes)fail();
  const {document:base}=await decodeProjectDocument(text);
  const source=entry.seeded?await unpackSeededDraft(base,seed,entry):base;
  if(!entry.patch){
   if(source.features?.length!==entry.featureCount)fail();
-  return (await encodeProjectDocument(source)).text;
+  checkDraftSize(source);
+  return source;
  }
  const {document:patch}=await decodeProjectDocument(changes);
  const {draftChanges:delta,features:updates,...metadata}=patch;
@@ -206,5 +250,12 @@ export async function mergeDraft({text,changes,entry,seed}){
   return f;
  });
  if(changed!==updates.length)fail();
- return (await encodeProjectDocument({...metadata,features})).text;
+ const document={...metadata,features};
+ checkDraftSize(document);
+ return document;
+}
+
+export async function mergeDraft(snapshot){
+ if(!snapshot.entry.patch&&!snapshot.entry.seeded)return snapshot.text;
+ return (await encodeProjectDocument(await mergeDraftDocument(snapshot))).text;
 }

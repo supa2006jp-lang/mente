@@ -2,16 +2,18 @@ import * as THREE from 'three';
 import Clipper from 'clipper-lib';
 import {basisFor,orderTrianglePaths} from './frames.js';
 import {preciseGeometry,contourRestorer} from './cad-coordinates.js';
+import {sketchSectionBounds,touchesSketchPlane} from './sketch-section-bounds.js';
 import {sectionSegments,sectionCap} from './section-view.js';
 const SCALE=100000;
 function path(ring,outer=true){const p=ring.map(([x,y])=>({X:Math.round(x*SCALE),Y:Math.round(y*SCALE)}));if(Clipper.Clipper.Orientation(p)!==outer)p.reverse();return p;}
 
 // Shared by region partitioning and drawing snaps. Internal tessellation edges
 // disappear in the union; only the outline and hole contours remain.
-export function solidSketchSection(meshes,b,offset,{nativeSegments=null,heal=true}={}){
+export function solidSketchSection(meshes,b,offset,{nativeSegments=null,heal=true,targets}={}){
  const coverage=[];
  for(const mesh of meshes){
-  if(!mesh.visible)continue;mesh.updateWorldMatrix(true,false);
+  if(!mesh.visible||!touchesSketchPlane(sketchSectionBounds(mesh),b.n,offset))continue;
+  targets?.add(mesh.userData.bodyId);
   const g=preciseGeometry(mesh.geometry).applyMatrix4(mesh.matrixWorld),plane=new THREE.Plane(b.n,-offset);
   const segments=sectionSegments(g,plane),cap=sectionCap(segments,plane,{precision:g.attributes.position.array instanceof Float64Array});
   if(nativeSegments)for(let i=0;i<segments.length;i+=6){const a=new THREE.Vector3(...segments.slice(i,i+3)),c=new THREE.Vector3(...segments.slice(i+3,i+6));nativeSegments.push([[a.dot(b.u),a.dot(b.v)],[c.dot(b.u),c.dot(b.v)]]);}
@@ -63,10 +65,10 @@ export function sketchSolidOverlapRegions(regions,meshes,{includeOutside=false,i
  for(const r of regions){
   const b=basisFor(r),key=[...b.n.toArray(),r.offset,...b.u.toArray(),...b.v.toArray()].join(',');
   if(!sections.has(key)){
-   const merged=solidSketchSection(meshes,b,r.offset);
-   sections.set(key,merged);
+   const targets=new Set(),coverage=solidSketchSection(meshes,b,r.offset,{targets});
+   sections.set(key,{coverage,targets});
   }
-  const coverage=sections.get(key);if(!coverage.length&&!includeUnsplit)continue;
+  const {coverage,targets}=sections.get(key);if(!coverage.length&&!includeUnsplit)continue;
   const trees=['inside',...(includeOutside?['outside']:[])].map(side=>{
    const clip=new Clipper.Clipper(),tree=new Clipper.PolyTree();
    clip.AddPaths([path(r.outer),...r.holes.map(h=>path(h,false))],Clipper.PolyType.ptSubject,true);
@@ -87,7 +89,7 @@ export function sketchSolidOverlapRegions(regions,meshes,{includeOutside=false,i
    const triangle=triangles.sort((a,c)=>Math.abs(Clipper.Clipper.Area(path(c.map(i=>vertices[i]))))-Math.abs(Clipper.Clipper.Area(path(a.map(i=>vertices[i])))))[0];
    if(!triangle)continue;
    const center=triangle.reduce((p,i)=>[p[0]+vertices[i][0]/3,p[1]+vertices[i][1]/3],[0,0]),overlapPoint=b.u.clone().multiplyScalar(center[0]).addScaledVector(b.v,center[1]).addScaledVector(b.n,r.offset).toArray();
-   patches.push({...r,id:r.id+(side==='outside'?':outside:':':overlap:')+index++,outer,holes,area,partitionSide:side,overlapSource:structuredClone(r),overlapPoint,overlapTargets:[...new Set(meshes.filter(m=>m.visible).map(m=>m.userData.bodyId))]});
+   patches.push({...r,id:r.id+(side==='outside'?':outside:':':overlap:')+index++,outer,holes,area,partitionSide:side,overlapSource:structuredClone(r),overlapPoint,overlapTargets:[...targets]});
   }
   }
   for(const patch of patches)result.push({...patch,partitionCount:patches.filter(p=>p.partitionSide===patch.partitionSide).length});
