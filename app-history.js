@@ -2154,11 +2154,12 @@
             } else {
                 activeFiltersArea.innerHTML = '';
             }
-            if (this._calendarHistory) {
+            if (this._historyPreview) {
+                const from = this._historyPreview.source === 'dashboard' ? 'ダッシュボード' : 'カレンダー';
                 activeFiltersArea.insertAdjacentHTML('afterbegin', `<div class="history-return-banner calendar-history-return">
-                    <span>カレンダーから一時表示中</span>
-                    <button type="button" class="secondary-btn" onclick="app.returnFromCalendarHistory(false)">元の履歴条件に戻す</button>
-                    <button type="button" class="secondary-btn" onclick="app.returnFromCalendarHistory(true)">カレンダーへ戻る</button>
+                    <span>${from}から一時表示中</span>
+                    <button type="button" class="secondary-btn" onclick="app.returnFromHistoryPreview(false)">元の履歴条件に戻す</button>
+                    <button type="button" class="secondary-btn" onclick="app.returnFromHistoryPreview(true)">${from}へ戻る</button>
                 </div>`);
             }
         }
@@ -2190,6 +2191,7 @@
                         ${!totals.missingTimes || totals.missingTimes < groupRows.length ? `<span>${totals.missingTimes ? '判明分 ' : ''}${this.escapeHtml(this.formatMinutesAsHours(totals.minutes))}</span>` : ''}
                         ${totals.missingTimes ? `<span>作業時間未入力 ${totals.missingTimes}件</span>` : ''}
                         <span>${this.escapeHtml(this.formatKnownCost(totals.total, totals.missingTimes || totals.missingPrices))}</span>
+                        ${totals.estimates ? `<span>人数未確定・概算 ${totals.estimates}件</span>` : ''}
                         ${totals.missingPrices ? `<span>部品単価未設定 ${totals.missingPrices}件</span>` : ''}
                         ${dates.length ? `<span>${this.escapeHtml(dates[0])} - ${this.escapeHtml(dates[dates.length - 1])}</span>` : ''}
                     </div>
@@ -2210,7 +2212,9 @@
         if (visibleCostTotalEl) {
             const incomplete = totals.missingTimes || totals.missingPrices;
             visibleCostTotalEl.textContent = this.formatKnownCost(totals.total, incomplete, true);
+            visibleCostTotalEl.classList.toggle('has-labor-estimate', !!totals.estimates);
             const fullCostLabel = [`表示中 ${filtered.length}件 / 合計 ${this.formatKnownCost(totals.total, incomplete)}`,
+                totals.estimates && `人数未確定・概算 ${totals.estimates}件（作業者未入力のため1人として計算）`,
                 totals.missingTimes && `作業時間未入力 ${totals.missingTimes}件`,
                 totals.missingPrices && `部品単価未設定 ${totals.missingPrices}件`].filter(Boolean).join(' / ');
             visibleCostTotalEl.title = fullCostLabel;
@@ -2405,9 +2409,10 @@
                     </div>
                 </td>
                 <td>
-                    <div class="history-metric-cell cost" title="人件費: ${this.escapeHtml(laborLabel)} / 部品代: ${this.escapeHtml(partsLabel)}">
+                    <div class="history-metric-cell cost" title="人件費: ${this.escapeHtml(laborLabel)}（${cost.laborRate.toLocaleString()} 円／人時${cost.laborEstimated ? '・作業者未入力のため1人で概算' : ''}） / 部品代: ${this.escapeHtml(partsLabel)}">
                         <b>${this.escapeHtml(this.formatKnownCost(cost.total, cost.unknownTime || cost.missingPriceCount))}</b>
                         <small>人 ${this.escapeHtml(laborLabel)}</small>
+                        ${cost.laborEstimated ? '<small class="labor-estimate">人数未確定<wbr>・概算</small>' : ''}
                         <small>部 ${this.escapeHtml(partsLabel)}</small>
                     </div>
                 </td>
@@ -2724,21 +2729,35 @@
         return this.formatCurrency(amount);
     }
 
-    getHistoryLaborRate() {
+    getHistoryLaborRate(date) {
         this.refreshDepartmentPreferences?.();
-        return this.laborRate ?? 3500;
+        const schedule = store.activeData?.laborRateSchedule;
+        if (!schedule) return this.laborRate ?? 3500;
+        const day = date === undefined ? this.getLocalDateString() : String(date || '').slice(0, 10);
+        return MaintenanceStore.laborRateOn(schedule, day);
     }
 
     syncLaborRateInputs(value) {
-        const rate = MaintenanceStore.parseLaborRate(value) ?? this.getHistoryLaborRate();
-        if (rate !== this.laborRate) this.writePreference(this.departmentPreferenceKey('maintenance_labor_rate'), rate);
-        this.laborRate = rate;
-        ['history-labor-rate', 'analysis-labor-rate'].forEach(id => {
-            const input = document.getElementById(id);
-            if (input && document.activeElement !== input) input.value = this.laborRate;
-        });
+        // Older installations may still supply a single department-wide rate.
+        const legacy = MaintenanceStore.parseLaborRate(value);
+        if (legacy != null && legacy !== this.laborRate && !store.activeData?.laborRateSchedule) {
+            if (this.writePreference(this.departmentPreferenceKey('maintenance_labor_rate'), legacy)) this.laborRate = legacy;
+        }
+        const rate = this.getHistoryLaborRate();
+        for (const id of ['history-labor-rate', 'analysis-labor-rate']) {
+            const output = document.getElementById(id);
+            if (output) output.value = String(rate);
+        }
+        clearTimeout(this._nextLaborRateDay);
+        const upcoming = store.activeData?.laborRateSchedule?.changes.at(-1);
+        if (upcoming && upcoming.date > this.getLocalDateString()) {
+            const now = new Date();
+            this._nextLaborRateDay = setTimeout(() => this.syncLaborRateInputs(), new Date(now).setHours(24, 0, 0, 100) - now);
+        }
     }
 
+    // Compatibility for existing callers that configure the original flat-rate preference.
+    // After the first dated change the ledger schedule always takes precedence.
     updateHistoryLaborRate(value) {
         this.syncLaborRateInputs(value);
         this.renderHistory();
@@ -2747,6 +2766,124 @@
     updateAnalysisLaborRate(value) {
         this.syncLaborRateInputs(value);
         this.renderAnalysis();
+    }
+
+    openLaborRateSettings() {
+        if (document.getElementById('labor-rate-editor')) return;
+        this.refreshDepartmentPreferences();
+        const departmentId = store.data.currentDepartmentId, database = store.DB_NAME;
+        const old = store.activeData.laborRateSchedule ?? null;
+        const expected = JSON.stringify(old);
+        const schedule = old || { base: this.laborRate ?? 3500, changes: [] };
+        if (!MaintenanceStore.validLaborRateSchedule(schedule)) return this.showToast('単価履歴の日付または金額に問題があります。', 'error');
+        const today = this.getLocalDateString();
+        const dialog = document.createElement('dialog');
+        dialog.id = 'labor-rate-editor';
+        dialog.setAttribute('aria-labelledby', 'labor-rate-heading');
+        dialog.innerHTML = `
+            <form>
+                <header><div><h2 id="labor-rate-heading">人件費単価の履歴</h2><p></p></div>
+                    <button type="button" class="secondary-btn" data-close>閉じる</button></header>
+                <div class="rate-body">
+                    <p>作業日に有効な単価を使います。最初の変更より前は従来の単価で計算します。</p>
+                    <div class="rate-fields">
+                        <label>適用開始日<input name="start" type="date" required autofocus></label>
+                        <label>人件費単価（円／人時）<input name="rate" type="number" min="0" max="9007199254740991" step="any" required></label>
+                    </div>
+                    <p class="rate-impact" role="status"></p>
+                    <h3>適用開始日と単価</h3><ul></ul>
+                </div>
+                <footer><span role="alert"></span><button type="submit" class="primary-btn">単価を登録</button></footer>
+            </form>`;
+        const form = dialog.querySelector('form');
+        const start = form.elements.start, input = form.elements.rate;
+        const submit = form.querySelector('[type=submit]'), alert = form.querySelector('[role=alert]');
+        const price = rate => rate.toLocaleString('ja-JP', { maximumFractionDigits: 12 }) + ' 円／人時';
+        const dept = store.data.departments.find(d => d.id === departmentId);
+        const current = document.createElement('span');
+        current.textContent = '現在 ' + price(this.getHistoryLaborRate());
+        form.querySelector('header p').append(dept?.name || '選択中の部署', '　', current);
+        let busy = false;
+        const impact = date => {
+            const until = schedule.changes.find(c => c.date > date)?.date;
+            const count = (store.activeData.history || []).filter(h => !h.isManualGuide && h.date >= date && (!until || h.date < until)).length;
+            return { count, text: (until ? date + ' から ' + until + ' の前日まで' : date + ' 以降') + 'の履歴 ' + count + '件が対象です。' };
+        };
+        const preview = () => {
+            alert.textContent = '';
+            const date = start.value;
+            submit.textContent = schedule.changes.some(c => c.date === date) ? 'この日の単価を訂正' : '単価を登録';
+            form.querySelector('.rate-impact').textContent = MaintenanceStore.validOrderDay(date)
+                ? impact(date).text : '適用開始日を指定してください。';
+        };
+        const edit = date => {
+            start.value = date;
+            input.value = MaintenanceStore.laborRateOn(schedule, date);
+            preview();
+            if (dialog.open) { input.focus(); input.select(); }
+        };
+        const save = async (date, rate) => {
+            if (busy) return;
+            const removing = rate === null;
+            const replacing = schedule.changes.some(c => c.date === date);
+            const changes = schedule.changes.filter(c => c.date !== date);
+            if (!removing) changes.push({ date, rate });
+            changes.sort((a,b) => a.date.localeCompare(b.date));
+            const next = { base: schedule.base, changes };
+            const { count, text } = impact(date);
+            if ((removing || replacing || count || date < today) &&
+                !window.confirm((removing ? 'この日の設定を削除し、' : '') + price(MaintenanceStore.laborRateOn(next, date))
+                    + ' を適用しますか？\n' + text)) return;
+            busy = true;
+            form.inert = true;
+            try {
+                await store.saveLaborRateSchedule({ database, departmentId, expected, schedule: next });
+            } catch (error) {
+                alert.textContent = error.message || '保存できませんでした。入力は残っています。';
+                return;
+            } finally { busy = false; form.inert = false; }
+            dialog.close();
+            this.syncLaborRateInputs();
+            if (this.currentView === 'history') this.renderHistory(document.getElementById('global-search')?.value || '');
+            else if (this.currentView === 'analysis') this.renderAnalysis();
+            this.showToast('人件費単価の履歴を更新しました。', 'success');
+        };
+        const addRow = (date, rate) => {
+            const row = document.createElement('li');
+            const label = document.createElement('span'), value = document.createElement('b');
+            label.textContent = date ? date + (date > today ? '（予定）' : '') : '従来単価';
+            value.textContent = price(rate);
+            row.append(label, value);
+            if (date) {
+                for (const [text, action] of [['訂正', () => edit(date)], ['削除', () => save(date, null)]]) {
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.textContent = text;
+                    button.setAttribute('aria-label', date + 'の設定を' + text);
+                    button.onclick = action;
+                    row.append(button);
+                }
+            }
+            form.querySelector('ul').append(row);
+        };
+        for (const change of [...schedule.changes].reverse()) addRow(change.date, change.rate);
+        addRow('', schedule.base);
+        start.oninput = preview;
+        form.onsubmit = event => {
+            event.preventDefault();
+            const rate = MaintenanceStore.parseLaborRate(input.value);
+            if (rate === null || !MaintenanceStore.validOrderDay(start.value) || !form.reportValidity()) {
+                alert.textContent = '適用開始日と0円以上の単価を入力してください。';
+                return;
+            }
+            return save(start.value, rate);
+        };
+        form.querySelector('[data-close]').onclick = () => { if (!busy) dialog.close(); };
+        dialog.oncancel = event => { if (busy) event.preventDefault(); };
+        dialog.onclose = () => dialog.remove();
+        edit(today);
+        document.body.append(dialog);
+        dialog.showModal();
     }
 
     getHistoryPartPrice(part, partIndex) {
@@ -2819,10 +2956,12 @@
         // Preserve the existing one-person estimate when no worker has been recorded.
         const workerCount = Math.max(facts.workers.length, 1);
         const laborMinutes = workMinutes * workerCount;
-        const labor = (laborMinutes / 60) * this.getHistoryLaborRate();
+        const laborRate = this.getHistoryLaborRate(history?.date ?? '');
+        const labor = (laborMinutes / 60) * laborRate;
+        const laborEstimated = workMinutes > 0 && !facts.unknownTime && !facts.workers.length;
         const parts = this.calculateHistoryPartCost(history, items);
         return {
-            labor,
+            labor, laborRate, laborEstimated,
             laborMinutes,
             workMinutes,
             unknownTime: facts.unknownTime,
@@ -2839,12 +2978,13 @@
     }
 
     getHistoryCostSummary(records) {
-        const totals = { total: 0, minutes: 0, missingTimes: 0, missingPrices: 0 };
+        const totals = { total: 0, minutes: 0, missingTimes: 0, missingPrices: 0, estimates: 0 };
         for (const record of records) {
             const cost = this.calculateHistoryCost(record);
             totals.total += cost.total;
             totals.minutes += cost.workMinutes;
             if (cost.unknownTime) totals.missingTimes++;
+            if (cost.laborEstimated) totals.estimates++;
             totals.missingPrices += cost.missingPriceCount;
         }
         return totals;
@@ -3131,23 +3271,24 @@
         if (render) this.renderHistory('');
     }
 
-    // Calendar totals are a temporary lens. Never replace the user's history period in storage.
-    beginCalendarHistory(start, end) {
+    // Totals from another screen temporarily override the controls, never the saved history period.
+    beginHistoryPreview(source, dates) {
         const scope = this.periodStorageScope();
-        if (this._calendarHistory?.scope !== scope) {
+        if (this._historyPreview?.scope !== scope) {
             const controls = Array.from(document.querySelectorAll('#view-history [id^="hist-filter-"]'))
                 .filter(node => node.matches('select,input')).map(node => [node.id, node.type === 'checkbox' ? node.checked : node.value]);
             const state = {};
             for (const key of ['modelFilter', 'workerFilter', 'machineCategoryFilter', 'historyMissingDetailFilter',
                 'historyRecurrenceFrequencyFilter', 'historyReturnContext']) state[key] = this[key];
-            this._calendarHistory = { scope, controls, state, query: this._viewSearchQueries?.history || '' };
+            this._historyPreview = { scope, controls, state, query: this._viewSearchQueries?.history || '' };
         }
-        this._calendarHistory.dates = { since: '', start, end };
+        this._historyPreview.source = source;
+        this._historyPreview.dates = { ...dates };
     }
 
-    endCalendarHistory() {
-        const saved = this._calendarHistory;
-        this._calendarHistory = null;
+    endHistoryPreview() {
+        const saved = this._historyPreview;
+        this._historyPreview = null;
         if (!saved || saved.scope !== this.periodStorageScope()) return;
         Object.assign(this, saved.state);
         this._viewSearchQueries.history = saved.query;
@@ -3162,11 +3303,12 @@
         }
     }
 
-    returnFromCalendarHistory(toCalendar) {
-        this.endCalendarHistory();
-        if (toCalendar) {
-            this.switchView('calendar');
-            document.getElementById('current-month-display')?.focus?.({ preventScroll: true });
+    returnFromHistoryPreview(backToSource) {
+        const dashboard = this._historyPreview?.source === 'dashboard';
+        this.endHistoryPreview();
+        if (backToSource) {
+            this.switchView(dashboard ? 'dashboard' : 'calendar');
+            document.getElementById(dashboard ? 'dashboard-filter-period' : 'current-month-display')?.focus?.({ preventScroll: true });
         } else {
             this.renderHistory();
             this.refreshSearchConditionSummary?.();
@@ -3178,7 +3320,7 @@
         const range = this.calendarSpanRange();
         const start = this.getLocalDateString(range.start), end = this.getLocalDateString(range.end);
 
-        this.beginCalendarHistory(start, end);
+        this.beginHistoryPreview('calendar', { since: '', start, end });
         this.updateHistoryPeriodOptions();
 
         const globalSearch = document.getElementById('global-search');
@@ -3444,7 +3586,10 @@
                 <option value="yesterday">昨日</option>
                 <option value="yesterday_today">昨日と今日</option>
                 <option value="this_month">今月 (${currentMonth}月)</option>
+                <option value="last_month">先月</option>
                 <option value="last_this_month">先月と今月</option>
+                <option value="fiscal_year">今年度 (4月〜)</option>
+                <option value="last_fiscal_year">前年度</option>
                 <option value="all">累計 (全ての記録)</option>
                 <option value="custom">${customLabel}</option>
                 <option value="custom_range">${rangeLabel}</option>
@@ -3461,6 +3606,7 @@
             } else {
                 filter.value = currentVal;
             }
+            this.rememberPeriodChoice(filter);
         });
     }
 
@@ -3507,7 +3653,7 @@
 
     getPeriodDateState(view = this.currentView || 'history') {
         const department = this.periodStorageScope();
-        if (view === 'history' && this._calendarHistory?.scope === department) return { ...this._calendarHistory.dates };
+        if (view === 'history' && this._historyPreview?.scope === department) return { ...this._historyPreview.dates };
         this._periodDatesByDepartment ||= Object.create(null);
         if (!this._periodDatesByDepartment[department]) {
             let saved = null, legacy = {};
@@ -3528,7 +3674,6 @@
     }
 
     setPeriodDateState(value, view = this.currentView || 'history') {
-        if (view === 'history') this._calendarHistory = null;
         const next = { ...this.getPeriodDateState(view) };
         for (const key of ['since','start','end']) if (Object.prototype.hasOwnProperty.call(value, key)) {
             const date = value[key] ? this.normalizePeriodDateInput(value[key]) : '';
@@ -3537,36 +3682,57 @@
         }
         if (next.start && next.end && next.start > next.end) throw new Error('終了日は開始日以降を指定してください。');
         const department = this.periodStorageScope();
+        if (view === 'history' && this._historyPreview?.scope === department) {
+            this._historyPreview.dates = next;
+            return { ...next };
+        }
         this._periodDatesByDepartment[department][view] = next;
         try { localStorage.setItem('maintenance-period-dates-v1:' + department, JSON.stringify(this._periodDatesByDepartment[department])); }
         catch (_) { this.showToast?.('期間は適用しましたが、端末に保存できませんでした。', 'warning'); }
         return next;
     }
 
+    rememberPeriodChoice(el) {
+        if (el?.dataset && el.value) el.dataset.committedPeriod = el.value;
+    }
+
     onPeriodChange(el, renderFn) {
         const view = this.getPeriodView(el), dates = this.getPeriodDateState(view);
-        if (el.value === 'custom') {
-            const input = prompt('指定日以降のデータを集計します。開始日を入力してください (YYYY-MM-DD / M/D):', dates.since || this.getLocalDateString());
-            const date = this.normalizePeriodDateInput(input);
-            if (date) this.setPeriodDateState({ since: date }, view);
-            else if (!dates.since) el.value = 'this_month';
-        } else if (el.value === 'custom_range' || el.value === 'CUSTOM') {
-            const start = this.normalizePeriodDateInput(prompt('開始日を入力してください (YYYY-MM-DD / M/D):', dates.start || this.getLocalDateString()));
-            const end = start ? this.normalizePeriodDateInput(prompt('終了日を入力してください (YYYY-MM-DD / M/D):', dates.end || this.getLocalDateString())) : '';
-            if (start && end && start <= end) {
-                this.setPeriodDateState({ start, end }, view);
-                if (el.value === 'CUSTOM') { this.customStartDate = start; this.customEndDate = end; }
+        const selectedPeriod = el.value;
+        const cancel = message => {
+            const previous = el.dataset?.committedPeriod
+                || (view === 'dashboard' && this.dashboardPeriod)
+                || Array.from(el.options || []).find(option => option.defaultSelected)?.value
+                || el.options?.[0]?.value;
+            if (previous) el.value = previous;
+            if (message) this.showToast?.(message, 'warning');
+            return false;
+        };
+        const ask = (title, last) => prompt(title + 'を入力してください (YYYY-MM-DD / M/D):', last || this.getLocalDateString());
+        if (selectedPeriod === 'custom' || selectedPeriod === 'custom_range' || selectedPeriod === 'CUSTOM') {
+            const since = selectedPeriod === 'custom';
+            const first = ask('開始日', since ? dates.since : dates.start);
+            if (first == null) return cancel();
+            const start = this.normalizePeriodDateInput(first);
+            if (!start) return cancel('開始日を確認してください。期間は変更していません。');
+            if (since) {
+                this.setPeriodDateState({ since: start }, view);
             } else {
-                if (start && end && start > end) this.showToast?.('終了日は開始日以降を指定してください。', 'warning');
-                if (!dates.start || !dates.end) el.value = 'this_month';
+                const last = ask('終了日', dates.end);
+                if (last == null) return cancel();
+                const end = this.normalizePeriodDateInput(last);
+                if (!end || start > end) return cancel('終了日は開始日以降の正しい日付を指定してください。');
+                this.setPeriodDateState({ start, end }, view);
+                if (selectedPeriod === 'CUSTOM') { this.customStartDate = start; this.customEndDate = end; }
             }
         }
-        const selectedPeriod = el.value;
         this.updateHistoryPeriodOptions();
         el.value = selectedPeriod;
+        this.rememberPeriodChoice(el);
         if (view === 'dashboard') this.dashboardPeriod = selectedPeriod;
         this.rememberCommonTopFilter?.(el);
         renderFn();
+        return true;
     }
 
     getPeriodDays(period, view = this.currentView || 'history') {
@@ -3646,6 +3812,7 @@
     updateViewSubtitle(viewId, period) {
         const view = document.getElementById(viewId);
         if (!view) return;
+        this.rememberPeriodChoice(view.querySelector('select[id$="-filter-period"]'));
         const subtitle = view.querySelector('.subtitle');
         if (!subtitle) return;
 

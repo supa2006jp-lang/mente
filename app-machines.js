@@ -150,6 +150,7 @@
                  machineCostMap[h.machineId].total += cost.total || 0;
                  machineCostMap[h.machineId].labor += cost.labor || 0;
                  machineCostMap[h.machineId].parts += cost.parts || 0;
+                 if (cost.laborEstimated) machineCostMap[h.machineId].estimated = true;
                  if (this.isPlannedHistory(h)) return;
                  troubleCountMap[key] = (troubleCountMap[key] || 0) + 1;
                  if (h.isFirstTime === false) {
@@ -334,7 +335,7 @@
                     <div class="machine-trouble-info" style="margin-bottom:12px;">
                         <div class="trouble-stat-row machine-total-cost-row" title="人件費: ${this.escapeHtml(machineCostLaborText)} / 部品交換費: ${this.escapeHtml(machineCostPartsText)}">
                             <span class="label"><i class="fa-solid fa-yen-sign"></i> トータルコスト</span>
-                            <span class="value">${this.escapeHtml(machineCostTotalText)}${machineCost.total > 0 ? ` <small>第${costRank}位</small>` : ''}</span>
+                            <span class="value">${this.escapeHtml(machineCostTotalText)}${machineCost.total > 0 ? ` <small>第${costRank}位</small>` : ''}${machineCost.estimated ? '<small class="labor-estimate">人数未確定・概算含む</small>' : ''}</span>
                         </div>
                         <div class="trouble-stat-row">
                             <span class="label"><i class="fa-solid fa-ranking-star"></i> 不具合頻度順位</span>

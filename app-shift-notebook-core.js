@@ -92,8 +92,7 @@
         this._editingShiftNotebook = { dateStr, shift };
         this._shiftNotebookAbsentMembers = [...(absentMembers || [])];
         this._shiftNotebookWeekGroupBase = null;
-        this._shiftNotebookHideChecked = localStorage.getItem('shift_notebook_hide_checked') === 'true';
-        this._shiftNotebookImportantOnly = localStorage.getItem('shift_notebook_important_only') === 'true';
+        this.loadNotebookRowFilters();
 
         this.openModal('shift-notebook', `${month}/${day} ${label.name}の連絡帳`, () => {
             const modalContainer = document.getElementById('modal-container');
@@ -6409,7 +6408,7 @@
         }
     }
 
-    syncShiftPhotoCompareMarks(wrap) {
+    syncShiftPhotoCompareMarks(wrap, afterCapture = null) {
         const photoIndex = Number(wrap?.dataset.photoIndex);
         const context = this._shiftPhotoCompareContext;
         if (context?._imageComparison || context?._applyingImageSnapshot) return;
@@ -6430,16 +6429,20 @@
         if (photo) photo.marks = marks;
         const previewItem = photo?.previewItem;
         if (previewItem) previewItem.dataset.shiftPhotoMarks = JSON.stringify(this.compactShiftPhotoCompareMarkImages(marks));
-        this.trackImageEditSave(context.onSync?.(context), context);
-        this.flashShiftPhotoCompareSaved(photoIndex);
-        if (context.row) {
-            this.updateShiftPhotoToolState(context.row);
-            this.saveShiftPhotoCompareAnimationTimelineBackupFromEditor(context.row);
-            this.scheduleShiftNotebookAutoSave();
-        }
+        const notify = () => {
+            this.trackImageEditSave(context.onSync?.(context), context);
+            this.flashShiftPhotoCompareSaved(photoIndex);
+            if (context.row) {
+                this.updateShiftPhotoToolState(context.row);
+                this.saveShiftPhotoCompareAnimationTimelineBackupFromEditor(context.row);
+                this.scheduleShiftNotebookAutoSave();
+            }
+        };
+        if (afterCapture) afterCapture.push(notify);
+        else notify();
     }
 
-    syncShiftPhotoCompareGlobalMarks(layer = document.querySelector('.shift-photo-compare-global-layer')) {
+    syncShiftPhotoCompareGlobalMarks(layer = document.querySelector('.shift-photo-compare-global-layer'), afterCapture = null) {
         const context = this._shiftPhotoCompareContext;
         if (!context || !layer || context._imageComparison || context._applyingImageSnapshot) return;
         this.syncPhotoAnnotations?.(layer);
@@ -6480,13 +6483,17 @@
             });
         }
         context.globalMarks = marks;
-        if (context.row) {
-            context.row.dataset.shiftPhotoGlobalMarks = JSON.stringify(this.compactShiftPhotoCompareMarkImages(marks));
-            this.updateShiftPhotoToolState(context.row);
-            this.saveShiftPhotoCompareAnimationTimelineBackupFromEditor(context.row);
-            this.scheduleShiftNotebookAutoSave();
-        }
-        this.trackImageEditSave(context.onSync?.(context), context);
+        const notify = () => {
+            if (context.row) {
+                context.row.dataset.shiftPhotoGlobalMarks = JSON.stringify(this.compactShiftPhotoCompareMarkImages(marks));
+                this.updateShiftPhotoToolState(context.row);
+                this.saveShiftPhotoCompareAnimationTimelineBackupFromEditor(context.row);
+                this.scheduleShiftNotebookAutoSave();
+            }
+            this.trackImageEditSave(context.onSync?.(context), context);
+        };
+        if (afterCapture) afterCapture.push(notify);
+        else notify();
     }
 
     getShiftPhotoCompareAnimationOrderValue(value = 0) {
@@ -45200,20 +45207,24 @@
         context.cancelDrawing?.();
         if (context._imageComparison) this.toggleImageEditComparison();
         context._saving = true;
-        this.setImageEditReadOnly(true);
-        this.setImageEditSaveStatus('saving', context);
-        clearTimeout(this._shiftPhotoCompareSaveButtonTimer);
-        button?.classList.remove('saved', 'failed');
-        button?.classList.add('saving');
-        if (button) {
-            button.disabled = true;
-            button.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>保存中</span>';
-        }
         try {
             this.closeShiftPhotoCompareImageContextMenu();
             this.removeEmptyShiftPhotoComparePolylineMarks();
-            overlay.querySelectorAll('.shift-photo-compare-image-wrap').forEach(wrap => this.syncShiftPhotoCompareMarks(wrap));
-            this.syncShiftPhotoCompareGlobalMarks();
+            // The save status can wrap onto another line. Read all photo and shared layer positions
+            // before any save feedback changes the size of the canvas.
+            const afterCapture = [];
+            overlay.querySelectorAll('.shift-photo-compare-image-wrap').forEach(wrap => this.syncShiftPhotoCompareMarks(wrap, afterCapture));
+            this.syncShiftPhotoCompareGlobalMarks(overlay.querySelector('.shift-photo-compare-global-layer'), afterCapture);
+            for (const notify of afterCapture) notify();
+            this.setImageEditReadOnly(true);
+            this.setImageEditSaveStatus('saving', context);
+            clearTimeout(this._shiftPhotoCompareSaveButtonTimer);
+            button?.classList.remove('saved', 'failed');
+            button?.classList.add('saving');
+            if (button) {
+                button.disabled = true;
+                button.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>保存中</span>';
+            }
             await this.persistImageEditor(context);
             await context.drawingDraft?.saved();
             this.setImageEditSaveStatus('saved', context);
@@ -46407,14 +46418,14 @@
 
     toggleShiftNotebookHiddenRows() {
         this._shiftNotebookHideChecked = !this._shiftNotebookHideChecked;
-        localStorage.setItem('shift_notebook_hide_checked', String(this._shiftNotebookHideChecked));
+        this.writePreference(this.departmentPreferenceKey('shift_notebook_hide_checked'), String(this._shiftNotebookHideChecked));
         this.updateShiftNotebookHiddenRows();
         this.setShiftNotebookStatus(this._shiftNotebookHideChecked ? 'チェック行を非表示にしました' : 'チェック行を表示しました', 'moved');
     }
 
     toggleShiftNotebookImportantOnly() {
         this._shiftNotebookImportantOnly = !this._shiftNotebookImportantOnly;
-        localStorage.setItem('shift_notebook_important_only', String(this._shiftNotebookImportantOnly));
+        this.writePreference(this.departmentPreferenceKey('shift_notebook_important_only'), String(this._shiftNotebookImportantOnly));
         this.updateShiftNotebookHiddenRows();
         this.setShiftNotebookStatus(this._shiftNotebookImportantOnly ? '重要行だけ表示しました' : '重要行フィルターを解除しました', 'moved');
     }
@@ -46422,8 +46433,8 @@
     clearShiftNotebookRowFilters() {
         this._shiftNotebookHideChecked = false;
         this._shiftNotebookImportantOnly = false;
-        localStorage.setItem('shift_notebook_hide_checked', 'false');
-        localStorage.setItem('shift_notebook_important_only', 'false');
+        this.writePreference(this.departmentPreferenceKey('shift_notebook_hide_checked'), 'false');
+        this.writePreference(this.departmentPreferenceKey('shift_notebook_important_only'), 'false');
         this.updateShiftNotebookHiddenRows();
         this.setShiftNotebookStatus('絞り込みを解除しました', 'moved');
     }

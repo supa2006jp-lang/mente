@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261227-maintenance175">
+    <meta name="maintenance-build" content="20261227-maintenance177">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -15,7 +15,7 @@
     <!-- FontAwesome -->
     <link rel="stylesheet" href="all.min.css?v=6.5.1-embedded3">
     <link rel="stylesheet" href="style.css?v=20261226-maintenance167">
-    <link rel="stylesheet" href="workspace-improvements.css?v=20261227-maintenance175">
+    <link rel="stylesheet" href="workspace-improvements.css?v=20261227-maintenance177">
     <link rel="stylesheet" href="part-orders.css?v=20261217-maintenance140">
     <link rel="stylesheet" href="part-inventory.css?v=20261217-maintenance142">
     <!-- Chart.js -->
@@ -486,11 +486,11 @@
                             <option value="standard">色: 標準</option>
                             <option value="strong">色: 濃い</option>
                         </select>
-                        <label class="history-labor-rate-box history-collapsible-filter" title="この管理帳・部署の人件費単価。メンテナンス履歴と装置別コストに共通です">
-                            <span><i class="fa-solid fa-user-clock"></i> 部署の人件費</span>
-                            <input type="number" id="history-labor-rate" value="3500" min="0" step="100" onblur="this.value = app.getHistoryLaborRate()" oninput="app.updateHistoryLaborRate(this.value)">
-                            <em>円/h</em>
-                        </label>
+                        <button type="button" class="history-labor-rate-box history-collapsible-filter rate-open" title="作業日に応じた部署の人件費単価を確認・変更" onclick="app.openLaborRateSettings()" aria-haspopup="dialog">
+                                <span><i class="fa-solid fa-user-clock" aria-hidden="true"></i> 部署の人件費</span>
+                                <span><output id="history-labor-rate">3500</output> 円/h</span>
+                                <span class="rate-edit">単価履歴・変更</span>
+                            </button>
                         <button class="secondary-btn history-toolbar-btn" style="padding: 6px 14px; font-size: 0.75rem;" onclick="app.clearHistoryFilters()">
                             <i class="fa-solid fa-filter-circle-xmark"></i> 絞込解除
                         </button>
@@ -989,10 +989,12 @@
                                 <button type="button" class="secondary-btn" id="btn-analysis-machines" aria-pressed="false" onclick="app.setAnalysisMode('machines')">装置別コスト</button>
                             </div>
                             <span class="pi-range-label" id="pi-range-label">使用実績の集計</span>
-                            <div id="cost-labor-rate-box" style="display:none; align-items:center; gap:8px; background:white; padding:4px 12px; border-radius:99px; border:1px solid var(--border);">
-                                <label for="analysis-labor-rate" title="この管理帳・部署のメンテナンス履歴と共通です" style="font-size:0.7rem; color:var(--text-light); font-weight:800; white-space:nowrap;">部署の人件費単価</label>
-                                <input type="number" id="analysis-labor-rate" value="3500" min="0" step="100" onblur="this.value = app.getHistoryLaborRate()" style="width:70px; border:none; font-weight:800; color:var(--primary); outline:none;" oninput="app.updateAnalysisLaborRate(this.value);">
-                                <span style="font-size:0.7rem; color:var(--text-light);">円/h</span>
+                            <div id="cost-labor-rate-box" style="display:none; align-items:center; max-width:100%;">
+                                <button type="button" class="rate-open" title="作業日に応じた部署の人件費単価を確認・変更" onclick="app.openLaborRateSettings()" aria-haspopup="dialog">
+                                <span><i class="fa-solid fa-user-clock" aria-hidden="true"></i> 部署の人件費</span>
+                                <span><output id="analysis-labor-rate">3500</output> 円/h</span>
+                                <span class="rate-edit">単価履歴・変更</span>
+                            </button>
                             </div>
                             <!-- Cost Pattern Toggle -->
                             <div id="cost-category-filter" style="display:none; background:var(--background); padding:2px; border-radius:99px; border:1px solid var(--border); overflow:hidden;">
@@ -1266,8 +1268,8 @@
     <script src="assets/vendor/kuromoji/0.1.2/kuromoji.js"></script>
     <script src="assets/vendor/kuroshiro/1.2.0/kuroshiro.min.js"></script>
     <script src="assets/vendor/kuroshiro-analyzer-kuromoji/1.1.0/kuroshiro-analyzer-kuromoji.min.js"></script>
-    <script src="store.js?v=20261226-maintenance162"></script>
-    <script src="app.js?v=20261227-maintenance174"></script>
+    <script src="store.js?v=20261227-maintenance177"></script>
+    <script src="app.js?v=20261227-maintenance177"></script>
     <script src="app-storage-protection.js?v=20261214-maintenance104"></script>
     <script src="app-settings.js?v=20261213-maintenance89"></script>
     <script src="app-todos.js?v=20261227-maintenance174"></script>
@@ -1277,10 +1279,10 @@
     <script src="app-shift-notebook-editor.js?v=20261129-ledger6"></script>
     <script src="app-calendar-support.js?v=20261227-maintenance171"></script>
     <script src="app-departments.js?v=20261227-maintenance174"></script>
-    <script src="app-machines.js?v=20261227-maintenance173"></script>
+    <script src="app-machines.js?v=20261227-maintenance177"></script>
     <script src="app-maintenance-forms.js?v=20261221-maintenance161"></script>
-    <script src="app-history.js?v=20261227-maintenance174"></script>
-    <script src="app-analysis-dashboard.js?v=20261227-maintenance174"></script>
+    <script src="app-history.js?v=20261227-maintenance177"></script>
+    <script src="app-analysis-dashboard.js?v=20261227-maintenance177"></script>
     <script src="app-ranking-guides.js?v=20261206-maintenance67"></script>
     <script src="app-tips.js?v=20261227-maintenance171"></script>
     <script src="app-skills.js?v=20261211-maintenance72"></script>
@@ -1294,19 +1296,19 @@
     <script src="app-csv.js?v=20261213-maintenance89"></script>
     <script src="app-parts-catalog.js?v=20261216-maintenance133"></script>
     <script src="app-part-orders.js?v=20261227-maintenance171"></script>
-    <script src="app-part-inventory.js?v=20261217-maintenance142"></script>
+    <script src="app-part-inventory.js?v=20261227-maintenance177"></script>
     <script src="app-import-input.js?v=20261205-maintenance61"></script>
     <script src="app-import-undo.js?v=20261213-maintenance89"></script>
     <script src="app-import-review.js?v=20261213-maintenance89"></script>
-    <script src="app-misc-analysis.js?v=20261216-maintenance129"></script>
+    <script src="app-misc-analysis.js?v=20261227-maintenance177"></script>
     <script src="assets/vendor/ffmpeg/0.11.6/ffmpeg.min.js"></script>
     <script src="app-dom-actions.js"></script>
     <script src="app-edit-safety.js?v=20261227-maintenance173"></script>
     <script src="app-equipment-workspace.js?v=20261227-maintenance174"></script>
     <script src="app-record-assist.js?v=20261213-maintenance89"></script>
     <script src="app-worktime-evidence.js?v=20261206-maintenance66"></script>
-    <script src="app-search-presets.js?v=20261227-maintenance174"></script>
-    <script src="app-boot.js?v=20261227-maintenance175"></script>
+    <script src="app-search-presets.js?v=20261227-maintenance177"></script>
+    <script src="app-boot.js?v=20261227-maintenance177"></script>
 </body>
 </html>
 

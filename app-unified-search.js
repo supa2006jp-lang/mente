@@ -1,5 +1,7 @@
 (function () {
     if (typeof MaintenanceApp === 'undefined') return;
+    // Never replace unreadable markers with an empty or incomplete map.
+    const failedReads = new WeakSet();
     const legacyOpenedKey = 'unified_search_opened_keys';
     const openedKeyFor = (id = store.data.currentDepartmentId) => store.DB_NAME && store.DB_NAME !== store.primaryDatabase
         ? 'unified_search_opened_ledger:' + JSON.stringify([store.DB_NAME, id]) : legacyOpenedKey + ':' + id;
@@ -58,7 +60,11 @@
         }
         for (const [id, matches] of byDepartment) {
             const storageKey = openedKeyFor(id);
-            if (matches.length && localStorage.getItem(storageKey) === null) localStorage.setItem(storageKey, JSON.stringify(matches));
+            if (matches.length && localStorage.getItem(storageKey) === null) {
+                const encoded = JSON.stringify(matches);
+                localStorage.setItem(storageKey, encoded);
+                if (localStorage.getItem(storageKey) !== encoded) throw new Error('Incomplete search marker migration');
+            }
         }
         localStorage.removeItem(legacyOpenedKey);
     }
@@ -275,9 +281,10 @@
         try {
             const storageKey = openedKeyFor();
             if (localStorage.getItem(storageKey) === null) migrateOpenedSearchResults();
-            const saved = JSON.parse(localStorage.getItem(storageKey) || '[]');
+            const saved = JSON.parse(localStorage.getItem(storageKey) ?? '[]');
+            if (!Array.isArray(saved)) throw new Error('Invalid search markers');
             let owners;
-            for (const entry of Array.isArray(saved) ? saved.slice(-500) : []) {
+            for (const entry of saved) {
                 const [key, revision] = Array.isArray(entry) ? entry : [entry, ''];
                 if (!key || typeof key !== 'string' || typeof revision !== 'string') continue;
                 const legacy = /^task:([\s\S]+):(\d{4}-\d{2}-\d{2})$/.exec(key);
@@ -287,15 +294,23 @@
                 if (owner != null) opened.set(taskResultKey(owner, legacy[1], legacy[2]), revision);
             }
             if (owners) this.saveOpenedSearch(opened);
-        } catch { /* Browsing is available without device storage. */ }
+        } catch {
+            failedReads.add(opened);
+            this.showToast?.('確認済みの記録を読み込めません。記録を保護するため、更新を停止しました。', 'warning');
+        }
         return opened;
     }
 
     saveOpenedSearch(opened) {
+        if (failedReads.has(opened)) return false;
         try {
-            localStorage.setItem(openedKeyFor(), JSON.stringify(Array.from(opened).slice(-500)
-                .map(([key, rev]) => rev ? [key, rev] : key)));
-        } catch { /* The search results remain usable when storage is full. */ }
+            const storageKey = openedKeyFor();
+            const raw = JSON.stringify(Array.from(opened, ([key, rev]) => rev ? [key, rev] : key));
+            localStorage.setItem(storageKey, raw);
+            if (localStorage.getItem(storageKey) === raw) return true;
+        } catch { /* Report failures to the user and keep the previous result state. */ }
+        this.showToast?.('確認済みの記録を保存できませんでした。ブラウザーの保存設定や空き容量を確認してください。', 'warning');
+        return false;
     }
 
     getOpenedUnifiedSearchKeys(results) {
@@ -335,7 +350,7 @@
         if (!revision && lookup?.scope === openedKeyFor()) revision = lookup.revisions.get(String(key)) || '';
         opened.delete(String(key));
         opened.set(String(key), revision);
-        this.saveOpenedSearch(opened);
+        if (!this.saveOpenedSearch(opened)) return false;
         document.querySelectorAll(`.notebook-search-result[data-result-key="${CSS.escape(String(key))}"]`).forEach(item => {
             item.classList.add('opened');
             item.querySelector('.unified-search-opened-badge')?.classList.remove('hidden');
@@ -345,9 +360,7 @@
 
     resetUnifiedSearchOpenedMarks() {
         if (!confirm('この部署の検索結果の「確認済み」表示をリセットしますか？')) return;
-        try {
-            localStorage.setItem(openedKeyFor(), '[]');
-        } catch (_) {}
+        if (!this.saveOpenedSearch(new Map())) return false;
         document.querySelectorAll('.notebook-search-result.opened').forEach(item => item.classList.remove('opened'));
         document.querySelectorAll('.unified-search-opened-badge').forEach(badge => badge.classList.add('hidden'));
         this.applyUnifiedSearchFilters();
@@ -365,16 +378,22 @@
         }
     }
 
-    rememberUnifiedSearchReturn(query = '', period = 'all') {
-        const list = document.querySelector('.notebook-search-results');
-        this._unifiedSearchReturn = {
+    currentUnifiedSearchDisplay(query, period) {
+        return {
             query,
             period,
             orderBasis: this.orderSearchBasis(),
             unopened: !!document.getElementById('search-unopened-only')?.checked,
             types: this.getUnifiedSearchTargetTypes(),
             activeTab: document.querySelector('.notebook-search-tabs button.active')?.dataset.searchTab || 'all',
-            sort: document.querySelector('.notebook-search-sort button.active')?.dataset.sortMode || 'date',
+            sort: document.querySelector('.notebook-search-sort button.active')?.dataset.sortMode || 'type'
+        };
+    }
+
+    rememberUnifiedSearchReturn(query = '', period = 'all') {
+        const list = document.querySelector('.notebook-search-results');
+        this._unifiedSearchReturn = {
+            ...this.currentUnifiedSearchDisplay(query, period),
             scrollTop: list?.scrollTop || 0
         };
     }
@@ -1066,6 +1085,9 @@
                         </select>
                         ${basis === 'delivery' ? '<small>未入荷・日付ありのみ</small>' : ''}
                     </label>
+                    <button type="button" class="secondary-btn unified-search-save-btn" title="検索語・期間・分類・並び順・未確認のみを保存">
+                        <i class="fa-solid fa-bookmark" aria-hidden="true"></i> この表示を保存
+                    </button>
                     <button type="button" class="secondary-btn unified-search-gap-btn">
                         <i class="fa-solid fa-clipboard-question"></i> 手順書未整備 <b>${guideGapCount}</b>
                     </button>
@@ -1083,6 +1105,14 @@
                 <p class="unified-search-excluded" hidden>表示できる結果がありません。「検索対象」を開いて種類を選んでください。</p>
                 <div class="notebook-search-results">${resultHtml}</div>
             `;
+            const resultList = content.querySelector('.notebook-search-results');
+            const saveDisplay = () => this.rememberSearchDisplay(this.currentUnifiedSearchDisplay(query, period));
+            resultList.rememberDisplay = saveDisplay;
+            content.querySelector('.unified-search-save-btn').onclick = () => {
+                const state = saveDisplay();
+                const name = prompt('検索条件の名前を入力してください。分類・並び順・未確認のみも保存します。', query.slice(0, 80));
+                if (name !== null) this.saveNamedSearch(name, state);
+            };
             const unopened = content.querySelector('#search-unopened-only');
             unopened.checked = !!(restoreState?.query === query && restoreState.period === period && restoreState.unopened);
             unopened.onchange = () => {
@@ -1167,6 +1197,7 @@
     }
 
     applyUnifiedSearchFilters() {
+        document.querySelector('.notebook-search-results')?.rememberDisplay?.();
         this.saveUnifiedSearchTargetTypes();
         const selectedTypes = new Set(this.getUnifiedSearchTargetTypes());
         const activeTab = document.querySelector('.notebook-search-tabs button.active')?.dataset.searchTab || 'all';
@@ -1222,6 +1253,7 @@
         }
         const list = document.querySelector('.notebook-search-results');
         if (!list) return;
+        list.rememberDisplay?.();
         const priority = { history: 1, guide: 2, task: 3, todo: 4, notebook: 5, memo: 6, part: 7, tips: 8, order: 9, supplier: 10, machine: 11, fiveS: 12 };
         const items = Array.from(list.querySelectorAll('.notebook-search-result[data-search-type]'));
         items.sort((a, b) => {

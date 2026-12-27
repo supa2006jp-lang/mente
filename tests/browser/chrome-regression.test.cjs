@@ -1,6 +1,26 @@
 'use strict';
 
-const test = require('node:test');
+const registerBrowserTest = require('node:test');
+// All scenarios live in one file. Distribute entire scenarios, keeping their fixtures and nested tests together.
+function browserTestRegistrar(shard) {
+    if (shard == null) return registerBrowserTest;
+    const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(shard);
+    if (!match || !Number.isSafeInteger(+match[2]) || +match[1] > +match[2]) {
+        throw new Error('BROWSER_TEST_SHARD must be a 1-based index/total, e.g. 1/8');
+    }
+    const index = +match[1] - 1, total = +match[2];
+    let count = 0, assigned = 0;
+    process.once('beforeExit', () => {
+        if (!assigned) throw new Error('No scenarios selected for BROWSER_TEST_SHARD=' + shard);
+        console.log('Browser shard ' + shard + ' selected ' + assigned + ' of ' + count + ' scenarios');
+    });
+    return (name, ...args) => {
+        if (count++ % total !== index) return;
+        assigned++;
+        return registerBrowserTest(name, ...args);
+    };
+}
+const test = browserTestRegistrar(process.env.BROWSER_TEST_SHARD);
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const http = require('node:http');
@@ -4752,14 +4772,23 @@ test('maintenance stock returns, recurrence links, worktime drill-down and zero 
             app.switchView(view);
             if (view === 'analysis') app.setAnalysisMode('machines');
             else if (!document.querySelector('.history-filter-bar').classList.contains('history-filters-expanded')) app.toggleHistoryFilterDetails();
-            const field = document.getElementById(view + '-labor-rate');
-            field.focus();
-            field.value = value;
-            field.dispatchEvent(new Event('input', { bubbles: true }));
-            field.blur();
+            document.getElementById(view + '-labor-rate').closest('button').click();
+            const dialog = document.getElementById('labor-rate-editor');
+            const form = dialog.querySelector('form');
+            form.elements.start.value = '2026-01-01';
+            form.elements.rate.value = value;
+            window.confirm = () => true;
+            if (value === '') {
+                if (form.checkValidity()) throw Error('Blank hourly rate accepted');
+                dialog.close();
+            } else {
+                await form.onsubmit({preventDefault(){}});
+                if (dialog.open) throw Error(dialog.querySelector('[role=alert]').textContent || 'Hourly rate was not saved');
+            }
+            await new Promise(requestAnimationFrame);
             const cost = app.calculateHistoryCost(store.activeData.history[0]);
             return [document.getElementById('history-labor-rate').value, document.getElementById('analysis-labor-rate').value,
-                localStorage.getItem(app.departmentPreferenceKey('maintenance_labor_rate')), cost.labor, cost.parts, cost.total];
+                String(store.activeData.laborRateSchedule.changes[0].rate), cost.labor, cost.parts, cost.total];
         }, view, value);
         const zero = ['0', '0', '0', 0, 200, 200];
         assert.deepEqual(await change('history', '0'), zero);
@@ -14603,7 +14632,14 @@ test('maintenance ledger: remaining alias stock, late monthly ToDos, complete 5S
             const changed = refreshed !== form && refreshed.textContent.includes('在庫が変わりました');
             set(refreshed, [0.75, 1.25]);
             const remaining = refreshed.querySelector('[role="status"]').textContent;
+            // The restore handler waits for older writes before it enqueues this one. Capture
+            // its completion from the real click so a reload cannot overtake the pending save.
+            const restore = refreshed.onsubmit;
+            let completion;
+            refreshed.onsubmit = event => { completion = restore.call(refreshed, event); };
             refreshed.querySelector('[type="submit"]').click();
+            if (!completion) throw Error('Restore form did not submit');
+            await completion;
             await store.waitForSaveQueueIdle();
             const ledger = Object.fromEntries(store.activeData.partsMaster.map(p =>
                 [p.name, store.getPartStockMovements(p.name, p.model).reduce((sum, m) => sum + m.delta, 0)]));
@@ -26085,10 +26121,13 @@ test('inventory workbench: replenishment after a partial receipt, stale proposal
         qty.oninput();
         const preview = form.querySelector('.pi-balance').textContent;
         input.namedItem('worker').value = '棚担当';
+        const entry = form.closest('dialog');
+        const closed = new Promise(resolve => entry.addEventListener('close', resolve, { once: true }));
         await form.onsubmit(new Event('submit', { cancelable: true }));
+        if (entry.open) throw Error('The first receipt did not close the stock entry dialog');
         const dept = store.activeData;
         const log = dept.partStockMovements.at(-1);
-        await new Promise(resolve => setTimeout(resolve, 50));
+        await closed;
         search('Ｈ－９０２');
         $('.pi-action button').click();
         const out = document.getElementById('part-stock-entry-form');
@@ -26119,7 +26158,11 @@ test('inventory workbench: replenishment after a partial receipt, stale proposal
     assert.deepEqual(results.slice(6, 14), [3, 3, '棚担当', 'part-order', 'po-t1', '2', false, 558.5]);
     assert.match(results[14], /出庫 1.5 g/);
     assert.deepEqual(results.slice(15), [560, false, 'Ｈ－９０２']);
-    await run(() => document.getElementById('part-inventory').close());
+    await run(() => new Promise(resolve => {
+        const dialog = document.getElementById('part-inventory');
+        dialog.addEventListener('close', resolve, { once: true });
+        dialog.close();
+    }));
     await seed({ partsMaster: [{ ...p, targetStock: 30 }], partOrders: [{ ...o, received: 9, quantity: 10 }] });
     const placement = await run(async () => {
         const summary = app.getPartOrderSummary(store.getLowStockParts(), app.getLocalDateString());
@@ -26512,7 +26555,7 @@ test('inventory workbench: paused counts stay in their own department and a fail
         field.value = '11'; field.oninput();
         const set = Storage.prototype.setItem;
         Storage.prototype.setItem = function (key, value) {
-            if (this === sessionStorage) throw new DOMException('No room', 'QuotaExceededError');
+            if (this === localStorage && key.startsWith('maintenance-stocktake-v2:')) throw new DOMException('No room', 'QuotaExceededError');
             return set.call(this, key, value);
         };
         d.querySelector('.pi-excel .pi-quiet').click();
@@ -42573,4 +42616,362 @@ test('photo edit studio: similar fill, text and outline use visible paint only a
     assert.equal(await n(),1);await set(input('比較する色'),4);assert.equal(await n(),0);
     await close();await openPanel('layers');await set('.pe-search','モザイク');
     assert.equal(await enabled('layers-visibility'),false);await close();
+});
+
+test('Workspace reliability: dashboard details borrow history filters and restore the original range, fields and query', async t => {
+    const {run,page}=await startWorkspaceScenario(t);
+    const state=await run(()=>{
+        const q=id=>document.getElementById(id);
+        app.switchView('history');q('search-scope').value='view';app.updateSearchScope();
+        app.setPeriodDateState({start:'2025-03-01',end:'2025-03-31'},'history');app.updateHistoryPeriodOptions();
+        q('hist-filter-period').value='custom_range';q('hist-filter-photos').checked=true;q('global-search').value='ベルト';
+        app.workerFilter='点検班';
+        const read=()=>[app.getPeriodDateState('history').start,q('hist-filter-period').value,q('hist-filter-photos').checked,q('global-search').value,app.workerFilter];
+        const original=read();app.switchView('dashboard');
+        app.setPeriodDateState({start:'2025-04-01',end:'2025-04-30'},'dashboard');app.dashboardPeriod='custom_range';app.renderDashboard();
+        const open=()=>document.querySelector('.dashboard-metric-card[onclick*="plannedBundle"]').click();
+        open();const during=read();
+        const back=n=>document.querySelectorAll('.calendar-history-return button')[n].click();
+        const title=document.querySelector('.calendar-history-return span').textContent;
+        const category=q('hist-filter-type').value;
+        const answers=['2026-01-01','2026-02-01'];window.prompt=()=>answers.shift();
+        q('hist-filter-period').dispatchEvent(new Event('change'));const revised=read()[0];
+        back(0);const restored=read();
+        app.switchView('dashboard');open();back(1);
+        const dest=app.currentView;app.switchView('history');const other=read();
+        app.switchView('dashboard');open();app.switchView('calendar');app.switchView('history');
+        return [original,during,title,category,revised,restored,dest,other,read()];
+    });
+    const original=['2025-03-01','custom_range',true,'ベルト','点検班'];
+    assert.deepEqual(state,[original,['2025-04-01','custom_range',false,'',null],'ダッシュボードから一時表示中','plannedBundle',
+        '2026-01-01',original,'dashboard',original,original]);
+    await reloadApp(page,'temporary dashboard dates were not saved');
+    assert.equal(await run(()=>app.getPeriodDateState('history').start),'2025-03-01');
+});
+
+test('Workspace reliability: cancelling a date or rejecting a reversed range never changes the applied period', async t => {
+    const {run}=await startWorkspaceScenario(t);
+    const result=await run(()=>{
+        const q=id=>document.getElementById(id);
+        const apply=(id,value,answers=[])=>{
+            window.prompt=()=>answers.shift();
+            const el=q(id);el.value=value;el.dispatchEvent(new Event('change',{bubbles:true}));return q(id).value;
+        };
+        const checks=[];
+        for(const [view,prefix] of [['history','hist'],['analysis','analysis'],['worktime','worktime'],['ranking','ranking'],['dashboard','dashboard']]){
+            app.switchView(view);
+            const id=prefix+'-filter-period';
+            apply(id,'all');
+            const before=JSON.stringify(app.getPeriodDateState(view));
+            checks.push([view,apply(id,'custom_range',[null]),apply(id,'custom_range',['2025-04-30',null]),
+                apply(id,'custom_range',['2025-04-30','2025-02-28']),apply(id,'custom',['2025-02-29']),
+                JSON.stringify(app.getPeriodDateState(view))===before]);
+        }
+        app.switchView('analysis');apply('analysis-filter-period','custom_range',['2024-02-01','2024-02-29']);
+        const kept=apply('analysis-filter-period','custom',[null]);
+        app.openTroubleComparisonModal();
+        return [checks,kept,app.getPeriodDateState('analysis').end,apply('compare-period-b','custom_range',[null]),app.dashboardPeriod];
+    });
+    assert.deepEqual(result,[['history','analysis','worktime','ranking','dashboard'].map(v=>[v,'all','all','all','all',true]),
+        'custom_range','2024-02-29','prev_30_days','all']);
+});
+
+test('Workspace reliability: notebook filters follow the department and failure reports stay with the ledger', async t=>{
+    const {run,page}=await startWorkspaceScenario(t);
+    const read=()=>run(()=>[app._shiftNotebookImportantOnly,app._shiftNotebookHideChecked,app.formatSaveFailureHistory().includes('保存テストA')]);
+    await run(async()=>{
+        const id=store.data.currentDepartmentId;
+        app.toggleShiftNotebookImportantOnly(); app.toggleShiftNotebookHiddenRows();
+        app.recordSaveFailure({backend:'indexeddb',revision:27,error:Error('保存テストA')});
+        store.data.departments.push({id:'qa-second',name:'二課'});
+        store.data.deptData['qa-second']=structuredClone(store.activeData);
+        await app.persistDepartmentSelection('qa-second');window._former=id;
+    });
+    assert.deepEqual(await read(),[false,false,true]);
+    await run(async()=>{app.toggleShiftNotebookImportantOnly();await app.persistDepartmentSelection(window._former);});
+    assert.deepEqual(await read(),[true,true,true]);
+    await reloadApp(page,'saved notebook filters and error log');
+    assert.deepEqual(await read(),[true,true,true]);
+    await freshFixtureLedger(page);
+    assert.deepEqual(await read(),[false,false,false]);
+    await run(()=>app.recordSaveFailure({backend:'file',revision:2,error:Error('別の管理帳の保存テストB')}));
+    await reloadApp(page,'separate error list');
+    assert.deepEqual(await read(),[false,false,false]);
+    assert.equal(await run(()=>app.formatSaveFailureHistory().includes('保存テストB')),true);
+});
+
+test('Workspace reliability: result view presets retain category, targets, unopened and sort after reload and backup', async t => {
+    const {run,page}=await startWorkspaceScenario(t);
+    const saved=await run(async()=>{
+        const q=s=>document.querySelector(s);
+        store.activeData.memos={'2026-12-01':'校正の見本'};
+        await app.openShiftNotebookSearchResults('校正の見本','all');
+        q('.unified-search-target-check[value="part"]').click();
+        q('[data-search-tab="memo"]').click();
+        q('[data-sort-mode="date"]').click();
+        q('#search-unopened-only').click();
+        const original=window.prompt;
+        try { window.prompt=()=> '校正の未確認'; q('.unified-search-save-btn').click(); }
+        finally { window.prompt=original; }
+        app.closeModal();
+        q('#search-scope').value='all';app.updateSearchScope();q('#notebook-search').value='校正の見本';
+        const captured=app.captureNamedSearch('閉じてから保存');
+        const preset=app.getNamedSearches().find(p=>p.name==='校正の未確認');
+        const portable=app.collectWorkspacePreferences().searches.flatMap(g=>g.presets).find(p=>p.name===preset.name);
+        return [captured.display,preset.query,preset.display,portable.display,preset.targets.includes('part')];
+    });
+    const display={unopened:true,sort:'date',activeTab:'memo'};
+    assert.deepEqual(saved,[display,'校正の見本',display,display,false]);
+    await reloadApp(page,'saved search display');
+    const restored=await run(async()=>{
+        const q=s=>document.querySelector(s);
+        await app.applyNamedSearch('校正の未確認');
+        const read=()=>[q('#search-unopened-only').checked,q('[data-sort-mode].active').dataset.sortMode,
+            q('[data-search-tab].active').dataset.searchTab,q('.unified-search-target-check[value="part"]').checked];
+        const first=read();
+        q('[data-search-tab="all"]').click(); q('[data-sort-mode="type"]').click();
+        q('#search-unopened-only').click(); app.closeModal();
+        app.updateNamedSearch('校正の未確認');
+        await app.applyNamedSearch('校正の未確認');
+        return [first,read()];
+    });
+    assert.deepEqual(restored,[[true,'date','memo',false],[false,'type','all',false]]);
+});
+
+test('Workspace reliability: opening over 500 results, quota failures, reset and unreadable search markers', async t=>{
+    const {run,page}=await startWorkspaceScenario(t);
+    assert.equal(await run(()=>app.saveOpenedSearch(new Map(Array.from({length:721},(_,i)=>['memo:probe'+i,'rev'])))),true);
+    await reloadApp(page,'search markers');
+    const actual=await run(async()=>{
+        const q=s=>document.querySelector(s);
+        await window.maintenanceLazyFeatures.loadNotebook();
+        const marks=app.readOpenedSearch();
+        store.activeData.memos={'2026-11-01':'校正見本'};
+        await app.openShiftNotebookSearchResults('校正見本','all');
+        const row=q('.notebook-search-result[data-search-type="memo"]'),key=row.dataset.resultKey;
+        const storage='unified_search_opened_keys:'+store.data.currentDepartmentId;
+        const write=Storage.prototype.setItem,toast=app.showToast,confirm=window.confirm;
+        const errors=[];
+        const block=function(k,v){if(this===localStorage && k===storage)throw new DOMException('fixture','QuotaExceededError');return write.call(this,k,v);};
+        const opened=()=>[row.classList.contains('opened'),app.readOpenedSearch().has(key)];
+        try {
+            app.showToast=(msg,type)=>{if(type==='warning'&&msg.includes('確認済み'))errors.push(msg);};
+            window.confirm=()=>true;
+            Storage.prototype.setItem=block;
+            app.markUnifiedSearchResultOpened(key);
+            const failed=opened();
+            Storage.prototype.setItem=write;
+            app.markUnifiedSearchResultOpened(key);
+            Storage.prototype.setItem=block;
+            app.resetUnifiedSearchOpenedMarks();
+            const reset=opened();
+            Storage.prototype.setItem=write;
+            localStorage.setItem(storage,'{invalid');
+            app.markUnifiedSearchResultOpened(key);
+            return [marks.size,marks.get('memo:probe0'),marks.get('memo:probe720'),failed,reset,errors.length,localStorage.getItem(storage)];
+        } finally { Storage.prototype.setItem=write;app.showToast=toast;window.confirm=confirm; }
+    });
+    assert.deepEqual(actual,[721,'rev','rev',[false,false],[true,true],3,'{invalid']);
+});
+
+test('Workspace reliability: durable stocktake adopts tab drafts, separates new and used and catches a changed stock balance',async t=>{
+    const {page,run}=await startWorkspaceScenario(t,false);
+    const initial=await run(async()=>{
+        await store.runAtomicSaveBatch(()=>store.updatePartMaster('棚卸見本','Ａ',{stock:10,usedStock:2,unit:'個'}));
+        const row=store.getPartInventory().rows[0];
+        const id=store.data.currentDepartmentId;
+        const tab='maintenance-stocktake-v1:'+JSON.stringify([store.DB_NAME,id,store.data.departments.find(d=>d.id===id).name]);
+        sessionStorage.setItem(tab,JSON.stringify({entries:[[row.key,row.revision,'8']],at:Date.now()-86400000}));
+        app.openPartInventory();
+        const q=s=>document.querySelector('#part-inventory '+s);
+        const restored=[q('[name=actual]').value,sessionStorage.getItem(tab)];
+        q('[data-stock-condition=used]').click();
+        const field=q('[name=actual]');
+        const before=field.value;
+        field.value='０';field.oninput();
+        sessionStorage.clear();
+        await store.savePartStockEntry({departmentId:id,key:row.key,revision:row.revision,quantity:1,direction:'in',date:app.getLocalDateString()});
+        return [restored,before];
+    });
+    assert.deepEqual(initial,[['8',null],'']);
+    await reloadApp(page,'stocktake without session storage');
+    const result=await run(()=>{
+        app.openPartInventory();
+        const q=s=>document.querySelector('#part-inventory '+s);
+        const stock=[q('[name=actual]').value,q('[name=actual]').getAttribute('aria-invalid'),q('.pi-count-tools .pi-primary').disabled];
+        q('[data-stock-condition=used]').click();
+        const used=[q('[name=actual]').value,q('[name=actual]').getAttribute('aria-invalid')];
+        const actual=q('[name=actual]');actual.value='';actual.oninput();
+        return [stock,used,store.activeData.partsMaster[0].stock,
+            Object.keys(localStorage).filter(k=>k.startsWith('maintenance-stocktake-v2:')).length];
+    });
+    assert.deepEqual(result,[['8','true',true],['０','false'],11,1]);
+});
+
+test('Workspace reliability: another tab cannot overwrite, submit or discard newer stocktake entries',async t=>{
+    const {run,newPage}=await startWorkspaceScenario(t,false);
+    await run(async()=>{
+        await store.runAtomicSaveBatch(()=>store.updatePartMaster('新旧照合','Ｍ',{stock:10,unit:'個'}));
+        app.openPartInventory('count');
+        const f=document.querySelector('#part-inventory [name=actual]');f.value='5';f.oninput();
+        document.querySelector('#part-inventory .pi-count-tools .pi-primary').click();
+    });
+    const other=await newPage();
+    try {
+        assert.equal(await other.evaluate("app.openPartInventory('count');const count=document.querySelector('#part-inventory [name=actual]');const before=count.value;count.value='7';count.oninput();before"),'5');
+        const result=await run(async()=>{
+            const q=s=>document.querySelector('#part-inventory '+s);
+            const review=document.querySelector('#part-inventory-review');
+            await review.querySelector('.pi-primary').onclick();
+            const blocked=review.open&&review.querySelector('.pi-info').textContent.includes('別のタブ');
+            review.close();
+            const f=q('[name=actual]');f.value='8';f.oninput();
+            const disabled=q('.pi-count-tools .pi-primary').disabled;
+            window.confirm=()=>true;q('.pi-head button').click();
+            const storage=Object.keys(localStorage).find(k=>k.startsWith('maintenance-stocktake-v2:'));
+            return [blocked,disabled,JSON.parse(localStorage.getItem(storage)).entries[0][2],store.activeData.partsMaster[0].stock];
+        });
+        assert.deepEqual(result,[true,true,'7',10]);
+    }finally {await other.close();}
+});
+
+test('Workspace reliability: effective labor rates keep historical costs across days, backups, corrections and zero yen',async t=>{
+    const {run,page}=await startWorkspaceScenario(t);
+    const got=await run(async()=>{
+        const records=['2025-12-31','2026-01-01','2026-04-30','2026-05-01'].map((date,i)=>({
+            id:'date-'+i, machineId:'demo', date, workTime:60, workers:['鈴木'], notes:'検証', replacedParts:[], photos:[]
+        }));
+        app.syncLaborRateInputs(3200);
+        await store.runAtomicSaveBatch(()=>Object.assign(store.activeData,{history:records}));
+        app.switchView('history');
+        const costs=()=>records.map(h=>app.calculateHistoryCost(h).labor);
+        async function save(day,rate,ok=true){
+            document.querySelector('#history-labor-rate').closest('button').click();
+            const d=document.querySelector('#labor-rate-editor'),form=d.querySelector('form');
+            form.elements.start.value=day;form.elements.start.oninput();
+            form.elements.rate.value=rate;
+            window.confirm=()=>ok;
+            await form.onsubmit({preventDefault(){}});
+            if(d.open && ok)throw Error(d.querySelector('[role=alert]').textContent||'save failed');
+            if(d.open)d.close();
+            await new Promise(resolve=>d.addEventListener('close',resolve,{once:true}));
+            return costs();
+        }
+        const first=await save('2026-05-01',0);
+        const second=await save('2026-01-01',4000);
+        const cancelled=await save('2026-01-01',1,false);
+        const fixed=await save('2026-01-01',4200);
+        const future=await save('2099-09-01',4500);
+        const exported=JSON.parse(store.exportAsJSON()).mainData.deptData[store.data.currentDepartmentId].laborRateSchedule;
+        return [first,second,cancelled,fixed,future,exported.base,exported.changes.map(c=>c.rate),app.getHistoryLaborRate('2099-09-01')];
+    });
+    assert.deepEqual(got,[[3200,3200,3200,0],[3200,4000,4000,0],[3200,4000,4000,0],
+        [3200,4200,4200,0],[3200,4200,4200,0],3200,[4200,0,4500],4500]);
+    await reloadApp(page,'effective hourly rates');
+    const again=await run(async()=>{
+        const costs=()=>store.activeData.history.map(h=>app.calculateHistoryCost(h).labor);
+        const before=costs();
+        app.openLaborRateSettings();
+        window.confirm=()=>true;
+        const d=document.querySelector('#labor-rate-editor');
+        const closed=new Promise(resolve=>d.addEventListener('close',resolve,{once:true}));
+        await d.querySelector('[aria-label="2026-05-01の設定を削除"]').onclick();
+        await closed;
+        const after=costs();
+        const bad=structuredClone(store.data);
+        const schedule=bad.deptData[store.data.currentDepartmentId].laborRateSchedule;
+        schedule.changes.push(schedule.changes[0]);
+        let blocked=false;
+        try{store.assertImportedStateShape(bad);}catch(err){blocked=err.message.includes('単価履歴');}
+        return [before,after,blocked];
+    });
+    assert.deepEqual(again,[[3200,4200,4200,0],[3200,4200,4200,4200],true]);
+});
+
+test('Workspace reliability: labor estimates appear on individual rows, totals, chart and equipment, with per-rate breakdown',async t=>{
+    const {run}=await startWorkspaceScenario(t);
+    const result=await run(()=>{
+        const d=store.activeData, q=s=>document.querySelector(s);
+        d.machines=[{id:'mx',name:'検証搬送機',category:'搬送',model:'a',lineNo:'1'}];
+        const row={machineId:'mx',machineCategory:'搬送',lineNo:'1',isSudden:true,workTime:60,photos:[],replacedParts:[],notes:'点検'};
+        d.history=[{...row,id:'m1',date:'2026-01-01',workers:[' ','']},{...row,id:'m2',date:'2026-01-02',workers:['山田','山田','安藤']}];
+        d.laborRateSchedule={base:3000,changes:[{date:'2026-01-02',rate:4000}]};
+        app.updateDataLists();
+        app.switchView('history');q('#hist-filter-period').value='all';app.renderHistory();
+        const a=q('tr[data-history-id=m1] .history-metric-cell.cost'),b=q('tr[data-history-id=m2] .history-metric-cell.cost');
+        const data=[a.querySelector('.labor-estimate')?.textContent,b.querySelector('.labor-estimate')===null,
+            q('#history-visible-cost-total').title,app.calculateHistoryCost({...row,workTime:''}).laborEstimated,
+            app.calculateHistoryCost({...row,isManualGuide:true}).laborEstimated,
+            app.calculateHistoryCost({...row,workTime:0}).laborEstimated];
+        app.switchView('analysis');app.setAnalysisMode('machines');app.renderMachineCostAnalysis(d.history);
+        const cells=q('#analysis-container tbody tr').cells, chart=Chart.getChart(q('#analysis-container canvas'));
+        const tooltip=chart.options.plugins.tooltip.callbacks;
+        const point={dataIndex:0,datasetIndex:1,dataset:chart.data.datasets[1],raw:chart.data.datasets[1].data[0]};
+        const analysis=[cells[1].textContent,cells[3].title,tooltip.label(point),q('.pi-cost-amount').textContent];
+        app.switchView('machines');
+        return [data,analysis,q('.machine-total-cost-row .labor-estimate')?.textContent];
+    });
+    assert.deepEqual(result[0].slice(0,2),['人数未確定・概算',true]);
+    assert.match(result[0][2],/11,000.*人数未確定・概算 1件/);
+    assert.deepEqual(result[0].slice(3),[false,false,false]);
+    assert.match(result[1][0],/11,000.*概算 1件/);
+    assert.match(result[1][1],/1.00人時 × ¥3,000 = ¥3,000/);
+    assert.match(result[1][1],/2.00人時 × ¥4,000 = ¥8,000/);
+    assert.match(result[1][2],/11,000.*概算/);
+    assert.match(result[1][3],/人数未確定・概算 1件/);
+    assert.match(result[2],/人数未確定・概算/);
+});
+
+test('Workspace reliability: labor editor fits a narrow screen and a failed save or changed department cannot overwrite rates',async t=>{
+    const {run,page}=await startWorkspaceScenario(t);
+    await page.send('Emulation.setDeviceMetricsOverride',{width:320,height:480,deviceScaleFactor:1,mobile:true});
+    const result=await run(async()=>{
+        const before=app.getHistoryLaborRate();
+        const id=store.data.currentDepartmentId;
+        app.openLaborRateSettings();
+        const d=document.querySelector('#labor-rate-editor'),form=d.querySelector('form');
+        const fits=[d,form,form.querySelector('.rate-body')].every(node=>node.scrollWidth<=node.clientWidth+1);
+        const start=form.elements.start.value===app.getLocalDateString();
+        const save=store.save;window.confirm=()=>true;
+        form.elements.rate.value='6700';
+        try {
+            store.save=async()=>{throw Error('試験の書き込み失敗');};
+            await form.onsubmit({preventDefault(){}});
+        }finally{store.save=save;}
+        const failed=[d.open,!form.inert,form.elements.rate.value,app.getHistoryLaborRate()===before,!store.activeData.laborRateSchedule];
+        store.data.departments.push({id:'another-dept',name:'二課'});
+        store.data.deptData['another-dept']=structuredClone(store.activeData);
+        store.data.currentDepartmentId='another-dept';
+        await form.onsubmit({preventDefault(){}});
+        return [start,fits,failed,d.open,d.querySelector('[role=alert]').textContent.includes('部署'),
+            store.data.deptData[id].laborRateSchedule==null,store.activeData.laborRateSchedule==null];
+    });
+    assert.deepEqual(result,[true,true,[true,true,'6700',true,true],true,true,true,true]);
+});
+
+test('Workspace reliability: a queued stocktake checks the draft again before the atomic stock update',async t=>{
+ const {run}=await startWorkspaceScenario(t,false);
+ const result=await run(async()=>{
+    await store.runAtomicSaveBatch(()=>store.updatePartMaster('テスト棚卸','見本',{stock:14,unit:'個'}));
+    app.openPartInventory('count');
+    const f=document.querySelector('#part-inventory [name=actual]');
+    f.value='11';f.oninput();
+    document.querySelector('#part-inventory .pi-count-tools .pi-primary').click();
+    const review=document.querySelector('#part-inventory-review');
+    const k=Object.keys(localStorage).find(k=>k.startsWith('maintenance-stocktake-v2:'));
+    const saved=JSON.parse(localStorage.getItem(k));saved.entries[0][2]='9';saved.at++;
+    const wait=store.waitForSaveQueueIdle;
+    let queued=false;
+    store.waitForSaveQueueIdle=async function(...args) {
+        await wait.apply(this,args);
+        if(!queued){localStorage.setItem(k,JSON.stringify(saved));queued=true;}
+    };
+    try {
+        await review.querySelector('.pi-primary').onclick();
+        return [queued,review.open,review.querySelector('.pi-info').textContent.includes('別のタブ'),
+            JSON.parse(localStorage.getItem(k)).entries[0][2],store.activeData.partsMaster[0].stock,
+            (store.activeData.partStockMovements||[]).filter(m=>m.source==='stocktake').length];
+    }finally{store.waitForSaveQueueIdle=wait;}
+ });
+ assert.deepEqual(result,[true,true,true,'9',14,0]);
 });

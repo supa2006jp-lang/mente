@@ -652,42 +652,110 @@
         return result;
     };
 
-    // Keep only the unconfirmed count inputs, scoped to this tab and department.
-    // Restored rows keep their old revisions until the user verifies each changed balance.
+    // An unconfirmed count belongs to a ledger, department and inventory condition.
+    // Retain the original stock revision, even after reopening on a different day.
     function stocktakeSession(departmentId, stockCondition) {
-        const key = 'maintenance-stocktake-v1:' + JSON.stringify([store.DB_NAME, departmentId, department(departmentId)]) + (stockCondition === 'used' ? ':used' : '');
-        const clear = () => {
-            try { sessionStorage.removeItem(key); } catch { /* Session storage can be unavailable. */ }
-        };
-        const write = draft => {
+        const key = 'maintenance-stocktake-v2:' + JSON.stringify([store.DB_NAME, departmentId, stockCondition]);
+        const legacy = 'maintenance-stocktake-v1:' + JSON.stringify([store.DB_NAME, departmentId, department(departmentId)]) + (stockCondition === 'used' ? ':used' : '');
+        const conflict = '別のタブで棚卸の入力が変更されました。この画面の入力は保存していません。必要なら棚卸表を出力してから閉じ、開き直してください。';
+        const failed = '一時保存できません。入力を残すには棚卸表を出力してください。';
+        let previous, invalid = false, message = '', pending = false;
+        function matches() {
+            try {
+                if (message === conflict || localStorage.getItem(key) !== (previous ?? null)) {
+                    message = conflict;
+                    return false;
+                }
+                return true;
+            } catch { message = failed; return false; }
+        }
+        // localStorage is immediate in this window. A different tab can still be waiting for
+        // its storage event. Queue a browser-wide turn for each revision and serialize confirmations.
+        function announce() {
+            if (navigator.locks?.request) navigator.locks.request(key, () => {}).catch(() => {});
+        }
+        async function confirmCurrent(save) {
+            const assertCurrent = () => {
+                if (!matches() && message === conflict) throw Error(conflict);
+            };
+            const run = async () => {
+                // Give outstanding cross-window change notifications a turn before checking the snapshot.
+                await new Promise(resolve => setTimeout(resolve, 0));
+                assertCurrent();
+                return save(assertCurrent);
+            };
+            return navigator.locks?.request ? navigator.locks.request(key, run) : run();
+        }
+        function clear() {
+            if (!matches()) return false;
+            try {
+                localStorage.removeItem(key);
+                if (localStorage.getItem(key) !== null) throw Error();
+                previous = null;
+                announce();
+                forgetLegacy();
+                invalid = pending = false;
+                message = '';
+                return true;
+            } catch { message = '一時保存した入力を消去できませんでした。保存設定を確認してください。'; return false; }
+        }
+        function forgetLegacy() {
+            try { sessionStorage.removeItem(legacy); } catch { /* The older tab may not have session storage. */ }
+        }
+        function write(draft) {
+            pending = true;
+            if (invalid || !matches()) return false;
+            if (!draft.size) return clear();
             try {
                 const entries = [...draft.values()].map(item => [item.key, item.revision, item.raw]);
-                sessionStorage.setItem(key, JSON.stringify({ entries, at: Date.now() }));
+                const raw = JSON.stringify({ entries, at: Date.now() });
+                localStorage.setItem(key, raw);
+                if (localStorage.getItem(key) !== raw) throw Error();
+                previous = raw;
+                announce();
+                pending = false;
+                message = '';
+                forgetLegacy();
                 return true;
-            } catch { return false; }
-        };
-        const read = (draft, index) => {
+            } catch { message = failed; return false; }
+        }
+        function read(draft, index) {
+            try { previous = localStorage.getItem(key); }
+            catch { message = failed; return; }
+            let raw = previous;
+            if (raw === null) {
+                try { raw = sessionStorage.getItem(legacy); } catch { return; }
+            }
+            if (raw === null) return;
             try {
-                const saved = JSON.parse(sessionStorage.getItem(key));
-                if (!saved?.entries?.length || !Number.isFinite(saved.at)) return;
+                const saved = JSON.parse(raw);
+                if (!Array.isArray(saved?.entries) || !saved.entries.length || !Number.isFinite(new Date(saved.at).getTime())) throw Error();
                 const restored = new Map();
                 for (const [key, revision, raw] of saved.entries) {
-                    const [name, model] = JSON.parse(key);
-                    if (typeof raw !== 'string' || !raw || typeof revision !== 'string' || restored.has(key)) return;
+                    const identity = JSON.parse(key);
+                    if (!Array.isArray(identity) || typeof identity[0] !== 'string' || typeof raw !== 'string'
+                        || !raw || typeof revision !== 'string' || restored.has(key)) throw Error();
+                    const [name, model] = identity;
                     const row = index.exact.get(key) || { key, name, model };
                     restored.set(key, { key, revision, name, row, raw, actual: S.inventoryNumber(raw) });
                 }
                 for (const [key, value] of restored) draft.set(key, value);
+                if (previous === null) write(draft);
+                else forgetLegacy();
                 return new Date(saved.at).toLocaleString('ja-JP');
-            } catch { /* No readable draft in this tab. */ }
-        };
-        const hasDraft = () => {
-            try { return !!sessionStorage.getItem(key); } catch { return false; }
-        };
-        return { clear, write, read, hasDraft };
+            } catch {
+                invalid = true;
+                message = '一時保存した棚卸を読み取れません。不要な場合は「入力を消去」で破棄してください。';
+            }
+        }
+        function hasDraft() {
+            try { return !!localStorage.getItem(key) || !!sessionStorage.getItem(legacy); } catch { return false; }
+        }
+        return { clear, write, read, hasDraft, matches, confirmCurrent, key, get message() { return message; },
+            get invalid() { return invalid; }, get pending() { return pending; }, get conflict() { return message === conflict; } };
     }
 
-    function reviewChanges({ departmentId, stockCondition, draft, reversal, saved, refreshDraft }) {
+    function reviewChanges({ departmentId, stockCondition, draft, reversal, saved, refreshDraft, session }) {
         if (document.getElementById('part-inventory-review')) return;
         if (departmentId !== store.data.currentDepartmentId) throw changedDepartment();
         const reverting = !!reversal;
@@ -735,10 +803,12 @@
                 const total = await store.reversePartInventory({ departmentId, id: reversal.id, revision: reversal.revision });
                 message = total + '件を取り消しました。';
             } else {
-                const outcome = await store.savePartStocktake({ departmentId, stockCondition, ...readStaff(), confirmPending: !!confirm?.checked,
-                    entries: lines.map(({ row, actual }) => ({ ...ref(row), actual })) });
+                const apply = assertDraft => store.savePartStocktake({ departmentId, stockCondition, assertDraft,
+                    ...readStaff(), confirmPending: !!confirm?.checked, entries: lines.map(({ row, actual }) => ({ ...ref(row), actual })) });
+                const outcome = await (session ? session.confirmCurrent(apply) : apply());
                 message = '棚卸 ' + outcome.checked + '件を登録し、' + outcome.changed + '件の在庫を更新しました。';
                 draft.clear();
+                if (session && !session.clear()) message += ' 登録は完了しましたが、一時保存の内容が残っています。開き直す際にご確認ください。';
             }
             dialog.close();
             saved(message);
@@ -1071,8 +1141,8 @@
         function changeCondition(next) {
             if (stockCondition === next) return;
             if (departmentId !== store.data.currentDepartmentId) return notify(changedDepartment().message, true);
-            if (draft.size && !session?.write(draft)) {
-                notify('棚卸の入力を一時保存できません。登録または入力を消去してから切り替えてください。', true);
+            if ((draft.size || session?.pending) && !session?.write(draft)) {
+                notify(session?.message || '棚卸の入力を一時保存できません。登録または入力を消去してから切り替えてください。', true);
                 return;
             }
             const paused = draft.size ? conditions[stockCondition] + 'の棚卸入力を一時保存しました。' : '';
@@ -1107,13 +1177,13 @@
         const pause = button(excel, '一時保存', () => {
             if (!draft.size) return;
             if (!session?.write(draft)) {
-                notify('一時保存できません。入力を残すには棚卸表を出力してください。', true);
+                notify(session.message, true);
                 return;
             }
             dialog.close();
-            this.showToast(conditions[stockCondition] + 'の棚卸を一時保存しました。同じタブでこの区分を開くと再開できます。', 'success');
+            this.showToast(conditions[stockCondition] + 'の棚卸を一時保存しました。同じブラウザーでこの区分を開くと再開できます。', 'success');
         }, 'pi-quiet');
-        pause.title = '棚卸をこのタブに一時保存して閉じる';
+        pause.title = '棚卸をこのブラウザーに一時保存して閉じる';
         file.onchange = () => {
             const [selectedFile] = file.files;
             if (!selectedFile) return;
@@ -1124,10 +1194,13 @@
                 reload();
                 syncShelves();
                 for (const [key, value] of values) draft.set(key, value);
+                session?.write(draft);
                 resetFilters();
                 notify('実棚数 ' + values.size + '件を読み込みました。内容を確認して棚卸を確定してください。');
             });
         };
+        const draftWarning = el(body, 'p', '', 'pi-note pi-red');
+        draftWarning.setAttribute('role', 'alert');
         const guide = el(body, 'p', null, 'pi-guide');
         const filters = el(body, 'div', null, 'pi-filters');
         const search = field(filters, '検索', 'query', 'search');
@@ -1177,7 +1250,7 @@
                 if (!row || row.retired || row.duplicate || row.stock == null) {
                     if (window.confirm(title(problem.row) + 'は現在の一覧にありません。この部品の入力だけを破棄しますか？')) {
                         draft.delete(problem.key);
-                        if (!draft.size) session?.clear();
+                        session?.write(draft);
                         display();
                     }
                     return;
@@ -1194,10 +1267,12 @@
         }, 'pi-quiet');
         const clear = button(countTools, '入力を消去', () => {
             if (!window.confirm('絞り込みで隠れている部品を含め、実棚数の入力をすべて消去しますか？')) return;
-            draft.clear(); session?.clear(); notify(); display();
+            if (session && !session.clear()) return notify(session.message, true);
+            draft.clear(); notify(); display();
         });
         const review = button(countTools, '差異を確認', () => {
-            try { reviewChanges({ departmentId, stockCondition, draft, saved, refreshDraft }); }
+            if (session && !session.matches() && session.conflict) return notify(session.message, true);
+            try { reviewChanges({ departmentId, stockCondition, draft, saved, refreshDraft, session }); }
             catch (err) { refreshDraft(); notify(err.message, true); }
         }, 'pi-primary');
         const draftNotice = button(foot, '', () => switchView('count'), 'pi-quiet');
@@ -1210,7 +1285,6 @@
         };
         const saved = message => {
             changed = true;
-            if (!draft.size) session?.clear();
             refreshDraft();
             notify(message);
         };
@@ -1292,7 +1366,8 @@
         }
         function reportDraft() {
             const items = [...draft.values()];
-            if (!items.length && restoredAt) session?.clear();
+            draftWarning.hidden = !session?.message;
+            draftWarning.textContent = session?.message || '';
             const bad = items.filter(needsCheck).length;
             locate.textContent = bad ? '要確認へ' : '次の未入力';
             if (view === 'count') {
@@ -1315,8 +1390,9 @@
             const other = shown ? items.filter(item => !shown.has(item.key)).length : 0;
             countStatus.textContent = '入力 ' + items.length + '件 ／ 差異 ' + differences + '件'
                 + (bad ? ' ／ 要確認 ' + bad + '件' : '') + (other ? '（対象外に入力 ' + other + '件）' : '');
-            review.disabled = !items.length || !!bad;
-            pause.disabled = clear.disabled = !items.length;
+            review.disabled = !items.length || !!bad || !!session?.conflict || !!session?.invalid;
+            pause.disabled = !items.length;
+            clear.disabled = !items.length && !session?.invalid && !session?.message;
             draftNotice.hidden = !items.length || view === 'count';
             draftNotice.textContent = '棚卸入力中 ' + items.length + '件に戻る';
         }
@@ -1382,7 +1458,7 @@
             exportButton.textContent = counting ? '棚卸表出力' : 'Excel出力';
             guide.textContent = counting
                 ? (used ? '中古' : '新品（未使用）') + 'だけを数え、実際の合計を入力。同じなら「帳簿どおり」。空欄は変更なし、0 は在庫なしです。Enter で次へ。'
-                    + (session ? '「一時保存」で閉じ、同じタブで再開できます。' : '')
+                    + (session ? '入力は自動で一時保存。「一時保存」で閉じると、翌日も同じブラウザーで再開できます。' : '')
                 : ledger ? '日付や部品名で絞り込み、在庫の増減とその理由を確認できます。'
                     : '「入出庫」で増減を記録します。棚の実数に合わせるときは「棚卸」を選びます。';
             search.placeholder = ledger ? '部品名・注文番号・システム発注番号・発注者・受取・仕入先・窓口・メモ'
@@ -1472,28 +1548,42 @@
             }
             const rows = visible.slice(page * size, (page + 1) * size);
             if (ledger) drawLedger(viewport, rows, undo, correctReceipt);
-            else drawRows(viewport, rows, { app, counting, draft, inputChanged: reportDraft,
+            else drawRows(viewport, rows, { app, counting, draft, inputChanged: () => { session?.write(draft); reportDraft(); },
                 quick, order, receive, openPurchase, matchingOrders, trace, openPart, continueCounting,
                 reviewSuppliers: status.value === 'supplierCheck', contacts });
         }
         const beforeUnload = event => {
-            if (draft.size) { event.preventDefault(); event.returnValue = ''; }
+            if (dialog.open && (session ? session.pending || (draft.size && session.conflict) : draft.size)) {
+                event.preventDefault(); event.returnValue = '';
+            }
         };
-        const remember = () => { if (dialog.open && draft.size) session?.write(draft); };
+        const remember = () => { if (dialog.open && session?.pending) session.write(draft); };
+        const checkStorage = event => {
+            if (dialog.open && session && (!event.key || session.key === event.key) && !session.matches()) reportDraft();
+        };
         dialog.canDismiss = () => {
-            if (draft.size && !window.confirm('実棚数 ' + draft.size + '件の入力を破棄して閉じますか？'
-                + (session ? '再開する場合はキャンセルし、棚卸画面で「一時保存」を押してください。' : ''))) return false;
-            session?.clear();
+            if (!draft.size && !session?.pending) return true;
+            const conflict = session && !session.matches() && session.conflict;
+            if (!window.confirm(conflict
+                ? 'この画面の入力だけを破棄して閉じますか？ 別のタブの一時保存は残ります。'
+                : '実棚数 ' + draft.size + '件の入力を破棄して閉じますか？'
+                    + (session ? '再開する場合はキャンセルし、棚卸画面で「一時保存」を押してください。' : ''))) return false;
+            if (!conflict && session && !session.clear()) {
+                notify(session.message, true);
+                return window.confirm(session.message + ' この画面を閉じますか？');
+            }
             return true;
         };
         dialog.onDismiss = () => {
             window.removeEventListener('beforeunload', beforeUnload);
             window.removeEventListener('pagehide', remember);
+            window.removeEventListener('storage', checkStorage);
             if (changed && departmentId === store.data.currentDepartmentId) refresh(this);
         };
         display();
         if (restoredAt) notify(restoredAt + ' の実棚数 ' + draft.size + '件を復元しました。本日の在庫を確認してから登録してください。');
         window.addEventListener('pagehide', remember);
+        window.addEventListener('storage', checkStorage);
         window.addEventListener('beforeunload', beforeUnload);
         dialog.showModal();
         this.watchPartReportDay(dialog, () => {

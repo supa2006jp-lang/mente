@@ -3137,6 +3137,8 @@ dialog.draft-manager button { height:auto; margin:0; font-size:.85rem; padding:.
 .unified-search-target-picker[open] summary { margin-bottom:6px; }
 .unified-search-target-picker .unified-search-targets { margin:0; }
 .unified-search-targets small { flex-basis:100%; color:#46566d; font-size:.78rem; }
+.unified-search-options .unified-search-save-btn { height:auto; min-height:33px; margin-left:0; padding:5px 9px; color:#174b92; background:#e7f1ff; border-color:#85afe4; }
+.unified-search-options .unified-search-save-btn:hover { background:#cde3ff; }
 .unified-search-options .unified-search-gap-btn { height:auto; min-height:33px; margin-left:0; padding:5px 8px; }
 .notebook-search-tabs.unified-search-classification { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0 10px; }
 .notebook-search-tabs.unified-search-classification button { gap:5px; min-height:34px; padding:4px 8px; border-radius:8px; }
@@ -3592,4 +3594,69 @@ dialog.draft-manager button { height:auto; margin:0; font-size:.85rem; padding:.
     .image-edit-categorized .image-edit-workspace-tools .pe-recover + #image-edit-save-status[data-state="ready"] {
         position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
     }
+}
+
+/* Dated labor cost controls */
+button.rate-open, #cost-labor-rate-box button.rate-open {
+    display:inline-flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:4px 7px; min-height:31px;
+    max-width:100%; height:auto; color:#183e73; background:#e9f2ff; border:1px solid #88adde; border-radius:10px;
+    padding:4px 9px; font-size:.74rem; font-weight:800; cursor:pointer; line-height:1.35;
+}
+.rate-open output { color:#0d478e; font-variant-numeric:tabular-nums; font-weight:900; }
+.rate-open:hover, #cost-labor-rate-box button.rate-open:hover { background:#d8ebff; }
+.rate-open .rate-edit { border-left:1px solid #98b6d9; padding-left:6px; }
+.rate-open:focus-visible, #labor-rate-editor :focus-visible { outline:3px solid #2463dc; outline-offset:2px; }
+#labor-rate-editor {
+    width:min(550px,calc(100% - 20px)); max-width:none; padding:0; border:1px solid #94add0; border-radius:16px;
+    max-height:calc(100dvh - 18px); color:#142e50; background:#fff; box-shadow:0 18px 60px #10284942;
+}
+#labor-rate-editor::backdrop { background:#11264280; }
+#labor-rate-editor form { display:flex; flex-direction:column; max-height:calc(100dvh - 22px); margin:0; }
+#labor-rate-editor header, #labor-rate-editor footer {
+    display:flex; position:static; align-items:center; justify-content:space-between; gap:8px;
+    flex-wrap:wrap; padding:13px 18px; background:#e5effe; border-bottom:1px solid #b6cbe9;
+}
+#labor-rate-editor footer { border-top:1px solid #bdd0e6; border-bottom:none; }
+#labor-rate-editor footer span { color:#a42719; font-weight:700; font-size:.85rem; flex:1 1 155px; }
+#labor-rate-editor header div { min-width:0; flex:1 1 165px; overflow-wrap:anywhere; }
+#labor-rate-editor h2 { font-size:1.06rem; margin:0 0 4px; color:#163d70; }
+#labor-rate-editor h3 { font-size:.9rem; margin:16px 0 6px; }
+#labor-rate-editor p { font-size:.83rem; line-height:1.6; margin:0; }
+#labor-rate-editor .rate-body { padding:14px 18px 17px; overflow:auto; min-height:0; overscroll-behavior:contain; }
+#labor-rate-editor .rate-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,185px),1fr)); gap:10px; margin:12px 0; }
+#labor-rate-editor label { display:grid; min-width:0; gap:4px; font-weight:800; font-size:.83rem; }
+#labor-rate-editor input { background:#fff; color:#172b43; border:1px solid #7995b9; border-radius:8px; padding:8px; min-width:0; width:100%; max-width:100%; font-size:1rem; }
+#labor-rate-editor .rate-impact { padding:7px 10px; color:#07564d; background:#e4f7f2; border-left:4px solid #148474; }
+#labor-rate-editor ul { margin:0; padding:0; }
+#labor-rate-editor li { display:flex; flex-wrap:wrap; gap:5px; align-items:center; padding:7px 0; font-size:.83rem; border-top:1px solid #cfdaea; }
+#labor-rate-editor li span { flex:1 1 95px; font-weight:600; }
+#labor-rate-editor li b { flex:1 1 110px; overflow-wrap:anywhere; }
+#labor-rate-editor li button { padding:5px 9px; min-height:32px; color:#134f9d; border:1px solid #9ab5d8; border-radius:8px; background:white; cursor:pointer; }
+#labor-rate-editor li button:last-child { color:#ad231a; border-color:#d5a49f; }
+#labor-rate-editor li button:hover { background:#eff4fb; }
+.labor-estimate, .history-metric-cell.cost small.labor-estimate, #view-history .history-data-table .history-metric-cell small.labor-estimate {
+    display:block; width:fit-content; max-width:100%; line-height:1.35; white-space:normal;
+    margin:3px 0 0 auto; padding:2px 5px; background:#fff0c9; color:#804006; font-size:.71rem; font-weight:800;
+    overflow-wrap:anywhere; border-radius:5px;
+}
+.machine-total-cost-row:has(.labor-estimate) { flex-wrap:wrap; }
+@media (max-width:460px), (max-height:480px) {
+    #labor-rate-editor header, #labor-rate-editor footer { padding:8px 11px; }
+    #labor-rate-editor .rate-body { padding:10px 12px; }
+    #labor-rate-editor footer span:empty { display:none; }
+    #labor-rate-editor [type=submit] { margin-left:auto; }
+}
+
+#labor-rate-editor { inset:0; margin:auto; }
+#labor-rate-editor header p span { display:inline-block; max-width:100%; }
+#view-history .history-data-table:has(.labor-estimate) th:nth-child(8) { width:max(7.5%, 84px) !important; }
+#view-history .history-data-table:has(.labor-estimate) th:nth-child(9) { width:min(16.5%, max(7%, 24% - 84px)) !important; }
+#view-history .history-visible-cost-total.has-labor-estimate {
+    flex-direction:column; gap:2px; padding:3px 2px; max-width:100%; border-radius:8px; white-space:normal;
+}
+#view-history .history-visible-cost-total.has-labor-estimate::after {
+    content:"概算含む"; white-space:nowrap; color:#83400a; font-size:.64rem; font-weight:800; line-height:1.25;
+}
+#view-history .history-data-table .history-metric-cell small.labor-estimate {
+    text-align:center; white-space:pre-line; padding:2px 3px; font-size:.68rem; margin:3px auto;
 }

@@ -66,6 +66,8 @@
                 }
                 document.getElementById('compare-result-container').textContent = '「分析を実行」を押すと、この期間で比較します。';
             };
+            this.rememberPeriodChoice(selA);
+            this.rememberPeriodChoice(selB);
             if (selA) selA.onchange = () => this.onPeriodChange(selA, refresh);
             if (selB) selB.onchange = () => this.onPeriodChange(selB, refresh);
             refresh();
@@ -321,7 +323,6 @@
         if (!container) return;
 
         const machinesById = new Map(this.getHistoryFilterMachines().map(machine => [String(machine.id), machine]));
-        const laborRate = this.getHistoryLaborRate();
         const costMap = Object.create(null);
 
         const isDrilledDown = !!this.costDrillDownCategory;
@@ -347,6 +348,8 @@
                     missingPriceCount: 0,
                     knownTimeCount: 0,
                     missingTimeCount: 0,
+                    estimatedCount: 0,
+                    minutesByRate: new Map(),
                     laborCost: 0,
                     totalCost: 0,
                     time: 0,
@@ -383,7 +386,12 @@
             stats.missingPriceCount += recordCost.missingPriceCount;
             stats.partsCost += recordCost.parts;
             if (recordCost.unknownTime) stats.missingTimeCount++;
-            else stats.knownTimeCount++;
+            else {
+                stats.knownTimeCount++;
+                if (recordCost.laborEstimated) stats.estimatedCount++;
+                const rate = recordCost.laborRate;
+                stats.minutesByRate.set(rate, (stats.minutesByRate.get(rate) || 0) + recordCost.laborMinutes);
+            }
             stats.time += recordCost.workMinutes;
             stats.laborMinutes += recordCost.laborMinutes;
             stats.laborCost += recordCost.labor;
@@ -396,15 +404,19 @@
         const sorted = Object.values(costMap).sort((a, b) => b.totalCost - a.totalCost);
         const missingPriceCount = sorted.reduce((sum, item) => sum + item.missingPriceCount, 0);
         const missingTimeCount = sorted.reduce((sum, item) => sum + item.missingTimeCount, 0);
+        const estimatedCount = sorted.reduce((sum, item) => sum + item.estimatedCount, 0);
+        const estimateNotice = count => count ? `人数未確定・概算 ${count}件` : '';
         const totalCost = sorted.reduce((sum, item) => sum + item.totalCost, 0);
         const amount = (value, incomplete) => this.formatKnownCost(value, incomplete);
         const timeNotice = count => count ? `作業時間未入力 ${count}件` : '';
-        const laborAmount = s => s.knownTimeCount ? amount(s.laborCost, s.missingTimeCount) : '未確定';
+        const laborAmount = s => s.knownTimeCount ? amount(s.laborCost, s.missingTimeCount) + (s.estimatedCount ? '（概算）' : '') : '未確定';
         const laborBreakdown = s => {
             const notice = timeNotice(s.missingTimeCount);
             if (!s.knownTimeCount) return `作業人件費 未確定（${notice}）`;
-            const calculation = `${(s.laborMinutes / 60).toFixed(2)}人時 × ¥${laborRate.toLocaleString()} = ${amount(s.laborCost)}`;
-            return notice ? `入力済み ${calculation}（${notice}）` : calculation;
+            const calculation = Array.from(s.minutesByRate, ([rate, minutes]) =>
+                `${(minutes / 60).toFixed(2)}人時 × ¥${rate.toLocaleString()} = ${amount(minutes / 60 * rate)}`).join('\n');
+            return [notice ? `入力済み ${calculation}（${notice}）` : calculation,
+                s.minutesByRate.size > 1 ? '人件費計 ' + laborAmount(s) : '', estimateNotice(s.estimatedCount)].filter(Boolean).join('\n');
         };
         const partsBreakdown = stats => Object.values(stats.partsUsed).map(p => {
             const quantity = `${p.count}${p.unit}`;
@@ -424,7 +436,7 @@
                         ${missingPriceCount || missingTimeCount ? '<p>入力済みの作業時間と判明した部品代で集計しています。</p>' : ''}
                         <details class="pi-cost-help">
                             <summary>コストの計算方法</summary>
-                            <p>部品代と作業人件費の合計です。人件費は作業時間（時間）× 作業人数 × ${laborRate.toLocaleString()}円で計算します。重複する作業者は1人として数え、未入力の場合は1人とします。</p>
+                            <p>部品代と作業人件費の合計です。人件費は作業時間（時間）× 作業人数 × 作業日に適用される単価で計算します。同じ作業者は1人として数え、作業者未入力は1人で概算します。</p>
                         </details>
                     </div>
                     <div class="pi-cost-totals">
@@ -438,6 +450,7 @@
                             <div style="font-size:1.2rem; font-weight:900; color:var(--primary);">${amount(totalCost, missingPriceCount || missingTimeCount)}</div>
                             ${missingPriceCount ? `<div>部品単価未設定 ${missingPriceCount}件</div>` : ''}
                             ${missingTimeCount ? `<div>${timeNotice(missingTimeCount)}</div>` : ''}
+                            ${estimatedCount ? `<small class="labor-estimate">${estimateNotice(estimatedCount)}（1人として計算）</small>` : ''}
                         </div>
                     </div>
                 </div>
@@ -481,7 +494,7 @@
                                         <div style="font-weight:900; font-size:0.95rem;">${this.escapeHtml(s.name)}</div>
                                         <div style="font-size:0.75rem; color:var(--text-light);">${this.escapeHtml(s.model)}</div>
                                     </td>
-                                    <td style="text-align:right; font-weight:900; color:var(--primary); font-size:1.1rem; cursor:help;" title="${this.escapeHtml(fullBreakdown)}">${amount(total, incomplete)}</td>
+                                    <td style="text-align:right; font-weight:900; color:var(--primary); font-size:1.1rem; cursor:help;" title="${this.escapeHtml(fullBreakdown)}">${amount(total, incomplete)}${s.estimatedCount ? `<small class="labor-estimate">${estimateNotice(s.estimatedCount)}</small>` : ''}</td>
                                     <td style="text-align:right; color:var(--text-main); cursor:help;" title="${this.escapeHtml(partsDetails || '部品交換なし')}">${amount(pCost, s.missingPriceCount)}${s.missingPriceCount ? `<br><small>単価未設定 ${s.missingPriceCount}件</small>` : ''}</td>
                                     <td style="text-align:right; color:var(--text-main); cursor:help;" title="${this.escapeHtml(laborLabel)}">${laborAmount(s)}</td>
                                     <td style="text-align:right; color:var(--text-light);">${timeLines.join('<br>')}</td>

@@ -33,8 +33,6 @@ class MaintenanceApp {
         this.excludePeriodicInTrend = false; // Whether to exclude periodic maintenance from trend chart
         this.refreshDepartmentPreferences();
         this.kanbanTodoCompactCards = localStorage.getItem('kanban_todo_compact_cards') === 'true';
-        this._shiftNotebookImportantOnly = localStorage.getItem('shift_notebook_important_only') === 'true';
-        this._shiftNotebookHideChecked = localStorage.getItem('shift_notebook_hide_checked') === 'true';
         this._shiftNotebookCompactRows = localStorage.getItem('shift_notebook_compact_rows') === 'true';
         this._shiftNotebookRowMenuHiddenParts = this.loadShiftNotebookRowMenuHiddenParts();
         // アクティブ装飾モード: 先に選んだ装飾を、次の行でも継続して使う
@@ -248,11 +246,13 @@ class MaintenanceApp {
             { id: 'this_month', label: '今月分' },
             { id: 'last_month', label: '先月分' },
             { id: 'last_this_month', label: '先月と今月' },
-            { id: 'this_year', label: '今期 (4月〜)' },
-            { id: 'last_year', label: '前期' },
+            { id: 'fiscal_year', label: '今年度 (4月〜)' },
+            { id: 'last_fiscal_year', label: '前年度' },
             { id: 'all', label: '全期間' },
-            { id: 'CUSTOM', label: '期間指定...' }
+            { id: 'custom', label: this.getPeriodLabel('custom', 'dashboard') },
+            { id: 'custom_range', label: this.getPeriodLabel('custom_range', 'dashboard') }
         ];
+        if (/^\d{4}$/.test(current)) periods.push({id:String(current),label:current+'年度'});
         return periods.map(p => `<option value="${p.id}" ${p.id === current ? 'selected' : ''}>${p.label}</option>`).join('');
     }
 
@@ -357,6 +357,7 @@ class MaintenanceApp {
             if (legacy != null) this.writePreference(key, legacy);
             return legacy;
         };
+        this.loadNotebookRowFilters();
         get('worktime_filter_period');
         get('worktime_group_by');
         this._workTimeGroupReady = false;
@@ -374,6 +375,25 @@ class MaintenanceApp {
         }
     }
 
+    loadNotebookRowFilters() {
+        if (store.data?.currentDepartmentId == null) return;
+        // Only the first normal department opened after this upgrade can adopt the old shared filters.
+        const owner = 'maintenance-notebook-filters-origin-v1';
+        const scope = this.departmentPreferenceKey('');
+        if (this.readPreference(owner) == null && !store.storageLock && !store.recoveryFile) this.writePreference(owner, scope);
+        const enabled = name => {
+            const key = this.departmentPreferenceKey(name);
+            const value = this.readPreference(key);
+            if (value != null) return value === 'true';
+            if (this.readPreference(owner) !== scope) return false;
+            const legacy = this.readPreference(name);
+            if (legacy != null) this.writePreference(key, legacy === 'true');
+            return legacy === 'true';
+        };
+        this._shiftNotebookHideChecked = enabled('shift_notebook_hide_checked');
+        this._shiftNotebookImportantOnly = enabled('shift_notebook_important_only');
+    }
+
     backupStatusKey(key, database = store.DB_NAME) {
         return database && database !== store.primaryDatabase ? key + ':' + database : key;
     }
@@ -389,6 +409,7 @@ class MaintenanceApp {
         } catch (_) {
             this._lastLatestJsonVerified = null;
         }
+        this._saveFailureLedger = this.saveFailureHistoryKey();
         this._saveFailureHistory = this.loadSaveFailureHistory();
         this._persistentStorageState = 'checking';
         this._generationLoading = !!store.db;
@@ -431,9 +452,13 @@ class MaintenanceApp {
         this.refreshBrowserCapacity();
     }
 
-    loadSaveFailureHistory() {
+    saveFailureHistoryKey() {
+        return store.DB_NAME ? 'maintenance_save_failure_history_v2:' + store.DB_NAME : 'maintenance_save_failure_history_v1';
+    }
+
+    loadSaveFailureHistory(key = this.saveFailureHistoryKey()) {
         try {
-            const saved = JSON.parse(localStorage.getItem('maintenance_save_failure_history_v1') || '[]');
+            const saved = JSON.parse(localStorage.getItem(key) || '[]');
             if (!Array.isArray(saved)) return [];
             return saved.filter(entry => entry && typeof entry === 'object')
                 .slice(0, 8)
@@ -458,16 +483,27 @@ class MaintenanceApp {
             revision: Number.isSafeInteger(detail.revision) ? detail.revision : null,
             reason
         };
-        this._saveFailureHistory = [record, ...(this._saveFailureHistory || [])].slice(0, 8);
+        const key = this.saveFailureHistoryKey();
+        const history = this.currentSaveFailures();
+        this._saveFailureHistory = [record, ...history].slice(0, 8);
         try {
-            localStorage.setItem('maintenance_save_failure_history_v1', JSON.stringify(this._saveFailureHistory));
+            localStorage.setItem(key, JSON.stringify(this._saveFailureHistory));
         } catch (storageError) {
             console.warn('保存失敗履歴を端末に記録できませんでした。', storageError);
         }
     }
 
-    formatSaveFailureHistory() {
-        return (this._saveFailureHistory || []).map(entry => {
+    currentSaveFailures() {
+        const key = this.saveFailureHistoryKey();
+        if (!this._saveFailureHistory || (this._saveFailureLedger && this._saveFailureLedger !== key)) {
+            this._saveFailureHistory = this.loadSaveFailureHistory(key);
+        }
+        this._saveFailureLedger = key;
+        return this._saveFailureHistory || [];
+    }
+
+    formatSaveFailureHistory(entries = this.currentSaveFailures()) {
+        return entries.map(entry => {
             const time = new Date(entry.at);
             const at = Number.isFinite(time.getTime()) ? time.toLocaleString('ja-JP') : entry.at;
             const backend = entry.backend === 'file' ? '復旧用ファイル' : entry.backend === 'localStorage' ? 'localStorage' : 'IndexedDB';
@@ -987,10 +1023,10 @@ class MaintenanceApp {
             }
         }
         if (this._saveStatusError) add('直近の保存エラー', this._saveStatusError.message || String(this._saveStatusError));
-        const failures = this._saveFailureHistory || [];
+        const failures = this.currentSaveFailures();
         const failureTitle = document.createElement('strong');
         failureTitle.className = 'app-save-diagnostics-title app-save-failure-title';
-        failureTitle.textContent = `保存失敗履歴（${failures.length}件・最大8件）`;
+        failureTitle.textContent = `この管理帳の保存失敗履歴（${failures.length}件・最大8件）`;
         panel.appendChild(failureTitle);
         const failureText = document.createElement('pre');
         failureText.className = 'app-save-failure-history';
@@ -1005,6 +1041,18 @@ class MaintenanceApp {
             panel.appendChild(copyButton);
         }
         if (store.recoveryFile || (store.primaryDatabase && store.DB_NAME !== store.primaryDatabase)) return;
+        // The old device-wide list has no trustworthy ledger identity. Keep it out of current counts and copies.
+        const previous = store.DB_NAME && this.loadSaveFailureHistory('maintenance_save_failure_history_v1');
+        if (previous?.length) {
+            const archive = document.createElement('details');
+            const title = document.createElement('summary');
+            title.textContent = '旧版の保存失敗履歴（管理帳不明・この端末）';
+            const list = document.createElement('pre');
+            list.className = 'app-save-failure-history';
+            list.textContent = this.formatSaveFailureHistory(previous);
+            archive.append(title, list);
+            panel.appendChild(archive);
+        }
         const alternate = this._saveStatusAlternateCandidate;
         const alternateLabel = alternate?.source === 'indexeddb' ? 'IndexedDB' : 'localStorage';
         if (alternate?.error) add(`${alternateLabel} 側`, `確認できません: ${alternate.error}`);
@@ -1234,6 +1282,11 @@ class MaintenanceApp {
         const hTypeFilter = document.getElementById('hist-filter-type');
         if (hTypeFilter) hTypeFilter.onchange = () => this.renderHistory();
 
+        // Also capture the displayed value after restoring presets or switching views without a change event.
+        const rememberPeriod = event => {
+            if (event.target?.matches?.('select[id$="-filter-period"], select[data-period-view]')) this.rememberPeriodChoice(event.target);
+        };
+        for (const event of ['pointerdown', 'focusin', 'keydown']) document.addEventListener?.(event, rememberPeriod, true);
         const hPeriodFilter = document.getElementById('hist-filter-period');
         if (hPeriodFilter) hPeriodFilter.onchange = () => this.onPeriodChange(hPeriodFilter, () => this.renderHistory());
 
@@ -1428,7 +1481,7 @@ class MaintenanceApp {
             this._viewSearchQueries ||= Object.create(null);
             this._viewSearchQueries[this.currentView] = currentSearch.value;
         }
-        if (this.currentView === 'history' && viewName !== 'history') this.endCalendarHistory?.();
+        if (this.currentView === 'history' && viewName !== 'history') this.endHistoryPreview?.();
         this.updateSidebarCurrentShiftLink?.();
         
         // Update Nav UI
@@ -1909,6 +1962,7 @@ class MaintenanceApp {
             case 'tips': this.renderTips(); break;
             case 'photos': this.renderPhotoManager(); break;
         }
+        this.rememberPeriodChoice?.(document.getElementById('view-' + viewName)?.querySelector?.('select[id$="-filter-period"]'));
         this.refreshSearchConditionSummary?.();
         this.updateContextualHelp(viewName);
     }

@@ -922,6 +922,9 @@ class MaintenanceStore {
                 issues.push(`${path} がデータ形式ではありません`);
                 return;
             }
+            if (department.laborRateSchedule != null && !MaintenanceStore.validLaborRateSchedule(department.laborRateSchedule)) {
+                issues.push(`${path} の人件費単価履歴に無効な日付・重複・並び順または単価があります`);
+            }
             for (const field of arrayFields) {
                 if (department[field] != null && !Array.isArray(department[field])) issues.push(`${path}.${field} が配列ではありません`);
             }
@@ -1313,6 +1316,37 @@ class MaintenanceStore {
         if (value == null || String(value).trim() === '') return null;
         const rate = Number(value);
         return Number.isFinite(rate) && rate >= 0 ? rate : null;
+    }
+
+    static validLaborRateSchedule(schedule) {
+        const valid = rate => typeof rate === 'number' && Number.isFinite(rate) && rate >= 0 && rate <= Number.MAX_SAFE_INTEGER;
+        return valid(schedule?.base) && Array.isArray(schedule.changes)
+            && schedule.changes.every((item, i, changes) => MaintenanceStore.validOrderDay(item?.date)
+                && valid(item.rate) && (!i || item.date > changes[i - 1].date));
+    }
+
+    static laborRateOn(schedule, date) {
+        // Changes are sorted, inclusive on their first day. Undated records retain the baseline.
+        if (!date) return schedule.base;
+        let start = 0, end = schedule.changes.length;
+        while (start < end) {
+            const mid = Math.floor((start + end) / 2);
+            if (schedule.changes[mid].date <= date) start = mid + 1;
+            else end = mid;
+        }
+        return start ? schedule.changes[start - 1].rate : schedule.base;
+    }
+
+    async saveLaborRateSchedule({ database, departmentId, expected, schedule }) {
+        if (!MaintenanceStore.validLaborRateSchedule(schedule)) throw Error('適用開始日と単価を確認してください。');
+        const next = { base: schedule.base, changes: schedule.changes.map(({ date, rate }) => ({ date, rate })) };
+        return this.runAtomicSaveBatch(() => {
+            if (database !== this.DB_NAME || departmentId !== this.data.currentDepartmentId
+                || JSON.stringify(this.activeData.laborRateSchedule ?? null) !== expected) {
+                throw Error('管理帳、部署または単価履歴が変わりました。閉じてから開き直してください。');
+            }
+            this.activeData.laborRateSchedule = next;
+        });
     }
 
     static notebookBucketRows(day, bucket) {
@@ -3377,6 +3411,8 @@ class MaintenanceStore {
 
     savePartStocktake(input) {
         return this.runAtomicSaveBatch(() => {
+            // An older save may have kept this transaction queued while the count changed.
+            input.assertDraft?.();
             if (input.departmentId !== this.data.currentDepartmentId) throw Error('部署が変わりました。元の部署を開いてください。');
             const index = this.getPartInventory(input.stockCondition), seen = new Set();
             const field = MaintenanceStore.partStockField(index.stockCondition);

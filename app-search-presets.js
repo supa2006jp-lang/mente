@@ -10,6 +10,11 @@
         history: '履歴', guide: '手順書', notebook: '連絡帳', todo: 'ToDo', memo: 'メモ', task: '定期メンテ', part: '部品', tips: 'TIPS', ...additions
     });
     const allTargets = Object.keys(P.unifiedSearchTargets);
+    const searchDisplay = (value, targets) => ({
+        unopened: value?.unopened === true,
+        sort: value?.sort === 'date' ? 'date' : 'type',
+        activeTab: targets.includes(value?.activeTab) ? value.activeTab : 'all'
+    });
     function readTargets(saved, version = 1) {
         if (!Array.isArray(saved)) return allTargets.slice();
         const types = allTargets.filter(type => saved.includes(type));
@@ -110,6 +115,7 @@
         for (const value of Object.values(out.dates)) requireSetting(!value || MaintenanceStore.validOrderDay(value));
         requireSetting(!out.dates.start || !out.dates.end || out.dates.start <= out.dates.end);
         if (scope === 'all') {
+            out.display = searchDisplay(preset.display, out.targets);
             out.orderBasis = preset.orderBasis === 'delivery' ? 'delivery' : 'ordered';
             out.period = typeof preset.period === 'string' && preset.period.length <= 32 ? preset.period : 'all';
             return out;
@@ -325,8 +331,20 @@
         try { const saved = JSON.parse(localStorage.getItem(key()) || '[]'); return Array.isArray(saved) ? saved.filter(p => p && typeof p.name === 'string' && validView(p.view)).slice(0, 30) : []; }
         catch (_) { return []; }
     };
-    P.captureNamedSearch = function (name) {
-        const scope = document.getElementById('search-scope')?.value || 'all';
+    P.rememberSearchDisplay = function (state) {
+        this._lastSearchDisplay = { ...state, owner: key(), dates: this.getPeriodDateState('all') };
+        return this._lastSearchDisplay;
+    };
+    P.captureNamedSearch = function (name, results = null) {
+        const explicit = results?.owner === key();
+        const scope = explicit ? 'all' : document.getElementById('search-scope')?.value || 'all';
+        const query = explicit ? results.query : document.getElementById(scope === 'all' ? 'notebook-search' : 'global-search')?.value || '';
+        const period = explicit ? results.period : document.getElementById('notebook-search-period')?.value || 'all';
+        const orderBasis = explicit ? results.orderBasis : this.orderSearchBasis();
+        const last = explicit ? results : this._lastSearchDisplay;
+        const display = scope === 'all' && last?.owner === key() && last.query === query.trim()
+            && last.period === period && last.orderBasis === orderBasis ? last : null;
+        const targets = explicit ? readTargets(results.types, 4) : this.getSavedUnifiedSearchTargetTypes();
         const fields = {};
         const tips = scope === 'view' && this.currentView === 'tips' ? this.captureTipsSearch() : null;
         if (scope === 'view' && !tips) for (const field of filterControls(this.currentView)) fields[field.id] = field.type === 'checkbox' ? field.checked : field.value;
@@ -335,11 +353,10 @@
         return { name: String(name || '').trim().slice(0, 80), view: this.currentView, scope, fields, ...(tips ? { tips } : {}), ...(calendar ? { calendar } : {}),
             ...(scope === 'view' && this.currentView === 'photos' ? { mediaAlpha: this._photoManagerAlphaFilterMode || '' } : {}),
             ...(scope === 'view' && this.currentView === 'history' ? { historyMatch: historyMatch(this.historyReturnContext) } : {}),
-            query: document.getElementById(scope === 'all' ? 'notebook-search' : 'global-search')?.value || '',
-            period: document.getElementById('notebook-search-period')?.value || 'all',
-            ...(scope === 'all' ? { orderBasis: this.orderSearchBasis() } : {}),
-            targetVersion: 4, targets: this.getSavedUnifiedSearchTargetTypes(),
-            dates: this.getPeriodDateState(scope === 'all' ? 'all' : this.currentView),
+            query, period,
+            ...(scope === 'all' ? { orderBasis, display: searchDisplay(display, targets) } : {}),
+            targetVersion: 4, targets,
+            dates: explicit ? results.dates : this.getPeriodDateState(scope === 'all' ? 'all' : this.currentView),
             props: Object.fromEntries((scope === 'view' ? viewProps[this.currentView] || [] : []).map(p => [p, clone(this[p])])) };
     };
     function validSearch(app, preset) {
@@ -350,8 +367,8 @@
         document.getElementById('notebook-search')?.focus();
         return false;
     }
-    P.saveNamedSearch = function (name) {
-        const preset = this.captureNamedSearch(name);
+    P.saveNamedSearch = function (name, results = null) {
+        const preset = this.captureNamedSearch(name, results);
         if (!preset.name) { this.showToast('検索条件の名前を入力してください。', 'warning'); return false; }
         if (!validSearch(this, preset)) return false;
         const saved = this.getNamedSearches();
@@ -372,7 +389,7 @@
             const department = store.data.currentDepartmentId;
             const scope = preset.scope === 'all' ? 'all' : 'view';
             if (scope === 'view') {
-                if (preset.view === 'history') this.endCalendarHistory();
+                if (preset.view === 'history') this.endHistoryPreview();
                 this.switchView(preset.view);
                 if (this.currentView !== preset.view || (preset.view === 'tips' && !this.restoreTipsSearch(preset))) return;
                 if (preset.view === 'analysis') this.partQuickState = 'all';
@@ -414,10 +431,13 @@
             if (preset.scope === 'all') {
                 period.value = preset.period || 'all';
                 document.getElementById('order-search-basis').value = preset.orderBasis === 'delivery' ? 'delivery' : 'ordered';
-                if (Array.isArray(preset.targets) && (preset.targets.length || preset.targetVersion >= 2)) {
-                    this.saveUnifiedSearchTargetTypes(readTargets(preset.targets, preset.targetVersion));
-                }
-                await this.openShiftNotebookSearchResults(input.value, period.value);
+                const types = Array.isArray(preset.targets) && (preset.targets.length || preset.targetVersion >= 2)
+                    ? readTargets(preset.targets, preset.targetVersion) : this.getSavedUnifiedSearchTargetTypes();
+                this.saveUnifiedSearchTargetTypes(types);
+                this._restoreUnifiedSearchState = { query: input.value.trim(), period: period.value, types,
+                    ...searchDisplay(preset.display, types), orderBasis: this.orderSearchBasis() };
+                try { await this.openShiftNotebookSearchResults(input.value, period.value); }
+                finally { this._restoreUnifiedSearchState = null; }
             } else if (preset.view !== 'tips') {
                 this._viewSearchQueries ||= Object.create(null); this._viewSearchQueries[preset.view] = input.value;
                 this.renderView(preset.view);

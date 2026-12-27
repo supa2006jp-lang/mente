@@ -1059,15 +1059,12 @@
 
     openDashboardTimeHistory(type) {
         const period = this.dashboardPeriod || 'this_month';
-        const dates = this.getPeriodDateState('dashboard');
+        this.beginHistoryPreview('dashboard', this.getPeriodDateState('dashboard'));
         this._viewSearchQueries ||= Object.create(null);
         this._viewSearchQueries.history = '';
         this.switchView('history');
         this.clearHistoryFilters(false);
-        if (period === 'custom' || period === 'custom_range') {
-            this.setPeriodDateState(dates, 'history');
-            this.updateHistoryPeriodOptions();
-        }
+        this.updateHistoryPeriodOptions();
         document.getElementById('hist-filter-period').value = period;
         document.getElementById('hist-filter-type').value = type;
         this.renderHistory('');
@@ -1078,8 +1075,10 @@
         if (!container) return;
         this.updateSidebarCurrentShiftLink();
 
-        const period = this.dashboardPeriod || 'this_month';
-        if (!this.dashboardPeriod) this.dashboardPeriod = period;
+        // Normalize period names used by older dashboard presets before opening their history details.
+        const period = ({ this_year:'fiscal_year', last_year:'last_fiscal_year', CUSTOM:'custom_range' })[this.dashboardPeriod]
+            || this.dashboardPeriod || 'this_month';
+        this.dashboardPeriod = period;
         this.updateViewSubtitle('view-dashboard', period);
 
         const allHistory = (store.activeData.history || []).filter(h => !h.isManualGuide);
@@ -1233,7 +1232,7 @@
                     <h4><i class="fa-solid fa-calculator"></i> メンテ時間 集計</h4>
                     <div class="dashboard-period-control">
                         <span class="dashboard-period-chip">${this.escapeHtml(periodLabel)}</span>
-                        <select id="dashboard-filter-period" onchange="app.dashboardPeriod=this.value; app.onPeriodChange(this, () => app.renderDashboard())" 
+                        <select id="dashboard-filter-period" onchange="app.onPeriodChange(this, () => app.renderDashboard())" 
                                 style="font-size:0.75rem; padding:4px 10px; border-radius:99px; border:1px solid var(--border); background:white; font-weight:800; cursor:pointer;">
                             ${this.generatePeriodOptionsHTML(period)}
                         </select>
