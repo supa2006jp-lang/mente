@@ -64,7 +64,8 @@ async function save(){
  }finally{await file.delete();}
 }
 async function reveal(i){
- await q(row(i)+' .row-label').scrollIntoViewIfNeeded();
+ // The row stays mounted while its label switches between text and a button.
+ await q(row(i)).scrollIntoViewIfNeeded();
  await q(row(i)+' .eye').waitFor({state:'visible'});
  await frames();
 }
