@@ -131,6 +131,7 @@ try{
  assert.equal(hit.displayReuse,'repaired');
  assert.equal(hit.stats.repairs,0);assert.equal(hit.triangles,first.triangles);
  assert.ok(hit.stats.hits>=8);
+ assert.ok(hit.stats.batches>0,'A warm assembly should read multiple saved results together');
  assert.equal(JSON.parse(hit.projectDisplayRepair).count,1);
  const miss=await open('changed.forma',text+' ');
  assert.equal(miss.stats.repairs,1);assert.equal(miss.triangles,hit.triangles);

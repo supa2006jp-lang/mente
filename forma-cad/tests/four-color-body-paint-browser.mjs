@@ -29,6 +29,9 @@ try{
  await page.addInitScript(()=>{delete window.showSaveFilePicker;delete window.prompt;});
  if(process.argv[2])await page.route('https://**',route=>['GET','HEAD'].includes(route.request().method())&&new URL(route.request().url()).origin===new URL(url).origin?route.continue():route.abort());
  await page.goto(url);
+ // The Pages entry can redirect before the file input has a change handler.
+ await page.waitForFunction(()=>document.querySelector('#canvas-host canvas')&&document.getElementById('file')?.onchange);
+ if(process.env.VERSION)assert.equal(await page.locator('script[src*="app.js"]').first().getAttribute('src'),'app.js?v='+process.env.VERSION);
  const base='#777777',layout=[['back',-24,3],['front',-24,12],['middle',-8,3],['next',8,3],['end',24,3]];
  const outputs=layout.map(([id,x,z])=>{const g=new BoxGeometry(8,8,6);g.translate(x,0,z);return {id,vertices:[...g.attributes.position.array],triangles:[...g.index.array]};});
  const feature={id:'row',kind:'cadop',name:'Parts',outputs,remove:[],bodyColors:Object.fromEntries(outputs.map(o=>[o.id,base]))};
