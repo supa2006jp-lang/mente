@@ -4,8 +4,9 @@ const key='forma-rib-presets-v1';let revision=0;
 export const ribPresetRevision=()=>revision;
 export function ribPresetSettings(input){const p=reinforcementRibSettings({...input,target:input.target||"preset"});return Object.fromEntries(ribPresetKeys.map(k=>[k,p[k]]));}
 export function readRibPresets(value=[]){if(!Array.isArray(value)||value.length>60)throw Error('名前付きリブ設定は60件までです。');const rows=value.map(r=>{if(!r||typeof r.name!=='string'||!r.name.trim()||r.name.length>80||typeof r.id!=='string'||!r.id||r.id.length>100||!Number.isFinite(Date.parse(r.updatedAt)))throw Error('名前付きリブ設定が不正です。');return {id:r.id,name:r.name.trim(),updatedAt:r.updatedAt,settings:ribPresetSettings(r.settings)};});if(new Set(rows.map(r=>r.id)).size!==rows.length)throw Error('設定のIDが重複しています。');return rows;}
+import {mergeRibSettings} from './rib-settings-merge.js';
 export function savedRibPresets(){try{return readRibPresets(JSON.parse(localStorage.getItem(key)||'[]'));}catch{return [];}}
 function write(rows){localStorage.setItem(key,JSON.stringify(readRibPresets(rows)));revision++;globalThis.dispatchEvent?.(new CustomEvent('forma-rib-presets'));}
 export function saveRibPreset(name,input){const rows=savedRibPresets(),previous=rows.find(r=>r.name===name.trim());const entry={id:previous?.id||crypto.randomUUID(),name,updatedAt:new Date().toISOString(),settings:ribPresetSettings(input)};write([...rows.filter(r=>r.id!==entry.id),entry]);return entry;}
 export function removeRibPreset(id){write(savedRibPresets().filter(r=>r.id!==id));}
-export function restoreRibPresets(value){if(value===undefined)return;const rows=savedRibPresets();for(const r of readRibPresets(value)){const i=rows.findIndex(v=>v.id===r.id);if(i<0)rows.push(r);else if(Date.parse(r.updatedAt)>Date.parse(rows[i].updatedAt))rows[i]=r;}write(rows.slice(-60));}
+export function restoreRibPresets(value){if(value!==undefined)mergeRibSettings(readRibPresets(value),savedRibPresets,write, 60);}

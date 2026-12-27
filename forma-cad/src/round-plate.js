@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import {basisFor} from './frames.js';
 import {shapedHole} from './hole-profiles.js';
+import {countersinkDepth,validateCountersink} from './countersink.js';
+import {validateCounterbore} from './counterbore.js';
 
 // The existing extrusion uses 64 curve segments for a half circle. Keep the
 // same full-circle count, including the phase of a rotated sketch.
@@ -14,7 +16,7 @@ function basis(f){
 }
 function plain(f){
  return (!f.kind||f.kind==='extrusion')&&f.mode==='solid'&&!f.cadResult&&!f.symmetric&&!f.taperAngle&&
-  !f.counterbore&&!f.countersink&&!shapedHole(f)&&!f.holeInsert&&!f.thinFloor&&!f.profileOffset&&
+  !shapedHole(f)&&!f.holeInsert&&!f.thinFloor&&!f.profileOffset&&
   !f.region&&!f.holesOnly&&!f.targetAllBodies&&!f.cutAllBodies&&!f.targetBodies?.length&&!f.machiningSuppressed&&
   !f.barrier&&!f.overlapOnly&&!f.contactOnly&&!f.untilSolid&&!f.linkedCopy&&!f.surfaceProjection;
 }
@@ -22,7 +24,7 @@ function plain(f){
 // on a bore goes to the original boolean pipeline as one complete history.
 export function roundPlatePlan(steps){
  const [plate,...cuts]=steps;
- if(!cuts.length||cuts.length>256||plate.operation!=='new'||plate.profile!=='rect'||!plain(plate))return;
+ if(!cuts.length||cuts.length>256||plate.operation!=='new'||plate.profile!=='rect'||plate.counterbore||plate.countersink||!plain(plate))return;
  const axes=basis(plate);if(!axes)return;
  const {u,v,n}=axes,center=origin(plate);
  const w=plate.width/2,h=plate.height/2,low=Math.min(plate.depth,0),high=Math.max(plate.depth,0);
@@ -32,14 +34,30 @@ export function roundPlatePlan(steps){
   const frame=basis(f);
   if(!frame||frame.n.clone().cross(n).length()>1e-10)return;
   const at=origin(f).sub(center),x=at.dot(u),y=at.dot(v),r=f.diameter/2;
-  if(Math.abs(x)+r>=w-epsilon||Math.abs(y)+r>=h-epsilon||
-     holes.some(h=>Math.hypot(h.x-x,h.y-y)<=h.r+r+epsilon))return;
+  const recessed=f.counterbore||f.countersink;
+  if(recessed||f.capBolt){
+   try{validateCountersink(f);validateCounterbore(f);}catch{return;}
+  }
+  // The widest part of a seat determines both web thickness and clearance.
+  const radius=f.counterbore?f.counterboreDiameter/2:f.countersink?f.countersinkDiameter/2:r;
+  if(Math.abs(x)+radius>=w-epsilon||Math.abs(y)+radius>=h-epsilon||
+     holes.some(h=>Math.hypot(h.x-x,h.y-y)<=h.radius+radius+epsilon))return;
   const a=at.dot(n),b=a+f.depth*frame.n.dot(n);
   const z0=Math.min(a,b),z1=Math.max(a,b);
   const top=z1>=high-epsilon,bottom=z0<=low+epsilon;
   if((!top&&!bottom)||z1<=low+epsilon||z0>=high-epsilon)return;
-  const phase=Math.atan2(frame.u.dot(v),frame.u.dot(u));
-  holes.push({x,y,r,top,bottom,z0:bottom?low:z0,z1:top?high:z1,phase});
+  let seat;
+  if(recessed){
+   const fromTop=b<a,entry=fromTop?high:low;
+   // Offset or truncated seats go through the original intersection test.
+   const depth=f.counterbore?f.counterboreDepth:countersinkDepth(f);
+   if(Math.abs(a-entry)>epsilon||depth>=high-low-epsilon)return;
+   seat={fromTop,shoulder:entry+(fromTop?-depth:depth),flat:!!f.counterbore};
+  }
+  // recessedHoleGeometry uses the workplane axes without the sketch angle.
+  const start=seat?basisFor(f).u:frame.u;
+  const phase=Math.atan2(start.dot(v),start.dot(u));
+  holes.push({x,y,r,radius,seat,top,bottom,z0:bottom?low:z0,z1:top?high:z1,phase});
  }
  return {id:plate.id,center,u,v,n,w,h,low,high,holes};
 }
@@ -71,9 +89,21 @@ function writePlate(plan,length,rotation){
  sidesOf(upper,lower,false);
  for(let k=0;k<length;k++){
   const hole=plan.holes[k],points=ring(hole);
-  const above=loop(points,hole.z1),below=loop(points,hole.z0);
-  boundaries.push({hole,points,above,below});
-  sidesOf(above,below,true);
+  const {seat}=hole;
+  const mouth=seat?ring({...hole,r:hole.radius}):points;
+  const topRing=seat?.fromTop?mouth:points,bottomRing=seat&&!seat.fromTop?mouth:points;
+  const above=loop(topRing,hole.z1),below=loop(bottomRing,hole.z0);
+  boundaries.push({hole,topRing,bottomRing,above,below});
+  // Trace the bore from the upper face down. A flat shoulder shares two
+  // concentric rings at the same height, a conical seat needs just one.
+  const levels=[above];
+  if(seat){
+   if(seat.flat&&seat.fromTop)levels.push(loop(mouth,seat.shoulder));
+   levels.push(loop(points,seat.shoulder));
+   if(seat.flat&&!seat.fromTop)levels.push(loop(mouth,seat.shoulder));
+  }
+  levels.push(below);
+  for(let j=1;j<levels.length;j++)sidesOf(levels[j-1],levels[j],true);
   if(hole.top&&hole.bottom)continue;
   const floor=point(hole.x,hole.y,hole.top?hole.z0:hole.z1);
   for(let i=0;i<sides;i++){
@@ -88,7 +118,7 @@ function writePlate(plan,length,rotation){
  for(const top of [true,false]){
   const cut=boundaries.filter(({hole})=>top?hole.top:hole.bottom);
   const order=[...(top?upper:lower),...cut.flatMap(b=>top?b.above:b.below)];
-  const faces=THREE.ShapeUtils.triangulateShape(rotate(box),cut.map(({points})=>rotate(points)));
+  const faces=THREE.ShapeUtils.triangulateShape(rotate(box),cut.map(b=>rotate(top?b.topRing:b.bottomRing)));
   if(faces.length!==order.length+2*cut.length-2)return;
   for(const [a,b,c] of faces)tri.push(order[a],order[top?b:c],order[top?c:b]);
  }

@@ -13,22 +13,8 @@ export function createSketchSnapSettings(onChange){
  };
  const step=select('sketch-size-step','寸法の刻み',sizeSteps.map(n=>[n,n+' mm']));
  const strength=select('sketch-snap-strength','吸着の強さ',Object.entries(snapStrengths).map(([k,v])=>[k,v.label]));
- const open=document.createElement('button'),dialog=document.createElement('dialog');
+ const open=document.createElement('button');
  open.type='button';open.id='sketch-snap-targets';open.setAttribute('aria-haspopup','dialog');
- dialog.id='sketch-snap-options';dialog.setAttribute('aria-labelledby','sketch-snap-heading');
- dialog.innerHTML=`<form>
-  <header><h2 id="sketch-snap-heading">吸着する対象</h2><button type="button" aria-label="閉じる" data-dismiss>×</button></header>
-  <p>使うものだけにチェックを入れます。候補が重なったら Tab で切り替えられます。</p>
-  <div class="snap-groups">${snapGroups.map(([title,group])=>`<fieldset><legend>${title}</legend>
-   ${Object.entries(group).map(([key,label])=>`<label><input id="snap-target-${key}" type="checkbox" name="${key}">${label}</label>`).join('')}</fieldset>`).join('')}
-  <section><label for="sketch-margin-step">外周からの間隔（mm）</label><input id="sketch-margin-step" aria-describedby="sketch-margin-example" type="number" min="0.1" max="10000" step="any" required>
-  <small id="sketch-margin-example"></small></section>
-  <p class="snap-note"></p></div>
-  <footer><button type="button" data-defaults>初期値に戻す</button><button type="button" data-dismiss>キャンセル</button><button type="submit">適用</button></footer>
- </form>`;
- document.body.append(dialog);
- const form=dialog.querySelector('form'),margin=form.querySelector('#sketch-margin-step');
- const field=k=>form.elements.namedItem(k);
  function sync(){
   step.input.value=String(options.step);strength.input.value=options.strength;
   const count=Object.values(options.targets).filter(Boolean).length;
@@ -40,26 +26,45 @@ export function createSketchSnapSettings(onChange){
   try{localStorage.setItem(storageKey,JSON.stringify(options));}catch{}
   onChange();
  }
- function example(){
-  margin.disabled=!field('margin').checked;
-  const n=margin.valueAsNumber;
-  form.querySelector('#sketch-margin-example').textContent=margin.disabled?'外周への吸着はオフです。':
-   margin.validity.valid?'外周から内側に '+[1,2,3].map(i=>Number((i*n).toFixed(5))).join('、')+' mm …':'0.1〜10000 mm で入力してください。';
+ let show;
+ open.onclick=()=>{show??=createTargetDialog();show();};
+ function createTargetDialog(){
+  const dialog=document.createElement('dialog');
+  dialog.id='sketch-snap-options';dialog.setAttribute('aria-labelledby','sketch-snap-heading');
+  dialog.innerHTML=`<form>
+   <header><h2 id="sketch-snap-heading">吸着する対象</h2><button type="button" aria-label="閉じる" data-dismiss>×</button></header>
+   <p>使うものだけにチェックを入れます。候補が重なったら Tab で切り替えられます。</p>
+   <div class="snap-groups">${snapGroups.map(([title,group])=>`<fieldset><legend>${title}</legend>
+    ${Object.entries(group).map(([key,label])=>`<label><input id="snap-target-${key}" type="checkbox" name="${key}">${label}</label>`).join('')}</fieldset>`).join('')}
+   <section><label for="sketch-margin-step">外周からの間隔（mm）</label><input id="sketch-margin-step" aria-describedby="sketch-margin-example" type="number" min="0.1" max="10000" step="any" required>
+   <small id="sketch-margin-example"></small></section>
+   <p class="snap-note"></p></div>
+   <footer><button type="button" data-defaults>初期値に戻す</button><button type="button" data-dismiss>キャンセル</button><button type="submit">適用</button></footer>
+  </form>`;
+  document.body.append(dialog);
+  const form=dialog.querySelector('form'),margin=form.querySelector('#sketch-margin-step');
+  const field=k=>form.elements.namedItem(k);
+  function example(){
+   margin.disabled=!field('margin').checked;
+   const n=margin.valueAsNumber;
+   form.querySelector('#sketch-margin-example').textContent=margin.disabled?'外周への吸着はオフです。':
+    margin.validity.valid?'外周から内側に '+[1,2,3].map(i=>Number((i*n).toFixed(5))).join('、')+' mm …':'0.1〜10000 mm で入力してください。';
+  }
+  function fill(value){
+   for(const [k,enabled] of Object.entries(value.targets))field(k).checked=enabled;
+   margin.value=value.margin;example();
+   form.querySelector('.snap-note').textContent='画面上部の「グリッド吸着」を切ると方眼と寸法の刻みが一緒に止まります。方眼だけを外す場合はここで「グリッド」をオフにします。';
+  }
+  margin.oninput=field('margin').onchange=example;
+  for(const b of form.querySelectorAll('[data-dismiss]'))b.onclick=()=>dialog.close();
+  form.querySelector('[data-defaults]').onclick=()=>fill(normalizeSnapOptions());
+  form.onsubmit=e=>{
+   e.preventDefault();
+   const targets=Object.fromEntries(Object.keys(options.targets).map(k=>[k,field(k).checked]));
+   dialog.close();apply({...options,margin:margin.valueAsNumber,targets});
+  };
+  return ()=>{fill(options);dialog.showModal();};
  }
- function fill(value){
-  for(const [k,enabled] of Object.entries(value.targets))field(k).checked=enabled;
-  margin.value=value.margin;example();
-  form.querySelector('.snap-note').textContent='画面上部の「グリッド吸着」を切ると方眼と寸法の刻みが一緒に止まります。方眼だけを外す場合はここで「グリッド」をオフにします。';
- }
- margin.oninput=field('margin').onchange=example;
- open.onclick=()=>{fill(options);dialog.showModal();};
- for(const b of form.querySelectorAll('[data-dismiss]'))b.onclick=()=>dialog.close();
- form.querySelector('[data-defaults]').onclick=()=>fill(normalizeSnapOptions());
- form.onsubmit=e=>{
-  e.preventDefault();
-  const targets=Object.fromEntries(Object.keys(options.targets).map(k=>[k,field(k).checked]));
-  dialog.close();apply({...options,margin:margin.valueAsNumber,targets});
- };
  step.input.onchange=()=>apply({...options,step:Number(step.input.value)});
  strength.input.onchange=()=>apply({...options,strength:strength.input.value});
  sync();

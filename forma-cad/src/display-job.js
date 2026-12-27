@@ -10,7 +10,7 @@ function schedulePlate(schedule,id,steps,plan){
  // Keep the first cut and nearest undo steps. No quadratic pass over a long row.
  for(const n of new Set([1,plan.holes.length-1,plan.holes.length-2,2,3,4,5,6])){
   if(n<1||n>=plan.holes.length)continue;
-  schedule(n*sidesBytes,()=>{
+  schedule(plan.holes.slice(0,n).reduce((bytes,h)=>bytes+sidesBytes*(h.seat?.flat?2:h.seat?1.5:1),0),()=>{
    const output=roundPlateOutput(plan,n);
    if(output)return storeRecord(id,steps.slice(0,n+1),output);
   });

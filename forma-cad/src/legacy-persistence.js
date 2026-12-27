@@ -38,7 +38,7 @@ export async function persistedJob(features,version,store=displayStore){
    missing.delete(key);
    return {key,stepCount:length,output:{id,vertices,triangles,...(normals?{normals}:{}),...(roundPlate?{roundPlate:true}:{}),cadCoordinatePrecision:precise}};
   });
-  if(!missing.size)return records;
+  if(!missing.size){read.reused?.();return records;}
  }
  async function save(records){
   const items=[];

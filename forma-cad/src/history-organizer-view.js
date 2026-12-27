@@ -1,3 +1,4 @@
+import {syncChildren} from './tree-rows.js';
 import {historyCatalog,filterHistory,historyBuckets,historyGroupName} from './history-organizer.js';
 import {draggableDialog} from './draggable-dialog.js';
 
@@ -14,14 +15,34 @@ export function createHistoryOrganizer({timeline,container,getFeatures,getBodies
   const value=input.value;input.replaceChildren();for(const [id,label]of choices)input.add(new Option(label,id));input.value=choices.some(([id])=>id===value)?value:defaultValue;
  }
  function setCollapsed(group){collapsed.has(group)?collapsed.delete(group):collapsed.add(group);applyTimeline();renderList();}
+ let folders=new Map();
+ const empty=document.createElement('span');empty.className='history-empty';
  function applyTimeline(){
-  container.replaceChildren();for(const bucket of historyBuckets(visible)){
-   if(!bucket.group){const row=rows.get(bucket.entries[0].id);if(row)container.append(row);continue;}
-   const wrap=document.createElement('div');wrap.className='history-group';wrap.setAttribute('role','group');wrap.setAttribute('aria-label','履歴グループ '+bucket.group);
-   const toggle=document.createElement('button');toggle.type='button';toggle.className='history-group-summary';toggle.setAttribute('aria-expanded',String(!collapsed.has(bucket.group)));toggle.textContent=(collapsed.has(bucket.group)?'▶ ':'▼ ')+bucket.group+'（'+bucket.entries.reduce((sum,e)=>sum+e.ids.length,0)+'）';toggle.title=bucket.group;toggle.onclick=()=>setCollapsed(bucket.group);
-   const members=document.createElement('div');members.className='history-group-members';members.hidden=collapsed.has(bucket.group);for(const entry of bucket.entries){const row=rows.get(entry.id);if(row)members.append(row);}wrap.append(toggle,members);container.append(wrap);
+  const children=[],next=new Map();
+  for(const bucket of historyBuckets(visible)){
+   if(!bucket.group){const row=rows.get(bucket.entries[0].id);if(row)children.push(row);continue;}
+   const key=JSON.stringify([bucket.group,bucket.entries[0].id]);
+   let group=folders.get(key);
+   if(!group){
+    const wrap=document.createElement('div');wrap.className='history-group';wrap.setAttribute('role','group');wrap.setAttribute('aria-label','履歴グループ '+bucket.group);
+    const toggle=document.createElement('button');toggle.type='button';toggle.className='history-group-summary';toggle.title=bucket.group;
+    const name=bucket.group;toggle.onclick=()=>setCollapsed(name);
+    const members=document.createElement('div');members.className='history-group-members';wrap.append(toggle,members);
+    group={wrap,toggle,members};
+   }
+   next.set(key,group);
+   const {wrap,toggle,members}=group,closed=collapsed.has(bucket.group);
+   const label=(closed?'▶ ':'▼ ')+bucket.group+'（'+bucket.entries.reduce((sum,e)=>sum+e.ids.length,0)+'）';
+   if(toggle.textContent!==label){toggle.textContent=label;toggle.setAttribute('aria-expanded',String(!closed));members.hidden=closed;}
+   syncChildren(members,bucket.entries.map(e=>rows.get(e.id)).filter(Boolean));children.push(wrap);
   }
-  if(!visible.length){const empty=document.createElement('span');empty.className='history-empty';empty.textContent=catalog.entries.length?'条件に一致する工程がありません':'工程はまだありません';container.append(empty);}
+  folders=next;
+  if(!visible.length){
+   const label=catalog.entries.length?'条件に一致する工程がありません':'工程はまだありません';
+   if(empty.textContent!==label)empty.textContent=label;
+   children.push(empty);
+  }
+  syncChildren(container,children);
   const active=filters();count.hidden=!active.query&&!active.body&&!active.type&&active.group===null;count.textContent=visible.reduce((n,e)=>n+e.ids.length,0)+' / '+getFeatures().length;
  }
  function updateActions(){
@@ -45,8 +66,9 @@ export function createHistoryOrganizer({timeline,container,getFeatures,getBodies
   list.scrollTop=scroll;updateActions();
  }
  function applyFilters(){visible=filterHistory(catalog.entries,filters());applyTimeline();if(dialog.open)renderList();}
- function refresh(){
-  rows=new Map([...container.querySelectorAll('[data-history-feature]')].map(row=>[row.dataset.historyFeature,row]));catalog=historyCatalog(getFeatures(),getBodies());
+ function refresh(allRows){
+  rows=allRows||new Map([...container.querySelectorAll('[data-history-feature]')].map(row=>[row.dataset.historyFeature,row]));
+  catalog=historyCatalog(getFeatures(),getBodies());
   const ids=new Set(getFeatures().map(f=>f.id));for(const id of selected)if(!ids.has(id))selected.delete(id);for(const group of collapsed)if(!catalog.groups.includes(group))collapsed.delete(group);
   selectOptions(q('body'),[['','すべてのボディ'],...catalog.bodies.map(b=>[b.id,b.name])]);selectOptions(q('type'),[['','すべての加工種類'],...catalog.types.map(t=>[t.id,t.name])]);selectOptions(q('group-filter'),[['all','すべてのグループ'],['none','グループなし'],...catalog.groups.map(g=>['g:'+g,g])],'all');
   applyFilters();

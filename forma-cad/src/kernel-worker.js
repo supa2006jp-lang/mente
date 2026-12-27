@@ -1,4 +1,5 @@
 import {transferStlMeshes} from './kernel-transfer.js';
+import {restorePreview} from './preview-transfer.js';
 import {restoreLayoutGroupCache} from './rib-layout-cache.js';
 import {importStepBodies} from './step-import.js';
 import {inspectStlImport,simplifyStlImport,convertStlImport} from './stl-import.js';
@@ -49,6 +50,7 @@ self.onmessage=({data})=>{
   self.postMessage({id:data.id,progress:update});
  }
  try{
+  restorePreview(self,data);
   if(data.spec?.type==='repairPrintModel'){self.postMessage({id:data.id,result:await repairPrintModel(data.spec.parts,{onProgress:progress})});return;}
   if(data.spec?.type==='stlAutoRepair'){self.postMessage({id:data.id,result:await autoRepairStl(data.spec.result,{onProgress:progress,policy:data.spec.policy,format:data.spec.format})});return;}
   if(data.spec?.type==='meshExtrusionProbe'){progress({stage:'ソリッドとの重なりを調べています'});self.postMessage({id:data.id,result:meshExtrusionProbe(data.spec)});return;}

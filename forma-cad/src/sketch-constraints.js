@@ -1,4 +1,5 @@
 import {constraintDiagnosticError} from './constraint-diagnostics.js';
+import {sameValue} from './document-values.js';
 import {resolveSketchMirrorLinks,reconcileSketchMirrorLinks,sameSketchMirrorShape} from './sketch-mirror-links.js';
 import * as THREE from 'three';
 import {contactShape,contactNative,contactCurves,nearestCurveContact} from './sketch-contact-curves.js';
@@ -46,13 +47,14 @@ export function sketchConstraints(features){return features.flatMap(f=>(f.sketch
 export function sketchConstraintsEnabled(features){return features.filter(f=>f.kind==='sketch').every(f=>f.sketchConstraintsEnabled!==false);}
 export function constraintIsEnabled(features,c){return c.enabled!==false&&sketchConstraintsEnabled(features);}
 function references(features,{activeOnly=false}={}){
+ const active=sketchConstraintsEnabled(features);
  const byId=new Map(features.map(f=>[f.id,f])),records=sketchConstraints(features),ids=new Set();if(records.length>200)throw Error('スケッチ拘束は合計200個以内にしてください');
- for(const f of features)validateConstraintData(f);for(const c of records){if(ids.has(c.id))throw Error('スケッチ拘束のIDが重複しています');ids.add(c.id);const refs=constraintRefs(c),fs=refs.map(r=>byId.get(r.featureId));for(const [i,r]of refs.entries()){const circle=contactNative(fs[i]),points=solverVertices(fs[i]),pointRef=i===0?vertexConstraint(c.type):i===1&&['coincident','symmetric'].includes(c.type),count=circle?(['midpoint','center'].includes(c.type)||c.type==='contact'&&c.contactKind||pointRef&&constraintControlPoints(fs[i])?1:0):pointRef?points?.length:constraintEdges(fs[i]).length;if(!points||r.index>=count)throw Error('拘束対象の直線・端点がありません。該当する拘束を解除してください');}if(constraintIsEnabled(features,c)&&c.type==='fixed'&&Math.abs(new THREE.Vector3(...c.position).dot(basisFor(fs[0]).n)-planeCoordinates(fs[0]).offset)>EPS)throw Error('固定した頂点の作図平面を変更できません。位置固定を解除してください');
+ for(const f of features)validateConstraintData(f);for(const c of records){if(ids.has(c.id))throw Error('スケッチ拘束のIDが重複しています');ids.add(c.id);const refs=constraintRefs(c),fs=refs.map(r=>byId.get(r.featureId));for(const [i,r]of refs.entries()){const circle=contactNative(fs[i]),points=solverVertices(fs[i]),pointRef=i===0?vertexConstraint(c.type):i===1&&['coincident','symmetric'].includes(c.type),count=circle?(['midpoint','center'].includes(c.type)||c.type==='contact'&&c.contactKind||pointRef&&constraintControlPoints(fs[i])?1:0):pointRef?points?.length:constraintEdges(fs[i]).length;if(!points||r.index>=count)throw Error('拘束対象の直線・端点がありません。該当する拘束を解除してください');}if(active&&c.enabled!==false&&c.type==='fixed'&&Math.abs(new THREE.Vector3(...c.position).dot(basisFor(fs[0]).n)-planeCoordinates(fs[0]).offset)>EPS)throw Error('固定した頂点の作図平面を変更できません。位置固定を解除してください');
   if(['symmetric','slider'].includes(c.type)){const axis=c.type==='symmetric'?c.axis:c.second,axisFeature=byId.get(axis.featureId),indices=constraintEdges(axisFeature)[axis.index]?.vertices;if(axis.whole||!indices||indices.some(index=>[c.first,...(c.type==='symmetric'?[c.second]:[])].some(p=>p.featureId===axis.featureId&&p.index===index)))throw Error('対象の点とは別の直線を軸・レールに選んでください');}
   if(c.type==='contact'){if(c.contactKind==='circle-line'){const lineIndex=constraintCircle(fs[0])?1:0;if(!constraintEdges(fs[lineIndex]).length||refs[lineIndex].whole)throw Error('円と直線の接触には直線の辺を指定してください');}const circles=fs.filter(constraintCircle).length;if(c.contactKind==='curves'?fs.some((f,i)=>!contactShape(f)||!contactCurves(f,refs[i])[c[i===0?'firstCurve':'secondCurve'].path]):c.contactKind==='circle-line'?circles!==1:c.contactKind==='circle-circle'?circles!==2:circles!==0)throw Error('接触の参照と円の種類が一致しません');}
   for(const other of fs.slice(1)){const a=basisFor(fs[0]),b=basisFor(other);if(fs[0].groupId!==other.groupId||Math.abs(a.n.dot(b.n))<1-1e-8||Math.abs(new THREE.Vector3(other.x-fs[0].x,other.y-fs[0].y,other.z-fs[0].z).dot(a.n))>EPS)throw Error('拘束には同じスケッチ番号・同じ平面の線を選択してください');if(!['pointOnEdge','slider'].includes(c.type)&&key(c.first)===key(c.second))throw Error('異なる2つの線・端点を選択してください');}
  }
- const involved=new Set(records.flatMap(c=>constraintRefs(c).map(r=>r.featureId)));if([...involved].reduce((n,id)=>n+solverVertices(byId.get(id)).length,0)>256)throw Error('拘束対象の頂点は合計256個以内にしてください');return {byId,records:activeOnly?records.filter(c=>constraintIsEnabled(features,c)):records};
+ const involved=new Set(records.flatMap(c=>constraintRefs(c).map(r=>r.featureId)));if([...involved].reduce((n,id)=>n+solverVertices(byId.get(id)).length,0)>256)throw Error('拘束対象の頂点は合計256個以内にしてください');return {byId,records:activeOnly?records.filter(c=>active&&c.enabled!==false):records};
 }
 function midpointLocation(ref,byId,nodes){
  const f=byId.get(ref.featureId),node=index=>nodes.get(key({featureId:f.id,index})),unit=axis=>new THREE.Vector3().setComponent(axis,1);
@@ -111,8 +113,48 @@ function solveSketchConstraintsImpl(features,options={}){
  const forced=new Set((options.freeDrivers||[]).map(key)),free=[];for(const f of features){const ps=solverVertices(f),prior=old.get(f.id),previous=solverVertices(prior);for(const [index,p]of (ps||[]).entries()){const ref={featureId:f.id,index},world=worldPoint({...f,offset:planeCoordinates(f).offset},p),oldPoint=previous?.[index]&&worldPoint({...prior,offset:planeCoordinates(prior).offset},previous[index]);if(forced.has(key(ref))||!oldPoint||world.distanceTo(oldPoint)<=1e-8)free.push(ref);}}
  for(let pass=0;pass<8;pass++){const solved=solveSketchConstraintsBase(next,{...options,before,freeDrivers:free}),followed=resolveSketchMirrorLinks(solved);if(followed===solved)return solved;next=followed;}throw Error('ミラー追従と拘束が矛盾しています。関係する追従か拘束をOFFにしてください');
 }
-function solveSketchConstraintsBase(features,{before=features,pins=[],freeDrivers=[]}={}){
- const {byId,records}=references(features,{activeOnly:true});if(!records.length)return features;const involved=new Set(records.flatMap(c=>constraintRefs(c).map(r=>r.featureId))),old=new Map(before.map(f=>[f.id,f])),nodes=new Map(),pinSet=new Set(pins.map(key)),free=new Set(freeDrivers.map(key));
+// A rigid feature couples all of its vertices. Follow references in both
+// directions, including symmetry axes, rails and associative mirrors.
+export function affectedConstraints(features,records,{before=features,pins=[]}={}){
+ if(!records.length||before===features&&!pins.length||!sketchConstraintsEnabled(before))return records;
+ const old=new Map(before.map(f=>[f.id,f])),links=new Map(),dirty=new Set(pins.map(p=>p.featureId));
+ function connect(ids){
+  for(const id of ids){
+   if(!links.has(id))links.set(id,new Set());
+   for(const other of ids)links.get(id).add(other);
+  }
+ }
+ for(const f of features){
+  if(f.kind!=='sketch')continue;
+  if(!sameValue(old.get(f.id),f))dirty.add(f.id);
+  const link=f.sketchMirrorLink;
+  if(link?.enabled)connect([f.id,link.source.featureId,link.axis.featureId]);
+ }
+ for(const c of records){
+  const refs=constraintRefs(c).map(r=>r.featureId);
+  connect(refs);
+  if(dirty.has(c.owner))for(const id of refs)dirty.add(id);
+ }
+ for(const id of dirty)for(const other of links.get(id)||[])dirty.add(other);
+ return records.filter(c=>dirty.has(c.first.featureId));
+}
+function solveSketchConstraintsBase(features,options={}){
+ const {byId,records}=references(features,{activeOnly:true});
+ if(!records.length)return features;
+ const active=affectedConstraints(features,records,options);
+ if(active.length<records.length){
+  try{
+   if(!active.length){assertSketchConstraints(features);return features;}
+   return solveSet(features,byId,active,options);
+  }catch{
+   // A loaded document may contain an unsolved remote group. Retain the
+   // original full solve and its diagnostics whenever verification fails.
+  }
+ }
+ return solveSet(features,byId,records,options);
+}
+function solveSet(features,byId,records,{before=features,pins=[],freeDrivers=[]}){
+ const involved=new Set(records.flatMap(c=>constraintRefs(c).map(r=>r.featureId))),old=new Map(before.map(f=>[f.id,f])),nodes=new Map(),pinSet=new Set(pins.map(key)),free=new Set(freeDrivers.map(key));
  for(const id of involved){const f=byId.get(id),ps=solverVertices(f),prior=old.get(id),oldPoints=solverVertices(prior);for(const [index,p]of ps.entries()){const world=worldPoint({...f,offset:planeCoordinates(f).offset},p),previous=oldPoints?.[index]&&worldPoint({...prior,offset:planeCoordinates(prior).offset},oldPoints[index]),ref={featureId:id,index};nodes.set(key(ref),{ref,p:world,fixed:!!f.sketchMirrorLink?.enabled||pinSet.has(key(ref))||!free.has(key(ref))&&!!previous&&world.distanceTo(previous)>1e-8});}}
  // Reference axes are drivers: solving a follower must never bend its rail.
  for(const c of records.filter(c=>['symmetric','slider'].includes(c.type))){const ref=c.axis||c.second;for(const index of constraintEdges(byId.get(ref.featureId))[ref.index].vertices)nodes.get(key({featureId:ref.featureId,index})).fixed=true;}

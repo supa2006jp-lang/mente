@@ -32,6 +32,35 @@ async function transact(mode,work){
   tx.onabort=()=>reject(tx.error||Error('保存領域にアクセスできませんでした'));
  });
 }
+// Prefer recently reused entries over one-off reads. Each hit buys up to
+// one hour of protection, with at most eight hours of credit and decay so
+// yesterday's heavy project cannot keep today's files out indefinitely.
+const hour=3600000;
+const hitsAt=(row,now)=>Math.max(0,Math.min(8,row.hits||0)-Math.floor(Math.max(0,now-row.time)/hour));
+export function retainedDisplayRows(items,key,bytes,now){
+ let capacity=DISPLAY_BYTES-bytes;
+ const priority=row=>row.time+hour*hitsAt(row,now);
+ const keep=new Set();
+ for(const row of items.filter(r=>r.id!==key).sort((a,b)=>priority(b)-priority(a)||b.time-a.time)){
+  if(row.bytes<=capacity&&keep.size<47){
+   capacity-=row.bytes;keep.add(row.id);
+  }
+ }
+ return keep;
+}
+function reused(key,revision){
+ // Never put old data back after a clear, and never promote an unverified hit.
+ void optionalStore(()=>transact('readwrite',({usage,settings})=>{
+  if(!settings.enabled||revision!==settings.revision)return;
+  const request=usage.get(key);
+  request.onsuccess=()=>{
+   const row=request.result;
+   if(!row)return;
+   const now=Date.now();
+   usage.put({...row,time:now,hits:Math.min(8,hitsAt(row,now)+1)},key);
+  };
+ }));
+}
 export const displayStore={
  status:()=>transact('readonly',({usage,settings,done})=>{
   const all=usage.getAll();
@@ -46,19 +75,17 @@ export const displayStore={
  read:key=>transact('readonly',({rows,settings,done})=>{
   if(!settings.enabled)return;
   const get=rows.get(key);
-  get.onsuccess=()=>done({revision:settings.revision,data:get.result});
+  get.onsuccess=()=>done({revision:settings.revision,data:get.result,reused:()=>reused(key,settings.revision)});
  }),
  write:(key,revision,data,bytes)=>transact('readwrite',({rows,usage,settings,done})=>{
   if(!settings.enabled||settings.revision!==revision||!(bytes>0&&bytes<=DISPLAY_BYTES/2))return;
   const all=usage.getAll();
   all.onsuccess=()=>{
-   let capacity=DISPLAY_BYTES-bytes,n=1;
-   for(const old of all.result.sort((a,b)=>b.time-a.time)){
-    if(old.id===key)continue;
-    if(old.bytes<=capacity&&n<48){capacity-=old.bytes;n++;}
-    else{usage.delete(old.id);rows.delete(old.id);}
+   const time=Date.now(),keep=retainedDisplayRows(all.result,key,bytes,time);
+   for(const old of all.result){
+    if(old.id!==key&&!keep.has(old.id)){usage.delete(old.id);rows.delete(old.id);}
    }
-   usage.put({id:key,bytes,time:Date.now()},key);
+   usage.put({id:key,bytes,time,hits:0},key);
    rows.put(data,key);done(true);
   };
  })

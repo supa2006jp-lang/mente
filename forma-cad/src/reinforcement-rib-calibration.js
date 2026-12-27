@@ -1,3 +1,4 @@
+import {mergeRibSettings} from './rib-settings-merge.js';
 const key='forma-rib-calibration-v1';let revision=0;
 export const ribCalibrationRevision=()=>revision;
 export function readRibCalibrations(value=[]){
@@ -10,7 +11,13 @@ export function readRibCalibrations(value=[]){
 }
 export function savedRibCalibrations(){try{return readRibCalibrations(JSON.parse(localStorage.getItem(key)||'[]'));}catch{return [];}}
 function write(rows){localStorage.setItem(key,JSON.stringify(readRibCalibrations(rows)));revision++;globalThis.dispatchEvent?.(new CustomEvent('forma-rib-calibration'));}
-export function restoreRibCalibrations(value){if(value===undefined)return;const rows=savedRibCalibrations(),incoming=readRibCalibrations(value);for(const r of incoming){const i=rows.findIndex(v=>v.id===r.id);if(i>=0){const previous=rows[i];if(previous.result!=='unrated'&&r.result==='unrated'&&!r.updatedAt)continue;const oldTime=Date.parse(previous.updatedAt||previous.date)||0,newTime=Date.parse(r.updatedAt||r.date)||0;if(newTime>oldTime||newTime===oldTime&&(r.result!=='unrated'||previous.result==='unrated'))rows[i]=r;}else rows.push(r);}write(rows.slice(-200));}
+export function restoreRibCalibrations(value){
+ mergeRibSettings(readRibCalibrations(value),savedRibCalibrations,write,200,(previous,r)=>{
+  if(previous.result!=='unrated'&&r.result==='unrated'&&!r.updatedAt)return false;
+  const oldTime=Date.parse(previous.updatedAt||previous.date)||0,newTime=Date.parse(r.updatedAt||r.date)||0;
+  return newTime>oldTime||newTime===oldTime&&(r.result!=='unrated'||previous.result==='unrated');
+ });
+}
 export function recordRibCalibration(entry){const updated=readRibCalibrations([{...entry,updatedAt:new Date().toISOString()}])[0];write([...savedRibCalibrations().filter(r=>r.id!==updated.id),updated].slice(-200));}
 export function removeRibCalibration(id){write(savedRibCalibrations().filter(r=>r.id!==id));}
 export function matchingRibCalibrations(profile){return savedRibCalibrations().filter(r=>r.printer===profile.printer&&r.material.trim().toUpperCase()===profile.material.trim().toUpperCase()&&r.nozzleDiameter===profile.nozzleDiameter);}

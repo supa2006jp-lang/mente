@@ -81,10 +81,10 @@ function visibleExtension(candidate,visible,project){
 }
 
 export function createSketchBoundarySnap(){
- let cache=new WeakMap(),extensionCache=new WeakMap();
+ let cache=new WeakMap(),extensionCache=new WeakMap(),combined;
  return {
-  clear(){cache=new WeakMap();extensionCache=new WeakMap();},
-  extension(meshes,basis,offset,hit,project,{boundaries=[],origin=null,direction=null,viewDirection=null,sourceVisible=()=>true,tolerance:extensionTolerance=8}={}){
+  clear(){cache=new WeakMap();extensionCache=new WeakMap();combined=null;},
+  extension(meshes,basis,offset,hit,project,{boundaries=[],origin=null,direction=null,viewDirection=null,sourceVisible=()=>true,tolerance:extensionTolerance=8,near}={}){
    const cursor=project(hit),nearby=[],sources=[],viewSources=[],scratch=new THREE.Vector3(),line=new THREE.Line3();
    const alignment=viewDirection?.dot(basis.n);
    const oblique=Math.abs(alignment)>1e-4&&Math.abs(alignment)<1-1e-8;
@@ -129,7 +129,7 @@ export function createSketchBoundarySnap(){
      }
      entry={positions,key,candidates,projectedEdges};extensionCache.set(mesh,entry);
     }
-    for(const candidate of entry.candidates)consider(candidate);
+    for(const candidate of near?near(entry.candidates):entry.candidates)consider(candidate);
     for(const source of entry.projectedEdges)sources.push(source);
     if(ontoPlane){
      if(entry.viewKey!==viewKey){
@@ -152,7 +152,7 @@ export function createSketchBoundarySnap(){
     const addTarget=(a,b,source=null)=>{
      if(nearProjectedLine(a,b,cursor,project,true,extensionTolerance))targets.push({points:[a,b],edge:b.clone().sub(a),source});
     };
-    for(const [a,b] of boundaries)addTarget(a,b);
+    for(const [a,b] of near?near(boundaries,'segment'):boundaries)addTarget(a,b);
     for(const source of edges)if(source.offPlane)addTarget(source.start,source.end,source);
     if(!targets.length)return;
     for(const source of edges){
@@ -185,11 +185,11 @@ export function createSketchBoundarySnap(){
    }
    // A reference from another sketch plane must not pull points off-plane.
    if(entry.edges.some(([a,b])=>Math.abs(a.dot(basis.n)-offset)>1e-4||Math.abs(b.dot(basis.n)-offset)>1e-4))return null;
-   const point=closestBoundaryPoint(entry.edges,hit,project,options);
+   const point=closestBoundaryPoint(options?.near?options.near(entry.edges,'segment'):entry.edges,hit,project,options);
    return point?.addScaledVector(basis.n,offset-point.dot(basis.n))||null;
   },
   segments(meshes,basis,offset){
-   const segments=[];
+   const groups=[];
    for(const mesh of meshes){
     if(!mesh.visible)continue;mesh.updateWorldMatrix(true,false);
     const geometry=mesh.geometry,key=[offset,...basis.u.toArray(),...basis.v.toArray(),...basis.n.toArray(),...mesh.matrixWorld.elements,geometry.attributes.position.version,geometry.index?.version].join(',');
@@ -198,12 +198,17 @@ export function createSketchBoundarySnap(){
      const edges=solidSketchBoundarySegments([mesh],basis,offset);
      entry={geometry,key,edges};cache.set(mesh,entry);
     }
-    for(const edge of entry.edges)segments.push(edge);
+    groups.push(entry.edges);
    }
-   return segments;
+   if(groups.length===1)return groups[0];
+   if(!combined||combined.groups.length!==groups.length||groups.some((g,i)=>combined.groups[i]!==g)){
+    combined={groups,edges:groups.flat()};
+   }
+   return combined.edges;
   },
   snap(meshes,basis,offset,hit,project,options){
-   return closestBoundaryPoint(this.segments(meshes,basis,offset),hit,project,options);
+   const edges=this.segments(meshes,basis,offset);
+   return closestBoundaryPoint(options?.near?options.near(edges,'segment'):edges,hit,project,options);
   }
  };
 }

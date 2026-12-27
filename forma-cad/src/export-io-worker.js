@@ -1,3 +1,4 @@
+import {assemblePlateZip} from './plate-archive.js';
 import {binaryTriangles} from './stl-binary.js';
 import {packColor3mfAsync} from './color-3mf.js';
 import {checkColorParts} from './export-mesh-check.js';
@@ -13,6 +14,7 @@ async function run({action,parts,options,reuse}){
   }
   case 'stl':return binaryTriangles(parts);
   case '3mf':return packColor3mfAsync(parts,options);
+  case 'plate-zip':return assemblePlateZip(parts);
   default:throw Error('出力形式が不正です');
  }
 }

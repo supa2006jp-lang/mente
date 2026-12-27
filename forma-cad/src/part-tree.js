@@ -1,3 +1,4 @@
+import {syncChildren,connectTreeRows} from './tree-rows.js';
 import {getPartSettings,exportIncluded,selectionLocked} from './workflow-state.js';
 import {updatePartSettings} from './part-settings.js';
 import {featureEnabled} from './feature-switches.js';
@@ -10,40 +11,90 @@ export function installPartTree(api){
  function settings(keys,action,value){guard(()=>api.setParts(updatePartSettings(getPartSettings(),keys,action,value)));}
  function move(keys,id){settings(keys,'move',id);}
  function folderKeys(id){const all=api.visibilityEntries().map(e=>e.key),parts=getPartSettings();return id?all.filter(k=>parts.folders.find(f=>f.id===id)?.entries.includes(k)):all.filter(k=>!parts.folders.some(f=>f.entries.includes(k)));}
+ const controls=new WeakMap(),folders=new Map();
+ const requested=new Map();let toolbar;
  function draw(){
   queued=false;observer.disconnect();
-  try{for(const [root,kind]of [[bodies,'body'],[sketches,'sketch']]){
-   const rows=[...root.querySelectorAll(kind==='body'?'[data-body-id]':'[data-sketch-group]')].filter(r=>r.classList.contains('tree-row'));
-   const curves=kind==='sketch'?[...root.querySelectorAll('[data-surface-projection]')]:[];
-   if(!featureEnabled('partFolders')){root.replaceChildren(...curves,...rows);continue;}
-   const parts=getPartSettings(),entries=new Map(api.visibilityEntries().map(e=>[e.key,e]));root.replaceChildren(...curves);
-   if(kind==='body'){
-    const tools=document.createElement('div');tools.className='part-tree-tools';
-    tools.append(button('＋フォルダー','左の一覧にフォルダーを作成',()=>guard(()=>{const name=prompt('フォルダー名');if(!name?.trim())return;const p=getPartSettings();if(p.folders.length>=100)throw Error('フォルダーは100個までです。');p.folders.push({id:crypto.randomUUID(),name:name.trim().slice(0,60),entries:[]});api.setParts(p);})),button('一括整理','選んでまとめて整理する',()=>document.querySelector('#batch-visibility-open')?.click()));root.append(tools);
+  try{
+   const parts=getPartSettings(),entries=new Map(api.visibilityEntries().map(e=>[e.key,e]));
+   const owners=new Map();
+   for(const folder of parts.folders)for(const key of folder.entries)owners.set(key,folder.id);
+   const members=new Map();
+   for(const key of entries.keys()){
+    const fid=owners.get(key)||'';
+    if(!members.has(fid))members.set(fid,[]);
+    members.get(fid).push(key);
    }
-   const containers=new Map();
-   for(const f of [...parts.folders,{id:'',name:'未分類'}]){
+   const live=new Set();
+   for(const [root,kind]of [[bodies,'body'],[sketches,'sketch']]){
+    const all=requested.get(root)||[...root.querySelectorAll(kind==='body'?'[data-body-id]':'[data-sketch-group],[data-sketch-member-of],[data-surface-projection]')];
+    const curves=[],members=new Map(),rows=[];
+    for(const item of all){
+     const id=item.dataset.sketchMemberOf;
+     if(id){
+      if(!members.has(id))members.set(id,[]);
+      members.get(id).push(item);
+     }else if(item.dataset.surfaceProjection)curves.push(item);
+     else if(item.classList.contains('tree-row'))rows.push(item);
+    }
+    if(!featureEnabled('partFolders')){
+     for(const row of rows)if(controls.delete(row)){
+      row.removeAttribute('data-part-key');row.draggable=false;row.ondragstart=row.ondragend=null;
+      for(const el of row.querySelectorAll('.part-tree-control'))el.remove();
+     }
+     syncChildren(root,all);continue;
+    }
+    const desired=[...curves],containers=new Map();
+    if(kind==='body'){
+     if(!toolbar){
+    const tools=document.createElement('div');tools.className='part-tree-tools';
+    tools.append(button('＋フォルダー','左の一覧にフォルダーを作成',()=>guard(()=>{const name=prompt('フォルダー名');if(!name?.trim())return;const p=getPartSettings();if(p.folders.length>=100)throw Error('フォルダーは100個までです。');p.folders.push({id:crypto.randomUUID(),name:name.trim().slice(0,60),entries:[]});api.setParts(p);})),button('一括整理','選んでまとめて整理する',()=>document.querySelector('#batch-visibility-open')?.click()));toolbar=tools;
+     }
+     desired.push(toolbar);
+    }
+    for(const f of [...parts.folders,{id:'',name:'未分類'}]){
+     const token=kind+':'+f.id;
+     live.add(token);
+     let folder=folders.get(token);
+     if(!folder){
     const d=document.createElement('details');d.className='part-tree-folder';d.dataset.folderId=f.id;d.dataset.kind=kind;d.open=expanded.get(kind+f.id)!==false;d.ontoggle=()=>expanded.set(kind+f.id,d.open);
-    const summary=document.createElement('summary'),title=document.createElement('span');title.textContent=f.name;summary.append(title);
-    const keys=folderKeys(f.id),available=keys.map(k=>entries.get(k)).filter(Boolean),hasVisible=available.some(e=>!e.hidden),locked=keys.length>0&&keys.every(selectionLocked),ids=keys.filter(k=>k.startsWith('body:')),included=ids.some(k=>exportIncluded(k.slice(5)));
-    for(const b of [button(hasVisible?'隠す':'表示',f.name+'全体を'+(hasVisible?'非表示':'表示'),()=>guard(()=>api.setVisibility(folderKeys(f.id),hasVisible))),button(locked?'解除':'鍵',f.name+'全体の選択ロックを'+(locked?'解除':'設定'),()=>settings(folderKeys(f.id),'lock',!locked)),button(included?'出力✓':'出力−',f.name+'全体の出力を'+(included?'除外':'含める'),()=>settings(folderKeys(f.id),'export',!included))]){b.disabled=!keys.length;summary.append(b);}
-    d.append(summary);root.append(d);containers.set(f.id,d);
     d.ondragover=e=>{if(!dragKeys.length)return;e.preventDefault();e.stopPropagation();e.dataTransfer.dropEffect='move';d.dataset.drop='true';};
     d.ondragleave=e=>{if(!d.contains(e.relatedTarget))delete d.dataset.drop;};
     d.ondrop=e=>{e.preventDefault();e.stopPropagation();delete d.dataset.drop;if(dragKeys.length)move(dragKeys,f.id||null);dragKeys=[];};
-   }
-   for(const row of rows){
-    const key=kind+':'+(kind==='body'?row.dataset.bodyId:row.dataset.sketchGroup),folder=parts.folders.find(f=>f.entries.includes(key));
+      folder={d};folders.set(token,folder);
+     }
+     const {d}=folder;
+    const keys=members.get(f.id)||[],available=keys.map(k=>entries.get(k)).filter(Boolean),hasVisible=available.some(e=>!e.hidden),locked=keys.length>0&&keys.every(selectionLocked),ids=keys.filter(k=>k.startsWith('body:')),included=ids.some(k=>exportIncluded(k.slice(5)));
+     const state=JSON.stringify([f.name,!!keys.length,hasVisible,locked,included]);
+     if(state!==folder.state){
+    const summary=document.createElement('summary'),title=document.createElement('span');title.textContent=f.name;summary.append(title);
+    for(const b of [button(hasVisible?'隠す':'表示',f.name+'全体を'+(hasVisible?'非表示':'表示'),()=>guard(()=>api.setVisibility(folderKeys(f.id),hasVisible))),button(locked?'解除':'鍵',f.name+'全体の選択ロックを'+(locked?'解除':'設定'),()=>settings(folderKeys(f.id),'lock',!locked)),button(included?'出力✓':'出力−',f.name+'全体の出力を'+(included?'除外':'含める'),()=>settings(folderKeys(f.id),'export',!included))]){b.disabled=!keys.length;summary.append(b);}
+      folder.summary=summary;folder.state=state;
+     }
+     desired.push(d);containers.set(f.id,{d,items:[folder.summary]});
+    }
+    for(const row of rows){
+     const key=kind+':'+(kind==='body'?row.dataset.bodyId:row.dataset.sketchGroup);
+     const items=containers.get(owners.get(key)||'').items;items.push(row);
+     if(kind==='sketch'&&members.has(row.dataset.sketchGroup))items.push(...members.get(row.dataset.sketchGroup));
+     const state=JSON.stringify([key,entries.get(key)?.name,selectionLocked(key),kind==='body'&&exportIncluded(key.slice(5)),
+      featureEnabled('independentExport'),featureEnabled('selectionLocks'),row.dataset.pendingSketch]);
+     if(controls.get(row)===state)continue;
+     controls.set(row,state);
     row.dataset.partKey=key;row.draggable=!row.dataset.pendingSketch;row.ondragstart=e=>{const chosen=api.selectedVisibilityKeys();dragKeys=chosen.includes(key)?chosen:[key];e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',key);};row.ondragend=()=>{dragKeys=[];for(const el of document.querySelectorAll('.part-tree-folder[data-drop]'))delete el.dataset.drop;};
     for(const el of row.querySelectorAll('.part-tree-control'))el.remove();
     if(entries.has(key)){
      if(featureEnabled('selectionLocks')){const locked=selectionLocked(key),b=button(locked?'鍵✓':'鍵',entries.get(key).name+'の選択ロック',()=>settings([key],'lock',!locked));b.className='part-tree-control';b.setAttribute('aria-pressed',String(locked));row.append(b);}
      if(kind==='body'&&featureEnabled('independentExport')){const included=exportIncluded(key.slice(5)),b=button(included?'出力✓':'出力−',entries.get(key).name+'の出力対象',()=>settings([key],'export',!included));b.className='part-tree-control';b.setAttribute('aria-pressed',String(included));row.append(b);}
     }
-    containers.get(folder?.id||'').append(row);
+    }
+    for(const {d,items} of containers.values())syncChildren(d,items);
+    syncChildren(root,desired);
    }
-  }}finally{observer.observe(bodies,{childList:true});observer.observe(sketches,{childList:true});}
+   for(const key of folders.keys())if(!live.has(key))folders.delete(key);
+  }finally{observer.observe(bodies,{childList:true});observer.observe(sketches,{childList:true});}
  }
  const schedule=()=>{if(!queued){queued=true;queueMicrotask(draw);}},observer=new MutationObserver(schedule);
- window.addEventListener('forma-workflow-settings',schedule);window.addEventListener('forma-workflow-restored',()=>{expanded.clear();schedule();});draw();
+ for(const root of [bodies,sketches])connectTreeRows(root,rows=>{requested.set(root,rows);draw();});
+ window.addEventListener('forma-workflow-settings',schedule);window.addEventListener('forma-workflow-restored',()=>{expanded.clear();folders.clear();schedule();});draw();
 }

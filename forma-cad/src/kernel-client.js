@@ -2,6 +2,7 @@ import {assetUrl} from './asset-url.js';
 import {LayoutCheckpoints} from './rib-layout-checkpoints.js';
 import {cadErrorAdvice} from './cad-error-advice.js';
 import {compactExtrusionRequest} from './kernel-transfer.js';
+import {encodePreview} from './preview-transfer.js';
 import {createFilletInspectionGuard} from './fillet-inspection-guard.js';
 import {previewResultGuard} from './preview-result-guard.js';
 import {previewTimeoutCache,previewTimeoutKey,isAutomaticPreview} from './preview-timeout-cache.js';
@@ -123,7 +124,16 @@ export class KernelClient {
     if(precisionPreviewMode()==='adaptive')waitForPrecisionPreview(this,p.timeoutDocument,p.timeoutKey);
    }
    this.reset(Error('計算が長引いています。寸法や個数を小さくして再実行してください'));
-  },p.timeout);try{const restoring=!this.layoutCacheRestored&&this.layoutCheckpoints.entries.size;this.worker.postMessage({...p.payload,id,...(restoring?{layoutCache:this.layoutCheckpoints.snapshot()}:{} )});if(restoring)this.layoutCacheRestored=true;}catch(e){this.reset(e);}
+  },p.timeout);
+  try{
+   const restoring=!this.layoutCacheRestored&&this.layoutCheckpoints.entries.size;
+   const preview=p.automaticPreview||isAutomaticPreview(p.payload.spec);
+   // Encode at dispatch so cancellation, timeout and worker replacement
+   // cannot leave a queued request referring to a discarded input.
+   const payload=preview?encodePreview(worker,id,p.payload):p.payload;
+   worker.postMessage({...payload,id,...(restoring?{layoutCache:this.layoutCheckpoints.snapshot()}:{} )});
+   if(restoring)this.layoutCacheRestored=true;
+  }catch(e){this.reset(e);}
  }
  receive(worker,data){
   if(this.worker!==worker)return;

@@ -23,5 +23,5 @@ export function createLegacyRebuilder({client,cache=new LegacyDisplayCache()}={}
   }).finally(()=>{if(pending.get(key)===promise)pending.delete(key);});
   pending.set(key,promise);return promise;
  }
- return {prepare,build:features=>{visible=features;return rebuild(cache.augmented(features));},missing:features=>cache.missing(features).length>0,cancel(){visible=[];client.reset();pending.clear();}};
+ return {prepare,build:(features,options)=>{visible=features;return rebuild(cache.augmented(features),options);},missing:features=>cache.missing(features).length>0,cancel(){visible=[];client.reset();pending.clear();}};
 }

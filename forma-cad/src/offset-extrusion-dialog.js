@@ -6,6 +6,9 @@ import {createOffsetExtrusionPresetView} from './offset-extrusion-preset-view.js
 import {loadOffsetDragStep,saveOffsetDragStep,validateOffsetDragStep} from './offset-extrusion-snap.js';
 
 const preferenceKey='forma-offset-extrusion-distance-v1';
+export function saveOffsetExtrusionDistance(value){
+ if(Number.isFinite(value)&&Math.abs(value)<=10000)try{localStorage.setItem(preferenceKey,String(value));}catch{}
+}
 export function createOffsetExtrusionDialog({getFeatures,onApply,notify,getRegions,getObjects,getGrid,scene,camera,canvas,host}){
  let last=0,target=null,original=null;
  try{const text=localStorage.getItem(preferenceKey),value=text===null?0:Number(text);if(Number.isFinite(value)&&Math.abs(value)<=10000)last=value;}catch{}
@@ -34,7 +37,7 @@ export function createOffsetExtrusionDialog({getFeatures,onApply,notify,getRegio
   try{if(!Number.isFinite(value)||Math.abs(value)>10000)throw Error('−10000〜10000 mmで指定してください');preview.show(regions.map(region=>({...region,holes:[]})),value);submit.disabled=false;presets.setValid(true);guides.update();return value;}
   catch(cause){preview.clear();guides.update();error.textContent=cause.message;error.hidden=false;submit.disabled=true;presets.setValid(false);return null;}
  }
- function remember(value){if(!Number.isFinite(value)||Math.abs(value)>10000)return;last=value;try{localStorage.setItem(preferenceKey,String(last));}catch{}}
+ function remember(value){if(!Number.isFinite(value)||Math.abs(value)>10000)return;last=value;saveOffsetExtrusionDistance(value);}
  input.addEventListener('input',refresh);
  dialog.querySelector('#offset-extrusion-cancel').onclick=close;
  dialog.addEventListener('cancel',reset);dialog.addEventListener('close',()=>{if(!dialog.open)reset();});

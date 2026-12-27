@@ -142,7 +142,8 @@ export function installCommandGuides(view){
   }
   refresh();
  }
- for(const id of ['tools-dialog','part-workshop-dialog',...Object.keys(panelGuides)])attach(document.getElementById(id));
+ const guidedPanels=new Set(['tools-dialog','part-workshop-dialog',...Object.keys(panelGuides)]);
+ for(const id of guidedPanels)attach(document.getElementById(id));
  // These panels already own a guided workflow. Share the number inspector
  // without replacing their step navigation, goals or category controls.
  const localPanels=new Set(['print-support-dialog','rib-auto-layout-dialog','reinforcement-rib-dialog']);
@@ -161,7 +162,7 @@ export function installCommandGuides(view){
  new MutationObserver(records=>{
   for(const r of records)for(const node of r.addedNodes){
    if(localPanels.has(node.id))attachLocal(node);
-   else if(node.id==='forma-sculpt'||Object.hasOwn(panelGuides,node.id))attach(node);
+   else if(node.id==='forma-sculpt'||guidedPanels.has(node.id))attach(node);
   }
  }).observe(document.body,{childList:true});
 }

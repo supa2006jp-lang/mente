@@ -295,14 +295,14 @@ export function packColor3mf(parts,options){
 }
 
 export async function packColor3mfAsync(parts,options={}){
- const {isCurrent,...settings}=options;
+ const {isCurrent,background,...settings}=options;
  const local=async()=>{
   const {model,config,colorCount}=colorModel(parts,options);
   return {data:await pack3mfAsync(model,config,isCurrent,options.asBlob),colorCount};
  };
- if(!canOffload(parts))return local();
+ if(!canOffload(parts,background))return local();
  const data=parts.map(({exportRepair,brep,sourceRanges,brushBaseColors,...part})=>part);
- return exportWork('色付き3MFの変換と圧縮','3mf',{parts:data,options:settings},local,isCurrent);
+ return exportWork('色付き3MFの変換と圧縮','3mf',{parts:data,options:settings},local,isCurrent,background);
 }
 
 export async function createColor3mf(parts,options){

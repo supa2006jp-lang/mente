@@ -148,13 +148,31 @@ if(f.holesOnly){const parts=f.region.holes.map(outer=>preciseRegionGeometry({...
  if(!f.frame&&f.plane==='YZ') g.rotateY(Math.PI/2);
  g.translate(f.x,f.y,f.z); return g;
 }
-export function rebuild(features,{onLegacyStep}={}){
- const bodies=new Map(),snapshots=new Map();features.forEach((f,i)=>{for(const o of (f.cadResult?.outputs||(f.kind==='cadop'?f.outputs:[])))snapshots.set(o.id,i);});
+export function rebuild(features,{onLegacyStep,retain,retainLink}={}){
+ const bodies=new Map(),snapshots=new Map(),lastBoolean=new Map();
+ // Never pass references to the CSG evaluator or dispose them. A later
+ // unbaked cut/join still requires its own writable brush.
+ features.forEach((f,i)=>{
+  for(const o of (f.cadResult?.outputs||(f.kind==='cadop'?f.outputs:[])))snapshots.set(o.id,i);
+  if(retain&&!f.cadResult&&(!f.kind||f.kind==='extrusion')&&f.operation!=='new')lastBoolean.set(f.target,i);
+ });
+ const links=retainLink?liveLinkedCopies(features):null;
  try{
   for(let i=0;i<features.length;i++){let f=features[i];
-   if(f.cadResult)f={kind:'cadop',...f.cadResult};if(f.kind==='sketch'||f.kind==='plane'||f.kind==='referenceImage')continue;if(f.kind==='cadop'){f={...f,outputs:f.outputs.filter(o=>snapshots.get(o.id)===i)};validateFeature(f);for(const id of f.remove){bodies.get(id)?.geometry.dispose();bodies.delete(id);}for(const o of f.outputs){bodies.get(o.id)?.geometry.dispose();const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(o.vertices,3));retainCadCoordinates(g,o.vertices);g.setIndex(o.triangles);if(Array.isArray(o.normals)&&o.normals.length===o.vertices.length&&o.normals.every(Number.isFinite))g.setAttribute('normal',new THREE.Float32BufferAttribute(o.normals,3));else g.computeVertexNormals();g.userData.cadCoordinatePrecision=o.cadCoordinatePrecision===true;g.userData.faceGroups=o.faceGroups;g.userData.planarFaces=o.planarFaces;const b=new Brush(g);b.updateMatrixWorld(true);bodies.set(o.id,b);}continue;}
+   if(f.cadResult)f={kind:'cadop',...f.cadResult};if(f.kind==='sketch'||f.kind==='plane'||f.kind==='referenceImage')continue;if(f.kind==='cadop'){f={...f,outputs:f.outputs.filter(o=>snapshots.get(o.id)===i)};validateFeature(f);for(const id of f.remove){bodies.get(id)?.geometry?.dispose();bodies.delete(id);}for(const o of f.outputs){
+    bodies.get(o.id)?.geometry?.dispose();
+    if(links?.has(o.id)){bodies.set(o.id,{pendingLink:true});continue;}
+    const reference=(lastBoolean.get(o.id)??-1)<i&&retain?.(o.id,f,o);
+    if(reference){bodies.set(o.id,{retained:true,reference,walls:[]});continue;}
+    const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(o.vertices,3));retainCadCoordinates(g,o.vertices);g.setIndex(o.triangles);if(Array.isArray(o.normals)&&o.normals.length===o.vertices.length&&o.normals.every(Number.isFinite))g.setAttribute('normal',new THREE.Float32BufferAttribute(o.normals,3));else{g.computeVertexNormals();g.userData.derivedCadNormals=true;}g.userData.cadCoordinatePrecision=o.cadCoordinatePrecision===true;g.userData.faceGroups=o.faceGroups;g.userData.planarFaces=o.planarFaces;const b=new Brush(g);b.updateMatrixWorld(true);bodies.set(o.id,b);}continue;}
    if((snapshots.get(f.operation==='new'?f.id:f.target)??-1)>i)continue;
+   const reference=f.operation==='new'&&(lastBoolean.get(f.id)??-1)<i&&retain?.(f.id,f);
+   if(reference){
+    validateFeature(f);
+    bodies.set(f.id,{retained:true,reference,walls:[],primitive:f});continue;
+   }
    const brush=new Brush(makeGeometry(f));brush.updateMatrixWorld(true);
+   if(retain&&f.operation==='new')brush.primitive=f;
    if(f.operation==='new') bodies.set(f.id,brush);
    else{
     const target=bodies.get(f.target);
@@ -167,20 +185,24 @@ export function rebuild(features,{onLegacyStep}={}){
   }
   // A feature contributes to exactly one body. Preserve feature order without
   // filtering the entire history once per body.
-  for(const body of bodies.values())body.geometry.userData.circularWalls=[];
+  for(const body of bodies.values())if(body.geometry)body.geometry.userData.circularWalls=[];
   for(const f of features){
    const body=bodies.get(f.operation==='new'?f.id:f.target);
-   if(body&&!machiningSuppressed(f))for(const wall of extrusionCircularWalls(f))body.geometry.userData.circularWalls.push(wall);
+   if(body&&!body.pendingLink&&!machiningSuppressed(f))for(const wall of extrusionCircularWalls(f))(body.retained?body.walls:body.geometry.userData.circularWalls).push(wall);
   }
-  resolveLinkedCopies(liveLinkedCopies(features),id=>bodies.get(id),(id,source,spec)=>{
-   const g=source.geometry.clone(),p=cadPosition(source.geometry),m=linkedCopyMatrix(spec).multiply(source.matrixWorld),point=new THREE.Vector3(),vertices=new Array(p.count*3);
+  resolveLinkedCopies(links||liveLinkedCopies(features),id=>bodies.get(id),(id,source,spec)=>{
+   const reference=source.retained&&retainLink?.(id,spec);
+   if(reference){bodies.set(id,{retained:true,reference,link:spec,walls:[]});return;}
+   const base=source.reference||source.geometry,g=base.clone(),p=cadPosition(base),m=linkedCopyMatrix(spec);
+   if(!source.retained)m.multiply(source.matrixWorld);
+   const point=new THREE.Vector3(),vertices=new Array(p.count*3);
    for(let i=0;i<p.count;i++)point.fromBufferAttribute(p,i).applyMatrix4(m).toArray(vertices,i*3);
    g.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));retainCadCoordinates(g,vertices);g.computeVertexNormals();g.boundingBox=null;g.boundingSphere=null;
    g.userData={cadCoordinatePrecision:true,linkedSource:spec.target};
-   const copy=new Brush(g);copy.updateMatrixWorld(true);bodies.get(id)?.geometry.dispose();bodies.set(id,copy);
+   const copy=new Brush(g);copy.link=spec;copy.updateMatrixWorld(true);bodies.get(id)?.geometry?.dispose();bodies.set(id,copy);
   });
   return bodies;
- }catch(e){for(const b of bodies.values()) b.geometry.dispose();throw e;}
+ }catch(e){for(const b of bodies.values()) b.geometry?.dispose();throw e;}
 }
 export function volume(g){const p=cadPosition(g),idx=g.index;let v=0;const a=new THREE.Vector3(),b=new THREE.Vector3(),c=new THREE.Vector3();for(let i=0;i<(idx?idx.count:p.count);i+=3){a.fromBufferAttribute(p,idx?idx.getX(i):i);b.fromBufferAttribute(p,idx?idx.getX(i+1):i+1);c.fromBufferAttribute(p,idx?idx.getX(i+2):i+2);v+=a.dot(b.cross(c))/6;}return Math.abs(v);}
 export const defaults={thinSourceFill:true,profile:'rect',mode:'solid',side:'inside',plane:'XY',operation:'new',target:'',width:60,height:40,diameter:30,depth:2,wall:2,x:0,y:0,z:0,angle:0,taperAngle:0,taperMode:'all',taperSide:'u+',taperReference:'normal'};

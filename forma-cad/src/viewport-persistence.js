@@ -42,8 +42,9 @@ export async function cachedViewport(payload,version,analyze,store=displayStore)
   const item=await store.read(key);
   if(!item)return;
   const {data,revision}=item;
-  if(data&&compatible(data.value,payload.warmOnly)&&data.check===(await digest([key,data.value])).key)
-   return {value:data.value};
+  if(data&&compatible(data.value,payload.warmOnly)&&data.check===(await digest([key,data.value])).key){
+   item.reused?.();return {value:data.value};
+  }
   return {key,revision};
  });
  if(state?.value)return {...state.value,reused:true};

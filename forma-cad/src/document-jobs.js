@@ -32,9 +32,11 @@ export async function displayVerification(key){
  if(!key)return null;
  const read=await optionalStore(()=>displayStore.read(key));
  if(!read)return null;
- return {verified:read.data?.verified===key,remember:result=>{
+ const verified=read.data?.verified===key;
+ if(verified)read.reused?.();
+ return {verified,remember:result=>{
   // Never elide a warning or assume a repaired mesh was already saved.
-  if(result.records?.length===0&&result.warnings?.length===0)
+  if(!verified&&result.records?.length===0&&result.warnings?.length===0)
    return optionalStore(()=>displayStore.write(key,read.revision,{verified:key},512));
  }};
 }

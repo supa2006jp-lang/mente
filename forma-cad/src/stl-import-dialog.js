@@ -82,7 +82,17 @@ export function createStlImportDialog({anchor,scene,fitPreview,getFeatures,canOp
  button.title = 'STLを検査して編集可能なソリッドに変換';
  input.id = 'stl-import-file'; input.type = 'file'; input.accept = '.stl,model/stl'; input.hidden = true;
  anchor.after(button,input);
-
+ let editor;
+ button.onclick = () => {if (canOpen()) input.click();};
+ input.onchange = () => {
+  const file = input.files[0];
+  input.value = '';
+  if (!file || !canOpen()) return;
+  editor ??= createEditor();
+  return editor.open(file);
+ };
+ return {close(){editor?.close();},sync(){editor?.sync();}};
+ function createEditor(){
  const dialog = document.createElement('dialog');
  dialog.id = 'stl-import-dialog';
  dialog.setAttribute('aria-labelledby','stl-import-title');
@@ -527,11 +537,7 @@ export function createStlImportDialog({anchor,scene,fitPreview,getFeatures,canOp
   try {apply(name,outputs); close();}
   catch (error) {get('status').textContent = error.message;}
  };
- button.onclick = () => {if (canOpen()) input.click();};
- input.onchange = async () => {
-  const file = input.files[0];
-  input.value = '';
-  if (!file || !canOpen()) return;
+ const open = async file => {
   original = getFeatures();
   const request = ++token;
   session = crypto.randomUUID();
@@ -553,5 +559,6 @@ export function createStlImportDialog({anchor,scene,fitPreview,getFeatures,canOp
    if (request === token && dialog.open) get('status').textContent = error.message;
   }
  };
- return {close,sync() {if (dialog.open && original !== getFeatures()) close();}};
+ return {open,close,sync() {if (dialog.open && original !== getFeatures()) close();}};
+ }
 }
