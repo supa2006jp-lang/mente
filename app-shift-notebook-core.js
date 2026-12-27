@@ -3592,7 +3592,7 @@
                 mode: ['circle', 'triangle', 'arrow', 'dimension', 'rect', 'table', 'text', 'boxedText', 'callout', 'number', 'xmark', 'freehand', 'polyline', 'mosaic', 'image', 'video'].includes(mark.mode) ? mark.mode : 'circle',
                 x: Number.isFinite(Number(mark.x)) ? Number(mark.x) : 0,
                 y: Number.isFinite(Number(mark.y)) ? Number(mark.y) : 0,
-                size: Math.max(24, Math.min(this.getShiftPhotoCompareMarkSizeMax(mark.mode), Number(mark.size) || 56)),
+                size: Math.max(this.photoMarkSizeFloor?.(mark) ?? 24, Math.min(this.getShiftPhotoCompareMarkSizeMax(mark.mode), Number(mark.size) || 56)),
                 angle: Math.max(0, Math.min(360, Number(mark.angle) || 0)),
                 stretch: Math.max(mark.mode === 'mosaic' || ['arrow', 'dimension'].includes(mark.mode) || this.photoMeasureFit?.(mark) ? 0.05 : 0.5, Math.min(mark.mode === 'mosaic' ? 12 : (['arrow', 'dimension'].includes(mark.mode) ? 1000 : 5), Number(mark.stretch) || 1)),
                 stretchY: Math.max(mark.mode === 'mosaic' || this.photoMeasureFit?.(mark) ? 0.05 : 0.5, Math.min(mark.mode === 'mosaic' ? 12 : 5, Number(mark.stretchY) || 1)),
@@ -5356,7 +5356,7 @@
         const mode = ['circle', 'triangle', 'arrow', 'dimension', 'rect', 'table', 'text', 'boxedText', 'callout', 'number', 'xmark', 'freehand', 'polyline', 'mosaic', 'image', 'video'].includes(mark.mode) ? mark.mode : 'circle';
         const x = Number.isFinite(Number(mark.x)) ? Number(mark.x) : 0;
         const y = Number.isFinite(Number(mark.y)) ? Number(mark.y) : 0;
-        const size = Math.max(24, Math.min(this.getShiftPhotoCompareMarkSizeMax(mode), Number(mark.size) || 56));
+        const size = Math.max(this.photoMarkSizeFloor?.(mark) ?? 24, Math.min(this.getShiftPhotoCompareMarkSizeMax(mode), Number(mark.size) || 56));
         const angle = Math.max(0, Math.min(360, Number(mark.angle) || 0));
         const stretch = Math.max(mode === 'mosaic' || ['arrow', 'dimension'].includes(mode) || this.photoMeasureFit?.(mark) ? 0.05 : 0.5, Math.min(mode === 'mosaic' ? 12 : (['arrow', 'dimension'].includes(mode) ? 1000 : 5), Number(mark.stretch) || 1));
         const stretchY = Math.max(mode === 'mosaic' || this.photoMeasureFit?.(mark) ? 0.05 : 0.5, Math.min(mode === 'mosaic' ? 12 : 5, Number(mark.stretchY) || 1));
@@ -6028,8 +6028,8 @@
         .map(mark => ({
             ...this.photoDrawingFields?.(mark.dataset),
             mode: mark.dataset.mode || (mark.classList.contains('arrow') ? 'arrow' : 'circle'),
-            x: parseFloat(mark.style.left) || 0,
-            y: parseFloat(mark.style.top) || 0,
+            x: (this.photoMarkPercent?.(mark, 'left') ?? parseFloat(mark.style.left)) || 0,
+            y: (this.photoMarkPercent?.(mark, 'top') ?? parseFloat(mark.style.top)) || 0,
             size: parseFloat(mark.dataset.size || '') || this._shiftPhotoCompareMarkSize || 56,
             angle: parseFloat(mark.dataset.angle || '') || 0,
             stretch: parseFloat(mark.dataset.stretch || '') || 1,
@@ -6243,7 +6243,7 @@
             const currentTop = imageRect.top - wrapRect.top;
             const storedWrapWidth = Math.max(1, Number(mark.dataset.wrapWidth) || wrapRect.width);
             const storedWrapHeight = Math.max(1, Number(mark.dataset.wrapHeight) || wrapRect.height);
-            const storedSize = Math.max(24, Number(mark.dataset.size) || 56);
+            const storedSize = Math.max(this.photoMarkSizeFloor?.(mark.dataset) ?? 24, Number(mark.dataset.size) || 56);
             let storedImageWidth = Math.max(0, Number(mark.dataset.imageDisplayWidth) || 0);
             let storedImageHeight = Math.max(0, Number(mark.dataset.imageDisplayHeight) || 0);
             let imageX = mark.dataset.imageX !== '' ? Number(mark.dataset.imageX) : NaN;
@@ -6288,7 +6288,7 @@
             const maxSize = this.getShiftPhotoCompareMarkSizeMax(mark.dataset.mode);
             const scaledSize = storedSize * sizeRatio;
             const requested = this.photoMeasureSize?.(mark.dataset, scaledSize, measuredSymbols?.has(mark)) ?? scaledSize;
-            const nextSize = Math.max(24, Math.min(maxSize, requested));
+            const nextSize = Math.max(this.photoMarkSizeFloor?.(mark.dataset, requested) ?? 24, Math.min(maxSize, requested));
             // Compensate with stretch when the size control reaches its limits.
             const fitStretch = (requested, size, end = false) => {
                 for (const [axis, endAxis, style] of [['stretch', 'animationEndStretch', '--mark-scale-x'], ['stretchY', 'animationEndStretchY', '--mark-scale-y']]) {
@@ -6341,8 +6341,11 @@
                     );
                 }
             }
-            mark.style.left = `${(nextLeft / wrapRect.width) * 100}%`;
-            mark.style.top = `${(nextTop / wrapRect.height) * 100}%`;
+            const projectedX = (nextLeft / wrapRect.width) * 100;
+            const projectedY = (nextTop / wrapRect.height) * 100;
+            mark.style.left = projectedX + '%';
+            mark.style.top = projectedY + '%';
+            this.rememberPhotoMarkProjection?.(mark, projectedX, projectedY);
             if (fitted && scaledSize !== nextSize) fitStretch(scaledSize, nextSize);
             mark.style.setProperty('--mark-size', `${nextSize}px`);
             mark.dataset.size = String(nextSize);
@@ -27793,7 +27796,7 @@
         if (!mark) return;
         if(mark.dataset.fixedParts)settings=this.photoConstrainSettings(mark,settings);
         if (settings.size !== undefined) {
-            const size = Math.max(24, Math.min(this.getShiftPhotoCompareMarkSizeMax(mark.dataset.mode), Number(settings.size) || 56));
+            const size = Math.max(this.photoMarkSizeFloor?.(mark.dataset, settings.size) ?? 24, Math.min(this.getShiftPhotoCompareMarkSizeMax(mark.dataset.mode), Number(settings.size) || 56));
             mark.dataset.size = String(size);
             mark.style.setProperty('--mark-size', `${size}px`);
             if (mark.dataset.mode === 'xmark') this.applyShiftPhotoCompareOutlineWidthStyles(mark);

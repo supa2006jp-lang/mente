@@ -53,22 +53,55 @@
         return JSON.stringify(link);
     };
 
-    // Preserve sub-minimum projected sizes without changing the 24 px size control.
-// A ratio of 0.4 means the logical size is 9.6 px; the visible stretches
-// already include that factor. On zoom-in undo it before reapplying the limit.
-P.photoMeasureFit=function(d){
-    const v=Number(d.measureFit);
-    return shape(d)&&Number(d.size)===24&&inRange(v,.05,1)&&v<1?v:0;
-};
-P.photoMeasureSize=function(d,scaled,connected){
-    if(!shape(d)||!(connected||d.circleReading||d.measureFit))return scaled;
-    const target=scaled*(this.photoMeasureFit(d)||1);
-    if(target<24){
-        const value=String(Math.max(.05,target/24));
-        if(d.measureFit!==value)d.measureFit=value;
-    }else if(d.measureFit)delete d.measureFit;
-    return target;
-};
+    // CSS serializes percentage positions to a short decimal. Keep the
+    // projected percentages while the corresponding CSS axis is untouched.
+    // A move on either axis takes effect immediately, even before a save.
+    const projected = new WeakMap();
+    P.rememberPhotoMarkProjection = function (mark,x,y) {
+        if (!shape(mark.dataset) && mark.dataset.mode!=='arrow') return;
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+        projected.set(mark,{x,y,left:mark.style.left,top:mark.style.top});
+    };
+    const percent = (mark,key) => {
+        const p=projected.get(mark),css=mark.style[key],value=parseFloat(css);
+        if (!p) return value;
+        if (p[key]!==css) {
+            // An explicit move invalidates just this axis, even after moving back.
+            p[key]=null;
+            return value;
+        }
+        // A round trip through pixels can turn an exact 57% into 56.99999999999999%.
+        // Keep the original CSS number when only floating-point noise separates them.
+        const precise=key==='left'?p.x:p.y;
+        return Math.abs(precise-value)<1e-12 ? value : precise;
+    };
+    P.photoMarkPercent=percent;
+
+    // A shape can keep a 24 px size control by shrinking its two stretches.
+    // Arrows have a minimum shaft length of 70% of their size, so shrinking
+    // the stretch alone moves the measured tip. Project the whole arrow.
+    P.photoMeasureFit=function(d,size=d.size){
+        const v=Number(d.measureFit);
+        if(!inRange(v,.05,1)||v===1)return 0;
+        if(d.mode==='arrow')return Math.abs(Number(size)-24*v)<1e-8?v:0;
+        return shape(d)&&Number(size)===24?v:0;
+    };
+    // Only a stored, matching projection may go below the usual input limit.
+    P.photoMarkSizeFloor=function(d,size=d.size){
+        return d.mode==='arrow'&&this.photoMeasureFit(d,size)?1.2:24;
+    };
+    P.photoMeasureSize=function(d,scaled,connected){
+        const arrow=d.mode==='arrow';
+        if(!arrow&&!shape(d))return scaled;
+        const fit=this.photoMeasureFit(d);
+        if(!(connected||d.circleReading||fit))return scaled;
+        const target=arrow?Math.max(1.2,scaled):scaled*(fit||1);
+        if(target<24){
+            const value=String(Math.max(.05,target/24));
+            if(d.measureFit!==value)d.measureFit=value;
+        }else if(d.measureFit)delete d.measureFit;
+        return target;
+    };
 
 // A stamp normally keeps its size on screen. Once an edge is measured it
 // represents a location on the photo, including through a mirrored copy.
@@ -117,7 +150,7 @@ P.photoMeasuredSymbols=function(wrap){
             return pts[0];
         }
         if(!shape(d))return null;
-        const x=parseFloat(m.style.left)*b.width/100,y=parseFloat(m.style.top)*b.height/100;
+        const x=percent(m,'left')*b.width/100,y=percent(m,'top')*b.height/100;
         if(!Number.isFinite(x+y))return null;
         if(key==='center')return [x,y];
         const vectors={left:[-1,0],right:[1,0],top:[0,-1],bottom:[0,1],nw:[-1,-1],ne:[1,-1],sw:[-1,1],se:[1,1]};
@@ -145,9 +178,10 @@ P.photoMeasuredSymbols=function(wrap){
     };
     P.photoLinkedLength=function(wrap,r,pixels,scale){
         const real=this.photoEstimateLength(scale,r.width,r.height,pixels);
-        if(real)return this.photoMeasureLabel('length',real,scale.unit);
-        const width=wrap.querySelector(':scope > img')?.naturalWidth;
-        return this.photoMeasureLabel('length',pixels*(width||r.width)/r.width,'px');
+        const width=!real && wrap.querySelector(':scope > img')?.naturalWidth;
+        const value=real || pixels*(width||r.width)/r.width;
+        // Remove only floating-point noise at a decimal rounding boundary.
+        return this.photoMeasureLabel('length',Number(value.toPrecision(12)),real?scale.unit:'px');
     };
     function pose(app,m,data){
         const settings={};
@@ -158,6 +192,7 @@ P.photoMeasuredSymbols=function(wrap){
         for(const [key,val] of [['left',data.x],['top',data.y]]){
             if(Number.isFinite(val)&&!(Math.abs(parseFloat(m.style[key])-val)<.00006))m.style[key]=round(val)+'%';
         }
+        app.rememberPhotoMarkProjection(m,data.x,data.y);
     }
     function setPoints(app,m,points){
         if(!points||points.length<2||points.length>500||points.some(p=>!inRange(p.x,-.0001,100.0001)||!inRange(p.y,-.0001,100.0001)))return false;
@@ -180,7 +215,7 @@ P.photoMeasuredSymbols=function(wrap){
         }
         const at=(k?r.y+link.at*r.height:r.x+link.at*r.width)*100/(k?b.height:b.width);
         const pts=path(data)?app.parseShiftPhotoCompareFreehandPoints(data.points):null;
-        const result=app.photoMirrorMark({...data,x:parseFloat(source.style.left)||0,y:parseFloat(source.style.top)||0,points:pts},k,at);
+        const result=app.photoMirrorMark({...data,x:percent(source,'left')||0,y:percent(source,'top')||0,points:pts},k,at);
         if(!result)return false;
         if(pts)return setPoints(app,m,result.points);
         if(data.measureFit&&data.measureFit!==m.dataset.measureFit)m.dataset.measureFit=data.measureFit;

@@ -43292,3 +43292,59 @@ test('Workspace reliability: a queued stocktake checks the draft again before th
  });
  assert.deepEqual(result,[true,true,true,'9',14,0]);
 });
+
+test('photo linked dimensions: preserve both sides of a rounding boundary on resize and reopen, then follow a moved mark', {timeout:210000}, async t=>{
+    const {run,resize,reset,settle,base,input,marks,set,choose,again,waitScene,openPanel,done}=await photoRefinementHarness(t);
+    const pair=size=>[38,62].map(x=>({...base,x,stretch:1,size}));
+    const label=async()=>(await marks())[2].text;
+    for(const delta of [-.00004,.00004]){
+        await resize(1366,900);await reset(pair(50));
+        const [w,p,n]=await run(()=>[drawing.layer().getBoundingClientRect().width,
+            app.getShiftPhotoCompareDisplayImageRect(drawing.wrap()).width,drawing.wrap().querySelector(':scope > img').naturalWidth]);
+        // Size the two rectangles to leave the same gap in the original image on different displays.
+        const target=575.45+delta,expected='約 '+target.toFixed(1)+' px';
+        await reset(pair(.24*w-target*p/n));
+        await choose();await openPanel('attachDim');await waitScene();
+        await set(input('始点の位置'),'right');await set(input('終点の位置'),'left');await done('dim-attach');
+        assert.equal(await label(),expected,'attached');
+        for(const [width,height] of [[930,750],[390,844],[1366,900]]){
+            await resize(width,height);await settle();await settle();
+            assert.equal(await label(),expected,'resize to '+width);
+            await again();
+            assert.equal(await label(),expected,'reopen at '+width);
+        }
+        await choose(0);await run(()=>app.editPhotoSelectionByStep('move',21,13));await settle();
+        const moved=await label();
+        assert.match(moved,/^約 [0-9.]+ px$/);assert.notEqual(moved,expected);
+        await again();assert.equal(await label(),moved);
+    }
+});
+
+test('photo linked dimensions: a short arrow tip stays on the same pixel when a small viewport is saved', {timeout:210000}, async t=>{
+    const {run,resize,reset,settle,base,input,marks,set,choose,again,waitScene,openPanel,done}=await photoRefinementHarness(t);
+    await reset([{...base,mode:'arrow',size:32,x:41,y:48,angle:16,stretch:1},
+        {...base,mode:'circle',x:59,y:51,angle:312,size:45,stretch:1}]);
+    await choose();await openPanel('attachDim');await waitScene();
+    await set(input('始点の位置'),'end');await set(input('終点の位置'),'left');await done('dim-attach');
+    const inspect=()=>run(()=>{
+        const wrap=drawing.wrap(),r=app.getShiftPhotoCompareDisplayImageRect(wrap),m=drawing.layer().querySelector('.arrow');
+        const b=drawing.layer().getBoundingClientRect(),p=app.photoLinkAnchor(m,'end',b),actual=app.getShiftPhotoCompareArrowEndpointPixels(m,wrap);
+        const length=Math.hypot(actual.end.x-actual.start.x,actual.end.y-actual.start.y);
+        return {x:(actual.end.x-r.left)/r.width,y:(actual.end.y-r.top)/r.height,
+            error:Math.hypot(actual.end.x-b.left-p[0],actual.end.y-b.top-p[1]),width:parseFloat(getComputedStyle(m).width),length};
+    });
+    const initial=await inspect(),text=(await marks())[2].text;
+    let compact=false;
+    const check=async()=>{
+        const current=await inspect(),[a,,d]=await marks();
+        compact||=a.size<24;
+        assert.equal(d.text,text);
+        assert.ok(Math.abs(current.x-initial.x)<.00001&&Math.abs(current.y-initial.y)<.00001);
+        assert.ok(current.error<.01);assert.ok(Math.abs(current.width-current.length)<.05);
+    };
+    for(const [w,h] of [[930,750],[320,568],[640,360],[1366,900]]){
+        await resize(w,h);await settle();await settle();await check();
+        await again();await check();
+    }
+    assert.ok(compact,'the measured arrow must cross the normal input minimum');
+});

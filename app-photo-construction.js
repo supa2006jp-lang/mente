@@ -7,7 +7,10 @@
     const rad=a=>a*Math.PI/180;
     const length=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
     const fmt=n=>String(+n.toFixed(2));
-    const center=(m,b)=>[parseFloat(m.style.left)*b.width/100,parseFloat(m.style.top)*b.height/100];
+    const center=(m,b)=>[
+        (P.photoMarkPercent?.(m,'left')??parseFloat(m.style.left))*b.width/100,
+        (P.photoMarkPercent?.(m,'top')??parseFloat(m.style.top))*b.height/100
+    ];
     const colorOf=app=>app._shiftPhotoCompareMarkColor||'#dc2626';
     const inFrame=(p,r)=>p[0]>=r.x-.01&&p[1]>=r.y-.01&&p[0]<=r.x+r.width+.01&&p[1]<=r.y+r.height+.01;
     const pointPath=d=>['freehand','polyline'].includes(d.mode);

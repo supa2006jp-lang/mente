@@ -142,3 +142,65 @@ test('preflight reports weak contrast and edge overflow, allowing for a visible 
   assert.equal(app.photoOutside({left:30,top:20,right:430,bottom:220},r),undefined);
   assert.equal(app.photoOutside({left:0,top:0,right:500,bottom:300},r).fits,false);
 });
+
+test('photo measurements keep original projected precision until each coordinate is edited',()=>{
+    const b={width:911,height:679},x=42.714012345,y=37.800046789;
+    for(const mode of ['rect','circle','triangle','arrow']){
+        const m={dataset:{mode,size:'50',stretch:'1.2',angle:'21'},style:{left:'42.714%',top:'37.8%'}};
+        app.rememberPhotoMarkProjection(m,x,y);
+        const anchor=()=>app.photoLinkAnchor(m,'center',b);
+        near(anchor()[0],b.width*x/100);near(anchor()[1],b.height*y/100);
+        assert.equal(app.photoMarkPercent(m,'left'),x);
+        const copy={dataset:{...m.dataset},style:{...m.style}};
+        assert.equal(app.photoMarkPercent(copy,'left'),42.714);
+        m.style.left='50.25%';
+        near(anchor()[0],b.width*.5025);near(anchor()[1],b.height*y/100);
+        m.style.top='20%';
+        near(anchor()[1],b.height*.2);
+    }
+});
+
+test('linked measurements round consistently after a layout change in image pixels and calibrated units',()=>{
+    const r={width:1200,height:800},wrap={querySelector:()=>({naturalWidth:1200})};
+    const scale={a:[0,0],b:[1,0],length:1200,unit:'mm'};
+    for(const [change,value] of [[-0.00004,'575.4'],[-1e-12,'575.5'],[0,'575.5'],[1e-12,'575.5'],[.00004,'575.5']]){
+        const length=575.45+change;
+        assert.equal(app.photoLinkedLength(wrap,r,length),'約 '+value+' px');
+        assert.equal(app.photoLinkedLength(wrap,r,length,scale),'約 '+value+' mm');
+        assert.equal(app.photoLinkedLength(wrap,{width:600,height:400},length/2),'約 '+value+' px');
+    }
+});
+
+test('a measured short arrow scales its actual shaft under 24 px without changing the manual size limit',()=>{
+    const d={mode:'arrow',size:44,stretch:1};
+    assert.equal(app.photoMarkSizeFloor(d),24);
+    const width=app.photoMeasureSize(d,12,true);
+    assert.equal(width,12);assert.ok(app.photoMarkSizeFloor(d,width)<=width);
+    d.size=width;
+    assert.equal(app.photoStudioFields(d).measureFit,.5);
+    const stored={...app.photoStudioFields(d),size:width,mode:d.mode,stretch:d.stretch};
+    assert.equal(app.photoMeasureSize(stored,18,true),18);
+    stored.size=18;
+    assert.equal(app.photoMeasureFit(stored),.75);
+    assert.equal(app.photoMarkSizeFloor(stored,7),24);
+    assert.equal(app.photoMeasureSize(stored,44,true),44);
+    assert.equal(stored.measureFit,undefined);
+    for(const bad of [0,'',.01,.3,1,Infinity,'NaN']){
+        assert.equal(app.photoMarkSizeFloor({...d,measureFit:bad}),24);
+    }
+    const loose={mode:'arrow',size:24,stretch:1};
+    app.photoMeasureSize(loose,12,false);
+    assert.equal(loose.measureFit,undefined);assert.equal(app.photoMarkSizeFloor(loose),24);
+});
+
+test('exact stored positions survive floating point noise, without resurrecting a previously edited axis',()=>{
+    const m={dataset:{mode:'circle'},style:{left:'57%',top:'37.8%'}};
+    app.rememberPhotoMarkProjection(m,56.99999999999999,37.800046789);
+    assert.equal(app.photoMarkPercent(m,'left'),57);
+    assert.equal(app.photoMarkPercent(m,'top'),37.800046789);
+    m.style.top='32%';
+    assert.equal(app.photoMarkPercent(m,'top'),32);
+    m.style.top='37.8%';
+    assert.equal(app.photoMarkPercent(m,'top'),37.8);
+    assert.equal(app.photoMarkPercent(m,'left'),57);
+});
