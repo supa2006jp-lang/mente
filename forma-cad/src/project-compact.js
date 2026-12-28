@@ -18,9 +18,9 @@ export function alreadyCompact(brep){
 }
 
 export function createProjectCompactor(kernel,{maxCachedChars=4*1024*1024}={}){
- let cache=new WeakMap(),prepared=new WeakMap(),byId=new Map(),preparation=null;
+ let cache=new WeakMap(),clean=new WeakMap(),prepared=new WeakMap(),byId=new Map(),preparation=null;
  return {
-  clear(){cache=new WeakMap();},
+  clear(){cache=new WeakMap();clean=new WeakMap();},
   // Resolve as soon as the preparation phase finishes, before mesh checking.
   // Cancelling an older load must not resolve a newer document's preparation.
   beginPreparation(features){
@@ -45,7 +45,8 @@ export function createProjectCompactor(kernel,{maxCachedChars=4*1024*1024}={}){
     remaining-=brep.length;
    }
   },
-  async compact(features){
+  async compact(features,{preparedOnly=false}={}){
+   if(preparedOnly&&preparation?.features===features)return;
    if(preparation?.features===features&&features.some(f=>(f.cadResult?.outputs||f.outputs||[]).some(o=>o.brep&&!alreadyCompact(o.brep)))){
     // Don't start another WASM instance for the same solids. A stalled loader
     // must still allow the normal, independent save path to proceed.
@@ -80,12 +81,14 @@ export function createProjectCompactor(kernel,{maxCachedChars=4*1024*1024}={}){
       usedPrepared=true;
       return {};
      }
-     if(alreadyCompact(brep))return {};
+     if(clean.get(output)===brep)return {};
+     if(alreadyCompact(brep)){clean.set(output,brep);return {};}
      pending=true;
      return {brep};
     })};
    });
    if(pending){
+    if(preparedOnly)return;
     const result=await kernel.run(request,{type:'compactProject'});
     for(const {featureIndex,outputIndex,brep} of result.records){
      const feature=features[featureIndex],output=(feature.cadResult||feature).outputs[outputIndex];
@@ -93,8 +96,8 @@ export function createProjectCompactor(kernel,{maxCachedChars=4*1024*1024}={}){
     }
    }
    // Keep just this save. Don't repopulate after an idle/hidden-tab cleanup.
-   if(cache===current)cache=next;
-   if(prepared===opening&&usedPrepared){prepared=new WeakMap();byId.clear();}
+   if(!preparedOnly&&cache===current)cache=next;
+   if(!preparedOnly&&prepared===opening&&usedPrepared){prepared=new WeakMap();byId.clear();}
    return compactProjectFeatures(features,records);
   }
  };

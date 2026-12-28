@@ -124,7 +124,12 @@ export function prepareBodyPaint(source,faces=[]){
  if(qr&&geometry!==source)setQrTriangleColors(geometry,qr);
  if(brushBaseColors?.length)geometry.userData.brushBaseColors=brushBaseColors;
  if(source!==base&&geometry!==source)source.dispose();
- const palette=[],slots=new Uint16Array(geometry.attributes.position.count/3);
+ paintByGeometry.set(geometry,paintSlots(layers,qr,geometry.attributes.position.count/3));
+ return geometry;
+}
+
+function paintSlots(layers,qr,count){
+ const palette=[],slots=new Uint16Array(count);
  function slot(color){
   color=color.toLowerCase();
   if(!palette.includes(color))palette.push(color);
@@ -139,9 +144,32 @@ export function prepareBodyPaint(source,faces=[]){
   for(const {start,count} of face.ranges)slots.fill(value,start/3,(start+count)/3);
  }
  const used=new Set(slots);
- paintByGeometry.set(geometry,{layers,palette,slots,hasBase:used.has(0),
-  colors:palette.filter((_,i)=>used.has(i+1))});
- return geometry;
+ return {layers,palette,slots,hasBase:used.has(0),
+  colors:palette.filter((_,i)=>used.has(i+1))};
+}
+
+// Called only after checking the edit is entirely paint metadata. Triangle
+// order, precision, edges and face references must stay identical. The first
+// paint on an indexed surface needs private vertices along colour seams.
+export function planFacePaint(source,faces=[]){
+ if(qrTriangleColors(source)||source.userData.qrColors||source.userData.brushBaseColors||
+    faces.some(face=>face?.brushSubdivision||face?.brushBaseColors||face?.unresolved||
+     !face?.ranges?.length||!isColorChoice(face.color)||!face.fingerprint||
+     signature(source,face.ranges)!==face.fingerprint))return;
+ if(source.index&&faces.length){
+  const replacement=prepareBodyPaint(source,faces);
+  return {apply:()=>replacement,discard:()=>replacement.dispose()};
+ }
+ const paint=faces.length?paintSlots(faces,null,source.attributes.position.count/3):null;
+ return {apply(){
+  if(paint)paintByGeometry.set(source,paint);
+  else{
+   paintByGeometry.delete(source);
+   source.deleteAttribute('color');
+  }
+  return source;
+ }};
+
 }
 
 export function bodyPaint(geometry){return paintByGeometry.get(geometry);}
@@ -167,11 +195,12 @@ export function updateBodyPaint(geometry,base,baseOpacity=1){
   attr=new THREE.Float32BufferAttribute(new Float32Array(paint.slots.length*3*size),size);
   geometry.setAttribute('color',attr);
  }
- for(let i=0;i<paint.slots.length;i++){
+ const channels=attr.array;
+ for(let i=0,offset=0;i<paint.slots.length;i++){
   const color=colors[paint.slots[i]];
   for(let j=0;j<3;j++){
-   if(hasAlpha)attr.setXYZW(i*3+j,...color);
-   else attr.setXYZ(i*3+j,...color);
+   channels[offset++]=color[0];channels[offset++]=color[1];channels[offset++]=color[2];
+   if(hasAlpha)channels[offset++]=color[3];
   }
  }
  attr.needsUpdate=true;

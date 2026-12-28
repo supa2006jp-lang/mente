@@ -87,6 +87,37 @@ async function viewportJob(worker,build,options){
  if(cached&&!cached.needGeometry)return cached;
  return worker.run(()=>({payload:build()}),options);
 }
+// Do not persist provisional data or transfer any of the live arrays.
+export function smallOutlineBytes(g){
+ const p=g.attributes.position,v=cadPosition(g);
+ const size=p.array.byteLength+(v===p?0:v.array.byteLength)+
+  (g.index?.array.byteLength||0)+(g.attributes.normal?.array.byteLength||0);
+ return size<=512*1024?size:0;
+}
+export async function prepareSmallDetails(tasks,signal,lane,onError,worker=lanes[lane]??=makeLane()){
+ const pending=[];
+ for(const task of tasks){
+  if(signal.aborted)return;
+  try{if(task.cached())continue;}
+  catch(error){onError(error);continue;}
+  const g=task.mesh.geometry;
+  pending.push({task,g,signature:key(g)});
+ }
+ if(!pending.length)return;
+ let rows;
+ try{
+  const response=await worker.run(()=>({payload:{smallOutlines:pending.map(({g})=>
+   viewportSnapshot(g))}}),{signal,priority:true});
+  if(response?.smallOutlines?.length===pending.length)rows=response.smallOutlines;
+ }catch{/* Keep offline, unsupported and failed workers on the exact local path. */}
+ for(const [i,{task,g,signature}] of pending.entries()){
+  if(signal.aborted)return;
+  if(task.mesh.geometry!==g)continue;
+  try{task.run(lane,matches(g,signature)?rows?.[i]:null);}
+  catch(error){onError(error);}
+ }
+}
+
 export async function prepareDetail(g,faceted,signal,lane=0,groupedReads=false){
  const end=beginWork('辺と基準点の準備'),signature=key(g);
  try{

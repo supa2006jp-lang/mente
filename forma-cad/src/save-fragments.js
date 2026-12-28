@@ -1,3 +1,5 @@
+import {separateMeshBuffers} from './document-history.js';
+import {meshPacket} from './document-transfer.js';
 import {fingerprint} from './display-store.js';
 import {projectByteLimit} from './project-limits.js';
 
@@ -5,7 +7,18 @@ import {projectByteLimit} from './project-limits.js';
 // the worker. Never trust just a feature ID or object identity: coordinates
 // and nested settings can be changed in place between saves.
 const heavy=['outputs','cadResult','spec'];
+// Typed packets belong to the save, never the editor. A returned packet
+// represents an ordinary JSON array even though its storage is compact.
+class MeshValues {
+ constructor(values){this.values=values;}
+}
 function same(a,b){
+ if(b instanceof MeshValues){
+  const values=b.values;
+  if(!Array.isArray(a)||a.length!==values.length)return false;
+  for(let i=0;i<values.length;i++)if(!Object.is(a[i],values[i]))return false;
+  return true;
+ }
  if(Object.is(a,b))return true;
  if(!a||!b||typeof a!=='object'||typeof b!=='object'||Object.getPrototypeOf(a)!==Object.getPrototypeOf(b))return false;
  if(Array.isArray(a)||ArrayBuffer.isView(a)){
@@ -16,7 +29,7 @@ function same(a,b){
  const keys=Object.keys(a),old=Object.keys(b);
  return keys.length===old.length&&keys.every((k,i)=>old[i]===k&&same(a[k],b[k]));
 }
-function snapshot(item,budget){
+function snapshot(item,budget,packets){
  if(!item||typeof item!=='object'){
   if(typeof item==='string')budget.left-=item.length*2;
   return item;
@@ -28,7 +41,7 @@ function snapshot(item,budget){
   const copy=item.slice();
   for(let i=0;i<item.length;i++){
    const value=item[i];
-   if(typeof value==='object'||typeof value==='string')copy[i]=snapshot(value,budget);
+   if(typeof value==='object'||typeof value==='string')copy[i]=snapshot(value,budget,packets);
   }
   return copy;
  }
@@ -41,31 +54,51 @@ function snapshot(item,budget){
  const copy={...item};
  for(const k of Object.keys(copy)){
   budget.left-=32+k.length*2;
-  copy[k]=snapshot(copy[k],budget);
+  if(copy[k] instanceof MeshValues){
+   const values=copy[k].values;
+   if(budget.left<values.length*4)throw Error('budget');
+   const data=meshPacket(values,k==='triangles');
+   if(data){
+    budget.left-=data.byteLength;
+    if(budget.left<0)throw Error('budget');
+    packets.push({copy,k,data,length:data.length});
+    copy[k]=data;
+    continue;
+   }
+   copy[k]=values;
+  }
+  copy[k]=snapshot(copy[k],budget,packets);
  }
  return copy;
 }
-export function createSavePlanner({capacity=128*1024*1024}={}){
+function prepareMeshFields(feature){
+ const {features,buffers}=separateMeshBuffers([feature]);
+ for(const [owner,key,values] of buffers)owner[key]=Array.isArray(values)?new MeshValues(values):values;
+ return features[0];
+}
+export function createSavePlanner({capacity=128*1024*1024,roundTrip=false}={}){
  let previous,serial=0;
- function prepare(document){
-  const source=document?.features;
+ function* steps(document,sliced){
+  const source=document?.features,prior=previous;
   if(!Array.isArray(source)||!source.length||!source.every(f=>typeof f?.id==='string')||
      new Set(source.map(f=>f.id)).size!==source.length)return;
   const next=new Map(),budget={left:capacity},token=++serial,rows=[],ids=source.map(f=>f.id);
-  const features=source.map((feature,i)=>{
-   const old=previous?.items.get(feature.id);
+  const features=[],packets=[];
+  function prepareRow(feature,i){
+   const old=prior?.items.get(feature.id);
    const whole=old&&same(feature,old.value);
    const keep=whole?null:old?heavy.filter(k=>Object.hasOwn(feature,k)&&feature[k]!==undefined&&same(feature[k],old.value[k])):[];
    let item;
    if(whole&&budget.left>=old.size){
     budget.left-=old.size;item={...old,index:i};
    }else if(budget.left>0){
-    const start=budget.left;
+    const start=budget.left,mark=packets.length;
     try{
-     const value=snapshot(feature,budget);
+     const source=roundTrip&&!keep.length?prepareMeshFields(feature):feature;
+     const value=snapshot(source,budget,packets);
      if(budget.left>=0)item={index:i,size:start-budget.left,value};
     }catch{/* An unusual or oversized row must not evict later rows. */}
-    if(!item)budget.left=start;
+    if(!item){budget.left=start;packets.length=mark;}
    }
    if(item)next.set(feature.id,item);
    rows.push({before:whole||keep.length?old.index:-1,keep,cache:!!item});
@@ -74,16 +107,32 @@ export function createSavePlanner({capacity=128*1024*1024}={}){
    const wire={...(item?.value??feature)};
    for(const k of keep)wire[k]=undefined; // preserve property order
    return wire;
-  });
-  const job={document:{...document,features},parts:{base:previous?.token,token,rows}};
+  }
+  for(let i=0;i<source.length;i++){
+   features.push(prepareRow(source[i],i));
+   if(sliced)yield;
+  }
+  const job={document:{...document,features},parts:{base:prior?.token,token,rows}};
+  if(packets.length)job.parts.buffers=packets.map(p=>p.data);
   function commit(response){
    if(token!==serial)return;
+   // A worker that restarted, dropped a packet or failed to save cannot
+   // become the basis for a later delta. Never compare a detached array.
+   if(packets.length){
+    const bounced=response?.snapshotBuffers;
+    if(!bounced||bounced.length!==packets.length||
+       packets.some(({length,data},i)=>bounced[i]?.length!==length||bounced[i]?.constructor!==data.constructor)){
+     previous=null;return;
+    }
+    for(const [i,{copy,k}] of packets.entries())copy[k]=new MeshValues(bounced[i]);
+    delete response.snapshotBuffers;
+   }
    for(const index of response?.uncached||[])next.delete(ids[index]);
    previous=response?.savedToken===token?{items:next,token}:null;
   }
   return {job,commit};
  }
- return {prepare,clear(){previous=null;serial++;}};
+ return {prepare:document=>steps(document,false).next().value,prepareSteps:document=>steps(document,true),clear(){previous=null;serial++;}};
 }
 
 // Keep the individual strings until we know how the result will be used.
@@ -183,7 +232,7 @@ export function createSaveFragments({maxChars=160*1024*1024}={}){
  return function assemble(document,{base,token,rows},{split=false,stream=false,chunks}={}){
   const prior=current;
   if(rows.some(row=>row.before>=0&&(!prior||prior.token!==base||!prior.items[row.before])))return;
-  const index=stream&&meshFields(chunks);
+  const index=(stream||!!chunks?.length)&&meshFields(chunks);
   const marker=Symbol('features');
   const shell=objectParts(document,(k,v)=>k==='features'?marker:JSON.stringify(v));
   let completed,sign=false;
@@ -192,7 +241,7 @@ export function createSaveFragments({maxChars=160*1024*1024}={}){
    const pieces=objectParts(document.features[i],(k,value)=>{
     if(!heavy.includes(k))return JSON.stringify(value);
     if(keep.includes(k))return fields[k]=old.fields[k];
-    if(stream&&value!=null&&(k==='outputs'||k==='cadResult')){
+    if(index&&value!=null&&(k==='outputs'||k==='cadResult')){
      return fields[k]=[...projectJsonPieces(value,index)];
     }
     return fields[k]=JSON.stringify(value);

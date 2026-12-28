@@ -5,7 +5,7 @@ import {syncBodyPaintRender} from './body-paint-render.js';
 
 // Use committed geometry and a separate render target: tool previews, hidden bodies,
 // selection colors and display clipping must not change the saved model's image.
-export function captureProjectPreview({renderer,camera,meshes,sketches,width=640,height=480,asyncRead=false},prepared){
+export function captureProjectPreview({renderer,camera,meshes,sketches,width=640,height=480,asyncRead=false,idleSignal},prepared){
  const scene=new THREE.Scene(),group=new THREE.Group(),materials=[];
  scene.background=new THREE.Color('#ffffff');scene.add(group);
  const solids=new Map(),edge=new THREE.LineBasicMaterial({color:0x33332f});materials.push(edge);
@@ -21,20 +21,41 @@ export function captureProjectPreview({renderer,camera,meshes,sketches,width=640
  const half=Math.max(halfY,halfX/(width/height),.5)*1.15;view.left=-half*width/height;view.right=half*width/height;view.top=half;view.bottom=-half;view.updateProjectionMatrix();
  scene.add(new THREE.HemisphereLight(0xffffff,0x77756e,1.2));const key=new THREE.DirectionalLight(0xffffff,2);key.position.set(-100,-180,240);scene.add(key);const fill=new THREE.DirectionalLight(0xffffff,.3);fill.position.set(-100,40,60);scene.add(fill);
  const target=new THREE.WebGLRenderTarget(width,height,{depthBuffer:true});target.texture.colorSpace=THREE.SRGBColorSpace;
- const previous=renderer.getRenderTarget(),viewport=renderer.getViewport(new THREE.Vector4()),scissor=renderer.getScissor(new THREE.Vector4()),scissorTest=renderer.getScissorTest();
- try{
-  renderer.setRenderTarget(target);renderer.setScissorTest(false);renderer.render(scene,view);
-  const pixels=new Uint8Array(width*height*4);
-  if(asyncRead&&renderer.readRenderTargetPixelsAsync){
-   // Queue a copy to a separate GPU buffer, then restore the viewport now.
-   // The renderer must not point at this thumbnail while the user is editing.
-   return renderer.readRenderTargetPixelsAsync(target,0,0,width,height,pixels)
-    .then(()=>previewFromPixels(pixels,width,height));
+ function dispose(){target.dispose();for(const m of materials)m.dispose();}
+ function draw(){
+  const previous=renderer.getRenderTarget(),viewport=renderer.getViewport(new THREE.Vector4()),scissor=renderer.getScissor(new THREE.Vector4()),scissorTest=renderer.getScissorTest();
+  try{
+   renderer.setRenderTarget(target);renderer.setScissorTest(false);renderer.render(scene,view);
+   const pixels=new Uint8Array(width*height*4);
+   if(asyncRead&&renderer.readRenderTargetPixelsAsync){
+    // Queue a copy to a separate GPU buffer, then restore the viewport now.
+    // The renderer must not point at this thumbnail while the user is editing.
+    return renderer.readRenderTargetPixelsAsync(target,0,0,width,height,pixels)
+     .then(()=>previewFromPixels(pixels,width,height));
+   }
+   renderer.readRenderTargetPixels(target,0,0,width,height,pixels);
+   return previewFromPixels(pixels,width,height);
   }
-  renderer.readRenderTargetPixels(target,0,0,width,height,pixels);
-  return previewFromPixels(pixels,width,height);
+  finally{renderer.setRenderTarget(previous);renderer.setViewport(viewport);renderer.setScissor(scissor);renderer.setScissorTest(scissorTest);dispose();}
  }
- finally{renderer.setRenderTarget(previous);renderer.setViewport(viewport);renderer.setScissor(scissor);renderer.setScissorTest(scissorTest);target.dispose();for(const m of materials)m.dispose();}
+ if(!idleSignal||!renderer.compileAsync)return draw();
+ // Only speculative thumbnails may wait for shader compilation. Never
+ // retain a bound thumbnail framebuffer across an await or paint a stale
+ // view after another file or edit supersedes this request.
+ return (async()=>{
+  try{
+   idleSignal.throwIfAborted();
+   let compiling;
+   const previous=renderer.getRenderTarget();
+   try{
+    renderer.setRenderTarget(target);
+    compiling=renderer.compileAsync(scene,view);
+   }finally{renderer.setRenderTarget(previous);}
+   await compiling;
+   idleSignal.throwIfAborted();
+  }catch(error){dispose();throw error;}
+  return draw();
+ })();
 }
 
 // The save worker gets a JPEG, never a renderer object. Keep just the most
@@ -95,12 +116,13 @@ export function createProjectPreviewCache(capture=captureProjectPreview){
    // Computing the key also prepares the matrices and appearance used by
    // the renderer. No second scene walk or material lookup on the first save.
    const surfaces=[],key=signature(input,surfaces);
-   if(same(last?.key,key))return last.image;
-   const entry={key,image:Promise.resolve(capture(input,surfaces))};
+   if(!last?.signal?.aborted&&same(last?.key,key))return last.image;
+   const entry={key,signal:input.idleSignal,image:Promise.resolve(capture(input,surfaces))};
    last=entry;
    try{
     const image=await entry.image;
-    if(!image&&last===entry)last=undefined;
+    if((!image||entry.signal?.aborted)&&last===entry)last=undefined;
+    entry.signal=undefined;
     return image;
    }catch(error){if(last===entry)last=undefined;throw error;}
   }

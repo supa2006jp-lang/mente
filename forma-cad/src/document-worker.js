@@ -2,7 +2,7 @@ import {decodedFileCache} from './decoded-file.js';
 import {calculationVersion} from './calculation-version.js';
 import {omitResidentMeshes} from './display-memory.js';
 import {restoreDocumentBuffers,transferDocument} from './document-transfer.js';
-import {createSaveFragments} from './save-fragments.js';
+import {createSaveFragments,projectJsonPieces} from './save-fragments.js';
 import {readDisplayCheck,repairBuffers,prepareDisplayInputs} from './display-repair-store.js';
 import {encodeWorkerProject,encodeProjectDocument,encodeProjectParts,decodeProjectDocument,projectText} from './project-codec.js';
 import {projectByteLimit,assertProjectBytes} from './project-limits.js';
@@ -63,13 +63,18 @@ export async function processDocument({action,text,document,options,parts,chunks
   const plan=assemble(document,parts,{stream:true,chunks});
   return plan?plan.encode(options,pieces=>encodeWorkerProject(document,options,chunks,pieces)):{needFull:true};
  }
- if(chunks)restoreDocumentBuffers(chunks);
+ // Ordinary saves can read the exact same wire numbers as gzip. Avoid a
+ // second, project-sized set of boxed arrays in the worker.
+ if(action==='encode'&&!options?.compress&&!options?.documentOnly&&!options?.pendingPreview&&chunks?.length&&!parts){
+  return encodeProjectParts([...projectJsonPieces(document,chunks)],options);
+ }
  if(action==='encode'&&parts){
-  const result=assemble(document,parts,{split:true});
+  const result=assemble(document,parts,{split:true,chunks});
   if(!result)return {needFull:true};
   const {pieces,...stats}=result;
   return {...await encodeProjectParts(pieces,options),...stats};
  }
+ if(chunks)restoreDocumentBuffers(chunks);
  if(action==='checkDisplay')return lookup?lookup.take(text):readDisplayCheck(text);
  if(action==='draft'&&options?.seed)return encodeSeededDraft(document,options.seed);
  if(action==='draft'&&options?.prepared){
@@ -148,6 +153,13 @@ if(typeof self!=='undefined'&&typeof document==='undefined')self.onmessage=async
    if(!result.decodedReuse&&cacheable&&payload.action==='decode')files.remember(wire.payload);
    self.postMessage({id,result:wire.payload},wire.transfer||[]);
    if(prepareKeys)opening.inputKeys=prepareKeys();
+   return;
+  }
+  if(result?.savedToken&&payload.parts?.buffers?.length){
+   // The editor can compare these exact immutable coordinates on the next
+   // save. Move ownership back without a structured clone of the numbers.
+   const snapshotBuffers=payload.parts.buffers;
+   self.postMessage({id,result:{...result,snapshotBuffers}},snapshotBuffers.map(b=>b.buffer));
    return;
   }
   const reply=payload.action==='checkDisplay'?omitResidentMeshes(result,payload.available):result;

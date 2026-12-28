@@ -117,20 +117,34 @@ export class KernelClient {
  canCommitPreview(features,spec){
   return this.active===null&&this.pending.size===0&&ownsPreview(this.worker,features,spec);
  }
+ connectWorker(){
+  if(this.worker)return this.worker;
+  let worker;
+  try{worker=this.factory();}catch(e){this.reset(e);return null;}
+  this.worker=worker;this.layoutCacheRestored=false;
+  worker.onmessage=({data})=>this.receive(worker,data);
+  worker.onerror=e=>{if(this.worker!==worker)return;const p=this.pending.get(this.active);if(p?.payload.spec?.type==='filletRadiusSearch'&&p.filletGuard?.hasResult()){this.finishFilletInspection(this.active,worker,'kernel-error');return;}this.reset(Error(e.message||'CADエンジンを起動できませんでした'));};
+  worker.onmessageerror=()=>{if(this.worker===worker)this.reset(Error('CADの計算結果を受信できませんでした'));};
+  return worker;
+ }
+ // No project data, job or progress listener. The verifier can receive a
+ // normal request immediately, even while the WASM download is in flight.
+ primeDisplayEngine(){
+  if(this.active!==null||this.pending.size||this.worker)return false;
+  const worker=this.connectWorker();
+  if(!worker)return false;
+  try{worker.postMessage({type:'primeDisplayEngine'});}
+  catch{this.reset();return false;}
+  this.scheduleRelease();
+  return true;
+ }
  dispatch(){
   if(this.active!==null)return;const entry=this.pending.entries().next().value;
   if(!entry){this.scheduleRelease();return;}
   clearTimeout(this.idleTimer);this.idleTimer=null;
   const [id,p]=entry;
   if(freshSvgEngine(p.payload.features||[],p.payload.spec)&&this.worker){this.worker.terminate();this.worker=null;}
-  if(!this.worker){
-   let worker;
-   try{worker=this.factory();}catch(e){this.reset(e);return;}
-   this.worker=worker;this.layoutCacheRestored=false;
-   worker.onmessage=({data})=>this.receive(worker,data);
-   worker.onerror=e=>{if(this.worker!==worker)return;const p=this.pending.get(this.active);if(p?.payload.spec?.type==='filletRadiusSearch'&&p.filletGuard?.hasResult()){this.finishFilletInspection(this.active,worker,'kernel-error');return;}this.reset(Error(e.message||'CADエンジンを起動できませんでした'));};
-   worker.onmessageerror=()=>{if(this.worker===worker)this.reset(Error('CADの計算結果を受信できませんでした'));};
-  }
+  if(!this.connectWorker())return;
   this.active=id;p.started=Date.now();p.lastStage=null;p.supportFace=null;const worker=this.worker;p.filletGuard=createFilletInspectionGuard(p.payload.spec,()=>this.finishFilletInspection(id,worker),{delay:this.filletTrialTimeout});activity(this,id,p,'started');p.timer=setTimeout(()=>{
    previewTimeoutCache.remember(p.timeoutDocument,p.timeoutKey);
    if(p.precisionPreview){

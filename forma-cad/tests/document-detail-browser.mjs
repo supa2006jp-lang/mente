@@ -32,7 +32,7 @@ await page.addInitScript(()=>{
  Object.defineProperty(window,'showSaveFilePicker',{value:undefined,configurable:true});
  const Base=window.Worker;
  let next=0;
- window.performanceChecks={lanes:[],repairs:0,saves:[],hits:0,planes:[],batches:0};
+ window.performanceChecks={small:[],lanes:[],repairs:0,saves:[],hits:0,planes:[],batches:0};
  window.Worker=class extends Base{
   constructor(url,options){
    super(url,options);
@@ -40,6 +40,7 @@ await page.addInitScript(()=>{
    this.addEventListener('message',event=>{
     const result=event.data.result;
     if(result?.viewportResults)window.performanceChecks.batches++;
+    if(result?.smallOutlines)window.performanceChecks.small.push(result.smallOutlines.map(r=>r?.positions?.length));
     if(viewport)for(const row of result?.viewportResults||[result])if(row?.positions){
      window.performanceChecks.lanes.push(lane);
      if(row.reused)window.performanceChecks.hits++;
@@ -147,6 +148,22 @@ try{
   assert.equal(job.transfers,8);
  }
  assert.equal((await evidence()).triangles,first.triangles);
+ // Ordinary extrusions lack a native BREP pass. They still benefit from
+ // collecting short outline jobs. All 12 edges must return for each box.
+ await go();
+ const boxes=Array.from({length:48},(_,i)=>({...defaults,kind:'extrusion',id:'p'+i,name:'Box '+i,
+  x:i%8*20,y:(i>>3)*18,width:1+i*.033,height:3+i*.009,depth:5+i*.002}));
+ const sample={format:'forma-cad',version:1,features:boxes};
+ validateProject(sample);
+ await q('#file').setInputFiles({name:'boxes.forma',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(sample))});
+ await q('#project-preview-open').click();
+ await page.waitForFunction(()=>document.querySelector('#body-count').textContent==='48'&&
+  !document.getElementById('canvas-host').dataset.projectDetail);
+ const {small}= (await evidence()).stats;
+ assert.equal(small.flat().length,boxes.length);
+ assert.ok(small.every(row=>row.length>0&&row.length<=8&&row.every(n=>n===72)));
+ assert.ok(small.length<boxes.length);
+ console.log('Verified simple outlines',boxes.length,'in',small.length,'worker replies');
  assert.deepEqual(errors,[]);
  console.log('Verified sketch section candidates',stats.planes.length,stats.planes[0],'reading batches',hit.stats.batches);
  console.log('Verified',first.triangles,{workers:new Set(first.stats.lanes).size,reduced:first.reducedBodies,

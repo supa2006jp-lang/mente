@@ -77,9 +77,16 @@ if(typeof self!=='undefined'&&typeof document==='undefined')self.onmessage=async
    catch{/* The editor can always prepare the outline locally. */}
    result={mesh,detail};
    for(const a of [mesh.vertices,mesh.triangles,mesh.normals])buffers.add(a.buffer);
+  }else if(payload.smallOutlines){
+   // Short-lived provisional outlines have no persistent cache entry.
+   // Isolate a bad row so the editor only has to rebuild that outline.
+   result={smallOutlines:payload.smallOutlines.map(row=>{
+    try{return analyzeViewport(row);}catch{return null;}
+   })};
   }else result=payload.viewportQueries?{viewportResults:await cachedViewportBatch(payload.viewportQueries,calculationVersion)}:
    payload.related?analyzeRelated(payload.related):await compute(payload);
-  for(const row of result.viewportResults||[result.detail||result]){
+  for(const row of result.smallOutlines||result.viewportResults||[result.detail||result]){
+   if(!row)continue;
    for(const a of [row.positions,row.native,row.level?.index,row.picking?.indirectBuffer,...(row.picking?.roots??[])])if(a)buffers.add(a.buffer);
   }
   self.postMessage({id,result},[...buffers]);

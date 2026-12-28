@@ -1,7 +1,7 @@
 // Scheduling estimates never enter geometry calculations. Saved triangle
 // counts can badly underestimate the cost of a curved sweep. Look at a
 // bounded prefix of the native surface table for high-order spline patches.
-export function displayEstimate(o){
+function profile(o){
  const data=o.brep,triangles=o.triangles.length/3;
  const start=data.indexOf('Surfaces ');
  let curved=0;
@@ -12,8 +12,14 @@ export function displayEstimate(o){
    if(curved>6000)break;
   }
  }
- return 1+triangles*.034+Math.min(500,data.length/3200)+Math.min(1700,curved*.52);
+ const facets=1+triangles*.034+Math.min(500,data.length/3200);
+ const patches=Math.min(1700,curved*.52);
+ // Bucket similar amounts of work, independently of filenames or body IDs.
+ const kind=patches>facets?'spline':data.length>triangles*64?'native':'mesh';
+ const estimate=facets+patches;
+ return {estimate,group:kind+':'+Math.floor(Math.log2(estimate)/2)};
 }
+export function displayEstimate(o){return profile(o).estimate;}
 const slot=({featureIndex,outputIndex})=>featureIndex+':'+outputIndex;
 export function displayWorkCosts(entries,plan,samples){
  const identity=new Map(),times=new Map(),estimates=new Map();
@@ -24,13 +30,35 @@ export function displayWorkCosts(entries,plan,samples){
  }
  if(plan)entries.forEach((e,i)=>identity.set(slot(e),plan.shapes.get(plan.keys[i])));
  let learned=0;
+ const scales=new Map();
  function cost(e){
-  if(estimates.has(e))return estimates.get(e);
-  const measured=times.get(identity.get(slot(e)));
-  if(measured)learned++;
-  const value=measured||displayEstimate(e.output);
-  estimates.set(e,value);
-  return value;
+  const id=slot(e);
+  if(!estimates.has(id)){
+   const measured=times.get(identity.get(id));
+   if(measured)learned++;
+   estimates.set(id,measured?{estimate:measured}:profile(e.output));
+  }
+  return estimates.get(id).estimate;
+ }
+ // Learn only from native timings (which exclude WASM startup, transfers
+ // and time in the queue). A single unusually slow operation is bounded.
+ // Exact history for an identical native source always takes precedence.
+ function observe(batch,result){
+  if(!result?.costs?.length||result.placedParts||result.warnings?.length)return false;
+  let changed=false;
+  const members=new Set(batch.map(slot));
+  for(const [f,o,elapsed] of result.costs){
+   const id=f+':'+o,p=estimates.get(id);
+   if(!p?.group||!members.delete(id)||!Number.isFinite(elapsed)||elapsed<=0||elapsed>300000)continue;
+   const scale=scales.get(p.group)||{sum:1,n:1};
+   scale.sum+=Math.min(3,Math.max(.25,elapsed/p.estimate));
+   scale.n++;scales.set(p.group,scale);changed=true;
+  }
+  return changed;
+ }
+ function predict(e){
+  const base=cost(e),scale=scales.get(estimates.get(slot(e)).group);
+  return scale?base*scale.sum/scale.n:base;
  }
  function observations(results){
   const updates=[];
@@ -42,7 +70,7 @@ export function displayWorkCosts(entries,plan,samples){
   }
   return updates;
  }
- return {cost,observations,learned:()=>learned};
+ return {cost,observations,learned:()=>learned,observe,predict};
 }
 
 // Group native sources once, even across different visibility classes.
@@ -94,7 +122,7 @@ export function partitionDisplay(entries,count,cost=entry=>displayEstimate(entry
  return result;
 }
 
-export function scheduleDisplay(entries,count,cost,getView,quick){
+export function scheduleDisplay(entries,count,cost,getView,quick,forecast){
  let view=getView?.();
  // Extra bins keep small visible groups from being tied to a long
  // triangulation. Only the streaming path needs these early replies.
@@ -118,31 +146,42 @@ export function scheduleDisplay(entries,count,cost,getView,quick){
  // progress on many cheap visible parts. Stop borrowing that lane in time
  // to finish the large tail. A selection always wins, even on a helper.
  let rank=tier,shortWork=0,quickBatches=0;
- const weights=new Map();
- let budget=0;
- if(quick&&batches.length>=Math.max(6,count*3)){
+ const weights=new Map(),items=new Map();
+ const adaptive=forecast&&count>1&&batches.length>count;
+ const shortcuts=quick&&batches.length>=Math.max(6,count*3);
+ let budget=0,updated=false,rebalanced=0;
+ if(shortcuts||adaptive){
   for(const batch of batches){
-   const sources=new Map();
+   const sources=new Map(),unique=[];
    let weight=0;
    for(const e of batch){
     const {brep,displayMesh}=e.output;
     if(!sources.has(brep))sources.set(brep,new Set());
     const seen=sources.get(brep),key=JSON.stringify(displayMesh||null);
-    if(!seen.has(key)){seen.add(key);weight+=cost?cost(e):displayEstimate(e.output);}
+    if(!seen.has(key)){seen.add(key);unique.push(e);weight+=cost?cost(e):displayEstimate(e.output);}
    }
+   items.set(batch,unique);
    weights.set(batch,weight);
-   if(rank(batch)===1)budget+=weight;
+   if(shortcuts&&rank(batch)===1)budget+=weight;
   }
   budget*=count===1 ? .14 : .65/count;
+ }
+ function completed(batch,result){
+  if(adaptive&&forecast.observe(batch,result))updated=true;
  }
  function refresh(cursor,helper){
   const next=getView?.();
   if(cursor>=batches.length-1)return;
-  if(next!==view){
-   view=next;
-   rank=classifier(view);
-   const rest=batches.slice(cursor).map(batch=>({batch,p:rank(batch)})).sort((a,b)=>a.p-b.p);
+  if(next!==view||updated){
+   if(next!==view){view=next;rank=classifier(view);}
+   const rest=batches.slice(cursor).map(batch=>{
+    if(updated)weights.set(batch,items.get(batch).reduce((s,e)=>s+forecast.predict(e),0));
+    return {batch,p:rank(batch)};
+   });
+   rest.sort((a,b)=>a.p-b.p||(updated?weights.get(b.batch)-weights.get(a.batch):0));
+   if(updated&&rest[0].batch!==batches[cursor])rebalanced++;
    for(const [i,row] of rest.entries())batches[cursor+i]=row.batch;
+   updated=false;
   }
   if(helper||!budget||shortWork>=budget||cursor<count||batches.length-cursor<=count*2||
     count===1&&cursor%3!==1||rank(batches[cursor])!==1)return;
@@ -160,5 +199,5 @@ export function scheduleDisplay(entries,count,cost,getView,quick){
    quickBatches++;
   }
  }
- return {batches,deferred,refresh,quickBatches:()=>quickBatches};
+ return {batches,deferred,refresh,completed,quickBatches:()=>quickBatches,rebalanced:()=>rebalanced};
 }

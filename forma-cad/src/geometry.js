@@ -42,11 +42,28 @@ function finiteValues(values,limit=Infinity){
  for(let i=0;i<values.length;i++)if(!Number.isFinite(values[i])||Math.abs(values[i])>limit)return false;
  return true;
 }
-function validateCadMesh({id,vertices,triangles}){
+function validateCadMesh({id,vertices,triangles},existing){
  if(typeof id!=='string'||!Array.isArray(vertices)||vertices.length>3000000||vertices.length%3||
-    !Array.isArray(triangles)||triangles.length>3000000||triangles.length%3||
-    !finiteValues(vertices,100000))throw Error('立体データが不正です');
+    !Array.isArray(triangles)||triangles.length>3000000||triangles.length%3)throw Error('立体データが不正です');
+ const positions=existing&&cadPosition(existing)?.array,indices=existing?.index?.array;
  const count=vertices.length/3;
+ // Check exact native doubles and indices while validating the source.
+ // A mismatch never shortens validation.
+ if(positions?.length===vertices.length&&indices?.length===triangles.length){
+  let same=true;
+  for(let i=0;i<vertices.length;i++){
+   const x=vertices[i];
+   if(!Number.isFinite(x)||Math.abs(x)>100000)throw Error('立体データが不正です');
+   if(!Object.is(x,positions[i]))same=false;
+  }
+  for(let i=0;i<triangles.length;i++){
+   const index=triangles[i];
+   if(!Number.isInteger(index)||index<0||index>=count)throw Error('立体データが不正です');
+   if(!Object.is(index,indices[i]))same=false;
+  }
+  return same;
+ }
+ if(!finiteValues(vertices,100000))throw Error('立体データが不正です');
  for(let i=0;i<triangles.length;i++){
   const index=triangles[i];
   if(!Number.isInteger(index)||index<0||index>=count)throw Error('立体データが不正です');
@@ -252,13 +269,16 @@ function* rebuildSteps(features,{onLegacyStep,retain,retainLink}={},sliced=false
  try{
   for(let i=0;i<features.length;i++){let f=features[i];
    if(f.cadResult)f={kind:'cadop',...f.cadResult};if(f.kind==='sketch'||f.kind==='plane'||f.kind==='referenceImage')continue;if(f.kind==='cadop'){f={...f,outputs:f.outputs.filter(o=>snapshots.get(o.id)===i)};
-    validateFeature(f,sliced?validateWhilePreparing:undefined);
+    validateFeature(f,sliced||retain?validateWhilePreparing:undefined);
     for(const id of f.remove){bodies.get(id)?.geometry?.dispose();bodies.delete(id);}
    for(const o of f.outputs){
-    if(sliced)validateCadMesh(o);
+    let checked=false;
+    const compare=g=>{checked=true;return validateCadMesh(o,g);};
+    const linked=links?.has(o.id);
+    const reference=!linked&&(lastBoolean.get(o.id)??-1)<i&&retain?.(o.id,f,o,compare);
+    if(!checked&&(sliced||retain))validateCadMesh(o);
     bodies.get(o.id)?.geometry?.dispose();
-    if(links?.has(o.id)){bodies.set(o.id,{pendingLink:true});continue;}
-    const reference=(lastBoolean.get(o.id)??-1)<i&&retain?.(o.id,f,o);
+    if(linked){bodies.set(o.id,{pendingLink:true});continue;}
     if(reference){bodies.set(o.id,{retained:true,reference,walls:[]});continue;}
     const b=new Brush(cadGeometry(o));b.updateMatrixWorld(true);bodies.set(o.id,b);
     if(sliced){

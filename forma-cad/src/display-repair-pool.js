@@ -77,7 +77,7 @@ const slot=({featureIndex,outputIndex})=>featureIndex+':'+outputIndex;
 
 // A free lane takes the next weighted group. Never split identical BReps
 // across engines. On a helper failure requeue just that batch locally.
-export async function runDisplayBatches(batches,count,local,remote,makeLane=remoteLane,refresh){
+export async function runDisplayBatches(batches,count,local,remote,makeLane=remoteLane,refresh,completed){
  let cursor=0,fallbacks=0;
  const results=new Array(batches.length),failed=[];
  const concurrency=Math.min(count,batches.length);
@@ -96,6 +96,9 @@ export async function runDisplayBatches(batches,count,local,remote,makeLane=remo
      }
     }else{
      results[i]=await local(batch);
+    }
+    completed?.(batch,results[i]);
+    if(!child){
      // Let pending replies run even when each individual job is short.
      if(concurrency>1&&cursor<batches.length)await (globalThis.scheduler?.yield?.()??new Promise(resolve=>setTimeout(resolve,0)));
     }
@@ -149,12 +152,12 @@ export async function verifyDisplay(entries,spec,progress,{store=displayStore,ha
  const count=early?displayLanes(pending,hardware):1;
  const costs=displayWorkCosts(entries,plan,await prior);
  const grouped=groupDisplayPlacements(pending);
- const {batches,deferred,refresh,quickBatches}=early
-  ?scheduleDisplay(grouped,count,costs.cost,getView||(()=>spec.view),!!notify)
+ const {batches,deferred,refresh,quickBatches,completed,rebalanced}=early
+  ?scheduleDisplay(grouped,count,costs.cost,getView||(()=>spec.view),!!notify,costs)
   :{batches:grouped.length?[grouped]:[],deferred:0};
  let current=reusedParts;
  const next=()=>progress?.({stage:'保存された面の表示を確認しています',current:++current,total:entries.length});
- const options={prepareSave:early?false:spec.prepareSave,measure:!!plan};
+ const options={prepareSave:early?false:spec.prepareSave,measure:!!plan||count>1};
  let ready=false;
  const local=async batch=>{
   if(!ready){
@@ -178,7 +181,7 @@ export async function verifyDisplay(entries,spec,progress,{store=displayStore,ha
   current+=batch.length-1;next();
   return result;
  };
- const {results,lanes,fallbacks}=await runDisplayBatches(batches,count,local,receive,delegate?()=>delegate:remoteLane,refresh);
+ const {results,lanes,fallbacks}=await runDisplayBatches(batches,count,local,receive,delegate?()=>delegate:remoteLane,refresh,completed);
  const observations=costs.observations(results);
  const saveCosts=ticket&&store.updateCosts&&observations.length
   ?optionalStore(()=>store.updateCosts(ticket.revision,observations),300):null;
@@ -193,7 +196,7 @@ export async function verifyDisplay(entries,spec,progress,{store=displayStore,ha
  }
  const transferred=await prepareRepairTransfer({
   records,checked:entries.length,warnings,compacted:results[0]?.compacted,
-  reusedParts,residentParts,placedParts:results.reduce((n,r)=>n+(r.placedParts||0),0),lanes,batches:batches.length,quickBatches:quickBatches?.()||0,fallbacks,learnedParts:costs.learned(),deferredParts:deferred
+  reusedParts,residentParts,placedParts:results.reduce((n,r)=>n+(r.placedParts||0),0),lanes,batches:batches.length,quickBatches:quickBatches?.()||0,rebalancedBatches:rebalanced?.()||0,fallbacks,learnedParts:costs.learned(),deferredParts:deferred
  },ticket,store,plan);
  await saveCosts;
  return receipts?receipts.finish(transferred,records):omitResidentMeshes(transferred,spec.available);

@@ -168,6 +168,17 @@ export function createBodyBatches(parent,{request=()=>{},schedule=afterPaint}={}
   for(const b of batches)b.dispose();
   batches=[];preserved=0;
  }
+ // A replacement can arrive while other groups are still being drawn.
+ // Drop only its group before disposing the old buffers. An interrupted
+ // scan will resume from the preserved groups at the next prepare().
+ function invalidate(mesh){
+  if(cancel)stop();
+  const i=batches.findIndex(b=>b.members.some(member=>member.mesh===mesh));
+  if(i<0)return;
+  const [removed]=batches.splice(i,1);
+  removed.dispose();
+  drawn=0;preserved=batches.length;
+ }
  // Keep complete groups live while other parts are rebuilt. Invalidate a
  // group before any mesh or line it references is removed or disposed.
  function retain(live){
@@ -228,5 +239,5 @@ export function createBodyBatches(parent,{request=()=>{},schedule=afterPaint}={}
    for(const [mesh,mask] of hidden)mesh.layers.mask=mask;
   }
  }
- return {prepare,retain,reset,render,get preserved(){return preserved;},get count(){return drawn;},get groups(){return batches.length;}};
+ return {prepare,retain,invalidate,reset,render,get preserved(){return preserved;},get count(){return drawn;},get groups(){return batches.length;}};
 }

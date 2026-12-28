@@ -21,10 +21,10 @@ function matchesArray(source,target,cast=false){
  for(let i=0;i<source.length;i++)if(!Object.is(cast?Math.fround(source[i]):source[i],target[i]))return false;
  return true;
 }
-function matchesOutput(g,o){
+function matchesOutput(g,o,compare){
  if(g.userData.cadCoordinatePrecision!==(o.cadCoordinatePrecision===true)||
     !sameValue(o.faceGroups,g.userData.faceGroups)||!sameValue(o.planarFaces,g.userData.planarFaces))return false;
- if(!matchesArray(o.vertices,cadPosition(g).array)||!matchesArray(o.triangles,g.index?.array))return false;
+ if(compare?!compare(g):(!matchesArray(o.vertices,cadPosition(g).array)||!matchesArray(o.triangles,g.index?.array)))return false;
  if(!Array.isArray(o.normals))return g.userData.derivedCadNormals===true;
  return o.normals.length===o.vertices.length&&matchesArray(o.normals,g.attributes.normal?.array,true);
 }
@@ -37,7 +37,7 @@ export function preparedBodies(meshes,contextFor,required){
   if(canReuseBodyRender(mesh.userData.renderSource,g,ctx))return g;
  }
  return {
-  retain:(id,feature,output)=>reusable(id,g=>output?matchesOutput(g,output):primitive.get(g)===simpleKey(feature)),
+  retain:(id,feature,output,compare)=>reusable(id,g=>output?matchesOutput(g,output,compare):primitive.get(g)===simpleKey(feature)),
   // Called only after the source (and every ancestor) was retained.
   retainLink:(id,spec)=>reusable(id,g=>links.get(g)===JSON.stringify(spec))
  };

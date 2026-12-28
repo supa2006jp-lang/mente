@@ -1,4 +1,5 @@
-import {transferDocument,restoreLoadedBuffers} from './document-transfer.js';
+import {runIdleSteps} from './idle-compression.js';
+import {transferDocument,transferSteps,restoreLoadedBuffers} from './document-transfer.js';
 import {bindDisplayInputs,takeDisplayInput} from './display-input.js';
 import {liveCadOutputs} from './project-display-data.js';
 import {displayMemory} from './display-memory.js';
@@ -11,7 +12,7 @@ import {measureWork} from './work-timings.js';
 
 // Keep a large draft compression from delaying a foreground file operation.
 const client=()=>jobWorker(()=>versionedWorker('document-worker.js'),{timeout:180000,idle:45000});
-const drafts=client(),files=client(),saves=createSavePlanner();
+const drafts=client(),files=client(),saves=createSavePlanner({roundTrip:true});
 let releaseSave;
 const supported=()=>typeof window!=='undefined'&&typeof Worker==='function';
 async function perform(worker,payload,local){
@@ -36,6 +37,33 @@ export function decodeProjectDocument(text,options){
   return result;
  });
 }
+function expireSave(){
+ clearTimeout(releaseSave);
+ releaseSave=setTimeout(()=>saves.clear(),45000);
+}
+
+// A speculative compression uses the same versioned fragments as a real
+// save. Never fall back to running it synchronously on the UI thread.
+export async function prepareLightweightArchive(document,preview,signal){
+ if(!supported()||typeof CompressionStream!=='function')return false;
+ const data=preview?{...document,preview}:document;
+ const plan=await runIdleSteps(saves.prepareSteps(data),signal);
+ if(!plan)return false;
+ const packet=await runIdleSteps(transferSteps({action:'encode',...plan.job,
+  options:{compress:true,download:true,allowBlobOnly:true}}),signal);
+ signal.throwIfAborted();
+ try{
+  const result=await files.run(()=>packet,{signal});
+  plan.commit(result);
+  expireSave();
+  return !!(result.compressed&&result.savedToken&&result.blob);
+ }catch{
+  // An aborted worker may have discarded its old base. Its next request
+  // must either contain all data or go through the full-document retry.
+  plan.commit(null);
+  return false;
+ }
+}
 export function encodeProjectDocument(document,{draft=false,...options}={}){
  return measureWork(draft?'下書きの自動保存':options.compress?'軽量保存の準備':'ファイル保存の準備',async()=>{
   if(!supported()||options.documentOnly)return encode(document,options);
@@ -46,8 +74,7 @@ export function encodeProjectDocument(document,{draft=false,...options}={}){
   if(draft)return full();
   const plan=saves.prepare(data);
   if(!plan)return full();
-  clearTimeout(releaseSave);
-  releaseSave=setTimeout(()=>saves.clear(),45000);
+  expireSave();
   const result=await perform(files,{action:'encode',...plan.job,options:settings},()=>encode(data,settings));
   plan.commit(result);
   return result.needFull?full():result;

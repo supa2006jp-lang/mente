@@ -20,8 +20,8 @@ import {runOperation,runOperationSteps} from './kernel.js';
 import {PhaseTimings,withPhaseTimings,barrierTimingRequest} from './phase-timings.js';
 import {cancelledCadJob} from './cad-steps.js';
 import {finishCoilSteps} from './coil-motion-pool.js';
-let ready=null,queue=Promise.resolve(),stlSession=null,activeSupport=null;
-function initialize(){return ready||(ready=fetch(new URL('replicad_single.wasm',self.location.href)).then(response=>{if(!response.ok)throw Error('CADエンジンを取得できませんでした');return response.arrayBuffer();}).then(wasmBinary=>init({wasmBinary})).then(setOC).catch(e=>{ready=null;throw e;}));}
+let ready=null,initialized=false,queue=Promise.resolve(),stlSession=null,activeSupport=null;
+function initialize(){return ready||(ready=fetch(new URL('replicad_single.wasm',self.location.href)).then(response=>{if(!response.ok)throw Error('CADエンジンを取得できませんでした');return response.arrayBuffer();}).then(wasmBinary=>init({wasmBinary})).then(oc=>{setOC(oc);initialized=true;}).catch(e=>{ready=null;throw e;}));}
 async function coilOperation(steps,phases,progress){
  return finishCoilSteps(steps,progress,{advance:(method,value)=>withPhaseTimings(phases,()=>steps[method](value))});
 }
@@ -41,6 +41,12 @@ async function supportPreview(steps,job,phases){
 }
 let activeDisplay;
 self.onmessage=({data})=>{
+ if(data.type==='primeDisplayEngine'){
+  // Leave the request queue free for receipt-only opens. initialize()
+  // shares the promise and clears it on failure for a real request to retry.
+  initialize().catch(()=>{});
+  return;
+ }
  if(data.type==='displayView'){
   if(activeDisplay?.id===data.id)activeDisplay.view=data.view;
   return;
@@ -82,14 +88,14 @@ self.onmessage=({data})=>{
    self.postMessage({id:data.id,result:await simplifyStlImport(stlSession,data.spec,progress)});return;
   }
   const ensureReady=()=>{
-   if(!ready)progress({stage:'CADエンジンを準備しています'});
+   if(!initialized)progress({stage:'CADエンジンを準備しています'});
    return initialize();
   };
   if(data.spec?.type!=='repairProjectDisplay')await ensureReady();
   if(data.type==='displayShard'||data.spec?.type==='repairProjectDisplay'){
    const job=activeDisplay={id:data.id,view:data.spec?.view};
    try{
-    const engineWarm=!!ready;
+    const engineWarm=initialized;
     const result=data.type==='displayShard'
      ?await prepareRepairTransfer(data.stream?
       await streamDisplayEntries(data.displayEntries,null,{measure:true},entry=>sendDisplayPart(progress,entry)):
@@ -97,7 +103,7 @@ self.onmessage=({data})=>{
      :await verifyDisplay(data.displayEntries??liveCadOutputs(data.features),data.spec,progress,{ensureReady,getView:()=>job.view});
     if(data.spec?.type==='repairProjectDisplay'&&!result.needDisplayGeometry){
      result.engineWarm=engineWarm;
-     result.engineBytes=ready?getOC().wasmMemory?.buffer?.byteLength||getOC().HEAPU8?.byteLength||0:0;
+     result.engineBytes=initialized?getOC().wasmMemory?.buffer?.byteLength||getOC().HEAPU8?.byteLength||0:0;
     }
     self.postMessage({id:data.id,result},repairBuffers(result.packed));
    }finally{activeDisplay=null;}

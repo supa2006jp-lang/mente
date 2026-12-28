@@ -76,7 +76,7 @@ import {createBodyRenameDialog} from './body-rename-dialog.js';
 import {volumeColorRecords,volumeParts} from './volume-colors.js';
 import {setVolumeDisplay,volumeDisplayMeshes,volumeSurfaceParts} from './volume-color-view.js';
 import {bodyPaint,facePaintReference,prepareBodyPaint,samePaintedFace} from './body-face-paint.js';
-import {syncBodyPaintRender} from './body-paint-render.js';
+import {planPaintEdit,syncBodyPaintRender} from './body-paint-render.js';
 import {createAutoColorDialog,createBodyColorDialog} from './body-color-dialog.js';
 import {automaticColorPlan} from './automatic-body-colors.js';
 import {colorChoiceLabel,colorChoiceRgb,isClearColor} from './color-choice.js';
@@ -189,7 +189,7 @@ import {projectedLimits,dragPosition} from './split-position.js';
 import {installSplitControls} from './split-position-controls.js';
 import {installDimensionExpressions} from './dimension-expression-input.js';
 let namedDimensions=readNamedDimensions();
-let projectDrafts=null;
+let projectDrafts=null,idleArchive=null;
 const formulaHistory=new WeakMap();
 const dimensionHistory=new WeakMap(),workflowHistory=new WeakMap(),dimensionBindings=new Map();
 function dimensionInputKey(input){
@@ -351,6 +351,7 @@ import {accelerateMeshPicking} from './mesh-picking.js';
 import {pickBodies,indexBodyCollection,invalidateBodyIndex} from './body-picking.js';
 import {nearbyPoints} from './screen-locality.js';
 import {ownedProjectCopy} from './document-history.js';
+import {prepareSmallDetails,smallOutlineBytes} from './viewport-details.js';
 import {detailConcurrency,runDetailQueue} from './detail-queue.js';
 import {hasSavedViewport} from './viewport-persistence.js';
 import {adaptiveDisplay} from './viewport-resolution.js';
@@ -518,7 +519,8 @@ import {createThreadDisplayTool} from './thread-display-tool.js';
 let threadDisplayTool=null;
 import {createProjectFileTarget} from './project-file-target.js';
 import {projectLibraryEntry} from './project-library-store.js';
-import {encodeProjectDocument,decodeProjectDocument,displayVerification,restoredDisplay} from './document-jobs.js';
+import {createIdleCompression,canPrepareArchive} from './idle-compression.js';
+import {prepareLightweightArchive,encodeProjectDocument,decodeProjectDocument,displayVerification,restoredDisplay} from './document-jobs.js';
 import {createProjectCompactor} from './project-compact.js';
 import {createProjectSaveName,exportFileStem} from './project-save-name.js';
 const askProjectSaveName=createProjectSaveName();
@@ -556,7 +558,7 @@ function rebuildDisplay(input,allow=true,required,openingIds){
   // A file switch never inherits primitive or link history. Check the
   // geometry and appearance of each verified native output independently.
   const {retain}=plan;
-  return legacyRebuild.build(input,{retain:(id,f,o)=>o&&openingIds.has(id)?retain(id,f,o):undefined});
+  return legacyRebuild.build(input,{retain:(id,f,o,compare)=>o&&openingIds.has(id)?retain(id,f,o,compare):undefined});
  }
  return legacyRebuild.build(input,plan);
 }
@@ -1276,6 +1278,7 @@ function renderBodies(next,options){
  return measureWork('ボディの表示',()=>renderBodyMeshes(next,options));
 }
 function renderBodyMeshes(next,{colorFeatures=features,progressive=false,displayStream}={}){
+ delete host.dataset.paintOnly;
  requestViewportRender();
  clearSketchSnapChoice();extrusionBoundaryFeedback.clear();extrusionResultCache.clear();fastExtrusionPreview.clear();unextrudedPreview.clear();sectionControl?.beforeModelChange();workspaceImprovements?.beforeModelChange();selectionPicker?.close();printQuality?.invalidate();bodyDisplay?.stopExploded(true);const materialVolumes=volumeColorRecords(colorFeatures),splitStyles=sectionBodyStyles(colorFeatures),appearance=bodyAppearances(colorFeatures),faceColors=faceColorsByBody(colorFeatures),qrDisplays=qrBodyDisplays(colorFeatures);fragmentSelection=null;clearBodySelection();clearFaceSelection();
  invalidateBodyIndex(meshes);
@@ -1344,13 +1347,22 @@ function renderBodyMeshes(next,{colorFeatures=features,progressive=false,display
    edges.visible=showEdges;mesh.add(edges);setVolumeDisplay(mesh,materialVolumes.get(id));syncBodyPaintRender(mesh);mesh.userData.renderDetailReady=true;
   };
   const background=progressive&&denseBody(geometry);
-  const prepare=lane=>{
+  const prepare=(lane,outline)=>{
    if(signal.aborted||mesh.geometry!==geometry||mesh.userData.renderDetailReady)return;
    const cached=detailIndex?.find(geometry,faceted);
    if(!cached&&background)return prepareDetail(geometry,faceted,signal,Math.floor(lane/readWidth),readWidth>1).then(addDetail);
-   addDetail(cached);
+   addDetail(cached||outline);
   };
   const task={mesh,run:prepare,bytes:background?geometry.attributes.position.array.byteLength*4+(geometry.index?.array.byteLength||0):0};
+  if(progressive&&!background&&next.size>=6&&typeof Worker!=='undefined'){
+   task.smallBytes=smallOutlineBytes(geometry);
+   task.cached=()=>{
+    if(mesh.geometry!==geometry||mesh.userData.renderDetailReady)return true;
+    const record=detailIndex?.find(geometry,faceted);
+    if(!record)return false;
+    addDetail(record);return true;
+   };
+  }
   const native=bodyRecords.get(id)?.output;
   const eligible=displayStream&&!displayStream.resident?.has(id)&&native?.brep&&!faceted&&!context.faceColors?.length&&!context.qr&&!context.volumes;
   const held=eligible&&displayStream.register(id,task,async(data,lane,apply,detail)=>{
@@ -1361,7 +1373,7 @@ function renderBodyMeshes(next,{colorFeatures=features,progressive=false,display
     return apply(()=>{
      if(meshes.get(id)!==mesh||mesh.geometry!==geometry||mesh.children.some(o=>!o.isLineSegments))return false;
      const snapshot=captureBodyRenderSource(g,context);
-     bodyBatches.reset();
+     bodyBatches.invalidate(mesh);
      for(const child of [...mesh.children])disposeObject(child);
      mesh.geometry=g;mesh.userData.renderSource=snapshot;mesh.userData.renderDetailReady=false;
      geometry.dispose();
@@ -1374,7 +1386,9 @@ function renderBodyMeshes(next,{colorFeatures=features,progressive=false,display
    }finally{if(mesh.geometry!==g)g.dispose();}
   });
   if(!held){
-   if(background||progressive===true)detailQueue.push(task);
+   // Primitive-only projects do not have a native verification pass.
+   // Still queue large sets of their small outlines when opening a file.
+   if(background||progressive===true||task.smallBytes&&next.size>=30)detailQueue.push(task);
    else prepare();
   }
   modelGroup.add(mesh);mesh.userData.bodyNumber=meshes.size+1;meshes.set(id,mesh);triangles+=(mesh.geometry.index?.count??mesh.geometry.attributes.position.count)/3;
@@ -1394,13 +1408,16 @@ function renderBodyMeshes(next,{colorFeatures=features,progressive=false,display
   const advance=async()=>{
    readWidth=await stored?(capacity>1?3:2):1;
    if(detailRevision!==projectDetailRevision||signal.aborted)return;
+   const onError=error=>notify('辺の表示を準備できませんでした。'+error.message);
+   const small=detailQueue.filter(task=>task.smallBytes).length>=4;
    await runDetailQueue(detailQueue,{
     lanes:capacity*readWidth,
+    smallGroup:small?(tasks,lane)=>prepareSmallDetails(tasks,signal,Math.floor(lane/readWidth),onError):null,
     signal,order(added){
      const picked=selectionBodyIds(),stamp=detailOrder(camera,picked);
      if(lastOrder!==stamp){prioritizeDetails(detailQueue,added,camera,picked);lastOrder=stamp;}
     },
-    onError:error=>notify('辺の表示を準備できませんでした。'+error.message),
+    onError,
     progress(done){
      requestViewportRender();
      if(done<detailQueue.length)host.dataset.projectDetail=done+'/'+detailQueue.length;
@@ -1512,6 +1529,41 @@ function openBodyColors(ids,focusId){
  }});
 }
 
+function applyPaintOnly(next){
+ if(!featureEnabled('incrementalDisplay')||stage!=='model'||host.dataset.projectDetail||
+    bodyDisplay?.exploded||[...meshes.values()].some(m=>!m.userData.renderDetailReady))return false;
+ const before=features,changes=planPaintEdit(before,next,meshes);
+ if(!changes)return false;
+ const split=sectionBodyStyles(next);
+ past.push(historySnapshot());if(past.length>40)past.shift();future=[];
+ sectionControl?.beforeModelChange();workspaceImprovements?.beforeModelChange();selectionPicker?.close();
+ closeSolidFaceMenu();clearBodySelection();clearFaceSelection();clearEdgeSelection();
+ selectedSurface=selectedFace=selectedBody=fragmentSelection=null;
+ $('measurement').hidden=true;printQuality?.invalidate();invalidateBodyIndex(meshes);
+ features=next;
+ for(const {id,mesh,appearance,plan} of changes){
+  if(plan){
+   bodyBatches.invalidate(mesh);
+   const previous=mesh.geometry;
+   mesh.geometry=plan.apply();
+   if(mesh.geometry!==previous){
+    previous.dispose();
+    if(!prepareDrawIndex(mesh,detailController.signal,(body,level)=>{
+     displayLevels.install(body,level);requestViewportRender();
+    }))accelerateMeshPicking(mesh);
+   }
+  }
+  mesh.userData.bodyAppearance=appearance;
+  displayBodyColor(mesh,appearance,split.get(id)?.color);
+ }
+ modified=true;
+ indexBodyCollection(meshes,()=>!bodyDisplay?.exploded);
+ bodyBatches.prepare(meshes.values());displayLevels.prepare(meshes.values());
+ host.dataset.paintOnly=String(changes.length);
+ sectionControl?.refresh();renderTree();requestViewportRender();
+ solidContinuation?.committed(before,true);
+ return true;
+}
 function openFaceColors(){
  if(stage!=='model'||!canSwitchSketchNumber())return;
  const original=features,targets=[];
@@ -1533,8 +1585,10 @@ function openFaceColors(){
    let next=features;
    for(const {id,reference} of targets)next=setBodyFaceColor(next,id,reference,color,samePaintedFace);
    if(next===features)return;
-   if(legacyRebuild.missing(next))await prepareLegacyForUI(next);
-   setProject(next);
+   if(!applyPaintOnly(next)){
+    if(legacyRebuild.missing(next))await prepareLegacyForUI(next);
+    setProject(next);
+   }
    notify(color===null?'面をボディの色に戻しました。':'選択した面の色を変更しました。');
   }catch(error){notify(appErrorMessage(error));}
  }});
@@ -2879,6 +2933,7 @@ function renderProjectSaveStatus(){
  const configured=projectFileTarget.hasTarget,value=configured?'上書き先設定済み':'上書き先未指定';
  if(target.textContent!==value)target.textContent=value;target.dataset.configured=String(configured);
  projectDrafts?.observe();
+ scheduleArchive();
  target.title=configured?projectFileName+' に上書き保存できます。':'「上書き保存」の初回に保存先を選択してください。';
 }
 function attachProjectFile({name='design.forma.json',handle=null,file=null,libraryId=null,loaded=false,compressed=false}={}){
@@ -2941,11 +2996,11 @@ const projectLoadPreview=createProjectLoadPreview({
 });
 function displayStatistics(repair,verified=false){
  return {count:repair.records.length,warnings:repair.warnings,reusedParts:repair.reusedParts||0,
-  placedParts:repair.placedParts||0,routedParts:repair.routedParts||0,engineWarm:!!repair.engineWarm,engineBytes:repair.engineBytes||0,quickBatches:repair.quickBatches||0,
+  placedParts:repair.placedParts||0,routedParts:repair.routedParts||0,engineWarm:!!repair.engineWarm,engineBytes:repair.engineBytes||0,quickBatches:repair.quickBatches||0,rebalancedBatches:repair.rebalancedBatches||0,
   lanes:repair.lanes||0,batches:repair.batches||0,reusedPackets:repair.reusedPackets||0,residentParts:repair.residentParts||0,
   learnedParts:repair.learnedParts||0,deferredParts:repair.deferredParts||0,fallbacks:repair.fallbacks||0,wholeFile:!!verified};
 }
-import {displayEngineIdleMs,canKeepDisplayEngine,cancelDisplayVerification} from './display-engine.js';
+import {displayEngineIdleMs,canKeepDisplayEngine,cancelDisplayVerification,prewarmDisplayEngine} from './display-engine.js';
 const projectDisplayVerifier=new KernelClient(undefined,{idleTimeoutMs:displayEngineIdleMs});
 document.addEventListener('visibilitychange',()=>{if(document.hidden)projectDisplayVerifier.releaseIfIdle();});
 async function verifyLoadedProjectDisplay(original,displayCheck,stream,source=original){
@@ -3035,6 +3090,7 @@ async function verifyLoadedProjectDisplay(original,displayCheck,stream,source=or
  }catch(error){if(error.code!=='cancelled'&&current())notify('保存された面の表示確認を完了できませんでした。');}
  finally{
   finishPreparation();
+  if(current()){idleArchive?.cancel();scheduleArchive();}
   if(stream){
    if(!settled&&!signal.aborted){
     await stream.settle({fallback:true});
@@ -3046,6 +3102,7 @@ async function verifyLoadedProjectDisplay(original,displayCheck,stream,source=or
 }
 const readProjectForPreview=text=>readProjectDocument(text,{deferDisplay:true});
 async function readProjectDocument(text,{deferDisplay=false}={}){
+ idleArchive?.cancel();
  const {document:documentData,compressed,displayKey,draftSource}=(typeof text==='string'||text instanceof Blob)?await decodeProjectDocument(text,{draftSource:deferDisplay}):{document:text,compressed:false},validated=validateProject(documentData);let supportFailure=null,supportFailureWarning='';
  try{if(documentData?.failure?.editing?.support)supportFailure=(await import('./print-support-failure.js')).printSupportFailureFromDocument(documentData);}catch(error){supportFailureWarning=error.message;}
  const {progressive,hasNative}=projectDisplayPlan(validated);
@@ -3092,21 +3149,56 @@ async function readProjectDocument(text,{deferDisplay=false}={}){
 const projectLibrary=createProjectLibrary({parse:readProjectForPreview,onChoose:item=>projectLoadPreview.show(item),getRevision:()=>toolCancelRevision,getModified:()=>modified});
 $('load-images').onclick=()=>{projectLoadPreview.cancel();projectLibrary.open();};
 const savedView=createProjectPreviewCache();
-async function captureSavePreview(){
- motionQuality.restore();
- try{return await savedView.get({renderer,camera,meshes:meshes.values(),sketches:sketchGroup.children,asyncRead:true});}
- catch(error){console.warn('モデル画像を保存できませんでした',error);return null;}
+function scheduleArchive(){
+ if(!idleArchive||projectSaving||projectFileTarget.busy)return;
+ if(!features.length||document.hidden||projectSavedAt&&projectFileCompressed&&!modified){
+  idleArchive.cancel();return;
+ }
+ idleArchive.schedule(features,projectDocumentRevision,projectSessionRevision(),modified,namedDimensions);
 }
-async function projectSaveSnapshot({compress=projectFileCompressed,documentOnly=false,download=false}={}){
- setWorkflowHiddenBodies([...hiddenBodies],{silent:true});
+if(typeof Worker==='function'&&typeof CompressionStream==='function'){
+ idleArchive=createIdleCompression({
+  ready:()=>!document.hidden&&!projectSaving&&!projectFileTarget.busy&&stage==='model'&&
+   !host.dataset.projectDetail&&!projectDisplayVerifier.pending.size&&!kernelClient.pending.size&&
+   !document.querySelector('dialog[open]')&&!moveTool?.active&&!color3mfBusy&&!stlExportBusy,
+  prepare:signal=>canPrepareArchive(features)&&!liveLinkedCopies(features).size&&
+   projectSaveSnapshot({compress:true,download:true,idleSignal:signal}),
+  report:state=>{if(state)host.dataset.archivePreparation=state;else delete host.dataset.archivePreparation;}
+ });
+ for(const event of ['pointerdown','keydown','wheel'])window.addEventListener(event,idleArchive.touch,{capture:true,passive:true});
+ document.addEventListener('visibilitychange',()=>document.hidden?idleArchive.cancel():scheduleArchive());
+ window.addEventListener('pagehide',idleArchive.cancel);
+}
+
+async function captureSavePreview(idleSignal){
+ motionQuality.restore();
+ try{return await savedView.get({renderer,camera,meshes:meshes.values(),sketches:sketchGroup.children,asyncRead:true,idleSignal});}
+ catch(error){if(!idleSignal)console.warn('モデル画像を保存できませんでした',error);return null;}
+}
+async function projectSaveSnapshot({compress=projectFileCompressed,documentOnly=false,download=false,idleSignal}={}){
+ if(idleSignal)idleSignal.throwIfAborted();
+ else{
+  await idleArchive?.foreground(compress&&!documentOnly);
+  setWorkflowHiddenBodies([...hiddenBodies],{silent:true});
+ }
  const sessionRevision=projectSessionRevision(),sculptSnapshot=publicSculpt?.capture();
  const source=features,dimensions=namedDimensions,drawing=drawingController?.getState()||null,measurements=dimensionMeasure?.getState()||null,documentRevision=projectDocumentRevision,drawingText=JSON.stringify(drawing),measurementsText=JSON.stringify(measurements);
- const preview=captureSavePreview();
+ let preview=idleSignal?null:captureSavePreview();
  let savedFeatures=source;
  if(liveLinkedCopies(source).size){const snapshot=await kernelClient.run(source,{type:'snapshotLinkedCopies'});savedFeatures=withLinkedSnapshots(source,snapshot.outputs);}
- try{savedFeatures=await projectCompactor.compact(savedFeatures);}catch(error){if(error.code==='cancelled')throw error;console.warn('保存データの最適化を省略し、元のデータを保存します',error);}
+ try{savedFeatures=await projectCompactor.compact(savedFeatures,{preparedOnly:!!idleSignal});}catch(error){if(idleSignal||error.code==='cancelled')throw error;console.warn('保存データの最適化を省略し、元のデータを保存します',error);}
+ if(!savedFeatures)return false;
+ if(idleSignal){
+  await (globalThis.scheduler?.yield?.()??new Promise(resolve=>setTimeout(resolve,0)));
+  idleSignal.throwIfAborted();
+  preview=captureSavePreview(idleSignal);
+ }
  const sculptDraft=await portableSculptDraft(sculptSnapshot?.draft,{features:source,namedDimensions:dimensions},{features:savedFeatures,namedDimensions:dimensions});
  const data={format:'forma-cad',version:1,units:'mm',features:savedFeatures,drawing,measurements,...await portableProjectSessionFields(sculptDraft,{features:source,namedDimensions:dimensions},{features:savedFeatures,namedDimensions:dimensions},{chat:!publicSculpt}),...(Object.keys(dimensions).length?{namedDimensions:dimensions}:{})};
+ if(idleSignal){
+  const image=await preview;
+  return !!image&&prepareLightweightArchive(data,image,idleSignal);
+ }
  const encoded=await encodeProjectDocument(data,{compress,documentOnly,download,allowBlobOnly:!documentOnly,pendingPreview:preview});
  const previewImage=await preview;
  return {...encoded,data:{next:savedFeatures,preview:previewImage},source,dimensions,drawingText,measurementsText,documentRevision,sculptSnapshot,sessionRevision};
@@ -3156,6 +3248,7 @@ async function previewProjectFile(file,handle,request,read){
  try{
   assertProjectBytes(file.size,'ファイル');
   if(request!==toolCancelRevision||read!==projectReadRevision)return;
+  prewarmDisplayEngine(projectDisplayVerifier,file);
   const [data,{id:libraryId}]=await Promise.all([readProjectForPreview(file),projectLibraryEntry({name:file.name,blob:file})]);
   if(request!==toolCancelRevision||read!==projectReadRevision)return;
   projectLoadPreview.show({file,handle,libraryId,...data,modified,request,read});
@@ -3396,7 +3489,8 @@ function modelFourColorOutput(label,ids,original,valid){
   try{
    const next=applyModelPalette(original,bodies,palette,bodyColors,partPaint,filaments,refinedSources,brushBases);
    if(next===original)return;
-   setProject(next,{progressive:true});notify(count+'色の配色をモデルに適用しました。');
+   if(!applyPaintOnly(next))setProject(next,{progressive:true});
+   notify(count+'色の配色をモデルに適用しました。');
   }catch(error){notify('色を変更できませんでした。'+error.message);}
  }});
 }

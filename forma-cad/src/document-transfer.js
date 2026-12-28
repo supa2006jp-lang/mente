@@ -22,11 +22,17 @@ export function meshPacket(values,indices){
 
 // Transfer only new temporary buffers. The active model, comparison snapshot,
 // draft fallback and undo history retain their arrays even if the job fails.
-export function transferDocument(payload){
+export function transferDocument(payload){return transferSteps(payload,false).next().value;}
+export function* transferSteps(payload,sliced=true){
  if(!Array.isArray(payload.document?.features))return {payload};
  const {features,buffers}=separateMeshBuffers(payload.document.features);
  const transfer=[],chunks=[],copies=new Map();
+ const owned=payload.parts?.buffers&&new Set(payload.parts.buffers);
  for(const [owner,key,value] of buffers){
+  if(owned?.has(value)){
+   if(!copies.has(value)){copies.set(value,value);transfer.push(value.buffer);}
+   chunks.push([owner,key,value]);continue;
+  }
   if(!Array.isArray(value)){owner[key]=value;continue;}
   let data=copies.get(value);
   if(!data){
@@ -35,6 +41,7 @@ export function transferDocument(payload){
    copies.set(value,data);transfer.push(data.buffer);
   }
   chunks.push([owner,key,data]);
+  if(sliced)yield;
  }
  if(!chunks.length)return {payload};
  return {payload:{...payload,document:{...payload.document,features},chunks},transfer};
