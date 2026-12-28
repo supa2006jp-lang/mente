@@ -1447,17 +1447,23 @@ class MaintenanceStore {
         };
         // Apply the same history migrations to live records, import-undo copies and their reference signatures.
         const normalizeReplacements = item => (item?.replacedParts || []).forEach(part => normalize(part, 'part'));
+        (department.partsMaster || []).forEach(item => normalize(item, 'master'));
+        const capturePrice = MaintenanceStore.historyPriceRecorder(department);
         const record = item => {
             repairReportType?.(item);
             normalizeReplacements(item);
+            capturePrice(item);
         };
         (department.history || []).forEach(record);
-        (department.partsMaster || []).forEach(item => normalize(item, 'master'));
         (department.partOrders || []).forEach(item => normalize(item, 'order'));
         (department.partStockMovements || []).forEach(item => normalize(item, 'movement'));
         for (const log of department.historyImportLogs || []) {
             const undo = log.undo; if (!undo) continue;
             (undo.records || []).forEach(record);
+            if (Array.isArray(undo.corrections)) for (const change of undo.corrections) {
+                capturePrice(change?.before);
+                capturePrice(change?.after);
+            }
             for (const kind of ['machines', 'partsMaster']) for (const change of undo[kind] || []) {
                 if (kind === 'partsMaster') { normalize(change.before, 'master'); normalize(change.after, 'master'); }
                 if (typeof change.references === 'string') {
@@ -1467,8 +1473,8 @@ class MaintenanceStore {
                             for (const [collection, item] of references) {
                                 if (collection === 'stock') normalize(item, 'movement');
                                 else {
-                                    if (collection === 'history') repairReportType?.(item);
-                                    normalizeReplacements(item);
+                                    if (collection === 'history') record(item);
+                                    else normalizeReplacements(item);
                                     (item?.parts || []).forEach(part => normalize(part, 'part'));
                                 }
                             }
@@ -2445,6 +2451,40 @@ class MaintenanceStore {
 
     // This index lives for one render or calculation only. Exact physical cards take
     // precedence over normalized spellings and aliases, as in getPartMaster.
+    // A blank price is unknown. Zero explicitly recorded on a report or price list is a valid price.
+    static confirmedPrice(value) {
+        if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : null;
+        const raw = typeof value === 'string' ? value.trim() : '';
+        return /^\d+(?:\.\d+)?$/.test(raw) && Number.isFinite(Number(raw)) ? Number(raw) : null;
+    }
+
+    static reportPartPrice(part, master) {
+        if (part?.stockCondition === 'used') return 0;
+        if (master?.price === 0 && master.priceRaw === '') return null;
+        const price = MaintenanceStore.confirmedPrice(master?.price);
+        if (price == null) return null;
+        const factor = MaintenanceStore.partUnitFactor(part?.unit || '個', master.unit);
+        if (factor == null) return null;
+        const result = MaintenanceStore.scalePartMeasurement(price, factor);
+        return Number.isFinite(result) ? result : null;
+    }
+
+    // Pre-existing reports lack a purchase price. Freeze only a compatible, known fallback.
+    // Build the index lazily so departments with all prices set require no lookups.
+    static historyPriceRecorder(department) {
+        let index;
+        return record => {
+            if (!Array.isArray(record?.replacedParts)) return;
+            for (const part of record.replacedParts) {
+                if (!part?.name || (part.price != null && String(part.price).trim() !== '')) continue;
+                if (part.stockCondition === 'used') { part.price = 0; continue; }
+                index ??= MaintenanceStore.indexPartCards((department.partsMaster || []).filter(p => p?.name));
+                const price = MaintenanceStore.reportPartPrice(part, index.lookup(part.name, part.model));
+                if (price != null) part.price = price;
+            }
+        };
+    }
+
     static indexPartCards(items, masterOf = item => item) {
         const exact = new Map(), normalized = new Map(), aliases = new Map(), duplicates = new Set();
         const key = (name, model) => JSON.stringify([name, model || '']);
@@ -2952,6 +2992,13 @@ class MaintenanceStore {
                 const afterStock = updates.stock ?? beforeStock ?? current.stock;
                 const beforeUsed = MaintenanceStore.partStockBalance(current, 'used');
                 if (beforeUsed == null && updates.usedStock !== undefined) throw Error('「' + name + '」の中古在庫数を確認してください。');
+                if (updates.price !== undefined || updates.priceRaw !== undefined || updates.unit && current.unit !== updates.unit) {
+                    // A bulk Excel update can touch thousands of cards. Record the old rates once per batch.
+                    if (!this._atomicSaveBatch?.pricedDepartments?.has(this.activeData)) {
+                        (this.activeData.history || []).forEach(MaintenanceStore.historyPriceRecorder(this.activeData));
+                        if (this._atomicSaveBatch) (this._atomicSaveBatch.pricedDepartments ??= new Set()).add(this.activeData);
+                    }
+                }
                 this.activeData.partsMaster[idx] = {
                     ...current,
                     ...updates,
@@ -4217,6 +4264,7 @@ class MaintenanceStore {
             unitPrice: record.unitPrice || '',
             createdAt: new Date().toISOString()
         };
+        MaintenanceStore.historyPriceRecorder(this.activeData)(newRecord);
         this.activeData.history.push(newRecord);
         this.save();
         return newRecord;
@@ -5050,9 +5098,30 @@ class MaintenanceStore {
         }
     }
 
+    static preferenceKey(database, id, name) {
+        return 'maintenance-pref-v1:' + JSON.stringify([database, String(id), name]);
+    }
+
     getDepartmentBackupData(id, dept) {
         const data = { ...dept };
         MaintenanceStore.pruneTipsTrash(data);
+        // Old flat rates lived on this device. Package an explicit rate with its own department,
+        // including a deliberate zero, without modifying the open ledger during an export.
+        if (!data.laborRateSchedule && !this.recoveryFile) {
+            const key = name => MaintenanceStore.preferenceKey(this.DB_NAME, id, name);
+            try {
+                const name = 'maintenance_labor_rate';
+                let raw = localStorage.getItem(key(name));
+                if (raw == null && localStorage.getItem('maintenance-pref-original-scope-v1') === key('')) {
+                    raw = localStorage.getItem(name);
+                }
+                const schedule = { base: MaintenanceStore.parseLaborRate(raw), changes: [] };
+                if (MaintenanceStore.validLaborRateSchedule(schedule)) data.laborRateSchedule = schedule;
+                else if (raw != null) (this.lastExportWarnings ??= []).push('旧設定の人件費単価が無効なため確認してください。');
+            } catch {
+                (this.lastExportWarnings ??= []).push('旧設定の人件費単価を読み込めませんでした。');
+            }
+        }
         if (this.DB_NAME !== this.primaryDatabase || this.recoveryFile) return data;
         try {
             data.worktimeMemo = localStorage.getItem(`worktime_memo_${id}`) ?? dept.worktimeMemo ?? '';

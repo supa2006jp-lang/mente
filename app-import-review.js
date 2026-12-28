@@ -324,6 +324,9 @@
                 additions.forEach(record => { record.importBatchId = batchId; record.stockTracking = 'import-batch'; });
                 store.activeData.history.push(...additions);
                 const master = this.upsertImportedPartMasters(parts);
+                const capturePrice = MaintenanceStore.historyPriceRecorder(store.activeData);
+                additions.forEach(capturePrice);
+                corrections.forEach(entry => capturePrice(entry.updatedRecord));
                 this.appendHistoryImportLog({ id: batchId, undo: this.captureHistoryImportUndo(before, additions, corrections.map(e => e.updatedRecord)), fileName: plan.fileName, totalRows: plan.totalRows, added: additions.length, updated: corrections.length,
                     duplicates: unchanged + plan.entries.filter(e => !e.selected && e.duplicates.length).length,
                     skipped: plan.skipped + plan.entries.filter(e => !e.selected && !e.duplicates.length).length,

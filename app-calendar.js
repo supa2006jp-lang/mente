@@ -351,10 +351,10 @@
             if (todo?.id == null || todo.id === '' || !this.isPendingKanbanTodo(todo)) continue;
             const { date, time, overdueAt } = this.getKanbanDeadline(todo);
             if (!date || !date.startsWith(prefix)) continue;
-            const workers = (Array.isArray(todo.assignedTo) ? todo.assignedTo : [])
-                .filter(id => !todo.rejectedBy?.includes(id)).map(id => this.getKanbanTodoWorkerName(id));
-            const info = [time, todo.isRequest && '依頼', todo.status === 'progress' ? '処理中' : '未処理',
-                workers.join('、') || '担当未設定'].filter(Boolean).join(' ／ ');
+            const { names, everyone, needsReissue } = this.getKanbanTodoAssignment(todo);
+            const state = needsReissue ? '再依頼待ち' : todo.status === 'progress' ? '処理中' : '未処理';
+            const info = [time, todo.isRequest && '依頼', state,
+                everyone ? '全員' : names.join('、') || '担当未設定'].filter(Boolean).join(' ／ ');
             if (!days.has(date)) days.set(date, []);
             days.get(date).push({ todo, date, time, info, late: now >= overdueAt, title: todo.title || '無題のToDo' });
         }

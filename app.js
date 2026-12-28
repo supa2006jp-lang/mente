@@ -321,7 +321,7 @@ class MaintenanceApp {
     }
 
     departmentPreferenceKey(name) {
-        return 'maintenance-pref-v1:' + JSON.stringify([store.DB_NAME, String(store.data.currentDepartmentId), name]);
+        return MaintenanceStore.preferenceKey(store.DB_NAME, store.data.currentDepartmentId, name);
     }
 
     readPreference(key) {

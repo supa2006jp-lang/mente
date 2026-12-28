@@ -4,10 +4,10 @@
     // Primary ledgers keep the original keys, including pre-v4 saved selections.
     const ledgerKey = (name, database = store.DB_NAME) => database && database !== store.primaryDatabase
         ? 'maintenance-search-ledger:' + JSON.stringify([database, name]) : name;
-    const targetKey = 'unified_search_target_types_v4';
+    const targetKey = 'unified_search_target_types_v5';
     const additions = { order: '発注', supplier: '業者一覧', machine: '機械台帳', fiveS: '5S管理' };
     P.unifiedSearchTargets = Object.freeze({
-        history: '履歴', guide: '手順書', notebook: '連絡帳', todo: 'ToDo', memo: 'メモ', task: '定期メンテ', part: '部品', tips: 'TIPS', ...additions
+        history: '履歴', guide: '手順書', notebook: '連絡帳', todo: 'ToDo', memo: 'メモ', task: '定期メンテ', part: '部品', tips: 'TIPS', ...additions, movement: '入出庫履歴'
     });
     const allTargets = Object.keys(P.unifiedSearchTargets);
     const searchDisplay = (value, targets) => ({
@@ -20,13 +20,14 @@
         const types = allTargets.filter(type => saved.includes(type));
         // Only a previous "all" gains new types. Preserve individual choices and intentional empty selections.
         if (version < 2 && !types.length) return allTargets.slice();
-        if (version < 4 && allTargets.every(type => type in additions || (version < 3 && type === 'tips')
+        if (version < 5 && allTargets.every(type => type === 'movement' || (version < 4 && type in additions)
+            || (version < 3 && type === 'tips')
             || (version < 2 && type === 'part') || types.includes(type))) return allTargets.slice();
         return types;
     }
     P.getSavedUnifiedSearchTargetTypes = function () {
         try {
-            for (const [key, version] of [[targetKey, 4], ['unified_search_target_types_v3', 3], ['unified_search_target_types_v2', 2], ['unified_search_target_types', 1]]) {
+            for (const [key, version] of [[targetKey, 5], ['unified_search_target_types_v4', 4], ['unified_search_target_types_v3', 3], ['unified_search_target_types_v2', 2], ['unified_search_target_types', 1]]) {
                 const raw = localStorage.getItem(ledgerKey(key));
                 if (raw != null) return readTargets(JSON.parse(raw), version);
             }
@@ -39,6 +40,8 @@
     const key = (department = store.data.currentDepartmentId, database = store.DB_NAME) =>
         ledgerKey('maintenance-search-presets-v1:' + department, database);
     const validView = name => !!document.getElementById('view-' + name);
+    const guideBasis = value => ['work', 'updated'].includes(value) ? value : 'either';
+    P.guideSearchBasis = function () { return guideBasis(this._guideSearchBasis); };
     P.orderSearchBasis = function () {
         return document.getElementById('order-search-basis')?.value === 'delivery' ? 'delivery' : 'ordered';
     };
@@ -109,13 +112,14 @@
         requireSetting(typeof name === 'string' && name.trim() && name.length <= 80
             && typeof view === 'string' && (Object.hasOwn(viewProps, view) || ['tips','photos','outlookAssist'].includes(view))
             && ['all','view'].includes(scope) && typeof preset.query === 'string' && preset.query.length <= 10000);
-        const out = {name, view, scope, query:preset.query, fields:{}, props:{}, targetVersion:4,
+        const out = {name, view, scope, query:preset.query, fields:{}, props:{}, targetVersion:5,
             targets:readTargets(preset.targets, preset.targetVersion),
             dates:pickValues(preset.dates, ['since','start','end'])};
         for (const value of Object.values(out.dates)) requireSetting(!value || MaintenanceStore.validOrderDay(value));
         requireSetting(!out.dates.start || !out.dates.end || out.dates.start <= out.dates.end);
         if (scope === 'all') {
             out.display = searchDisplay(preset.display, out.targets);
+            out.guideBasis = guideBasis(preset.guideBasis);
             out.orderBasis = preset.orderBasis === 'delivery' ? 'delivery' : 'ordered';
             out.period = typeof preset.period === 'string' && preset.period.length <= 32 ? preset.period : 'all';
             return out;
@@ -341,10 +345,11 @@
         const query = explicit ? results.query : document.getElementById(scope === 'all' ? 'notebook-search' : 'global-search')?.value || '';
         const period = explicit ? results.period : document.getElementById('notebook-search-period')?.value || 'all';
         const orderBasis = explicit ? results.orderBasis : this.orderSearchBasis();
+        const guideDates = explicit ? guideBasis(results.guideBasis) : this.guideSearchBasis();
         const last = explicit ? results : this._lastSearchDisplay;
         const display = scope === 'all' && last?.owner === key() && last.query === query.trim()
-            && last.period === period && last.orderBasis === orderBasis ? last : null;
-        const targets = explicit ? readTargets(results.types, 4) : this.getSavedUnifiedSearchTargetTypes();
+            && last.period === period && last.orderBasis === orderBasis && guideBasis(last.guideBasis) === guideDates ? last : null;
+        const targets = explicit ? readTargets(results.types, 5) : this.getSavedUnifiedSearchTargetTypes();
         const fields = {};
         const tips = scope === 'view' && this.currentView === 'tips' ? this.captureTipsSearch() : null;
         if (scope === 'view' && !tips) for (const field of filterControls(this.currentView)) fields[field.id] = field.type === 'checkbox' ? field.checked : field.value;
@@ -354,8 +359,8 @@
             ...(scope === 'view' && this.currentView === 'photos' ? { mediaAlpha: this._photoManagerAlphaFilterMode || '' } : {}),
             ...(scope === 'view' && this.currentView === 'history' ? { historyMatch: historyMatch(this.historyReturnContext) } : {}),
             query, period,
-            ...(scope === 'all' ? { orderBasis, display: searchDisplay(display, targets) } : {}),
-            targetVersion: 4, targets,
+            ...(scope === 'all' ? { orderBasis, guideBasis: guideDates, display: searchDisplay(display, targets) } : {}),
+            targetVersion: 5, targets,
             dates: explicit ? results.dates : this.getPeriodDateState(scope === 'all' ? 'all' : this.currentView),
             props: Object.fromEntries((scope === 'view' ? viewProps[this.currentView] || [] : []).map(p => [p, clone(this[p])])) };
     };
@@ -430,12 +435,13 @@
             const period = document.getElementById('notebook-search-period');
             if (preset.scope === 'all') {
                 period.value = preset.period || 'all';
+                this._guideSearchBasis = guideBasis(preset.guideBasis);
                 document.getElementById('order-search-basis').value = preset.orderBasis === 'delivery' ? 'delivery' : 'ordered';
                 const types = Array.isArray(preset.targets) && (preset.targets.length || preset.targetVersion >= 2)
                     ? readTargets(preset.targets, preset.targetVersion) : this.getSavedUnifiedSearchTargetTypes();
                 this.saveUnifiedSearchTargetTypes(types);
                 this._restoreUnifiedSearchState = { query: input.value.trim(), period: period.value, types,
-                    ...searchDisplay(preset.display, types), orderBasis: this.orderSearchBasis() };
+                    ...searchDisplay(preset.display, types), orderBasis: this.orderSearchBasis(), guideBasis: this.guideSearchBasis() };
                 try { await this.openShiftNotebookSearchResults(input.value, period.value); }
                 finally { this._restoreUnifiedSearchState = null; }
             } else if (preset.view !== 'tips') {
@@ -543,6 +549,7 @@
         }
         if (all) {
             if (this.orderSearchBasis() === 'delivery') conditions.push('発注：入荷予定日');
+            if (this.guideSearchBasis() !== 'either') conditions.push(this.guideSearchBasis() === 'updated' ? '手順書：更新日' : '手順書：作業日');
             const targets = this.getSavedUnifiedSearchTargetTypes?.();
             if (targets && targets.length < allTargets.length) conditions.push('検索対象の種類を限定');
         }

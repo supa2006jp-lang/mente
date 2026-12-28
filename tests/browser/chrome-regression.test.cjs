@@ -2264,7 +2264,7 @@ test('maintenance report corrections, CSV links, part cards and skill ratings', 
         assert.match(result.missing, /価格未設定/);
     });
 
-    await t.test('automatic and manual skill ratings agree in the grid, both filters and CSV after reload', async () => {
+    await t.test('experience and manual skill ratings are distinct in the grid, both filters and CSV after reload', async () => {
         await evaluate(async () => {
             await resetReports();
             await store.runAtomicSaveBatch(() => {
@@ -2297,11 +2297,11 @@ test('maintenance report corrections, CSV links, part cards and skill ratings', 
         });
         assert.deepEqual(result.normal.csv[0], ['作業内容','機械名','型式','佐藤']);
         assert.equal(result.normal.csv.length, 2);
-        assert.equal(result.normal.chip, '○');
-        assert.equal(result.normal.csv[1][3], '○');
-        assert.deepEqual(result.risk, {csv:[result.normal.csv[0]],chip:''});
-        assert.deepEqual(result.solo, result.normal);
-        assert.deepEqual(result.manualSolo, result.risk);
+        assert.equal(result.normal.chip, '');
+        assert.equal(result.normal.csv[1][3], '経験あり');
+        assert.deepEqual(result.risk, result.normal);
+        assert.deepEqual(result.solo, {csv:[result.normal.csv[0]],chip:''});
+        assert.deepEqual(result.manualSolo, result.solo);
         assert.equal(result.manualRisk.chip, '△');
         assert.equal(result.manualRisk.csv[1][3], '△');
     });
@@ -5173,9 +5173,9 @@ test('occurrence drafts, notebook read marks, request rejection and dated skill 
             app.closeModal();
             return series;
         });
-        const allCovered = { '実施経験率': [100,100,100], '単独可能率': [100,100,100] };
-        const supported = { '実施経験率': [100,100,100], '単独可能率': [100,100,0] };
-        assert.deepEqual(await graph(), allCovered);
+        const evaluatedSinceLastMonth = { '実施経験率': [100,100,100], '単独可能率': [0,100,100] };
+        const supported = { '実施経験率': [100,100,100], '単独可能率': [0,100,0] };
+        assert.deepEqual(await graph(), evaluatedSinceLastMonth);
         await run(key => app.saveSkillEval('田中',key,'△'), key);
         assert.deepEqual(await graph(), supported);
         await reloadApp(page, 'dated skill evaluation');
@@ -5191,7 +5191,7 @@ test('occurrence drafts, notebook read marks, request rejection and dated skill 
         assert.deepEqual(result.events.map(e => [e.date,e.value]), [[dates.last,'○'], [dates.today,'△']]);
         assert.deepEqual(await graph(), supported);
         await run(key => app.saveSkillEval('田中',key,'△'), key);
-        assert.deepEqual(await graph(), allCovered);
+        assert.deepEqual(await graph(), supported);
         const history = await run(() => store.activeData.skillEvaluationHistory);
         assert.deepEqual(history.map(e => [e.date,e.value]), [[dates.last,'○'],[dates.today,'']]);
     });
@@ -5303,7 +5303,8 @@ test('maintenance ledger row links, recurring search, ToDo undo and legacy quant
         }, weekly.content, dates.at(-1));
         let next = first;
         while (next < day || next === moved) next = dateAfter(next, 7);
-        assert.deepEqual(all, { next: [next], named: [dates.at(-1)], single: [start] });
+        const recent = [start, ...dates].filter(date => date < day).at(-1);
+        assert.deepEqual(all, { next: [next, recent], named: [dates.at(-1)], single: [start] });
         const changed = await run(() => app.collectUnifiedSearchResults('周期変更点検', 'this_month')
             .filter(r => r.type === 'task').map(r => [r.date, r.text]).sort());
         const changedDates = [0, 3, 6, 9, 14, 21, 28].map(n => [dateAfter(first, n), n < 10 ? '3日周期' : '7日周期'])
@@ -6346,6 +6347,7 @@ test('password-free startup defaults to global parts search and opens the matchi
     await reloadApp(page, 'saved search types');
     assert.equal(await run(() => app.getSavedUnifiedSearchTargetTypes().includes('part')), false);
     assert.deepEqual(await run(() => {
+        localStorage.removeItem('unified_search_target_types_v5');
         localStorage.removeItem('unified_search_target_types_v4');
         localStorage.removeItem('unified_search_target_types_v3');
         localStorage.removeItem('unified_search_target_types_v2');
@@ -7997,7 +7999,7 @@ test('maintenance ledger: incompatible part units, historical price sources, leg
         assert.deepEqual(changed, { reset: ['', '個', '', true], first: 'グリス', blocked: true, saved: [2, '個', 120], stock: 998 });
     });
 
-    await t.test('a note edit and a recovered draft preserve reference prices while a typed zero stays recorded', async () => {
+    await t.test('a note edit and a recovered draft lock the reference price while a typed zero stays recorded', async () => {
         const part = { name: '軸受', model: 'a1', unit: '個' };
         await seed({ partsMaster: [{ ...part, stock: 15, price: 100, priceRaw: '100' }],
             history: [{ ...history, id: 'cost', replacedParts: [{ ...part, count: 1, price: null }] }] });
@@ -8025,14 +8027,14 @@ test('maintenance ledger: incompatible part units, historical price sources, leg
             await app.saveModalData('edit-history');
             return { label, saved, reference, explicit: app.getHistoryPartPrice(read()), notes: store.activeData.history[0].notes };
         });
-        assert.match(result.label, /参考単価.*100円/);
-        assert.equal(result.saved, null);
-        assert.deepEqual(result.reference, { price: 150, source: 'master' });
+        assert.match(result.label, /単価.*100円/);
+        assert.equal(result.saved, 100);
+        assert.deepEqual(result.reference, { price: 100, source: 'record' });
         assert.deepEqual(result.explicit, { price: 0, source: 'record' });
         assert.equal(result.notes, '備考だけ訂正');
     });
 
-    await t.test('a draft from the previous build keeps an older unpriced row linked to its master', async () => {
+    await t.test('a draft from the previous build saves an older unpriced row at its master price', async () => {
         const part = { name: '軸受', model: 'a1', unit: '個' };
         await seed({ partsMaster: [{ ...part, stock: 10, price: 100, priceRaw: '100' }],
             history: [{ ...history, id: 'legacy-cost', replacedParts: [{ ...part, count: 1 }] }] });
@@ -8056,7 +8058,7 @@ test('maintenance ledger: incompatible part units, historical price sources, leg
             const record = store.activeData.history[0];
             return [record.notes, record.replacedParts[0].price, app.getHistoryPartPrice(record.replacedParts[0]).source];
         });
-        assert.deepEqual(result, ['旧版の下書き', null, 'master']);
+        assert.deepEqual(result, ['旧版の下書き', 100, 'record']);
     });
 
     await t.test('guide filters and editors share only for a resolved machine and retain the original unassigned guide', async () => {
@@ -9720,9 +9722,9 @@ test('maintenance ledger: reversible recurrence exclusions, empty cost charts, g
             await store.runAtomicSaveBatch(() => store.activeData.history.push(record));
             const data = app.getSkillMapData(), entries = data.allTaskEntries.filter(([, info]) => info.label === record.errorContent);
             const key = entries[0][0];
-            return { count: entries.length, recorded: data.getEffectiveVal('鈴木', key), manual: data.getEffectiveVal('佐藤', key), writer: data.workers.includes('執筆者') };
+            return { count: entries.length, recorded: data.getEffectiveVal('鈴木', key), experience: data.workerTasks['鈴木'][key].count, manual: data.getEffectiveVal('佐藤', key), writer: data.workers.includes('執筆者') };
         }, report('actual', title, { workers: ['鈴木'] }));
-        assert.deepEqual(continued, { count: 1, recorded: '○', manual: '△', writer: false });
+        assert.deepEqual(continued, { count: 1, recorded: '', experience: 1, manual: '△', writer: false });
     });
 
     await t.test('deleting and undoing a numeric ID restores its original type, parts and linked notebook row', async () => {
@@ -12343,7 +12345,7 @@ test('skill map: notebook core employees appear before their first report', { ti
         });
         assert.deepEqual(rows[0].slice(3), ['新人', '応援', '記録のみ', '評価のみ']);
         assert.deepEqual(rows.find(row => row[0] === '手順確認').slice(3), ['-', '△', '-', '△']);
-        assert.deepEqual(rows.find(row => row[0] === '定期外の点検').slice(3), ['○', '-', '○', '-']);
+        assert.deepEqual(rows.find(row => row[0] === '定期外の点検').slice(3), ['経験あり', '-', '経験あり', '-']);
     });
 
     await t.test('management can archive and restore a core employee who has no maintenance records', async () => {
@@ -37555,7 +37557,7 @@ test('TIPS access: v2 all gains TIPS while v2 subset, empty selections and new o
         app.saveUnifiedSearchTargetTypes(old);
         const preset = app.captureNamedSearch('確認');
         return [...values,preset.targetVersion,preset.targets.includes('tips')];
-    }),[true,['part'],[],4,false]);
+    }),[true,['part'],[],5,false]);
     await reloadApp(page,'persist TIPS opt out');
     assert.equal(await run(()=>app.getSavedUnifiedSearchTargetTypes().includes('tips')),false);
 });
@@ -37575,7 +37577,7 @@ test('TIPS access: named searches migrate old targets and preserve intentionally
             app.closeModal();
         }
         return values;
-    }),[[true,12],[false,0],[true,1],[false,1]]);
+    }),[[true,13],[false,0],[true,1],[false,1]]);
 });
 
 test('TIPS access: open from global search before visiting TIPS, keep the result list, sort and viewed mark',async t=>{
@@ -41034,7 +41036,7 @@ test('Workspace release: search opens system numbers, standalone contacts, machi
         return [Object.keys(app.unifiedSearchTargets).length, count('清掃', 'fiveS'), count('５Ｓ 検査員', 'fiveS'),
             count('0120000456', 'supplier'), count('０１９２', 'order', 'today'), count('機械検査Ｘ２１', 'machine')];
     });
-    assert.deepEqual(coverage, [12, 2, 1, 1, 0, 1]);
+    assert.deepEqual(coverage, [13, 2, 1, 1, 0, 1]);
     await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 770, deviceScaleFactor: 1, mobile: false });
     assert.deepEqual(await run(async () => {
         await app.openShiftNotebookSearchResults('点検', 'all');
@@ -41051,7 +41053,7 @@ test('Workspace release: search opens system numbers, standalone contacts, machi
         check.click();
         app.closeModal();
         return [inView, onlyOrders, active, caption];
-    }), [true, ['order', 'order'], 'all', '11/12種類']);
+    }), [true, ['order', 'order'], 'all', '12/13種類']);
     for (const [term, type, destination] of [['機械検査X21', 'machine', 'equipment-workspace'], ['０１９２', 'order', 'low-stock-parts'],
         ['独立取引先928', 'supplier', 'part-supplier-directory'], ['５Ｓ 清掃点検', 'fiveS', 'shift-notebook']]) {
         await run(async (term, type) => {
@@ -42990,7 +42992,7 @@ test('Workspace reliability: cancelling a date or rejecting a reversed range nev
         return [checks,kept,app.getPeriodDateState('analysis').end,apply('compare-period-b','custom_range',[null]),app.dashboardPeriod];
     });
     assert.deepEqual(result,[['history','analysis','worktime','ranking','dashboard'].map(v=>[v,'all','all','all','all',true]),
-        'custom_range','2024-02-29','prev_30_days','all']);
+        'custom_range','2024-02-29','last_30_days','all']);
 });
 
 test('Workspace reliability: notebook filters follow the department and failure reports stay with the ledger', async t=>{
@@ -43706,4 +43708,473 @@ test('photo practice: drawing into a clipped photo in a normal two-photo phone v
         }else near(mark.y,(p+q)/2,mode+' centre',.3);
         assert.ok(await top()<2);assert.deepEqual(await history(),[1,0]);await undo();assert.equal((await marks()).length,0);
     }
+});
+
+test('Workspace accuracy: compare older to newer, switch to calendar months and flag overlaps or reversed direction', async t => {
+    const {run, page} = await startWorkspaceScenario(t, false);
+    await page.send('Emulation.setDeviceMetricsOverride', {width: 360, height: 730, deviceScaleFactor: 1, mobile: false});
+    const actual = await run(() => {
+        const day = n => { const d = new Date(); d.setDate(d.getDate() - n); return app.getLocalDateString(d); };
+        store.activeData.history = [59, 29, 1, 0].map((n,i) => ({id: 'fault-'+i, date: day(n), workTime: 10, isSudden: true, errorContent:'検査'}));
+        app.switchView('ranking');
+        app.openTroubleComparisonModal();
+        const q = id => document.getElementById(id);
+        const a = q('compare-period-a'), b = q('compare-period-b'), dir = q('compare-direction');
+        const initial = [a.value, b.value];
+        app.runTroubleComparison();
+        const summary = q('compare-result-container').textContent;
+        const fit = q('modal-content').scrollWidth <= q('modal-content').clientWidth + 2;
+        document.querySelector('[data-compare-pair=month]').click();
+        const month = [a.value, b.value];
+        const stale = q('compare-result-container').textContent.includes('200.0%');
+        a.value = 'this_month'; a.onchange();
+        const overlap = dir.textContent;
+        b.value = 'last_month'; b.onchange();
+        const reverse = dir.textContent;
+        document.querySelector('[data-compare-pair=days]').click();
+        return { initial, summary, fit, month, stale, overlap, reverse, restored:[a.value,b.value] };
+    });
+    assert.deepEqual(actual.initial, ['prev_30_days','last_30_days']);
+    assert.match(actual.summary, /発生件数:\s*\+200\.0%/);
+    assert.match(actual.summary, /作業時間:\s*\+200\.0%/);
+    assert.ok(actual.fit);
+    assert.deepEqual(actual.month, ['last_month','this_month']);
+    assert.equal(actual.stale,false);
+    assert.match(actual.overlap,/重な/);
+    assert.match(actual.reverse,/古い/);
+    assert.deepEqual(actual.restored,actual.initial);
+});
+
+test('Workspace accuracy: ranking and work time previews preserve history fields, scope, and saved period after restart', async t => {
+    const { run, page } = await startWorkspaceScenario(t);
+    const check = await run(() => {
+        const q = id => document.getElementById(id);
+        const d = store.activeData;
+        d.machines = [{id:'mr',name:'架空装置',lineNo:'1'}];
+        d.history = [{id:'hist',machineId:'mr',date:'2025-04-12',isSudden:true,workers:['担当甲'],errorContent:'交換',workTime:24}];
+        app.updateDataLists();
+        app.switchView('history');
+        q('search-scope').value='view'; app.updateSearchScope();
+        app.setPeriodDateState({start:'2025-03-01',end:'2025-03-31'},'history');
+        app.updateHistoryPeriodOptions();
+        q('hist-filter-period').value='custom_range'; q('hist-filter-photos').checked=true;
+        q('global-search').value='油圧'; app.workerFilter='以前の班';
+        const read=()=>[app.getPeriodDateState('history').start,q('hist-filter-type').value,q('hist-filter-machine').value,
+            q('hist-filter-photos').checked,q('global-search').value,app.workerFilter];
+        const before=read();
+        const openRank=()=>{ app.switchView('ranking'); app.openRankingMachineHistory({id:'mr',records:d.history},'custom_range','all',{start:'2025-04-01',end:'2025-04-30'}); };
+        openRank(); const ranking=read();
+        document.querySelector('.calendar-history-return button').click(); const restored=read();
+        openRank(); document.querySelector('.calendar-history-return button:last-child').click();
+        const source=app.currentView;
+        app.switchView('worktime');
+        app.openWorkTimeHistory('担当甲',{worker:'担当甲', month:'2025/04'});
+        const work=read();
+        document.querySelector('.calendar-history-return button').click();
+        const dest=app.currentView; app.switchView('history');
+        const again=read();
+        openRank(); app.switchView('calendar'); app.switchView('history');
+        return [before,ranking,restored,source,work,dest,again,read()];
+    });
+    const original=['2025-03-01','','',true,'油圧','以前の班'];
+    assert.deepEqual(check,[original,['2025-04-01','suddenBundle','mr',false,'',null],original,'ranking',
+        ['2025-04-01','','',false,'','担当甲'],'worktime',original,original]);
+    await reloadApp(page,'history retains its own dates');
+    assert.equal(await run(()=>app.getPeriodDateState('history').start),'2025-03-01');
+});
+
+test('Workspace accuracy: prices filled from the part master are fixed on legacy, entered, and imported records, including grams and zero', async t => {
+    const {run,page}=await startWorkspaceScenario(t);
+    const result=await run(async()=>{
+        const row = (name,unit='個',price=null,count=2) => ({name,model:'abc',count,price,unit});
+        const master = (name,price,unit='個',other={})=>({name,price,unit,priceRaw:String(price),stock:16,model:'abc',...other});
+        const d=store.activeData;
+        d.partsMaster=[master('検証板',100),master('検証油',1200,'kg'),master('有償未定',0,'個',{priceRaw:''}),
+            master('無償',0),master('ゴム',140,'個',{seeds:[{name:'旧表記',model:'abc'}]})];
+        d.history=[{id:'historic',date:'2025-01-01',workers:['例'],workTime:10,isSudden:true,notes:'試験',
+            replacedParts:[row('検証板'),row('検証板','個',0),row('検証板','個',85),{...row('検証板'),stockCondition:'used'},
+                row('検証油','g',null,250),row('未登録'),row('有償未定'),row('無償'),row('旧表記'),row('検証油','個')]}];
+        const original=structuredClone(d.history[0]);
+        MaintenanceStore.normalizeDepartmentUnits(d);
+        const current=()=>store.activeData.history.find(h=>h.id==='historic');
+        const costs=()=>app.getHistoryPartCostItems(current()).map(i=>[i.price,i.cost]);
+        const before=costs();
+        await store.runAtomicSaveBatch(()=>{
+            store.updatePartMaster('検証板','abc',{price:250,priceRaw:'250'});
+            store.updatePartMaster('検証油','abc',{price:3,priceRaw:'3'});
+            store.updatePartMaster('無償','abc',{price:900,priceRaw:'900'});
+        });
+        const added=await store.runAtomicSaveBatch(()=>store.addHistoryRecord({...original,replacedParts:[row('検証板')]}));
+        const card=store.getPartMaster('検証板','abc');
+        const after=costs(), saved=added.replacedParts[0].price;
+        const payload=JSON.parse(store.exportAsJSON());
+        const backed=payload.mainData.deptData[store.data.currentDepartmentId].history[0].replacedParts.map(p=>p.price);
+        return [before,after,saved,card.price,backed];
+    });
+    const expected=[[100,200],[0,0],[85,170],[0,0],[1.2,300],[null,0],[null,0],[0,0],[140,280],[null,0]];
+    assert.deepEqual(result,[expected,expected,250,250,expected.map(p=>p[0])]);
+    await reloadApp(page,'fixed report prices');
+    assert.deepEqual(await run(()=>store.activeData.history.map(h=>app.calculateHistoryPartCost(h))),[950,500]);
+});
+
+test('Workspace accuracy: full backup to a clean profile carries flat and dated rates and both stocktake drafts without posting them', async t => {
+    const {run}=await startWorkspaceScenario(t);
+    const input=await run(async()=>{
+        app.syncLaborRateInputs(4721);
+        const id=store.data.currentDepartmentId;
+        await store.runAtomicSaveBatch(()=>{
+            store.updatePartMaster('照合見本','xx',{stock:11,usedStock:2,unit:'個'});
+            store.activeData.history=[{id:'hr',date:app.getLocalDateString(),workers:['試験係'],workTime:60,
+                errorContent:'集計テスト',isSudden:true,notes:'点検',photos:[],replacedParts:[]}];
+            for(const key of ['second','third']){
+                store.data.departments.push({id:key,name:'別部署'+key});
+                store.data.deptData[key]=structuredClone(store.activeData);
+            }
+            store.data.deptData.third.laborRateSchedule={base:3800,changes:[{date:'2022-01-01',rate:4070}]};
+        });
+        const set=(key,value)=>localStorage.setItem(MaintenanceStore.preferenceKey(store.DB_NAME,key,'maintenance_labor_rate'),value);
+        set('second','0'); set('third','9000');
+        app.openPartInventory('count');
+        const q=s=>document.querySelector('#part-inventory '+s);
+        const fill=n=>{const field=q('[name=actual]');field.value=n;field.oninput();};
+        fill('8'); q('[data-stock-condition=used]').click();fill('０');
+        [...document.querySelectorAll('#part-inventory button')].find(b=>b.textContent.trim()==='一時保存').click();
+        const full=await app.buildCompleteBackupJson(store.exportAsJSON({optimizeImages:true,mode:'complete'}));
+        const light=await app.buildCompleteBackupJson(store.exportAsJSON({optimizeImages:true,mode:'light'}));
+        const single=await app.buildCompleteBackupJson(store.exportCurrentDeptAsJSON({optimizeImages:true,mode:'complete'}));
+        const next=JSON.parse(full),dept=next.mainData.deptData;
+        const rates=[dept[id].laborRateSchedule.base,dept.second.laborRateSchedule.base,dept.third.laborRateSchedule.changes[0].rate];
+        return [full,rates,store.activeData.laborRateSchedule ?? null, next.stocktakeDrafts.drafts.length,
+            !!JSON.parse(light).stocktakeDrafts,!!JSON.parse(single).stocktakeDrafts,JSON.parse(single).data.laborRateSchedule.base];
+    });
+    const [full,...summary]=input;
+    assert.deepEqual(summary,[[4721,0,4070],null,2,false,false,4721]);
+    const dest=await startWorkspaceScenario(t);
+    const stamp=await dest.page.evaluate('performance.timeOrigin');
+    assert.deepEqual(await dest.run(full=>{
+        window.confirm=()=>true;window.alert=()=>{};app.requireDangerConfirm=()=>true;app.downloadJsonText=()=>{};
+        const preview=app.getImportPreviewInfo(full,'確認.json');
+        app.openImportPreviewModal(preview);
+        return [preview.stocktakeDraftCount,document.getElementById('modal-content').textContent.includes('棚卸の途中入力')];
+    },full),[2,true]);
+    await dest.run(()=>{void app.confirmFullImportFromPreview();});
+    await dest.page.waitFor("performance.timeOrigin !== "+stamp+" && window.app && document.getElementById('modal-container')?.dataset.modalType === 'full-import-result'",'clean-profile import',30000);
+    const after=await dest.run(()=>{
+        const notice=document.getElementById('modal-content').textContent.includes('棚卸の途中入力');
+        app.closeModal();
+        const labor=app.calculateHistoryCost(store.activeData.history.find(h=>h.id==='hr')).labor;
+        app.openPartInventory('count');
+        const q=s=>document.querySelector('#part-inventory '+s);
+        const current=()=>[q('[name=actual]').value,q('[name=actual]').getAttribute('aria-invalid')==='true'];
+        q('[data-stock-condition=unused]').click();
+        const first=current();q('[data-stock-condition=used]').click();
+        const second=current();
+        const card=store.activeData.partsMaster[0];
+        return [notice,labor,first,second,card.stock,card.usedStock];
+    });
+    assert.deepEqual(after,[true,4721,['8',false],['０',false],11,2]);
+});
+
+test('Workspace accuracy: stocktake imports reject mismatched drafts, protect local work and roll back on storage or ledger failure',async t=>{
+    const {run}=await startWorkspaceScenario(t,false);
+    const result=await run(async()=>{
+        const id=store.data.currentDepartmentId;
+        await store.runAtomicSaveBatch(()=>store.updatePartMaster('試験部品','aa',{stock:10,usedStock:2,unit:'個'}));
+        const row=store.getPartInventory().rows[0];
+        const item=condition=>{
+            const {key,revision}=store.getPartInventory(condition).rows[0];
+            return {condition,department:id,entries:[[key,revision,'5']],at:Date.now()};
+        };
+        const counts={version:1,drafts:[item('unused'),item('used')]};
+        const invalid=[];
+        for (const mutate of [v=>v.drafts[0].department='nonexistent',v=>v.drafts[0].condition='used',v=>v.drafts.push(v.drafts[0]),
+            v=>v.drafts[0].entries[0][1]='broken',v=>v.drafts[0].entries[0][2]=9]){
+            const a=structuredClone(counts);mutate(a);
+            try{app.inspectStocktakeBackup(a,store.data);invalid.push(false);}catch{invalid.push(true);}
+        }
+        const restore=()=>app.restoreStocktakeBackup(counts,store);
+        const set=Storage.prototype.setItem;
+        let n=0,blocked=false;
+        Storage.prototype.setItem=function(k,v){if(k.startsWith('maintenance-stocktake-v2:') && ++n===2)throw Error('quota');return set.call(this,k,v);};
+        try{restore();}catch{blocked=true;}finally{Storage.prototype.setItem=set;}
+        const clean=app.collectStocktakeBackup()===null;
+        const owner=restore(), conflicts=restore();
+        const full=await app.buildCompleteBackupJson(store.exportAsJSON({mode:'complete',optimizeImages:true}));
+        owner.rollback();
+        window.confirm=()=>true;window.alert=()=>{};app.requireDangerConfirm=()=>true;app.downloadJsonText=()=>{};
+        app.openImportPreviewModal(app.getImportPreviewInfo(full,'失敗時確認.json'));
+        const save=store.importFromJSON;
+        store.importFromJSON=async()=>false;
+        try {await app.confirmFullImportFromPreview();} finally{store.importFromJSON=save;}
+        const undone=app.collectStocktakeBackup()===null;
+        app.closeModal();
+        await store.savePartStockEntry({departmentId:id,key:row.key,revision:row.revision,quantity:1,direction:'in',date:app.getLocalDateString()});
+        restore();
+        app.openPartInventory('count');
+        const q=s=>document.querySelector('#part-inventory '+s);
+        q('[data-stock-condition=unused]').click();
+        return [invalid,blocked,clean,conflicts.count,conflicts.skipped,undone,q('[name=actual]').getAttribute('aria-invalid'),
+            q('.pi-count-tools .pi-primary').disabled,store.activeData.partsMaster[0].stock];
+    });
+    assert.deepEqual(result,[[true,true,true,true,true],true,true,0,2,true,'true',true,11]);
+});
+
+test('Workspace accuracy: only active recipients are searchable, including group requests, and reissue ends on reassignment', async t => {
+    const {run} = await startWorkspaceScenario(t);
+    const states = await run(() => {
+        const day = app.getLocalDateString(), d = store.activeData;
+        d.localTodoWorkers = [{id:'a',name:'依頼太郎'}, {id:'b',name:'受取次郎'}, {id:'c',name:'受取三郎'}];
+        const todo = {id:'card', title:'仮伝票受け渡し', assignedTo:['b','c'], rejectedBy:['b'], requestedBy:'a',
+            isRequest:true, status:'todo', deadlineDate:day, createdAt:day};
+        d.localTodos = [todo];
+        const hits = word => app.collectUnifiedSearchResults(word).filter(row => row.type === 'todo');
+        const read = () => ({
+            who: app.getKanbanTodoAssigneeLabel(todo),
+            detail: hits('仮伝票')[0].sub,
+            day: app.calendarTodosFor(day)[0]?.info || '',
+            matches: ['受取次郎','受取三郎','再依頼待ち','依頼太郎'].map(word => hits(word).length),
+            audit: app.getKanbanTodoRequestProgress(todo).label
+        });
+        const part = read();
+        todo.rejectedBy.push('c');
+        const none = read();
+        app.setKanbanTodoAssignees(todo, ['b','c'], ['c']);
+        const reissued = read();
+        todo.assignedTo = ['all'];
+        const group = read();
+        todo.rejectedBy = [];
+        const everyone = read();
+        todo.rejectedBy = ['a','b','c'];
+        todo.status = 'done';
+        return {part, none, reissued, group, everyone, done: read()};
+    });
+    for (const state of [states.part, states.reissued, states.group]) {
+        assert.deepEqual(state.matches, [0,1,0,1]);
+        assert.match(state.audit, /拒否.*受取次郎/);
+        for (const text of [state.who, state.detail, state.day]) {
+            assert.doesNotMatch(text, /受取次郎|再依頼待ち|全員/);
+            assert.match(text, /受取三郎/);
+        }
+    }
+    assert.deepEqual(states.none.matches, [0,0,1,1]);
+    assert.match(states.none.detail, /再依頼待ち/);
+    assert.match(states.none.day, /再依頼待ち/);
+    assert.doesNotMatch(states.none.detail + states.none.day, /受取次郎|受取三郎|処理中/);
+    assert.equal(states.everyone.who, '全員');
+    assert.deepEqual(states.everyone.matches, [1,1,0,1]);
+    assert.deepEqual(states.done.matches, [0,0,0,1]);
+    assert.match(states.done.detail, /完了/);
+    assert.equal(states.done.day, '');
+});
+
+test('Workspace accuracy: hands-on experience is independent of qualification when setting and clearing a mark', async t => {
+    const {run} = await startWorkspaceScenario(t);
+    const states = await run(async () => {
+        const d = store.activeData, day = app.getLocalDateString();
+        d.history = [{id:'h', machineId:'m', date:day, errorContent:'試験ローラー交換', isSudden:true, isFirstTime:true, workers:['作業見本']}];
+        d.skillEvaluations = {};
+        d.skillEvaluationHistory = [];
+        app.switchView('workers');
+        const snapshot = () => {
+            app.renderWorkers();
+            const cell = document.querySelector('#workers-container tbody .skill-toggle-group')?.closest('td');
+            const series = app.getSkillTrendData('作業見本').at(-1);
+            const chip = cell?.querySelector('[aria-pressed="true"]');
+            return [cell?.querySelector('.skill-experience')?.textContent || '', chip?.dataset.val || '', series.experience, series.qualified];
+        };
+        const original = snapshot();
+        const key = app._lastSkillData.allTaskEntries[0][0];
+        await app.saveSkillEval('作業見本', key, '○');
+        const confirmed = snapshot();
+        await app.saveSkillEval('作業見本', key, '○');
+        const cleared = snapshot();
+        app.openWorkerRadarModal('作業見本');
+        app.renderWorkerRadarChart('worker-radar-chart','作業見本');
+        document.querySelector('#worker-radar-breakdown details').open = true;
+        const radar = document.getElementById('worker-radar-breakdown').innerText;
+        return {original, confirmed, cleared, radar};
+    });
+    assert.deepEqual(states.original, ['経験あり','',100,0]);
+    assert.deepEqual(states.confirmed, ['','○',100,100]);
+    assert.deepEqual(states.cleared, states.original);
+    assert.match(states.radar, /経験あり（未評価）/);
+});
+test('Workspace accuracy: recurring work finds the responsible people and both pending dates across schedule changes', async t => {
+    const {run} = await startWorkspaceScenario(t);
+    const result = await run(() => {
+        const d = store.activeData, day = app.getLocalDateString();
+        const at = n => new Date(Date.parse(day+'T00:00Z') + n*86400000).toISOString().slice(0,10);
+        d.machines = [{id:'MX', name:'見本ろ過器'}];
+        d.tasks = [{id:'repeat',machineId:'MX',content:'ろ材確認', workers:['保全一郎','担当二郎'],
+            startDate:day, periodDays:7, scheduleEffectiveDate:day,
+            scheduleHistory:[{startDate:'2001-03-01', fromDate:'2001-03-01', untilDate:day, periodDays:1}]},
+            {id:'solo', machineId:'MX', content:'ろ材準備', workers:'作業三郎',startDate:at(-2), periodDays:0}];
+        d.history = [{id:'done', taskId:'repeat', machineId:'MX', date:day,scheduledDate:at(-1)}];
+        const hits = (query, period) => app.collectUnifiedSearchResults(query,period).filter(v => v.type === 'task');
+        const dates = (query,period) => hits(query,period).map(v => v.date);
+        const both = hits('保全一郎');
+        app.customStartDate = at(-3); app.customEndDate = day;
+        return {expected: [day,at(-2),at(-3)], both: both.map(v => v.date), labels: both.map(v => v.sub),
+            fields: both.map(v=>v.matchLabels), bothNames: dates('保全一郎　担当二郎 ろ材確認'), overdue: dates('担当二郎 期限切れ'),
+            today: dates('保全一郎','today'), exact: dates('保全一郎 '+at(-8)), old: at(-8), single: dates('作業三郎'),
+            completed: dates('保全一郎 '+at(-1)), bounded: dates('担当二郎','CUSTOM')};
+    });
+    const [today, last] = result.expected;
+    assert.deepEqual(result.both,[today,last]);
+    assert.deepEqual(result.bothNames,result.both);
+    assert.match(result.labels[0], /保全一郎、担当二郎.*次の未完了予定/);
+    assert.match(result.labels[1], /期限切れ/);
+    assert.ok(result.fields.every(fields => fields.includes('担当者')));
+    assert.deepEqual(result.overdue,[last]);
+    assert.deepEqual(result.today,[today]);
+    assert.deepEqual(result.single,[last]);
+    assert.deepEqual(result.exact,[result.old]);
+    assert.deepEqual(result.completed,[]);
+    assert.deepEqual(result.bounded,result.expected);
+});
+
+test('Workspace accuracy: global movement search follows slips, corrections and dates and opens the exact used or new item', async t => {
+    const {run,page} = await startWorkspaceScenario(t);
+    await page.send('Emulation.setDeviceMetricsOverride', {width: 390, height: 780, deviceScaleFactor: 1, mobile: false});
+    const result = await run(async () => {
+        const day = app.getLocalDateString(), d = store.activeData;
+        const part = {name:'検査用ホース', model:'X-2', shelf:'棚見本F', unit:'個', stock:3, usedStock:8};
+        d.partsMaster = [part];
+        d.partOrders = [{...part,id:'po-abc', date:'2020-02-02', systemOrderNumber:'0019', orderedBy:'試験発注者', supplier:'見本工業', quantity:5,received:3}];
+        const item = {partName:part.name, partModel:part.model, id:'m-1', date:day, unit:'個', type:'in', delta:5, quantity:5, source:'part-order',
+            sourceId:'po-abc', worker:'受取花子', memo:'納品伝票 ０４３６', correctedQuantity:3};
+        d.partStockMovements = [item,
+            {...item, id:'m-2', source:'part-order-correction', kind:'adjustment', receiptId:'m-1', type:'out', delta:-2, worker:'', memo:'差異の訂正'},
+            {...item,id:'duplicate', stockCondition:'used',source:'quick-stock', worker:'再利用係',memo:'旧品Ａ <見本>',sourceId:'',delta:2},
+            {...item,id:'duplicate', stockCondition:'used',source:'quick-stock', worker:'再利用係',memo:'旧品Ｂ',sourceId:'',delta:3},
+            {...item,id:'', date:'2020-05-10', source:'quick-stock', worker:'旧担当', memo:'旧品Ｃ',sourceId:'',delta:1}];
+        const hits = (term,period='all') => app.collectUnifiedSearchResults(term,period,'delivery').filter(v=>v.type==='movement');
+        const counts = ['入出庫履歴','受取花子','0436','システム発注番号００１９','再利用係 中古','新品 ホース','旧担当','差異の訂正 0436','受取担当者 花子 0436'].map(q=>hits(q).length);
+        const dates = [hits('ホース','today').length,hits('旧担当','today').length];
+        const keys = new Set(hits('ホース').map(v=>v.resultKey)).size;
+        const q = s => document.querySelector(s);
+        const open = async term => {
+            app.openShiftNotebookSearchResults(term,'all');
+            app.filterUnifiedSearchTab('movement');
+            const row=q('article[data-search-type="movement"]');
+            // The title and date need a full text line at mobile widths.
+            if (row.querySelector('.notebook-search-date').clientWidth < row.clientWidth * .72
+                || row.scrollWidth > row.clientWidth + 2) throw Error('入出庫履歴の見出しが見切れています');
+            row.querySelector('[data-workspace-result]').click();
+            const dlg=q('#part-inventory');
+            const state=[dlg?.open, dlg?.querySelector('.pi-condition-tag')?.textContent,
+                dlg?.querySelectorAll('tbody tr').length, dlg?.querySelector('tbody')?.textContent, row.classList.contains('opened')];
+            if (dlg) {
+                dlg.querySelector('.pi-summary button').click();
+                state.push(dlg.querySelectorAll('tbody tr').length);
+                dlg.close();
+                await new Promise(requestAnimationFrame);
+            }
+            state.push(q('.notebook-search-tabs .active')?.dataset.searchTab);
+            app.closeModal();
+            return state;
+        };
+        return {counts,dates,keys,used:await open('旧品Ｂ'),fresh:await open('受取花子'),old:await open('旧担当'),
+            stock: [part.stock,part.usedStock]};
+    });
+    assert.deepEqual(result.counts,[5,1,2,2,2,3,1,1,1]);
+    assert.deepEqual(result.dates,[4,0]);
+    assert.equal(result.keys,5);
+    for(const [kind,condition,expected,all] of [['used','中古',/旧品Ｂ/,2],['fresh','未使用',/納品伝票 ０４３６/,3],['old','未使用',/旧品Ｃ/,3]]) {
+        const [opened,label,count,text,marked,rows,tab] = result[kind];
+        assert.deepEqual([opened,label,count,marked,rows,tab],[true,condition,1,true,all,'movement']);
+        assert.match(text,expected);
+    }
+    assert.deepEqual(result.stock,[3,8]);
+});
+test('Workspace accuracy: only all-target v4 searches gain the ledger, and stale results cannot open replacement movements', async t => {
+    const {run} = await startWorkspaceScenario(t);
+    const result = await run(() => {
+        const types = Object.keys(app.unifiedSearchTargets).filter(v=>v!=='movement');
+        const read=list=>{
+            localStorage.removeItem('unified_search_target_types_v5');
+            localStorage.setItem('unified_search_target_types_v4', JSON.stringify(list));
+            return app.getSavedUnifiedSearchTargetTypes();
+        };
+        const targetState = [read(types).includes('movement'),read(['order','part']).sort(),read([])];
+        app.saveUnifiedSearchTargetTypes(types);
+        targetState.push(app.getSavedUnifiedSearchTargetTypes().includes('movement'));
+        app.saveUnifiedSearchTargetTypes([...types,'movement']);
+        const move = {id:'collision',partName:'試料Ｘ',type:'out',date:app.getLocalDateString(),delta:-1,memo:'伝票0129'};
+        const d=store.activeData;
+        d.partStockMovements = [move];
+        const stale = replace => {
+            move.memo='伝票0129'; d.partStockMovements=[move];
+            app.openShiftNotebookSearchResults('伝票0129','all');
+            const b = document.querySelector('article[data-search-type="movement"] button[data-workspace-result]');
+            if(replace) d.partStockMovements[0] = {...move,partName:'別部品', memo:'変更された伝票'};
+            else move.memo='訂正後の番号';
+            b.click();
+            const value = [!!document.querySelector('#part-inventory'), !!document.querySelector('article[data-search-type="movement"]')];
+            app.closeModal(); return value;
+        };
+        return {targetState,edited:stale(false),replaced:stale(true)};
+    });
+    assert.deepEqual(result.targetState,[true,['order','part'],[],false]);
+    assert.deepEqual(result.edited,[false,false]);
+    assert.deepEqual(result.replaced,[false,false]);
+});
+
+test('Workspace accuracy: guides use either work or update day once, with Tokyo timestamps, undated legacy records and saved date criteria', async t => {
+    const {run,page} = await startWorkspaceScenario(t);
+    await page.send('Emulation.setDeviceMetricsOverride', {width: 390, height: 784, deviceScaleFactor: 1, mobile: false});
+    const result = await run(async () => {
+        const day = app.getLocalDateString(), d = store.activeData, old = '2019-04-01';
+        const guide = (id, date, updatedAt) => ({id,date,machineId:'m',errorContent:'検証手順',workers:['見本'],
+            guide:{title:'検証手順'+id, text:'確認する', updatedAt, photos:[],tags:[]}});
+        const jst = new Date(day + 'T00:03:00+09:00').toISOString();
+        d.history = [guide('old',old,jst), guide('same',day,jst), guide('legacy',day), guide('invalid',day,'2026-02-31'),
+            guide('midnight','2019-03-31','2025-03-31T15:00:00Z')];
+        const q = s => document.querySelector(s);
+        const ids = (basis,period='today') => app.collectUnifiedSearchResults('検証手順',period,'ordered',basis)
+            .filter(hit => hit.type==='guide').map(hit => hit.resultKey).sort();
+        const all = ids('either'), work=ids('work'), updated=ids('updated');
+        const month=ids('updated','this_month');
+        const search = app.collectUnifiedSearchResults('検証手順old','today');
+        const otherTypes = search.filter(hit=>hit.type==='history').length;
+        const found = search.find(hit=>hit.type==='guide');
+        const exact = app.collectUnifiedSearchResults('検証手順 2025-04-01').filter(hit=>hit.type==='guide').map(hit=>hit.resultKey);
+        q('#notebook-search').value='検証手順';
+        q('#notebook-search-period').value='today';
+        app.openShiftNotebookSearchResults('検証手順','today');
+        q('[data-search-tab="guide"]').click();
+        const set = value => {
+            const menu=q('#search-results-guide-basis');
+            menu.value=value; menu.dispatchEvent(new Event('change',{bubbles:true}));
+            return document.querySelectorAll('article[data-search-type="guide"]:not([hidden])').length;
+        };
+        const selections = [set('work'),set('updated')];
+        const text = q('article[data-search-type="guide"][data-result-key="guide:old"]')?.innerText;
+        const display = app.currentUnifiedSearchDisplay('検証手順','today');
+        const first = q('article[data-search-type="guide"]:not([hidden])');
+        const fit = first.getBoundingClientRect().top < innerHeight - 78 && first.scrollWidth <= first.clientWidth + 2
+            && first.querySelector('.notebook-search-date').clientWidth >= first.clientWidth * .72;
+        app.closeModal();
+        app.saveNamedSearch('今の改訂');
+        const portable = app.collectWorkspacePreferences().searches.flatMap(g=>g.presets).find(p=>p.name==='今の改訂');
+        app._guideSearchBasis='work';
+        await app.applyNamedSearch('今の改訂');
+        const restored = [q('#search-results-guide-basis').value,q('.notebook-search-tabs .active')?.dataset.searchTab,
+            document.querySelectorAll('article[data-search-type="guide"]:not([hidden])').length];
+        return {all,work,updated,month,day,otherTypes,hit:[found?.date,found?.dateLabel,found?.sub],exact,selections,text,fit,
+            basis:[display.guideBasis,portable.guideBasis],restored};
+    });
+    assert.deepEqual(result.all, ['guide:invalid','guide:legacy','guide:old','guide:same']);
+    assert.deepEqual(result.work, ['guide:invalid','guide:legacy','guide:same']);
+    assert.deepEqual(result.updated, ['guide:old','guide:same']);
+    assert.deepEqual(result.month, result.updated);
+    assert.equal(result.otherTypes,0);
+    assert.deepEqual(result.hit.slice(0,2),[result.day,'更新日']);
+    assert.match(result.hit[2],/作業日 2019-04-01/);
+    assert.deepEqual(result.exact,['guide:midnight']);
+    assert.deepEqual(result.selections,[3,2]);
+    assert.ok(result.text.includes('更新日 '+result.day) && result.text.includes('作業日 2019-04-01'));
+    assert.equal(result.fit,true);
+    assert.deepEqual(result.basis,['updated','updated']);
+    assert.deepEqual(result.restored,['updated','guide',2]);
 });

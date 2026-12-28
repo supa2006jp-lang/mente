@@ -183,13 +183,17 @@
     };
     P.restoreBackupDrafts = async function (payload, database) {
         const tips = payload.tipsDrafts && await this.restoreTipsDraftBackup(payload.tipsDrafts, database);
+        let edits, stocktake;
+        const rollback = async () => {
+            try { stocktake?.rollback(); }
+            finally { try { edits?.rollback(); } finally { await tips?.rollback(); } }
+        };
         try {
-            const edits = payload.editDrafts && this.restoreEditDraftBackup(payload.editDrafts, database);
-            return { tips, edits, async rollback() {
-                try { edits?.rollback(); } finally { await tips?.rollback(); }
-            } };
+            edits = payload.editDrafts && this.restoreEditDraftBackup(payload.editDrafts, database);
+            stocktake = payload.stocktakeDrafts && this.restoreStocktakeBackup(payload.stocktakeDrafts, database);
+            return { tips, edits, stocktake, rollback };
         } catch (error) {
-            await tips?.rollback();
+            await rollback();
             throw error;
         }
     };

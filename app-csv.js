@@ -1146,11 +1146,12 @@
     }
 
     exportSkillMapAsCSV() {
-        const { workers, allTaskEntries, getEffectiveVal } = this.getSkillMapData();
+        const { workers, allTaskEntries, workerTasks, getEffectiveVal } = this.getSkillMapData();
         const rows = [["作業内容", "機械名", "型式", ...workers]];
         if (!workers.length && allTaskEntries.length) rows[0].push('評価状況');
         for (const [taskKey, info] of allTaskEntries) {
-            const ratings = workers.length ? workers.map(worker => getEffectiveVal(worker, taskKey) || '-')
+            const ratings = workers.length ? workers.map(worker => getEffectiveVal(worker, taskKey)
+                || (workerTasks[worker]?.[taskKey]?.count ? '経験あり' : '-'))
                 : [info.isManual || info.guideId != null ? '未評価' : 'リスク（現役の担当者なし）'];
             rows.push([info.label, info.machine, info.model, ...ratings]);
         }

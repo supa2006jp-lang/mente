@@ -32,7 +32,7 @@
         const deletedWorkers = new Set(store.activeData.deletedWorkers || []);
         const getEffectiveVal = (worker, taskKey) => {
             if (deletedWorkers.has(worker)) return '';
-            return normalizeRating(skillEvals[worker]?.[taskKey]) || (workerTasks[worker]?.[taskKey]?.count > 0 ? '○' : '');
+            return normalizeRating(skillEvals[worker]?.[taskKey]) || '';
         };
         const taskCategories = {};
         const latestNotesMap = {};
@@ -189,7 +189,7 @@
         if (!container) return;
         container.style.cssText = 'display:block; width:100%;';
         this._lastSkillData = this.getSkillMapData();
-        const { workers, allTaskEntries, recordsBySkill, firstRespondersMap, getEffectiveVal } = this._lastSkillData;
+        const { workers, allTaskEntries, workerTasks, recordsBySkill, firstRespondersMap, getEffectiveVal } = this._lastSkillData;
         if (!workers.length && !allTaskEntries.length) {
             container.innerHTML = '<div style="padding:40px; color:var(--text-light)">作業者がいません。「連絡帳 人名管理」で基幹社員に設定するか、メンテナンス記録に作業者名を入力してください。</div>';
             this.renderSkillStats();
@@ -207,14 +207,15 @@
                 </div>
                 <div style="margin-bottom:8px;">
                     ・「連絡帳 人名管理」の基幹社員は、作業実績がなくても設定した順番で表示されます。<br>
-                    ・メンテで入力した作業者は自動で〇が付きますが、出来ない場合は直接△か✕に変更して下さい。
-                    ・カレンダーに初回で登録した物が自動でスキルとして追加されます。
-                    ・「全員表示」ボタンで、スクロールせずに全員を1画面で確認できます。
-                    ・程度が低く必要性の無いスキルは除外ボタンを押して消して下さい。
+                    ・作業履歴のある人は、評価を付けるまで「経験あり」と表示します。単独で作業できると確認したら<b>○</b>を選びます。<br>
+                    ・同じ評価をもう一度押すと未評価に戻ります。作業履歴は残ります。<br>
+                    ・カレンダーで初回の作業を登録すると、スキルに追加されます。<br>
+                    ・「全員表示」で列幅を縮めて一覧できます。不要な項目は「除外」で非表示にできます。<br>
                     ・<b>人名や習熟率をクリック</b>すると、その人の得意分野を分析したグラフを表示します。
                 </div>
                 <div style="font-size:0.75rem; color:var(--text-light); display:flex; gap:12px; align-items:center; flex-wrap:wrap; border-top:1px dashed #bae6fd; padding-top:8px;">
                     <span style="font-weight:900; color:#0369a1;">凡例:</span>
+                    <span class="skill-experience">経験あり（未評価）</span>
                     <span style="color:#16a34a; font-weight:800; background:#dcfce7; padding:2px 10px; border-radius:99px; border:1px solid #bbf7d0;">○ 単独で実施可能</span>
                     <span style="color:#b45309; font-weight:800; background:#fef9c3; padding:2px 10px; border-radius:99px; border:1px solid #fef08a;">△ サポートがあれば可</span>
                     <span style="color:#dc2626; font-weight:800; background:#fee2e2; padding:2px 10px; border-radius:99px; border:1px solid #fecaca;">✕ 未習得</span>
@@ -279,14 +280,16 @@
                                 </td>
                                 ${workers.map(w => {
                                     const val = getEffectiveVal(w, taskKey);
+                                    const experience = workerTasks[w]?.[taskKey];
                                     return `
                                         <td style="padding:6px 1px; text-align:center; vertical-align:middle; transition:background.2s; border-right:1px solid #0000000a;">
                                             <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; min-height:45px;">
 <div class="skill-toggle-group ${this.skillFitAll ? 'skill-toggle-group-fit' : ''}">
-<button type="button" class="skill-chip ${val==='○'?'active':''}" data-val="○" onclick="app.saveSkillEval('${actionArg(w)}', '${actionArg(taskKey)}', '○')" title="単独可能" aria-label="${this.escapeHtml(w)}：単独可能">○</button>
-<button type="button" class="skill-chip ${val==='△'?'active':''}" data-val="△" onclick="app.saveSkillEval('${actionArg(w)}', '${actionArg(taskKey)}', '△')" title="要サポート" aria-label="${this.escapeHtml(w)}：要サポート">△</button>
-<button type="button" class="skill-chip ${val==='✕'?'active':''}" data-val="✕" onclick="app.saveSkillEval('${actionArg(w)}', '${actionArg(taskKey)}', '✕')" title="未習得" aria-label="${this.escapeHtml(w)}：未習得">✕</button>
+<button type="button" class="skill-chip ${val==='○'?'active':''}" data-val="○" aria-pressed="${val === '○'}" onclick="app.saveSkillEval('${actionArg(w)}', '${actionArg(taskKey)}', '○')" title="単独可能" aria-label="${this.escapeHtml(w)}：単独可能">○</button>
+<button type="button" class="skill-chip ${val==='△'?'active':''}" data-val="△" aria-pressed="${val === '△'}" onclick="app.saveSkillEval('${actionArg(w)}', '${actionArg(taskKey)}', '△')" title="要サポート" aria-label="${this.escapeHtml(w)}：要サポート">△</button>
+<button type="button" class="skill-chip ${val==='✕'?'active':''}" data-val="✕" aria-pressed="${val === '✕'}" onclick="app.saveSkillEval('${actionArg(w)}', '${actionArg(taskKey)}', '✕')" title="未習得" aria-label="${this.escapeHtml(w)}：未習得">✕</button>
                                                 </div>
+                                                ${!val && experience?.count ? `<span class="skill-experience" title="未評価・作業履歴 ${experience.count}件　最終 ${this.escapeHtml(experience.lastDate)}">経験あり</span>` : ''}
                                                 ${firstRespondersMap[taskKey]?.has(w) ? `<div style="font-size:${this.skillFitAll ? '0.45rem' : '0.55rem'}; color:#0369a1; font-weight:800; background:#e0f2fe; padding:${this.skillFitAll ? '0 1px' : '1px 4px'}; border-radius:2px; white-space:nowrap; border:1px solid #bae6fd; line-height:1; transform:${this.skillFitAll ? 'scale(0.9)' : 'none'};">初回対応者</div>` : ''}
                                             </div>
                                         </td>`;
@@ -515,7 +518,7 @@
                             <li><b>○ (単独可能)</b> … 1.0点</li>
                             <li><b>△ (サポート要)</b> … 0.5点</li>
                         </ul>
-                        グラフの頂点が外側に近いほど、その分野における専門知識や経験が豊富であることを示しています。
+                        「経験あり」の段階では加点しません。○・△の評価を付けるとグラフに反映されます。
                     </div>
                 </div>
             `;
@@ -582,7 +585,7 @@
                 const rows = catTasks.map(([tk, info]) => {
                     const val = getEffectiveVal(workerName, tk);
                     const manual = (skillEvals[workerName] || {})[tk];
-                    const source = manual ? '手入力' : (workerTasks?.[workerName]?.[tk]?.count > 0 ? '履歴経験' : '未記録');
+                    const source = manual ? '手入力' : (workerTasks?.[workerName]?.[tk]?.count > 0 ? '経験あり（未評価）' : '未記録');
                     const label = info.label || tk.split('__')[0] || 'タスク';
                     return `
                         <li class="${val === '○' ? 'ok' : (val === '△' ? 'support' : 'none')}">
@@ -696,7 +699,7 @@
                     const worked = !!first && first <= asOf;
                     const evaluation = ratings.get(worker).get(key);
                     hasExperience ||= worked;
-                    canWorkAlone ||= evaluation ? evaluation === '○' : worked;
+                    canWorkAlone ||= evaluation === '○';
                     if (hasExperience && canWorkAlone) break;
                 }
                 if (hasExperience) experienced++;
@@ -732,7 +735,7 @@
                     ${workerBtns}
                 </div>
                 <div style="background:var(--primary-light); color:var(--primary); padding:10px; border-radius:8px; margin-bottom:20px; font-size:0.75rem; font-weight:700; line-height:1.4;">
-                    <i class="fa-solid fa-circle-info"></i> 各月末（今月は今日）の対象スキルのうち、実施経験がある割合と、単独で作業できる割合です。単独可否はその時点の評価を使い、個別評価が未設定の項目は実施経験から判定します。
+                    <i class="fa-solid fa-circle-info"></i> 各月末（今月は今日）の対象スキルのうち、実施経験がある割合と、単独で作業できる割合です。実施経験率は作業履歴、単独可能率はその時点で「○」の評価が付いたスキルから計算します。
                 </div>
                 <div style="height:350px; width:100%;">
                     <canvas id="skillTrendChart"></canvas>

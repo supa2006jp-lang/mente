@@ -100,6 +100,7 @@
             this.openEvidenceRecords(group.records, `${group.name}の故障履歴`);
             return;
         }
+        this.beginHistoryPreview('ranking', dates || this.getPeriodDateState('ranking'));
         this._viewSearchQueries ||= Object.create(null);
         this._viewSearchQueries.history = '';
         this.switchView('history');
@@ -110,6 +111,7 @@
             this.updateHistoryPeriodOptions();
         }
         document.getElementById('hist-filter-period').value = period;
+        this.rememberPeriodChoice(document.getElementById('hist-filter-period'));
         document.getElementById('hist-filter-type').value = 'suddenBundle';
         machineFilter.value = group.id;
         const lineFilter = document.getElementById('hist-filter-line');
@@ -167,7 +169,7 @@
                     集計期間: ${this.getPeriodLabel(period, 'ranking')} (故障 ${history.length}件)
                 </div>
                 <button class="secondary-btn" style="padding:8px 16px; font-weight:800;" onclick="app.openTroubleComparisonModal()">
-                    <i class="fa-solid fa-magnifying-glass-chart"></i> 前月との比較分析
+                    <i class="fa-solid fa-magnifying-glass-chart"></i> 期間を比較
                 </button>
             </div>
 

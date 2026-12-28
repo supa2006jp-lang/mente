@@ -2541,6 +2541,7 @@
         });
         next.splice(index, deleteCount, ...added);
         guide.photos = next;
+        if (added.length || (deleteCount && index < previousCount)) guide.updatedAt = new Date().toISOString();
         const renumber = (token, digits) => {
             const number = Number(digits);
             if (number <= index || number > previousCount) return token;
@@ -4212,7 +4213,7 @@
         row.className = 'part-row';
         row.style = 'display:grid; grid-template-columns: 2fr 2fr 1fr 1.5fr ' + (hidePrice ? '' : '1fr ') + 'auto; gap:8px; margin-bottom:8px;';
         
-        // A reference shown for an unpriced history row stays a reference until the user chooses a price.
+        // A legacy estimate becomes a fixed unit price when the report is saved.
         const defaultMode = historical && price === '' ? 'reference' : 'master';
         row.dataset.priceMode = p?.priceMode || ((p?.useMasterPrice ?? (price === '')) ? defaultMode : 'manual');
 
@@ -4361,12 +4362,12 @@
             const label = document.createElement('label'); label.textContent = '今回の単価（円）';
             const input = row.querySelector('.p-price'); input.type = 'number'; input.min = '0'; input.step = 'any'; input.placeholder = '空欄はマスターで補完';
             label.append(input);
-            const note = document.createElement('small'); note.textContent = '無償交換は0を入力。空欄だけマスター単価で補完します。';
+            const note = document.createElement('small'); note.textContent = '無償交換は0を入力。空欄は保存時のマスター単価で固定します。単価不明の場合は未確定です。';
             details.append(summary, label, useMaster, note); row.append(details);
             updatePriceLabel = () => {
                 if (row.dataset.priceMode === 'review') summary.textContent = '今回の単価を確認してください';
-                else if (input.value === '') summary.textContent = '今回の単価：未入力（マスターで補完）';
-                else if (row.dataset.priceMode === 'reference') summary.textContent = `参考単価：${Number(input.value).toLocaleString()}円（マスターで補完）`;
+                else if (input.value === '') summary.textContent = '今回の単価：空欄（保存時に補完）';
+                else if (row.dataset.priceMode === 'reference') summary.textContent = `参考単価：${Number(input.value).toLocaleString()}円（保存時に固定）`;
                 else summary.textContent = `今回の単価：${Number(input.value).toLocaleString()}円`;
             };
             details.addEventListener('toggle', updatePriceLabel); updatePriceLabel();
@@ -4439,7 +4440,7 @@
                 model: MaintenanceStore.toHalfWidthLower(row.querySelector('.p-model').value.trim()),
                 count: Number(row.querySelector('.p-count').value),
                 unit: row.querySelector('.p-unit').value,
-                price: used ? 0 : price === '' || row.dataset.priceMode === 'reference' ? null : Number(price)
+                price: used ? 0 : price === '' ? null : Number(price)
             });
         }
         if (firstInvalid) {
@@ -4448,6 +4449,7 @@
             firstInvalid.reportValidity();
             return null;
         }
+        if (parts.some(p => p.price == null)) MaintenanceStore.historyPriceRecorder(store.activeData)({ replacedParts: parts });
         return parts;
     }
 

@@ -518,7 +518,7 @@
         return { row, move, type, day, notes, unit, worker, delta, ...purchase, effective: S.inventoryNumber(effective, true) };
     }
 
-    function ledgerEntries(app, index) {
+    function ledgerLineReader(app, index) {
         const records = new Map();
         for (const record of store.activeData.history || []) {
             const id = String(record.id);
@@ -529,10 +529,41 @@
             return report && S.isHistoryUsageMovement(report, move) ? app.splitWorkerText(report.workers).join('、') : '';
         };
         const orderFor = movementOrders(app);
+        return move => movementLine(move, index, workerFor, orderFor);
+    }
+
+    function ledgerEntries(app, index) {
         return (store.activeData.partStockMovements || []).filter(move => S.stockConditionOf(move) === index.stockCondition)
-            .map(move => movementLine(move, index, workerFor, orderFor))
+            .map(ledgerLineReader(app, index))
             .reverse().sort((a, b) => b.day.localeCompare(a.day));
     }
+
+    // Use the ledger's own receipt, correction and report matching rules. A search
+    // needs card aliases and shelf labels, but no stock forecast or running totals.
+    P.inventorySearchLines = function* (include) {
+        const moves = store.activeData.partStockMovements || [];
+        if (!moves.length) return;
+        const retired = store.getRetiredPartFilter();
+        const rows = (store.activeData.partsMaster || []).map(master => ({
+            master, shelf: String(master.shelf ?? '').trim(), unit: master.unit || '個', retired: retired(master.name, master.model)
+        }));
+        const { lookup } = S.indexPartCards(rows, row => row.master);
+        const readLine = ledgerLineReader(this, { find: move => move.detachedPart ? null : lookup(move.partName, move.partModel) });
+        const seen = new Map();
+        for (const move of moves) {
+            const condition = S.stockConditionOf(move);
+            const day = S.partStockMovementDay(move);
+            // Some older imports have missing or reused IDs. Count before filtering
+            // so a different date range always opens and marks the same record.
+            const id = JSON.stringify([condition, move.id || [move.occurredAt, day, move.sourceId, move.partName, move.partModel]]);
+            const occurrence = seen.get(id) || 0;
+            seen.set(id, occurrence + 1);
+            if (!include(move, day)) continue;
+            const line = readLine(move);
+            const quantity = line.effective == null ? '数量要確認' : difference(line.effective, line.unit);
+            yield { ...line, condition, quantity, key: id + ':' + occurrence };
+        }
+    };
 
     function exportLedger(app, list) {
         const rows = [['日付', '移動区分', '部品名', '型番', '管理単位', '実入庫', '実出庫', '記録時増減', '変更前', '変更後', '担当者', '内容', '注文番号', '在庫区分']];
@@ -652,11 +683,101 @@
         return result;
     };
 
+    function countKeys(database, id, name, condition) {
+        return {
+            key: 'maintenance-stocktake-v2:' + JSON.stringify([database.DB_NAME, id, condition]),
+            legacy: 'maintenance-stocktake-v1:' + JSON.stringify([database.DB_NAME, id, name]) + (condition === 'used' ? ':used' : '')
+        };
+    }
+
+    function portableCount(item, departments, seen) {
+        const fail = () => { throw Error('棚卸の一時保存データの部署・在庫区分・明細を確認してください。'); };
+        if (!item || !departments.has(item.department) || !['unused','used'].includes(item.condition)
+            || !Array.isArray(item.entries) || !item.entries.length || !Number.isSafeInteger(item.at)
+            || !Number.isFinite(new Date(item.at).getTime())) fail();
+        const {department, condition, at} = item;
+        const group = JSON.stringify([department,condition]);
+        if (seen.has(group)) fail();
+        seen.add(group);
+        const keys = new Set();
+        const entries = item.entries.map(line => {
+            if (!Array.isArray(line) || line.length !== 3 || !line.every(v => typeof v === 'string' && v)) fail();
+            const [key, revision, raw] = line;
+            let identity, state;
+            try { identity = JSON.parse(key); state = JSON.parse(revision); } catch { fail(); }
+            // Carry the original revision. Never rebase a count onto the receiving stock.
+            if (!Array.isArray(identity) || identity.length !== 2 || typeof identity[0] !== 'string'
+                || !identity[0] || key !== JSON.stringify(identity) || keys.has(key)
+                || !Array.isArray(state) || state.length !== 8 || state[0] !== department || state[1] !== key
+                || (condition === 'used' ? !Array.isArray(state[7]) || state[7][0] !== 'used' : typeof state[7] !== 'string')) fail();
+            keys.add(key);
+            // Preserve unfinished text including invalid numbers, checking it again in the stocktake form.
+            return [key, revision, raw];
+        });
+        return {department, condition, at, entries};
+    }
+
+    P.inspectStocktakeBackup = function (manifest, data) {
+        if (manifest?.version !== 1 || !Array.isArray(manifest.drafts) || !Array.isArray(data?.departments)) {
+            throw Error('棚卸の一時保存データを読み取れません。');
+        }
+        const departments = new Set(data.departments.filter(d => d && Object.hasOwn(data.deptData || {}, d.id)).map(d => d.id));
+        const seen = new Set();
+        return manifest.drafts.map(item => portableCount(item, departments, seen));
+    };
+
+    P.collectStocktakeBackup = function (database = store) {
+        const drafts = [];
+        for (const {id, name} of database.data.departments || []) {
+            if (!Object.hasOwn(database.data.deptData || {}, id)) continue;
+            for (const condition of ['unused','used']) {
+                const {key, legacy} = countKeys(database, id, name, condition);
+                try {
+                    let raw = localStorage.getItem(key);
+                    if (raw === null) raw = sessionStorage.getItem(legacy);
+                    if (raw === null) continue;
+                    const {entries,at} = JSON.parse(raw);
+                    drafts.push(portableCount({department:id,condition,at,entries}, new Set([id]), new Set()));
+                } catch {
+                    (database.lastExportWarnings ??= []).push(name + '・' + conditions[condition] + 'の棚卸一時保存を読み取れませんでした。');
+                }
+            }
+        }
+        return drafts.length ? {version:1, drafts} : null;
+    };
+
+    P.restoreStocktakeBackup = function (manifest, database = store) {
+        const drafts = this.inspectStocktakeBackup(manifest, database.data);
+        const added = [];
+        let count = 0, skipped = 0;
+        const rollback = () => {
+            for (const {key,raw} of added) if (localStorage.getItem(key) === raw) localStorage.removeItem(key);
+        };
+        try {
+            for (const {department:id,condition,entries,at} of drafts) {
+                const name = database.data.departments.find(d => d.id === id).name;
+                const {key, legacy} = countKeys(database, id, name, condition);
+                if (localStorage.getItem(key) !== null || sessionStorage.getItem(legacy) !== null) {
+                    skipped += entries.length;
+                    continue;
+                }
+                const raw = JSON.stringify({entries, at});
+                localStorage.setItem(key, raw);
+                added.push({key,raw});
+                if (localStorage.getItem(key) !== raw) throw Error('棚卸の保存内容が変わりました。');
+                count += entries.length;
+            }
+        } catch (error) {
+            rollback();
+            throw Error('棚卸の途中入力を復元できませんでした。' + error.message);
+        }
+        return {count, skipped, rollback};
+    };
+
     // An unconfirmed count belongs to a ledger, department and inventory condition.
     // Retain the original stock revision, even after reopening on a different day.
     function stocktakeSession(departmentId, stockCondition) {
-        const key = 'maintenance-stocktake-v2:' + JSON.stringify([store.DB_NAME, departmentId, stockCondition]);
-        const legacy = 'maintenance-stocktake-v1:' + JSON.stringify([store.DB_NAME, departmentId, department(departmentId)]) + (stockCondition === 'used' ? ':used' : '');
+        const {key, legacy} = countKeys(store, departmentId, department(departmentId), stockCondition);
         const conflict = '別のタブで棚卸の入力が変更されました。この画面の入力は保存していません。必要なら棚卸表を出力してから閉じ、開き直してください。';
         const failed = '一時保存できません。入力を残すには棚卸表を出力してください。';
         let previous, invalid = false, message = '', pending = false;
@@ -837,7 +958,7 @@
         };
     }
 
-    function drawLedger(parent, list, openReversal, correctReceipt) {
+    function drawLedger(parent, list, openReversal, correctReceipt, selectedMovement) {
         const append = inventoryTable(parent, ['日付・区分', '部品名・型番', '数量', '記録時の在庫', '担当者・内容', '操作'], '入出庫履歴');
         for (const { move, type, day, notes, unit, worker, effective, row, orderNo, order, receipt } of list) {
             const cell = append();
@@ -861,6 +982,7 @@
             const detail = cell();
             if (worker) el(detail, 'b', move.source === 'part-order' ? '受取 ' + worker : worker);
             el(detail, 'small', notes);
+            if (move === selectedMovement && move.id) el(detail, 'small', '履歴番号 ' + move.id, 'pi-movement-id');
             if (receipt === move && Array.isArray(move.noteCorrections) && move.noteCorrections.length) {
                 const history = el(detail, 'details', null, 'po-delivery-history');
                 el(history, 'summary', '訂正前の受取・メモ（' + move.noteCorrections.length + '件）');
@@ -1091,9 +1213,10 @@
         }
     }
 
-    P.openPartInventory = function (initial, stockCondition = 'unused') {
+    P.openPartInventory = function (initial, stockCondition = 'unused', selectedMovement = null) {
         if (document.getElementById('part-inventory')) return;
         const app = this, departmentId = store.data.currentDepartmentId;
+        let searchPreview = !!selectedMovement;
         const { dialog, body, foot, notify, busy, dismiss } = popup('part-inventory', '在庫一覧・棚卸', department(departmentId));
         const draft = new Map(), size = 50;
         const sessionFor = condition => store.recoveryFile ? null : stocktakeSession(departmentId, condition);
@@ -1148,6 +1271,7 @@
             const paused = draft.size ? conditions[stockCondition] + 'の棚卸入力を一時保存しました。' : '';
             draft.clear();
             stockCondition = next;
+            selectedMovement = null;
             session = sessionFor(next);
             reload();
             restoredAt = session?.read(draft, index);
@@ -1399,6 +1523,7 @@
         function resetFilters() {
             search.value = '';
             if (view === 'log') {
+                selectedMovement = null;
                 selected = type.value = from.value = to.value = '';
             } else {
                 shelf.value = '';
@@ -1423,7 +1548,11 @@
                 if (key === 'log') stockPosition = { condition: stockCondition, page, top: viewport.scrollTop, bodyTop: body.scrollTop };
             }
             search.value = key === 'log' ? ledgerSearch : stockSearch;
-            if (key !== 'log') selected = '';
+            if (key !== 'log') {
+                selected = '';
+                selectedMovement = null;
+                searchPreview = false;
+            }
             view = key;
             if (!returning) return filter();
             page = stockPosition.page;
@@ -1458,7 +1587,7 @@
             exportButton.textContent = counting ? '棚卸表出力' : 'Excel出力';
             guide.textContent = counting
                 ? (used ? '中古' : '新品（未使用）') + 'だけを数え、実際の合計を入力。同じなら「帳簿どおり」。空欄は変更なし、0 は在庫なしです。Enter で次へ。'
-                    + (session ? '入力は自動で一時保存。「一時保存」で閉じると、翌日も同じブラウザーで再開できます。' : '')
+                    + (session ? '入力は自動で一時保存。「一時保存」で閉じると、翌日も同じブラウザーで再開できます。別のPCへは全部署の完全バックアップで引き継げます。' : '')
                 : ledger ? '日付や部品名で絞り込み、在庫の増減とその理由を確認できます。'
                     : '「入出庫」で増減を記録します。棚の実数に合わせるときは「棚卸」を選びます。';
             search.placeholder = ledger ? '部品名・注文番号・システム発注番号・発注者・受取・仕入先・窓口・メモ'
@@ -1472,19 +1601,24 @@
             el(summary, 'b', conditions[stockCondition], 'pi-condition-tag');
             if (ledger) {
                 movements ??= ledgerEntries(app, index);
+                if (selectedMovement) {
+                    const chip = button(summary, '全体検索で選んだ履歴 ×', () => { selectedMovement = null; filter(); }, 'pi-quiet');
+                    chip.title = '1件の絞り込みを解除して他の入出庫履歴も表示';
+                }
                 if (selected) {
                     const row = index.exact.get(selected);
                     const label = row ? title(row) : '登録変更あり';
                     button(summary, label + ' ×', () => { selected = ''; filter(); }, 'pi-quiet').title = 'この部品の絞り込みを解除';
                 }
                 visible = movements.filter(({ day, type: kind, move, notes, worker, row, orderNo, order }) => {
+                    if (selectedMovement && move !== selectedMovement) return false;
                     if (selected && row?.key !== selected) return false;
                     if ((from.value && day < from.value) || (to.value && day > to.value)) return false;
                     if (type.value === 'purchase') {
                         if (!orderNo) return false;
                     } else if (type.value && (type.value === 'adjustment' ? ['入庫', '出庫', '棚卸', '移動'].includes(kind) : kind !== type.value)) return false;
                     if (!terms.length) return true;
-                    const text = S.normalizePartText([move.partName, move.partModel, row?.shelf, worker, move.sourceId, notes,
+                    const text = S.normalizePartText([move.partName, move.partModel, row?.shelf, worker, move.id, move.sourceId, notes,
                         orderNo, order?.systemOrderNumber, order?.orderedBy, order?.supplier, order?.contact].join(' '));
                     return terms.every(term => text.includes(term)
                         || (order?.supplier && S.partCompanyKey(order.supplier).includes(S.partCompanyKey(term))));
@@ -1547,7 +1681,7 @@
                 return;
             }
             const rows = visible.slice(page * size, (page + 1) * size);
-            if (ledger) drawLedger(viewport, rows, undo, correctReceipt);
+            if (ledger) drawLedger(viewport, rows, undo, correctReceipt, selectedMovement);
             else drawRows(viewport, rows, { app, counting, draft, inputChanged: () => { session?.write(draft); reportDraft(); },
                 quick, order, receive, openPurchase, matchingOrders, trace, openPart, continueCounting,
                 reviewSuppliers: status.value === 'supplierCheck', contacts });
@@ -1562,6 +1696,7 @@
             if (dialog.open && session && (!event.key || session.key === event.key) && !session.matches()) reportDraft();
         };
         dialog.canDismiss = () => {
+            if (searchPreview && !session?.pending) return true; // The search preview never edits a paused count.
             if (!draft.size && !session?.pending) return true;
             const conflict = session && !session.matches() && session.conflict;
             if (!window.confirm(conflict

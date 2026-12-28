@@ -28,27 +28,32 @@
             content.innerHTML = `
                 <div style="padding:15px; background:var(--primary-light); border-radius:10px; border:1px solid var(--primary); margin-bottom:24px; font-size:0.8rem; line-height:1.5; color:var(--primary);">
                     <i class="fa-solid fa-circle-info"></i> <strong id="compare-line" data-line="${this.escapeHtml(line)}">対象ライン：${this.escapeHtml(line === 'all' ? '全ライン' : this.getLineLabel(line))}</strong><br>
-                    2つの期間のトラブル件数と合計作業時間を比較します。
+                    比較元（A）から比較先（B）への変化を、1日平均で比較します。
                 </div>
 
                 <div style="display:grid; grid-template-columns: 1fr 1fr; gap:20px; margin-bottom: 24px;">
                     <div class="form-group">
                         <label style="font-weight:800; color:var(--text-light); text-align:center; display:block; margin-bottom:8px;">比較元 (期間A)</label>
                         <select id="compare-period-a" data-period-view="compare-a" aria-label="比較元の期間" style="border:2px solid #e2e8f0; font-weight:700;">
-                            ${periodOptions.map(o => `<option value="${o.id}">${o.label}</option>`).join('')}
+                            ${periodOptions.map(o => `<option value="${o.id}" ${o.id === 'prev_30_days' ? 'selected' : ''}>${o.label}</option>`).join('')}
                         </select>
                         <small id="compare-range-a" class="comparison-range"></small>
                     </div>
                     <div class="form-group">
                         <label style="font-weight:800; color:var(--text-light); text-align:center; display:block; margin-bottom:8px;">比較先 (期間B)</label>
                         <select id="compare-period-b" data-period-view="compare-b" aria-label="比較先の期間" style="border:2px solid var(--primary); font-weight:700;">
-                            ${periodOptions.map((o, i) => `<option value="${o.id}" ${i === 1 ? 'selected' : ''}>${o.label}</option>`).join('')}
+                            ${periodOptions.map(o => `<option value="${o.id}" ${o.id === 'last_30_days' ? 'selected' : ''}>${o.label}</option>`).join('')}
                         </select>
                         <small id="compare-range-b" class="comparison-range"></small>
                     </div>
                 </div>
 
-                <div id="compare-result-container">
+                <div class="comparison-periods">
+                        <button type="button" class="secondary-btn" data-compare-pair="month">先月 → 今月</button>
+                        <button type="button" class="secondary-btn" data-compare-pair="days">前の30日 → 直近30日</button>
+                    </div>
+                    <p class="comparison-direction" id="compare-direction" role="status"></p>
+                    <div id="compare-result-container">
                     <div style="padding:40px; text-align:center; color:var(--text-light); border:2px dashed var(--border); border-radius:12px;">
                         <i class="fa-solid fa-play" style="font-size:1.5rem; margin-bottom:10px; opacity:0.3;"></i><br>
                         期間を選択して「分析実行」を押してください
@@ -64,10 +69,21 @@
                     const range = this.getTroubleComparisonRange(document.getElementById('compare-period-' + side).value, 'compare-' + side);
                     document.getElementById('compare-range-' + side).textContent = range ? `${range.start} 〜\n${range.end}（${range.days}日間）` : '期間を指定してください';
                 }
+                this.showTroubleComparisonDirection();
                 document.getElementById('compare-result-container').textContent = '「分析を実行」を押すと、この期間で比較します。';
             };
             this.rememberPeriodChoice(selA);
             this.rememberPeriodChoice(selB);
+            for (const button of content.querySelectorAll('[data-compare-pair]')) {
+                button.onclick = () => {
+                    const month = button.dataset.comparePair === 'month';
+                    selA.value = month ? 'last_month' : 'prev_30_days';
+                    selB.value = month ? 'this_month' : 'last_30_days';
+                    this.rememberPeriodChoice(selA);
+                    this.rememberPeriodChoice(selB);
+                    refresh();
+                };
+            }
             if (selA) selA.onchange = () => this.onPeriodChange(selA, refresh);
             if (selB) selB.onchange = () => this.onPeriodChange(selB, refresh);
             refresh();
@@ -80,6 +96,19 @@
                 `;
             }
         });
+    }
+
+    showTroubleComparisonDirection() {
+        const hint = document.getElementById('compare-direction');
+        if (!hint) return;
+        const read = side => this.getTroubleComparisonRange(document.getElementById('compare-period-' + side).value, 'compare-' + side);
+        const a = read('a'), b = read('b');
+        const message = !a || !b ? '期間を指定してください。'
+            : a.start > b.end ? '比較先のほうが古い期間です。増減は新しい期間から古い期間への変化です。'
+            : b.start <= a.end ? '期間が重なっています。重なった日の記録は両方に含みます。'
+            : '';
+        hint.classList.toggle('is-notice', !!message);
+        hint.textContent = message || '古い期間（A）→ 新しい期間（B）';
     }
 
     getTroubleComparisonRange(period, view) {
@@ -117,6 +146,7 @@
 
         const rangeA = this.getTroubleComparisonRange(pA, 'compare-a');
         const rangeB = this.getTroubleComparisonRange(pB, 'compare-b');
+        this.showTroubleComparisonDirection();
         if (!rangeA || !rangeB) { resultDiv.textContent = '開始日・終了日を確認してください。指定日以降の開始日は今日以前を選んでください。'; return; }
         for (const [side, range] of [['a', rangeA], ['b', rangeB]]) {
             document.getElementById('compare-range-' + side).textContent = `${range.start} 〜\n${range.end}（${range.days}日間）`;
@@ -205,7 +235,7 @@
 
             <div style="margin-top:20px; padding:14px; background:#f0fdf4; border-radius:10px; border:1px solid #bbf7d0; font-size:0.75rem; color:#166534; line-height:1.6;">
                 <div style="font-weight:900; margin-bottom:4px; display:flex; align-items:center; gap:6px;">
-                    <i class="fa-solid fa-magnifying-glass-chart"></i> 分析結果の要約 (日平均での比較)
+                    <i class="fa-solid fa-magnifying-glass-chart"></i> 分析結果の要約（A → B、1日平均の変化）
                 </div>
                 作業時間: <b>${diffTime ? diffTime.label : '比較不可（全件未入力の期間があります）'}</b>${partialTime ? '（入力済み分の参考値）' : ''}<br>
                 発生件数: <b>${diffCount.label}</b><br>

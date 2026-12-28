@@ -74,7 +74,7 @@
         const media = app.inspectEmbeddedMedia(parsed.embeddedMedia);
         checkMediaKeys(media.entries);
         const partial = preview.backupMode === 'light' || (!media.present && preview.incomingMediaReferenceKeys.length);
-        return { name, data, summary, partial: !!partial, manifest: parsed.embeddedMedia, mediaCount: media.count, tipsDrafts: parsed.tipsDrafts, editDrafts: parsed.editDrafts,
+        return { name, data, summary, partial: !!partial, manifest: parsed.embeddedMedia, mediaCount: media.count, tipsDrafts: parsed.tipsDrafts, editDrafts: parsed.editDrafts, stocktakeDrafts: parsed.stocktakeDrafts,
             workspacePreferences: !partial ? preview.workspacePreferences : null };
     }
 
@@ -129,7 +129,7 @@
             // Only the checkpoint needs the ID lists, not the ledger selector.
             const display = MaintenanceStore.countsOnlySummary(summary);
             const entry = { name: next.DB_NAME, time: new Date().toISOString(), summary: display, empty };
-            const additions = (backup.tipsDrafts || backup.editDrafts) && await app.restoreBackupDrafts(backup, next);
+            const additions = (backup.tipsDrafts || backup.editDrafts || backup.stocktakeDrafts) && await app.restoreBackupDrafts(backup, next);
             let settings;
             try {
                 settings = app.restoreWorkspacePreferences?.(backup.workspacePreferences,next,choices);
@@ -161,6 +161,8 @@
                 if (drafts) packed.tipsDrafts = drafts;
                 const edits = app.collectEditDraftBackup?.(next);
                 if (edits) packed.editDrafts = edits;
+                const counts = app.collectStocktakeBackup?.(next);
+                if (counts) packed.stocktakeDrafts = counts;
                 packed.workspacePreferences = app.collectWorkspacePreferences?.(next);
                 const text = JSON.stringify(packed);
                 const result = await saveBackupPair(app, target, text, { working: true });
@@ -169,7 +171,7 @@
                 if (result.warning) app.showToast?.(result.warning, 'warning');
             }
         };
-        const additions = (backup.tipsDrafts || backup.editDrafts) && await app.restoreBackupDrafts(backup, next);
+        const additions = (backup.tipsDrafts || backup.editDrafts || backup.stocktakeDrafts) && await app.restoreBackupDrafts(backup, next);
         let settings;
         try {
             settings = app.restoreWorkspacePreferences?.(backup.workspacePreferences,next,choices);
@@ -1021,7 +1023,8 @@
                 node(preview, 'div', `${name}　機械 ${counts.machines}件　履歴 ${counts.history}件　発注 ${counts.partOrders}件　入荷 ${counts.partReceipts}件　ToDo ${counts.localTodos}件`);
             }
             if (backup.tipsDrafts?.drafts.length) node(preview, 'p', `TIPSの下書き ${backup.tipsDrafts.drafts.length}件を、登録済みカードとは別に復元します。`);
-            if (backup.editDrafts?.drafts.length) node(preview, 'p', `入力途中の下書き ${backup.editDrafts.drafts.length}件も復元します。`);
+            if (backup.stocktakeDrafts?.drafts.length) node(preview, 'p', '棚卸の途中入力も復元します。実棚数は確認後に確定してください。');
+                if (backup.editDrafts?.drafts.length) node(preview, 'p', `入力途中の下書き ${backup.editDrafts.drafts.length}件も復元します。`);
             if (backup.partial) node(preview, 'p', '軽量版または旧形式です。省略された画像・音声・動画は復元できません。', 'recovery-error');
             node(preview, 'p', 'ファイルにある時点まで戻します。それ以降の入力や、外部リンク先の動画本体は含まれません。');
             const readChoices = app.mountWorkspaceRestoreChoices?.(preview, backup.workspacePreferences);

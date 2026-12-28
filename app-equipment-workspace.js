@@ -372,7 +372,9 @@
             }));
             row.dataset.todoId = todo.id;
             if (panel || listKind === 'today') {
-                const state = !this.isPendingKanbanTodo(todo) ? '完了' : todo.status === 'progress' ? '進行中' : '未着手';
+                const state = !this.isPendingKanbanTodo(todo) ? '完了'
+                    : todo.isRequest && this.getKanbanRequestRecipients(todo).needsReissue ? '再依頼待ち'
+                    : todo.status === 'progress' ? '進行中' : '未着手';
                 const assignee = this.getKanbanTodoAssigneeLabel(todo, 3) || '担当未設定';
                 node('small', [todo.isRequest ? '依頼' : 'ToDo', state, assignee].join(' ／ '), row);
             }

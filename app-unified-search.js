@@ -95,6 +95,7 @@
 
     const extraKinds = {
         order: ['発注', 'fa-cart-shopping', '発注リスト'],
+        movement: ['入出庫履歴', 'fa-right-left', '履歴を開く'],
         supplier: ['業者一覧', 'fa-address-book', '業者を確認'],
         machine: ['機械台帳', 'fa-gears', '機械カルテ'],
         fiveS: ['5S管理', 'fa-broom', '5S記録を開く']
@@ -382,7 +383,7 @@
         return {
             query,
             period,
-            orderBasis: this.orderSearchBasis(),
+            orderBasis: this.orderSearchBasis(), guideBasis: this.guideSearchBasis(),
             unopened: !!document.getElementById('search-unopened-only')?.checked,
             types: this.getUnifiedSearchTargetTypes(),
             activeTab: document.querySelector('.notebook-search-tabs button.active')?.dataset.searchTab || 'all',
@@ -442,9 +443,28 @@
             return (!range.start || requestedDate >= range.start) && this.isScheduledTaskOccurrenceDate(task, requestedDate) && !isDone(requestedDate)
                 ? [requestedDate] : [];
         }
-        const date = this.getNextUnfinishedTaskDate(task, range.start || today, undefined, cache);
-        if (date) return [date];
-        return range.start ? [] : this.getUnfinishedTaskDatesThrough(task, today, undefined, cache).slice(-1);
+        // An open-ended search shows the last missed occurrence as well as the next one.
+        // Walk backwards from each schedule boundary, not through years of daily work.
+        let overdue = '';
+        const lower = range.start ? this.parseTaskScheduleDate(range.start) : -Infinity;
+        const before = this.parseTaskScheduleDate(today);
+        if (lower < before) for (const segment of this.getTaskScheduleSegments(task)) {
+            const start = this.parseTaskScheduleDate(segment.startDate);
+            const first = Math.max(start, lower, this.parseTaskScheduleDate(segment.fromDate));
+            const until = segment.untilDate ? Math.min(before, this.parseTaskScheduleDate(segment.untilDate)) : before;
+            if (until <= first) continue;
+            const step = segment.periodDays > 0 ? segment.periodDays * 86400000 : 0;
+            let time = step ? start + Math.floor((until - 86400000 - start) / step) * step : start;
+            while (time >= first) {
+                const date = new Date(time).toISOString().slice(0, 10);
+                if (date <= overdue) break;
+                if (!isDone(date)) { overdue = date; break; }
+                if (!step) break;
+                time -= step;
+            }
+        }
+        const next = this.getNextUnfinishedTaskDate(task, range.start > today ? range.start : today, undefined, cache);
+        return [overdue, next].filter(Boolean);
     }
 
     collectPartSearchResults(query, period) {
@@ -490,6 +510,25 @@
         return results;
     }
 
+    movementSearchRecord(line) {
+        const { move, type, day, condition, quantity, notes, worker, row, orderNo, order } = line;
+        const used = condition === 'used';
+        const person = move.source === 'part-order' ? '受取担当者' : '担当者';
+        const fields = {
+            '入出庫日': day, '区分': type, '在庫': used ? '中古' : '新品（未使用）',
+            '部品名': move.partName, '型番': move.partModel, '棚番': row?.shelf,
+            [person]: worker, '入出庫メモ': notes, '数量': quantity, '履歴番号': move.id,
+            '注文番号': orderNo && orderNo + ' ' + move.sourceId, 'システム発注番号': order?.systemOrderNumber,
+            '発注者': order?.orderedBy, '仕入先': order?.supplier, '連絡先': order?.contact
+        };
+        return { fields, data: {
+            id: move.id, source: move, date: day, condition, resultKey: 'movement:' + line.key,
+            title: [(used ? '中古' : '新品') + '・' + type, quantity, move.partName, move.partModel].filter(Boolean).join('　'),
+            sub: [worker && person + ' ' + worker, order?.systemOrderNumber && 'システム発注番号 ' + order.systemOrderNumber,
+                orderNo, order?.supplier, notes].filter(Boolean).join(' / ')
+        } };
+    }
+
     collectWorkspaceResults(query, period, range, results, orderBasis = 'ordered') {
         const departmentId = store.data.currentDepartmentId;
         const normalize = MaintenanceStore.normalizePartText;
@@ -499,6 +538,8 @@
             const entries = Object.entries(fields).filter(([, value]) => value != null && value !== '')
                 .map(([key, value]) => [key, value, normalize(value)]);
             const contains = ([key, , value], term) => value.includes(term)
+                || (type === 'movement' && (['入出庫', '入出庫履歴'].includes(term) ? key === '区分'
+                    : ['受取担当者', '担当者', '履歴番号'].includes(key) && (key + value).includes(term)))
                 || (key === 'システム発注番号' && ('システム発注番号' + value).includes(term))
                 || (['電話', '携帯', 'FAX'].includes(key) && /^\d{3,}$/.test(term) && value.replace(/\D/g, '').includes(term));
             if (!terms.every(term => entries.some(entry => contains(entry, term)))) return;
@@ -537,6 +578,10 @@
                     remaining ? (byDelivery ? '未入荷合計 ' : '未入荷 ') + remaining + (order.unit || '') : '',
                     order.supplier, order.orderedBy && '発注者 ' + order.orderedBy].filter(Boolean).join(' / ') });
         }
+        for (const line of this.inventorySearchLines((_, day) => this.matchesNotebookSearchPeriod(day, period, range))) {
+            const { fields, data } = this.movementSearchRecord(line);
+            match('movement', fields, data);
+        }
         // Directories are current reference data and have no transaction date, just like the parts master.
         for (const record of store.activeData.partSuppliers || []) {
             if (!record?.name) continue;
@@ -568,6 +613,16 @@
         if (!button.isConnected || store.data.currentDepartmentId !== hit.departmentId) return;
         if (hit.type === 'fiveS') return this.openNotebookSearchResult(hit, query, period, button);
         const data = store.activeData;
+        if (hit.type === 'movement') {
+            const [line] = this.inventorySearchLines(move => move === hit.source);
+            if (!line || hit.resultKey !== 'movement:' + line.key || revisionFor(this.movementSearchRecord(line).fields) !== hit.revision) {
+                this.openShiftNotebookSearchResults(query, period);
+                return this.showToast('入出庫履歴が変わったため検索結果を更新しました。', 'warning');
+            }
+            this.markUnifiedSearchResultOpened(hit.resultKey);
+            // Native dialog leaves the exact results, display preferences and scroll position underneath.
+            return this.openPartInventory('log', line.condition, line.move);
+        }
         const records = { supplier: data.partSuppliers, order: data.partOrders, machine: store.getMachines() }[hit.type] || [];
         if (!records.includes(hit.source) || hit.id !== hit.source.id) {
             this.openShiftNotebookSearchResults(query, period);
@@ -585,7 +640,7 @@
         this.openEquipmentWorkspace(hit.id);
     }
 
-    collectUnifiedSearchResults(query, period = 'all', orderBasis = this.orderSearchBasis()) {
+    collectUnifiedSearchResults(query, period = 'all', orderBasis = this.orderSearchBasis(), guideBasis = this.guideSearchBasis()) {
         const terms = this.getSearchTerms(query);
         const historyTerms = this.getHistorySearchTerms(query);
         const results = this.collectPartSearchResults(query, period);
@@ -659,9 +714,21 @@
         });
 
         (store.activeData.history || []).filter(h => h.guide && !store.isGuideArchived?.(h.id)).forEach(h => {
-            if (!this.matchesNotebookSearchPeriod(h.date || '', period)) return;
-            const machine = historyMachine(h);
             const guide = h.guide || {};
+            const work = h.date || '';
+            const workLabel = h.isManualGuide ? '登録日' : '作業日';
+            const stamp = guide.updatedAt;
+            const validStamp = typeof stamp === 'string' && /^\d{4}-\d{2}-\d{2}/.test(stamp)
+                ? MaintenanceStore.validOrderDay(stamp.slice(0, 10)) : typeof stamp === 'number' && stamp > 0;
+            const updated = validStamp ? japanSearchDate(stamp) : '';
+            const workHit = guideBasis !== 'updated' && work && this.matchesNotebookSearchPeriod(work, period, range);
+            const updateHit = guideBasis !== 'work' && updated && this.matchesNotebookSearchPeriod(updated, period, range);
+            // Undated legacy guides can still be found without a date restriction.
+            if (!workHit && !updateHit && (range.start || range.end || guideBasis !== 'either')) return;
+            const useUpdate = updateHit && (!workHit || updated >= work);
+            const date = useUpdate ? updated : work;
+            const dates = [work && workLabel + ' ' + work, updated && '更新日 ' + updated].filter(Boolean).join(' / ');
+            const machine = historyMachine(h);
             const title = this.getGuideDisplayTitle?.(h, guide) || this.getHistoryDisplayText(h) || h.errorContent || '手順書';
             const tagList = this.getGuideTags(guide);
             const tags = tagList.join(' ');
@@ -674,20 +741,22 @@
                 h.cause,
                 h.notes
             ].filter(Boolean).join('\n');
-            const searchable = `${h.date || ''} 手順書 ナレッジ ${title} ${text} ${machine?.name || ''} ${machine?.model || ''} ${machine?.lineNo || ''}`;
+            const searchable = `${dates} 手順書 ナレッジ ${title} ${text} ${machine?.name || ''} ${machine?.model || ''} ${machine?.lineNo || ''}`;
             if (!this.matchesSearchTerms(searchable, terms)) return;
             results.push({
                 type: 'guide',
                 resultKey: `guide:${h.id}`, revision: revisionFor([h.date, title, text, guide.updatedAt]),
                 typeLabel: '手順書',
-                date: h.date || '',
+                date, dateLabel: date ? (useUpdate ? '更新日' : workLabel) : '',
                 title,
                 text: guide.text || text || title,
                 snippet: this.getUnifiedSearchSnippet(`${guide.title || title}\n${guide.text || ''}\n${guide.author || ''}\n${h.cause || ''}\n${h.notes || ''}`, query),
-                sub: `${machine ? `${machine.name || ''}${machine.model ? ` [${machine.model}]` : ''}` : '対象機械なし'}${tags ? ` / ${tags}` : ''}`,
+                sub: [useUpdate ? (work && workLabel + ' ' + work) : (updated && '更新日 ' + updated),
+                    machine ? [machine.name, machine.model && `[${machine.model}]`].filter(Boolean).join(' ') : '対象機械なし',
+                    tags].filter(Boolean).join(' / '),
                 tags: tagList,
                 matchLabels: this.getUnifiedSearchMatchLabels({
-                    '日付': h.date,
+                    [workLabel]: work, '更新日': updated,
                     '手順書タイトル': guide.title || title,
                     '手順書本文': guide.text,
                     '作成者': guide.author,
@@ -713,9 +782,13 @@
             for (const date of this.getUnifiedSearchTaskDates(task, range, requestedDate, today, calendarCache)) {
                 const days = this.getScheduledTaskOccurrencePeriodDays(task, date);
                 const cycle = days > 0 ? `${days}日周期` : '単発予定';
-                const details = `${task.content || ''} ${cycle} ${machine.name || ''} ${machine.model || ''} ${machine.lineNo || ''}`;
+                const assigned = this.splitWorkerText(task.workers).join('、');
+                const representative = !range.end && !requestedDate;
+                const status = date < today ? (representative ? '期限切れ・直近の未完了予定' : '期限切れ・未完了予定')
+                    : representative ? '次の未完了予定' : '未完了予定';
+                const details = [task.content, cycle, machine.name, machine.model, machine.lineNo,
+                    assigned && '担当者: ' + assigned, status].filter(Boolean).join(' ');
                 if (!this.matchesSearchTerms(`${date} 定期メンテ 予定 ${details}`, terms)) continue;
-                const representative = !range.start && !range.end && !requestedDate;
                 results.push({
                     type: 'task',
                     resultKey: taskResultKey(task.machineId, task.id, date), revision: revisionFor([details, task.workers]),
@@ -725,9 +798,10 @@
                     text: cycle,
                     snippet: this.getUnifiedSearchSnippet(details, query),
                     sub: [machine.name, machine.model && `[${machine.model}]`,
-                        representative && (date < today ? '直近の未完了予定' : '次の未完了予定')].filter(Boolean).join(' '),
+                        assigned && '担当者: ' + assigned, status].filter(Boolean).join(' '),
                     matchLabels: this.getUnifiedSearchMatchLabels({
-                        '日付': date, '定期メンテ': task.content, '周期': cycle, '機械': machine.name, '型式': machine.model
+                        '日付': date, '定期メンテ': task.content, '周期': cycle, '担当者': assigned, '状態': status,
+                        '機械': machine.name, '型式': machine.model
                     }, terms),
                     openAction: `app.closeModal(); app.openCompletionFormFromList('${this.escapeJs(task.id)}', '${this.escapeJs(date)}', '${this.escapeJs(task.machineId)}')`
                 });
@@ -741,17 +815,19 @@
             const deadline = this.getKanbanDeadline(todo);
             const date = deadline.date || japanSearchDate(todo.completedAt) || japanSearchDate(todo.updatedAt) || japanSearchDate(todo.createdAt);
             if (!this.matchesNotebookSearchPeriod(date, period, todoRange)) return;
-            const assigned = (todo.assignedTo || []).map(id => this.getKanbanTodoWorkerName(id)).join(' ');
+            const { names, everyone, needsReissue } = this.getKanbanTodoAssignment(todo);
+            const assigned = everyone ? '全員' : names.join(' ');
+            const assigneeTerms = everyone && todo.isRequest ? [assigned, ...names].join(' ') : assigned;
             const requester = todo.isRequest && todo.requestedBy ? this.getKanbanTodoWorkerName(todo.requestedBy) : '';
             const status = todo.status || (todo.done ? 'done' : 'todo');
             const overdue = this.getKanbanDeadlineStatus(todo, now) === 'overdue';
-            const statusLabel = [todo.archived ? '履歴' : '', { todo: '未処理', progress: '処理中', done: '完了' }[status], overdue ? '期限切れ' : '']
+            const statusLabel = [todo.archived ? '履歴' : '', needsReissue ? '再依頼待ち' : { todo: '未処理', progress: '処理中', done: '完了' }[status], overdue ? '期限切れ' : '']
                 .filter(Boolean).join('・');
-            const stateWords = [statusLabel, { todo: '未着手 TO DO', progress: '進行中 対応中', done: '処理済' }[status],
+            const stateWords = [statusLabel, needsReissue ? '未処理' : { todo: '未着手 TO DO', progress: '進行中 対応中', done: '処理済' }[status],
                 overdue ? '期限超過' : '', todo.archived ? 'アーカイブ' : ''].join(' ');
             const typeWords = todo.isRequest ? 'ToDo タスク 依頼 依頼事項' : 'ToDo タスク';
             const comment = String(todo.completionComment || '').trim();
-            const searchable = `${date} ${typeWords} ${stateWords} ${todo.title || ''} ${todo.description || ''} ${assigned} ${requester} ${deadline.date} ${deadline.time} ${comment}`;
+            const searchable = `${date} ${typeWords} ${stateWords} ${todo.title || ''} ${todo.description || ''} ${assigneeTerms} ${requester} ${deadline.date} ${deadline.time} ${comment}`;
             if (!this.matchesSearchTerms(searchable, terms.filter(term => !(term === '未完了' && this.isPendingKanbanTodo(todo))))) return;
             const hasCommentHit = value => {
                 const normalized = MaintenanceStore.toHalfWidthLower(value);
@@ -765,7 +841,7 @@
                 '日付': date,
                 'タイトル': todo.title,
                 '内容': todo.description,
-                '担当': assigned,
+                '担当': assigneeTerms,
                 '依頼者': requester,
                 '種別': typeWords,
                 '状態': stateWords
@@ -936,7 +1012,9 @@
             basisSelect.value = saved.orderBasis === 'delivery' ? 'delivery' : 'ordered';
         }
         const basis = this.orderSearchBasis();
-        const results = this.collectUnifiedSearchResults(query, period, basis);
+        if (saved?.query === query && saved.period === period && saved.guideBasis) this._guideSearchBasis = saved.guideBasis;
+        const guideBasis = this.guideSearchBasis();
+        const results = this.collectUnifiedSearchResults(query, period, basis, guideBasis);
         const typeCounts = results.reduce((acc, result) => {
             acc[result.type] = (acc[result.type] || 0) + 1;
             return acc;
@@ -986,7 +1064,7 @@
                             <div class="notebook-search-meta">
                                 <span class="unified-search-type ${this.escapeHtml(result.type)}"><i class="fa-solid ${iconMap[result.type] || extraKinds[result.type]?.[1] || 'fa-circle-info'}"></i> ${this.escapeHtml(result.typeLabel)}</span>
                                 <div>
-                                    <div class="notebook-search-date">${['part','supplier','machine'].includes(result.type) ? '' : this.escapeHtml(result.date || '日付なし') + ' '}${result.type === 'tips' ? this.highlightTipsText(result.title, tipsTerms) : this.escapeHtml(result.title || '')}</div>
+                                    <div class="notebook-search-date">${result.dateLabel ? this.escapeHtml(result.dateLabel) + ' ' : ''}${['part','supplier','machine'].includes(result.type) ? '' : this.escapeHtml(result.date || '日付なし') + ' '}${result.type === 'tips' ? this.highlightTipsText(result.title, tipsTerms) : this.escapeHtml(result.title || '')}</div>
                                     ${result.sub ? `<div class="notebook-search-members">${result.type === 'tips' ? this.highlightTipsText(result.sub, tipsTerms) : this.escapeHtml(result.sub)}</div>` : ''}
                                     ${Array.isArray(result.tags) && result.tags.length ? `<div class="unified-search-tags">${result.tags.map(tag => `<span><i class="fa-solid fa-tag"></i> ${this.escapeHtml(tag)}</span>`).join('')}</div>` : ''}
                                 </div>
@@ -1075,7 +1153,7 @@
                                     ${label}${type === 'tips' ? this.escapeHtml(this.tipsScopeLabel()) : ''}<b>${typeCounts[type] || 0}</b>
                                 </label>
                             `).join('')}
-                            <small>発注は${basis === 'delivery' ? '期間内の入荷予定日（未入荷分のみ、予定日未定を除く）' : '発注日'}で絞り込みます。部品マスター・業者一覧・機械台帳は期間にかかわらず検索します。</small>
+                            <small>発注は${basis === 'delivery' ? '期間内の入荷予定日（未入荷分のみ、予定日未定を除く）' : '発注日'}で絞り込みます。入出庫履歴は入出庫日が対象です。部品マスター・業者一覧・機械台帳は期間にかかわらず検索します。</small>
                         </div>
                     </details>
                     <label class="order-basis-picker">発注の期間
@@ -1084,6 +1162,14 @@
                             <option value="delivery">入荷予定日</option>
                         </select>
                         ${basis === 'delivery' ? '<small>未入荷・日付ありのみ</small>' : ''}
+                    </label>
+                    <label class="order-basis-picker guide-basis-picker">手順書の期間
+                        <select id="search-results-guide-basis" title="単独で作成した手順書では作業日の代わりに登録日を使います">
+                            <option value="either">作業日か更新日</option>
+                            <option value="work">作業日のみ</option>
+                            <option value="updated">更新日のみ</option>
+                        </select>
+                        ${guideBasis === 'updated' ? '<small>更新日の記録ありのみ</small>' : ''}
                     </label>
                     <button type="button" class="secondary-btn unified-search-save-btn" title="検索語・期間・分類・並び順・未確認のみを保存">
                         <i class="fa-solid fa-bookmark" aria-hidden="true"></i> この表示を保存
@@ -1119,16 +1205,25 @@
                 this.applyUnifiedSearchFilters();
                 content.querySelector('.notebook-search-results').scrollTop = 0;
             };
-            const picker = content.querySelector('#search-results-order-basis');
-            picker.value = basis;
-            picker.onchange = () => {
-                basisSelect.value = picker.value;
+            const changeBasis = control => {
                 this.rememberUnifiedSearchReturn(query, period);
                 this._restoreUnifiedSearchState = { ...this._unifiedSearchReturn, scrollTop: 0 };
                 this._unifiedSearchReturn = null;
                 this.openShiftNotebookSearchResults(query, period);
                 this.refreshSearchConditionSummary();
-                document.getElementById('search-results-order-basis')?.focus();
+                document.getElementById(control.id)?.focus();
+            };
+            const picker = content.querySelector('#search-results-order-basis');
+            picker.value = basis;
+            picker.onchange = () => {
+                basisSelect.value = picker.value;
+                changeBasis(picker);
+            };
+            const guidePicker = content.querySelector('#search-results-guide-basis');
+            guidePicker.value = guideBasis;
+            guidePicker.onchange = () => {
+                this._guideSearchBasis = guidePicker.value;
+                changeBasis(guidePicker);
             };
             for (const button of content.querySelectorAll('button[data-notebook-result]')) {
                 const result = results[Number(button.dataset.notebookResult)];
@@ -1254,7 +1349,7 @@
         const list = document.querySelector('.notebook-search-results');
         if (!list) return;
         list.rememberDisplay?.();
-        const priority = { history: 1, guide: 2, task: 3, todo: 4, notebook: 5, memo: 6, part: 7, tips: 8, order: 9, supplier: 10, machine: 11, fiveS: 12 };
+        const priority = { history: 1, guide: 2, task: 3, todo: 4, notebook: 5, memo: 6, part: 7, tips: 8, order: 9, movement: 10, supplier: 11, machine: 12, fiveS: 13 };
         const items = Array.from(list.querySelectorAll('.notebook-search-result[data-search-type]'));
         items.sort((a, b) => {
             if (mode === 'type') {

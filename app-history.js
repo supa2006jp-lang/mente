@@ -2124,7 +2124,7 @@
         // Active filters banner
         const activeFiltersArea = document.getElementById('hist-active-filters');
         if (activeFiltersArea) {
-            const returnHtml = this.historyReturnContext?.groupBy ? `
+            const returnHtml = !this._historyPreview && this.historyReturnContext?.groupBy ? `
                 <div class="history-return-banner">
                     <span><i class="fa-solid fa-arrow-left"></i> ${this.escapeHtml(this.historyReturnContext.label || '作業時間集計から移動')}</span>
                     <button class="secondary-btn" style="padding:4px 12px; font-size:0.75rem;" onclick="app.returnToWorkTimeFromHistory()">作業時間集計へ戻る</button>
@@ -2155,11 +2155,13 @@
                 activeFiltersArea.innerHTML = '';
             }
             if (this._historyPreview) {
-                const from = this._historyPreview.source === 'dashboard' ? 'ダッシュボード' : 'カレンダー';
+                const { source, workTime } = this._historyPreview;
+                const from = { dashboard: 'ダッシュボード', worktime: '作業時間集計', ranking: '不具合頻度ランキング' }[source] || 'カレンダー';
+                const original = '<button type="button" class="secondary-btn" onclick="app.returnFromHistoryPreview(false)">元の履歴条件に戻す</button>';
+                const back = `<button type="button" class="secondary-btn" onclick="app.returnFromHistoryPreview(true)">${from}へ戻る</button>`;
                 activeFiltersArea.insertAdjacentHTML('afterbegin', `<div class="history-return-banner calendar-history-return">
-                    <span>${from}から一時表示中</span>
-                    <button type="button" class="secondary-btn" onclick="app.returnFromHistoryPreview(false)">元の履歴条件に戻す</button>
-                    <button type="button" class="secondary-btn" onclick="app.returnFromHistoryPreview(true)">${from}へ戻る</button>
+                    <span>${from}から一時表示中${source === 'worktime' && workTime?.label ? '　' + this.escapeHtml(workTime.label) : ''}</span>
+                    ${source === 'worktime' ? back + original : original + back}
                 </div>`);
             }
         }
@@ -2888,20 +2890,11 @@
 
     getHistoryPartPrice(part, partIndex) {
         if (part?.stockCondition === 'used') return { price: 0, source: 'used' };
-        const number = value => {
-            if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : null;
-            const raw = typeof value === 'number' || typeof value === 'string' ? String(value).trim() : '';
-            return /^\d+(?:\.\d+)?$/.test(raw) && Number.isFinite(Number(raw)) ? Number(raw) : null;
-        };
-        const direct = number(part?.price);
+        const direct = MaintenanceStore.confirmedPrice(part?.price);
         if (direct !== null) return { price: direct, source: 'record' };
         const master = store.getPartMaster?.(part?.name || '', part?.model || '', partIndex);
-        let fallback = master?.price === 0 && master?.priceRaw === '' ? null : number(master?.price);
-        if (fallback !== null) {
-            const factor = MaintenanceStore.partUnitFactor(part?.unit || master.unit, master.unit);
-            fallback = factor === null ? null : fallback * factor;
-        }
-        return { price: fallback, source: fallback === null ? 'missing' : 'master' };
+        const price = MaintenanceStore.reportPartPrice(part, master);
+        return { price, source: price === null ? 'missing' : 'master' };
     }
 
     getHistoryPartUsage(original) {
@@ -3300,15 +3293,19 @@
             if (!node) continue;
             if (node.type === 'checkbox') node.checked = value;
             else if (node.tagName !== 'SELECT' || Array.from(node.options).some(o => o.value === value)) node.value = value;
+            if (id === 'hist-filter-period') this.rememberPeriodChoice(node);
         }
     }
 
     returnFromHistoryPreview(backToSource) {
-        const dashboard = this._historyPreview?.source === 'dashboard';
+        const source = this._historyPreview?.source;
+        if (!source) return;
+        if (backToSource && source === 'worktime') return this.returnToWorkTimeFromHistory();
         this.endHistoryPreview();
         if (backToSource) {
-            this.switchView(dashboard ? 'dashboard' : 'calendar');
-            document.getElementById(dashboard ? 'dashboard-filter-period' : 'current-month-display')?.focus?.({ preventScroll: true });
+            this.switchView(source);
+            const focusId = source === 'calendar' ? 'current-month-display' : source + '-filter-period';
+            document.getElementById(focusId)?.focus?.({ preventScroll: true });
         } else {
             this.renderHistory();
             this.refreshSearchConditionSummary?.();

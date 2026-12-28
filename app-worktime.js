@@ -445,6 +445,9 @@
                 end: MaintenanceStore.toLocalDateString(new Date(year, number, 0))
             };
         }
+        this.beginHistoryPreview('worktime', dates);
+        this._historyPreview.workTime = context;
+        this._viewSearchQueries ||= Object.create(null);
         this._viewSearchQueries.history = query;
         if (document.getElementById('chart-total')) this.closeModal();
         this.switchView('history');
@@ -454,6 +457,7 @@
             this.updateHistoryPeriodOptions();
         }
         document.getElementById('hist-filter-period').value = period;
+        this.rememberPeriodChoice(document.getElementById('hist-filter-period'));
         const line = document.getElementById('hist-filter-line');
         if (![...line.options].some(o => o.value === context.line)) line.add(new Option(this.getLineLabel(context.line), context.line));
         line.value = context.line;
@@ -630,7 +634,8 @@
     }
 
     returnToWorkTimeFromHistory() {
-        const ctx = this.historyReturnContext || {};
+        const preview = this._historyPreview?.source === 'worktime';
+        const ctx = (preview && this._historyPreview.workTime) || this.historyReturnContext || {};
         this.switchView('worktime');
         const period = document.getElementById('worktime-filter-period');
         const line = document.getElementById('worktime-filter-line');
@@ -641,7 +646,7 @@
         this.workTimeSearchQuery = (ctx.search || '').toLowerCase();
         this.workTimeDrillDownCategory = ctx.drillDown || null;
         if (ctx.groupBy) this.workTimeGroupBy = ctx.groupBy;
-        this.historyReturnContext = null;
+        if (!preview) this.historyReturnContext = null;
         this.renderWorkTime(this.workTimeSearchQuery);
         setTimeout(() => {
             window.scrollTo({ top: ctx.scrollY || 0, behavior: 'smooth' });

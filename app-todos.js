@@ -129,8 +129,7 @@
         this.openKanbanPanel(title, `
             <div class="kt-request-panel-list">
                 ${requests.map(todo => {
-                    const recipients = this.getKanbanRequestRecipients(todo);
-                    const assignees = this.getKanbanTodoAssigneeLabel(recipients.rejected.length ? { assignedTo: recipients.active } : todo, Infinity);
+                    const assignees = this.getKanbanTodoAssigneeLabel(todo, Infinity);
                     const requester = todo.requestedBy ? this.getKanbanTodoWorkerName(todo.requestedBy) : '未設定';
                     const statusLabel = this.getKanbanTodoRequestProgress(todo).label;
                     const deadline = todo.deadlineDate ? `${todo.deadlineDate}${todo.deadlineTime ? ` ${todo.deadlineTime}` : ''}` : '期限なし';
@@ -203,7 +202,7 @@
                     <h3>依頼一覧</h3>
                     <div class="kt-request-panel-list">
                         ${requests.map(todo => {
-                            const assignees = (todo.assignedTo || []).map(id => this.getKanbanTodoWorkerName(id)).filter(Boolean).join(', ') || '未設定';
+                            const assignees = this.getKanbanTodoAssigneeLabel(todo, Infinity);
                             const requester = todo.requestedBy ? this.getKanbanTodoWorkerName(todo.requestedBy) : '未設定';
                             const statusLabel = this.getKanbanTodoRequestProgress(todo).label;
                             const deadline = todo.deadlineDate ? `${todo.deadlineDate}${todo.deadlineTime ? ` ${todo.deadlineTime}` : ''}` : '期限なし';
@@ -759,7 +758,7 @@
     }
 
     getKanbanRequestRecipients(todo) {
-        const assigned = todo?.assignedTo || [];
+        const assigned = Array.isArray(todo?.assignedTo) ? todo.assignedTo : [];
         const ids = assigned.includes('all') ? [...new Set([
             ...(store.activeData.localTodoWorkers || []).map(worker => worker.id), ...assigned.filter(id => id !== 'all')
         ])] : assigned;
@@ -767,6 +766,15 @@
         const rejected = ids.filter(id => declined.has(id));
         const active = ids.filter(id => !declined.has(id));
         return { rejected, active, needsReissue: rejected.length > 0 && !active.length && this.isPendingKanbanTodo(todo) };
+    }
+
+    getKanbanTodoAssignment(todo) {
+        const assigned = Array.isArray(todo?.assignedTo) ? todo.assignedTo : [];
+        const { active, rejected, needsReissue } = todo?.isRequest
+            ? this.getKanbanRequestRecipients(todo) : { active: assigned, rejected: [], needsReissue: false };
+        const everyone = assigned.includes('all') && !rejected.length;
+        const names = active.map(id => this.getKanbanTodoWorkerName(id)).filter(Boolean);
+        return { names, everyone, needsReissue };
     }
 
     getKanbanTodoRequestProgress(todo) {
@@ -865,14 +873,16 @@
     }
 
     getKanbanTodoStatusLabel(todo) {
-        const status = todo?.status || 'todo';
+        if (todo?.isRequest && this.getKanbanRequestRecipients(todo).needsReissue) return '再依頼待ち';
+        const status = todo?.status || (todo?.done ? 'done' : 'todo');
         if (status === 'progress') return '対応中';
         if (status === 'done') return '完了';
         return '未完了';
     }
 
     getKanbanTodoAssigneeLabel(todo, limit = 2) {
-        const names = (todo?.assignedTo || []).map(id => this.getKanbanTodoWorkerName(id)).filter(Boolean);
+        const { names, everyone } = this.getKanbanTodoAssignment(todo);
+        if (everyone) return '全員';
         if (!names.length) return '未設定';
         const visible = names.slice(0, limit).join(', ');
         return names.length > limit ? `${visible} 他${names.length - limit}` : visible;
@@ -1077,10 +1087,7 @@
     }
 
     getKanbanTodoRequestTargetLabel(todo) {
-        const ids = Array.isArray(todo?.assignedTo) ? todo.assignedTo : [];
-        if (ids.includes('all')) return '全員';
-        const names = ids.map(id => this.getKanbanTodoWorkerName(id)).filter(Boolean);
-        return names.length ? names.join(', ') : '未設定';
+        return this.getKanbanTodoAssigneeLabel(todo, Infinity);
     }
 
     formatKanbanTodoTime(value) {

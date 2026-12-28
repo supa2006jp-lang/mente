@@ -3115,13 +3115,16 @@ dialog.draft-manager button { height:auto; margin:0; font-size:.85rem; padding:.
 .dashboard-action-results .today-action-list { max-height:none; margin-bottom:8px; }
 .dashboard-action-results button[hidden] { display:none; }
 
-.unified-search-classification :is(.machine,.supplier,.order,.fiveS):not(.empty),
-.unified-search-type:is(.machine,.supplier,.order,.fiveS) { background:var(--hit-bg); color:var(--hit-ink); border-color:var(--hit-ink); }
+.unified-search-classification :is(.machine,.supplier,.order,.movement,.fiveS):not(.empty),
+.unified-search-type:is(.machine,.supplier,.order,.movement,.fiveS) { background:var(--hit-bg); color:var(--hit-ink); border-color:var(--hit-ink); }
 :is(.unified-search-classification,.notebook-search-results) .order { --hit-bg:#fff1de; --hit-ink:#974400; }
+:is(.unified-search-classification,.notebook-search-results) .movement { --hit-bg:#d9f4fb; --hit-ink:#075970; }
+.pi-movement-id { overflow-wrap:anywhere; }
+.guide-basis-picker select:not(:has(option[value="either"]:checked)) { color:#075970; background:#d9f4fb; font-weight:800; }
 :is(.unified-search-classification,.notebook-search-results) .machine { --hit-bg:#dfebff; --hit-ink:#16478b; }
 :is(.unified-search-classification,.notebook-search-results) .supplier { --hit-bg:#eceaff; --hit-ink:#5742a0; }
 :is(.unified-search-classification,.notebook-search-results) .fiveS { --hit-bg:#def7ee; --hit-ink:#066451; }
-.notebook-search-result:is(.machine,.supplier,.order,.fiveS) { border-left:4px solid var(--hit-ink); overflow-wrap:anywhere; }
+.notebook-search-result:is(.machine,.supplier,.order,.movement,.fiveS) { border-left:4px solid var(--hit-ink); overflow-wrap:anywhere; }
 /* 全体検索では種類の件数と絞り込みを1列にまとめ、設定は必要なときに展開する */
 .shift-notebook-search-modal .notebook-search-summary { gap:8px; padding:8px 10px; margin-bottom:8px; overflow-wrap:anywhere; }
 .shift-notebook-search-modal .notebook-search-sort { flex-wrap:wrap; max-width:100%; }
@@ -3882,4 +3885,66 @@ button.rate-open, #cost-labor-rate-box button.rate-open {
     .photo-annotations .pp-sheet-sides { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px; }
     .photo-annotations .pp-sheet-sides button { min-width:0;padding-inline:2px;font-size:11px; }
     .photo-annotations .pp-sheet-list label { min-height:32px; }
+}
+
+/* Trouble comparison and temporary history views */
+.comparison-periods { display:flex; flex-wrap:wrap; gap:.5rem; }
+.comparison-periods button.secondary-btn { min-height:36px; padding:6px 12px; font-size:.8rem; background:#eff6ff; color:#143f88; border-color:#a4c4eb; }
+.comparison-direction { padding:9px 12px; margin:10px 0 14px; background:#e3f4ef; color:#09564c; border-left:4px solid #108470; font-size:.82rem; font-weight:700; }
+.comparison-direction.is-notice { background:#fff2d9; color:#854100; border-color:#ca6508; }
+.calendar-history-return span { overflow-wrap:anywhere; min-width:0; }
+@media (max-width:520px) {
+    #modal-container[data-modal-type=trouble-compare] #modal-content > div:has(#compare-period-a) { display:flex !important; flex-direction:column; gap:8px !important; margin-bottom:12px !important; }
+    #compare-result-container > div { min-width:0; overflow-wrap:anywhere; }
+    #compare-result-container > div:nth-child(2) { grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) !important; gap:3px !important; }
+}
+
+.skill-experience {
+    display: inline-block;
+    background: #e0f2fe;
+    border: 1px solid #7dd3fc;
+    color: #075985;
+    font-size: .74rem;
+    font-weight: 800;
+    line-height: 1.35;
+    padding: 2px 6px;
+    border-radius: 6px;
+    white-space: nowrap;
+}
+.skill-toggle-group-fit + .skill-experience { font-size: .62rem; padding: 1px 2px; }
+
+/* 入出庫や手順書の結果で操作ボタンに日付や部品名を押しつぶされないようにする */
+@media (max-width: 690px) {
+    .notebook-search-result:is(.guide,.movement,.task,.todo) .notebook-search-meta { flex-wrap:wrap; gap:6px; }
+    .notebook-search-result:is(.guide,.movement,.task,.todo) .notebook-search-meta > div:not(.notebook-search-actions) {
+        order:1; flex:1 0 100%; min-width:0; line-height:1.55; overflow-wrap:anywhere;
+    }
+    .notebook-search-result:is(.guide,.movement,.task,.todo) .notebook-search-actions {
+        min-width:0; max-width:100%; flex-wrap:wrap; justify-content:flex-end;
+    }
+    .notebook-search-result:is(.guide,.movement,.task,.todo) .notebook-search-open {
+        min-height:34px; height:auto; padding:4px 9px;
+    }
+}
+@media (max-width: 500px) {
+    .shift-notebook-search-modal .notebook-search-summary { padding:6px; gap:5px; }
+    .unified-search-options { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px; }
+    .unified-search-target-picker { grid-column:1/-1; }
+    .unified-search-options .order-basis-picker { display:grid; gap:3px; font-size:.76rem; }
+    .unified-search-options .order-basis-picker select { width:100%; min-width:0; padding-inline:4px; font-size:.8rem; }
+    .unified-search-options :is(.unified-search-save-btn,.unified-search-gap-btn) {
+        padding-inline:4px; min-width:0; white-space:normal; font-size:.76rem; line-height:1.35;
+    }
+    .notebook-search-tabs.unified-search-classification { gap:4px; }
+    .notebook-search-tabs.unified-search-classification button { padding:4px 6px; font-size:.76rem; }
+}
+@media (max-width: 370px), (max-width: 620px) and (max-height: 650px) {
+    .shift-notebook-search-modal .modal-header,
+    .shift-notebook-search-modal .modal-footer { padding:7px 10px; }
+    .shift-notebook-search-modal #modal-title { font-size:.94rem; line-height:1.4; overflow-wrap:anywhere; }
+    .shift-notebook-search-modal #modal-content { padding:8px; }
+    .shift-notebook-search-modal .notebook-search-summary { margin-bottom:5px; }
+    .shift-notebook-search-modal:has(.notebook-search-tabs [data-search-tab].active:not([data-search-tab="all"])) .unified-search-result-section { display:none; }
+    .shift-notebook-search-modal .notebook-search-summary > span:not([data-hit-count]) { display:none; }
+    .shift-notebook-search-modal .notebook-search-result:is(.guide,.movement,.task,.todo) { padding:8px; }
 }
