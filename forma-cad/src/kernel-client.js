@@ -4,6 +4,7 @@ import {displayInbox} from './display-receipts.js';
 import {assetUrl} from './asset-url.js';
 import {LayoutCheckpoints} from './rib-layout-checkpoints.js';
 import {cadErrorAdvice} from './cad-error-advice.js';
+import {displayBudget} from './display-budget.js';
 import {displayRepairRequest} from './project-display-data.js';
 import {localKernelHistory} from './kernel-scope.js';
 import {compactExtrusionRequest} from './kernel-transfer.js';
@@ -173,7 +174,9 @@ export class KernelClient {
      p.display=receipts?displayInbox():null;
      p.postedDisplay=false;
      const post=packet=>{
-      worker.postMessage({id,spec:{...payload.spec,view:p.latestView||payload.spec.view,streamReceipts:!!receipts,streamDisplay:!!receipts,
+      const displayPressure=displayBudget.pressure();
+      p.pressure=displayPressure;p.lastPressure=performance.now();
+      worker.postMessage({id,spec:{...payload.spec,displayPressure,view:p.latestView||payload.spec.view,streamReceipts:!!receipts,streamDisplay:!!receipts,
        available:p.fullDisplay||!payload.spec.displayTicket?[]:displayMemory.keys()},displayEntries:packet.entries},packet.transfer);
       p.postedDisplay=true;
      };
@@ -198,6 +201,14 @@ export class KernelClient {
   if(data.layoutCheckpoint){this.layoutCheckpoints.add(data.layoutCheckpoint);return;}
   if(data.progress){
    if(pending.supportSuperseded)return;
+   if(pending.postedDisplay&&performance.now()-pending.lastPressure>=100){
+    pending.lastPressure=performance.now();
+    const next=displayBudget.pressure();
+    if(next.memory!==pending.pressure.memory||next.busy!==pending.pressure.busy){
+     pending.pressure=next;
+     worker.postMessage({type:'displayPressure',id:data.id,pressure:next});
+    }
+   }
    const part=data.progress.displayPart;
    if(part?.port){
     // A port carries only a receipt until the analysis worker returns the

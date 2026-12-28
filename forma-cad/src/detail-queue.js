@@ -1,3 +1,4 @@
+import {displayBudget,laneBudget} from './display-budget.js';
 // Bound parallelism on smaller devices and keep one lane available for the
 // UI and kernel. Very large geometry can temporarily use the whole pool.
 export function detailConcurrency(device=globalThis.navigator){
@@ -9,8 +10,8 @@ const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
 // Fill a vacant lane on completion without waiting for the slowest part.
 // Consecutive small jobs may share a worker message. Reordering only
 // touches the unstarted suffix, so each job still completes exactly once.
-export async function runDetailQueue(queue,{signal,order,progress,onError,smallGroup,lanes=detailConcurrency(),nextFrame=frame,now=()=>performance.now()}){
- const pending=new Map();
+export async function runDetailQueue(queue,{signal,order,progress,onError,smallGroup,lanes=detailConcurrency(),load=displayBudget.pressure,nextFrame=frame,now=()=>performance.now()}){
+ const pending=new Map(),budget=laneBudget(lanes,load);
  let started=0,done=0,bytes=0,start=now();
  const limit=32*1024*1024;
  function finish(lane,size,count,error){
@@ -22,7 +23,8 @@ export async function runDetailQueue(queue,{signal,order,progress,onError,smallG
  }
  while(!signal.aborted){
   if(started<queue.length)order(started);
-  while(started<queue.length&&pending.size<lanes&&!signal.aborted){
+  const allowed=budget.update();
+  while(started<queue.length&&pending.size<allowed&&!signal.aborted){
    const task=queue[started],group=smallGroup&&task.smallBytes?[]:null;
    let size=task.bytes||0;
    if(group){

@@ -62,6 +62,34 @@ test('idle snapshots reuse only an exact archive across metadata, preview, order
  assert.equal(await save(),false);
  assert.equal(await save(),true);
 });
+test('lightweight, plain, lightweight retains one archive and rechecks all uncached rows',async()=>{
+ for(const capacity of [128*1024**2,180000,1]){
+  const file=fixture(),planner=createSavePlanner({capacity});
+  file.features[0].outputs[0].brep='台座'.repeat(750000);
+  async function save(compress){
+   const plan=planner.prepare(file);
+   const job={action:'encode',...plan.job,options:{allowBlobOnly:true,download:true,compress}};
+   const {payload,transfer}=transferDocument(job);
+   const result=await processDocument(structuredClone(payload,{transfer:transfer||[]}));
+   plan.commit(result);
+   const decoded=await decodeProjectDocument(await result.blob.text());
+   assert.equal(JSON.stringify(decoded.document),JSON.stringify(file));
+   assert.equal(decoded.compressed,compress);
+   return !!result.reusedArchive;
+  }
+  assert.equal(await save(true),false);
+  await save(false);await save(false);
+  assert.equal(await save(true),true);
+  file.features[0].outputs[0].vertices[32999]=-.623;
+  await save(false);
+  assert.equal(await save(true),false);
+  file.preview={image:'changed'};await save(false);
+  assert.equal(await save(true),false);
+  await save(false);assert.equal(await save(true),true);
+  file.features.reverse();
+  await save(false);assert.equal(await save(true),false);
+ }
+});
 test('idle steps yield cancellable snapshots without changing the last committed plan',async()=>{
  const file=fixture(),planner=createSavePlanner(),abort=new AbortController();
  const first=planner.prepare(file);

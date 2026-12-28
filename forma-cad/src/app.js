@@ -352,6 +352,7 @@ import {pickBodies,indexBodyCollection,invalidateBodyIndex} from './body-picking
 import {nearbyPoints} from './screen-locality.js';
 import {ownedProjectCopy} from './document-history.js';
 import {prepareSmallDetails,smallOutlineBytes} from './viewport-details.js';
+import {displayBudget} from './display-budget.js';
 import {detailConcurrency,runDetailQueue} from './detail-queue.js';
 import {hasSavedViewport} from './viewport-persistence.js';
 import {adaptiveDisplay} from './viewport-resolution.js';
@@ -476,7 +477,8 @@ import {createExtrusionWheel,extrusionTipWheelPosition} from './extrusion-wheel.
 import {createThinExtrusionControls} from './thin-extrusion-controls.js';
 import {thinEndDimensions,thinDimensionsText,mergeDimensionMeshes} from './thin-extrusion-dimensions.js';
 import {projectedBounds,findPanelSpace} from './panel-placement.js';
-import {extrusionDragAxis,extrusionArrowAngle,extrusionDragDistance} from './extrusion-drag.js';
+import {extrusionDragAxis,extrusionArrowAngle,extrusionSnapStep} from './extrusion-drag.js';
+import {createExtrusionReadout} from './extrusion-readout.js';
 import {extrusionBoundaryCandidates,extrusionBoundaryDistance} from './extrusion-boundary-snap.js';
 import {createExtrusionBoundaryFeedback} from './extrusion-boundary-feedback.js';
 import {holesOnlyProblem} from './holes-only-options.js';
@@ -1347,10 +1349,13 @@ function renderBodyMeshes(next,{colorFeatures=features,progressive=false,display
    edges.visible=showEdges;mesh.add(edges);setVolumeDisplay(mesh,materialVolumes.get(id));syncBodyPaintRender(mesh);mesh.userData.renderDetailReady=true;
   };
   const background=progressive&&denseBody(geometry);
-  const prepare=(lane,outline)=>{
+  const prepare=(lane,outline,urgent=false)=>{
    if(signal.aborted||mesh.geometry!==geometry||mesh.userData.renderDetailReady)return;
    const cached=detailIndex?.find(geometry,faceted);
-   if(!cached&&background)return prepareDetail(geometry,faceted,signal,Math.floor(lane/readWidth),readWidth>1).then(addDetail);
+   if(!cached&&background)return prepareDetail(geometry,faceted,signal,Math.floor(lane/readWidth),readWidth>1).then(async record=>{
+    await displayBudget.wait(signal,urgent||task.priority===-1);
+    addDetail(record);
+   });
    addDetail(cached||outline);
   };
   const task={mesh,run:prepare,bytes:background?geometry.attributes.position.array.byteLength*4+(geometry.index?.array.byteLength||0):0};
@@ -1370,6 +1375,8 @@ function renderBodyMeshes(next,{colorFeatures=features,progressive=false,display
    try{
     const cached=detailIndex?.find(g,false);
     const prepared=cached||detail||(denseBody(g)?await prepareDetail(g,false,signal,lane):null);
+    await displayBudget.wait(signal,task.priority===-1);
+    if(signal.aborted)return false;
     return apply(()=>{
      if(meshes.get(id)!==mesh||mesh.geometry!==geometry||mesh.children.some(o=>!o.isLineSegments))return false;
      const snapshot=captureBodyRenderSource(g,context);
@@ -1423,6 +1430,7 @@ function renderBodyMeshes(next,{colorFeatures=features,progressive=false,display
      if(done<detailQueue.length)host.dataset.projectDetail=done+'/'+detailQueue.length;
     }
    });
+   await displayBudget.wait(signal);
    if(signal.aborted)return;
    delete host.dataset.projectDetail;
    signal.removeEventListener('abort',finishDetails);
@@ -1436,7 +1444,7 @@ function renderBodyMeshes(next,{colorFeatures=features,progressive=false,display
 const showBodyColorDialog=firstUse(createBodyColorDialog);
 const showAutoColorDialog=firstUse(createAutoColorDialog);
 let color3mfBusy=false,stlExportBusy=false;
-function displayBodyColor(mesh,appearance,splitColor){
+function displayBodyColor(mesh,appearance,splitColor,repaint=false){
  delete mesh.userData.renderSource;
  const {geometry,material}=mesh;
  const lid=mesh.userData.slideLidTransparent;
@@ -1444,6 +1452,13 @@ function displayBodyColor(mesh,appearance,splitColor){
  material.setValues(applyBodyMeshPaint(geometry,appearance,splitColor));
  material.needsUpdate=true;
  syncBodyPaintRender(mesh);
+ if((repaint||geometry.attributes.color)&&!mesh.userData.qrColors){
+  // The first coat can replace the indexed source. Later coats can change
+  // only its colour attribute; wait until the new colours are installed.
+  if(!prepareDrawIndex(mesh,detailController.signal,(body,level)=>{
+   displayLevels.install(body,level);requestViewportRender();
+  })&&!geometry.boundsTree&&repaint)accelerateMeshPicking(mesh);
+ }
  if(lid)setSlideLidTransparency(mesh,true);
 }
 function applyBodyColorChanges(changes,{automatic=false}={}){
@@ -1548,13 +1563,10 @@ function applyPaintOnly(next){
    mesh.geometry=plan.apply();
    if(mesh.geometry!==previous){
     previous.dispose();
-    if(!prepareDrawIndex(mesh,detailController.signal,(body,level)=>{
-     displayLevels.install(body,level);requestViewportRender();
-    }))accelerateMeshPicking(mesh);
    }
   }
   mesh.userData.bodyAppearance=appearance;
-  displayBodyColor(mesh,appearance,split.get(id)?.color);
+  displayBodyColor(mesh,appearance,split.get(id)?.color,!!plan);
  }
  modified=true;
  indexBodyCollection(meshes,()=>!bodyDisplay?.exploded);
@@ -2984,7 +2996,8 @@ const projectLoadPreview=createProjectLoadPreview({
    renderTree();
    $('delete').hidden=true;$('apply').textContent='作成';$('editor-title').textContent='新しい工程';fit();
    projectCompactor.prepare(features,item.preparedSave,item.next);
-   if(verify)verifyLoadedProjectDisplay(features,item.displayCheck,displayStream,item.displaySource);
+   if(verify)verifyLoadedProjectDisplay(features,item.displayCheck,displayStream,item.displaySource,item.file);
+   else if(!item.displayRepair?.warnings?.length)void openingHints.remember(item.file);
    if(item.restoreSupport&&item.supportFailure){
     getPrintSupport().restoreFailure(item.supportFailure,{fromFile:true});
     notify('モデルと失敗時のサポート設定を読み込みました。計算は自動実行しません');
@@ -2995,17 +3008,19 @@ const projectLoadPreview=createProjectLoadPreview({
  }
 });
 function displayStatistics(repair,verified=false){
- return {count:repair.records.length,warnings:repair.warnings,reusedParts:repair.reusedParts||0,
+ return {count:repair.records.length,warnings:repair.warnings,timings:repair.timings,reusedParts:repair.reusedParts||0,
   placedParts:repair.placedParts||0,routedParts:repair.routedParts||0,engineWarm:!!repair.engineWarm,engineBytes:repair.engineBytes||0,quickBatches:repair.quickBatches||0,rebalancedBatches:repair.rebalancedBatches||0,
-  lanes:repair.lanes||0,batches:repair.batches||0,reusedPackets:repair.reusedPackets||0,residentParts:repair.residentParts||0,
+  lanes:repair.lanes||0,minLanes:repair.minLanes||0,laneChanges:repair.laneChanges||0,batches:repair.batches||0,reusedPackets:repair.reusedPackets||0,residentParts:repair.residentParts||0,
   learnedParts:repair.learnedParts||0,deferredParts:repair.deferredParts||0,fallbacks:repair.fallbacks||0,wholeFile:!!verified};
 }
-import {displayEngineIdleMs,canKeepDisplayEngine,cancelDisplayVerification,prewarmDisplayEngine} from './display-engine.js';
+import {displayEngineIdleMs,canKeepDisplayEngine,cancelDisplayVerification,displayOpeningHints} from './display-engine.js';
+const openingHints=displayOpeningHints();
 const projectDisplayVerifier=new KernelClient(undefined,{idleTimeoutMs:displayEngineIdleMs});
 document.addEventListener('visibilitychange',()=>{if(document.hidden)projectDisplayVerifier.releaseIfIdle();});
-async function verifyLoadedProjectDisplay(original,displayCheck,stream,source=original){
+async function verifyLoadedProjectDisplay(original,displayCheck,stream,source=original,file){
  const installed=new WeakMap(),resident=displayCheck?.resident?.checks;
  let alreadyShown=0;
+ const delayStart=displayBudget.delayed;
  cancelDisplayVerification(projectDisplayVerifier);
  const documentRevision=projectDocumentRevision,finishPreparation=projectCompactor.beginPreparation(original);
  let live=original,settled=false;
@@ -3059,9 +3074,12 @@ async function verifyLoadedProjectDisplay(original,displayCheck,stream,source=or
   const repair=await restoredDisplay(packet,original,mesh=>installed.get(mesh)||streamedMesh(mesh));
   if(!current())return;
   void displayCheck?.remember(repair);
+  if(!repair.warnings?.length)void openingHints.remember(file);
   const progress=await stream?.settle({fallback:!repair.records.length});
   if(!current())return;
-  const statistics={...displayStatistics(repair),...progress,alreadyShown};
+  await displayBudget.wait(signal);
+  if(!current())return;
+  const statistics={...displayStatistics(repair),...progress,alreadyShown,delayedUpdates:displayBudget.delayed-delayStart};
   if(!repair.records.length){
    host.dataset.projectDisplayRepair=JSON.stringify(statistics);
    stream?.complete?.();settled=true;return;
@@ -3248,7 +3266,7 @@ async function previewProjectFile(file,handle,request,read){
  try{
   assertProjectBytes(file.size,'ファイル');
   if(request!==toolCancelRevision||read!==projectReadRevision)return;
-  prewarmDisplayEngine(projectDisplayVerifier,file);
+  void openingHints.prime(projectDisplayVerifier,file,()=>request===toolCancelRevision&&read===projectReadRevision);
   const [data,{id:libraryId}]=await Promise.all([readProjectForPreview(file),projectLibraryEntry({name:file.name,blob:file})]);
   if(request!==toolCancelRevision||read!==projectReadRevision)return;
   projectLoadPreview.show({file,handle,libraryId,...data,modified,request,read});
@@ -4985,19 +5003,23 @@ function extrusionOverlayObstacles(){
  }
  return obstacles;
 }
+const extrusionReadout=createExtrusionReadout($('extrude-handle'));
 function updateExtrusionOverlay(){
  const visible=stage==='extrusion'&&!pendingExtrude;
  for(const id of ['extrude-handle','extrude-distance','extrude-guide','extrude-operation-wheel','taper-control'])$(id).toggleAttribute('hidden',!visible);
- if(!visible){extrusionBoundaryFeedback.clear();extrusionTipWheel.element.hidden=true;if(extrusionOverlayPosition||extrusionOverlayDocked)clearExtrusionOverlayPosition();return;}
- $('extrude-handle').hidden=$('grid-extent').checked||($('operation').value==='cut'&&$('through-all').checked);syncViewportOperation();
+ if(!visible){extrusionReadout.prepare('');extrusionBoundaryFeedback.clear();extrusionTipWheel.element.hidden=true;if(extrusionOverlayPosition||extrusionOverlayDocked)clearExtrusionOverlayPosition();return;}
+ const throughAll=$('operation').value==='cut'&&$('through-all').checked;
+ $('extrude-handle').hidden=$('grid-extent').checked||throughAll;syncViewportOperation();
  $('viewport-combine-label').hidden=selectedRegions.length<2||!!selected||$('operation').value!=='new'||!!gapFillControls.region;
- const a=extrusionAnchor();if(!Number.isFinite(a.depth))return;
+ const a=extrusionAnchor();
+ extrusionReadout.prepare(throughAll?'':depthDisplay(a.depth),$('extrusion-direction').value==='symmetric');
+ if(!Number.isFinite(a.depth))return;
  const start=screenPoint($('extrusion-direction').value==='symmetric'?a.base.clone().addScaledVector(a.normal,-Math.abs(a.depth)):a.base),end=screenPoint(a.base.clone().addScaledVector(a.normal,a.depth)),direction=screenPoint(a.base.clone().addScaledVector(a.normal,a.depth+1));
  const axis=extrusionDragAxis(end,direction,host.clientHeight/viewHeight()),angle=extrusionArrowAngle(axis,a.depth);
  const x=Math.max(32,Math.min(host.clientWidth-32,end.x)),y=Math.max(36,Math.min(host.clientHeight-36,end.y));
  $('extrude-handle').style.left=x+'px';$('extrude-handle').style.top=y+'px';
  $('extrude-handle').style.transform='translate(-50%,-50%)';$('extrude-handle-arrow').style.transform='rotate('+angle+'deg)';
- const boundary=host.dataset.extrusionBoundarySnap?JSON.parse(host.dataset.extrusionBoundarySnap):null;const hint=boundary?'ソリッド境界に吸着：'+boundary.name+' ／ '+fmt(a.depth)+' mm':$('extrusion-direction').value==='symmetric'?'対称：ドラッグで両方向の距離を変更（片側 '+fmt(Math.abs(a.depth))+' mm）':$('extrude-handle').dataset.snapped==='true'?'グリッド '+gridStep+' mm に吸着：'+fmt(a.depth)+' mm':'クリックで確定・ドラッグで距離を変更（'+(a.depth<0?'負':'正')+'方向）';if($('extrude-handle').title!==hint)$('extrude-handle').title=hint;
+ const boundary=host.dataset.extrusionBoundarySnap?JSON.parse(host.dataset.extrusionBoundarySnap):null;const hint=boundary?'ソリッド境界に吸着：'+boundary.name+' ／ '+fmt(a.depth)+' mm':$('extrusion-direction').value==='symmetric'?'対称：ドラッグで両方向の距離を変更（片側 '+fmt(Math.abs(a.depth))+' mm）':$('extrude-handle').dataset.snapped==='true'?extrusionSnapStep(gridStep,extrusionDrag?.lastPointer?.shiftKey)+' mm 刻み：'+fmt(a.depth)+' mm':'クリックで確定・ドラッグで距離を変更'+($('snap-enabled').checked?'（1 mm 刻み・Shiftで0.1 mm）':'（自由）');if($('extrude-handle').title!==hint)$('extrude-handle').title=hint;
  const viewport=host.parentElement,panel=$('extrude-distance'),wheel=extrusionWheel.element,wheelHeight=wheel.offsetHeight;
  panel.style.maxHeight=Math.max(120,viewport.clientHeight-wheelHeight-24)+'px';
  const groupWidth=Math.max(panel.offsetWidth,wheel.offsetWidth),groupHeight=panel.offsetHeight+wheelHeight+8;
@@ -5014,7 +5036,11 @@ function updateExtrusionOverlay(){
  const tipWheel=extrusionTipWheel.element,rect=viewport.getBoundingClientRect(),obstacles=[...viewport.querySelectorAll('#extrude-distance,#extrude-operation-wheel,#taper-control,#snap-controls,.view-cube,#reference-plane-control,.navigation,#measurement,.viewport-title')].filter(el=>!el.hidden&&el.getClientRects().length&&getComputedStyle(el).display!=='none').map(el=>{const r=el.getBoundingClientRect();return {left:r.left-rect.left,top:r.top-rect.top,right:r.right-rect.left,bottom:r.bottom-rect.top};});
  const spot=extrusionTipWheelPosition({width:host.clientWidth,height:host.clientHeight,x,y,angle,size:104,obstacles});
  tipWheel.hidden=$('extrude-handle').hidden||!spot;
- if(spot){tipWheel.style.left=spot.x+'px';tipWheel.style.top=spot.y+'px';}
+ if(spot&&!tipWheel.hidden){
+  tipWheel.style.left=spot.x+'px';tipWheel.style.top=spot.y+'px';
+  obstacles.push({left:spot.x,top:spot.y,right:spot.x+104,bottom:spot.y+104});
+ }
+ extrusionReadout.place({x,y,width:host.clientWidth,height:host.clientHeight,obstacles});
  if(document.activeElement!==$('viewport-taper-angle'))$('viewport-taper-angle').value=$('taperAngle').value;
  if(document.activeElement!==$('viewport-depth'))$('viewport-depth').value=depthDisplay(depthValue());
  const line=$('extrude-guide-line');line.setAttribute('x1',start.x);line.setAttribute('y1',start.y);line.setAttribute('x2',end.x);line.setAttribute('y2',end.y);
@@ -5040,10 +5066,10 @@ function startExtrusionDrag(e,{owner=$('extrude-handle'),depth,start,dragged=fal
  delete $('extrude-handle').dataset.snapped;delete $('extrude-handle').dataset.snapKind;extrusionBoundaryFeedback.clear();controls.enabled=false;owner.setPointerCapture(e.pointerId);return true;
 }
 function moveExtrusionDrag(e){
- const d=extrusionDrag;if(!d||e.pointerId!==d.id)return;d.lastPointer={pointerId:e.pointerId,clientX:e.clientX,clientY:e.clientY};
+ const d=extrusionDrag;if(!d||e.pointerId!==d.id)return;d.lastPointer={pointerId:e.pointerId,clientX:e.clientX,clientY:e.clientY,shiftKey:e.shiftKey};
  if(!d.dragged){if(Math.hypot(e.clientX-d.x,e.clientY-d.y)<=4)return;d.dragged=true;}
  if(!d.boundaries){d.boundaries=extrusionBoundaryCandidates(d.snapFeatures,meshes);host.dataset.extrusionBoundaryCandidateCount=String(d.boundaries.length);}
- const delta=((e.clientX-d.x)*d.dx+(e.clientY-d.y)*d.dy)/(d.dx*d.dx+d.dy*d.dy),raw=d.depth+delta,options={snapEnabled:$('snap-enabled').checked,pixelsPerMm:Math.hypot(d.dx,d.dy)},result=extrusionBoundaryDistance(raw,d.boundaries,{...options,step:gridStep}),boundary=result.boundary;
+ const delta=((e.clientX-d.x)*d.dx+(e.clientY-d.y)*d.dy)/(d.dx*d.dx+d.dy*d.dy),raw=d.depth+delta,options={snapEnabled:$('snap-enabled').checked,pixelsPerMm:Math.hypot(d.dx,d.dy)},result=extrusionBoundaryDistance(raw,d.boundaries,{...options,step:gridStep,fine:e.shiftKey}),boundary=result.boundary;
  if(depthValue()!==result.value)setExtrusionDistance(result.value);const snapped=result.snapped&&Math.abs(depthValue()-result.value)<1e-8;$('extrude-handle').dataset.snapped=String(snapped);$('extrude-handle').dataset.snapKind=snapped?(boundary?'boundary':'grid'):'';
  if(boundary&&snapped)extrusionBoundaryFeedback.show(boundary,d.normal,bodyDisplayName(boundary.bodyId));else extrusionBoundaryFeedback.clear();
 }

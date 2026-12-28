@@ -47,6 +47,10 @@ self.onmessage=({data})=>{
   initialize().catch(()=>{});
   return;
  }
+ if(data.type==='displayPressure'){
+  if(activeDisplay?.id===data.id)activeDisplay.pressure=data.pressure;
+  return;
+ }
  if(data.type==='displayView'){
   if(activeDisplay?.id===data.id)activeDisplay.view=data.view;
   return;
@@ -93,15 +97,15 @@ self.onmessage=({data})=>{
   };
   if(data.spec?.type!=='repairProjectDisplay')await ensureReady();
   if(data.type==='displayShard'||data.spec?.type==='repairProjectDisplay'){
-   const job=activeDisplay={id:data.id,view:data.spec?.view};
+   const job=activeDisplay={id:data.id,view:data.spec?.view,pressure:data.spec?.displayPressure};
    try{
     const engineWarm=initialized;
     const result=data.type==='displayShard'
      ?await prepareRepairTransfer(data.stream?
-      await streamDisplayEntries(data.displayEntries,null,{measure:true},entry=>sendDisplayPart(progress,entry)):
-      repairDisplayEntries(data.displayEntries,null,{measure:true}))
-     :await verifyDisplay(data.displayEntries??liveCadOutputs(data.features),data.spec,progress,{ensureReady,getView:()=>job.view});
-    if(data.spec?.type==='repairProjectDisplay'&&!result.needDisplayGeometry){
+      await streamDisplayEntries(data.displayEntries,null,{measure:true,packed:true},entry=>sendDisplayPart(progress,entry)):
+      repairDisplayEntries(data.displayEntries,null,{measure:true,packed:true}))
+     :await verifyDisplay(data.displayEntries??liveCadOutputs(data.features),data.spec,progress,{ensureReady,getView:()=>job.view,getLoad:()=>job.pressure,engineSize:()=>initialized?getOC().wasmMemory?.buffer?.byteLength||0:0});
+    if(!result.needDisplayGeometry){
      result.engineWarm=engineWarm;
      result.engineBytes=initialized?getOC().wasmMemory?.buffer?.byteLength||getOC().HEAPU8?.byteLength||0:0;
     }

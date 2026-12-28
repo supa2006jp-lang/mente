@@ -46,7 +46,7 @@ export function createDisplayStream(features,{eligible=()=>true}={}){
  function release(item,urgent=false){
   if(!item.waiting||item.done)return;
   item.waiting=false;
-  schedule(item.task.run,item.task.bytes,urgent);
+  schedule(lane=>item.task.run(lane,undefined,urgent),item.task.bytes,urgent);
  }
  // Only an unsuccessful verification needs all provisional detail. For
  // interaction, promote one pointed body and the actual current selection.

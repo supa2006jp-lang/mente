@@ -1,5 +1,6 @@
 // Only the modelling viewport drives the camera and the projected labels.
 // A label may ask to run again next frame without keeping the GPU awake.
+import {displayBudget} from './display-budget.js';
 const overlays=new Set();
 let wake,painting=false,motionMeter;
 // Listen to frames the viewport already needs. Recording must never wake
@@ -72,6 +73,9 @@ export function installViewportFrames({canvas,scene,render,release,rotating}){
   // exits, clicks and commands that explicitly request a viewport update.
   if(move&&!event.buttons&&event.target?.closest?.('.workspace-tabs,.top-menu-rail,nav.toolbar'))return;
   const turning=move&&event.buttons&&rotating?.(event);
+  if(event.type==='blur'||event.type==='pointercancel'||
+    (move||event.type==='pointerdown'||event.type==='wheel')&&
+    (event.target===canvas||event.target?.closest?.('section.viewport,.fusion-view-cube')))displayBudget.input(event);
   if(motionMeter&&event.isTrusted&&visible()){
    if(event.type==='wheel'&&event.target===canvas)motionMeter.input('zoom',event.timeStamp);
    // The extrusion and split handles are siblings of the canvas host.

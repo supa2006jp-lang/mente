@@ -201,6 +201,24 @@ test('one live CAD face list gives exact IDs and identical display and inspectio
   }finally{shape.delete();}
  }
 });
+test('packed verification preserves native doubles and topology and reports separate phase timings',async()=>{
+ for(const shape of [R.makeCylinder(5.123456789012,7.125),R.makeBox([1,3,7],[10,12,18])]){
+  try{
+   const options={tolerance:.035,angularTolerance:.12};
+   const normal=verifiedCadMesh(shape,options),packed=verifiedCadMesh(shape,options,{packed:true});
+   assert.ok(packed.vertices instanceof Float64Array);
+   for(const k of ['vertices','normals','triangles'])assert.deepEqual(Array.from(packed[k]),normal[k]);
+   assert.deepEqual(packed.faceGroups,normal.faceGroups);
+   const features=[0,1].map(i=>{const f=part('body'+i,shape.serialize());Object.assign(f.outputs[0],normal,{displayMesh:options});return f;});
+   const result=await verifyDisplay(liveCadOutputs(features),{},null);
+   assert.equal(result.timings.parts,1);
+   assert.equal(result.timings.sharedParts,1);
+   assert.equal(result.warnings.length,0);
+   for(const key of ['meshMs','restoreMs','inspectMs'])assert.ok(result.timings[key]>=0);
+  }finally{shape.delete();}
+ }
+});
+
 test('only one changed native part is transferred and a lost reference retries before any progress',async()=>{
  const store=storeFixture(),features=[0,1,2,3].map(boxPart);
  const ticket=i=>({key:'verified:v1:'+i,revision:1});

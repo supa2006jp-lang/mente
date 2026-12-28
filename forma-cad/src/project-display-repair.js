@@ -1,3 +1,4 @@
+import {PhaseTimings,measurePhase,withPhaseTimings} from './phase-timings.js';
 import {placementBatch} from './verified-placement.js';
 import * as R from 'replicad';
 import {verifiedCadMesh} from './verified-cad-mesh.js';
@@ -54,10 +55,10 @@ export async function streamDisplayEntries(entries,onProgress,options,send){
  }
  return step.value;
 }
-function* displaySteps(entries,onProgress,{prepareSave=false,measure=false}={}){
+function* displaySteps(entries,onProgress,{prepareSave=false,measure=false,packed=false}={}){
  const records=[],warnings=[],cache=new Map(),compacted=[],costs=[];
  const placements=placementBatch(entries);
- let remaining=4*1024*1024,placedParts=0;
+ let remaining=4*1024*1024,placedParts=0,sharedParts=0;
  function remember(entry,brep){
   if(!brep||brep.length>=entry.output.brep.length||brep.length>remaining)return;
   compacted.push({featureIndex:entry.featureIndex,outputIndex:entry.outputIndex,brep});
@@ -76,26 +77,32 @@ function* displaySteps(entries,onProgress,{prepareSave=false,measure=false}={}){
    if(!shapes){shapes=new Map();cache.set(output.brep,shapes);}
    let reference=shapes.get(key);
    if(!reference){
-     const started=measure?performance.now():0;
-     const shape=R.deserializeShape(output.brep).asShape3D();
-    try{
-     const summary={},copy=placements?.tryMesh(entry,shape,summary);
-     const mesh=copy||verifiedCadMesh(shape,output.displayMesh||undefined,{summary});
-     if(copy)placedParts++;
-     else placements?.remember(output,shape,mesh);
-     reference={mesh,measures:summary.measures??displayMeasures(mesh)};
-     shapes.set(key,reference);
-     if(prepareSave==='reuse'&&remaining&&!alreadyCompact(output.brep)){
-      try{reference.compact=serializeWithoutMesh(shape);}catch{/* Optional save optimization. */}
-     }
+    const timer=measure?new PhaseTimings():null;
+    const build=()=>{
+     const shape=measurePhase('geometry',()=>R.deserializeShape(output.brep).asShape3D());
+     try{
+      const summary={},copy=placements&&measurePhase('inspection',()=>placements.tryMesh(entry,shape,summary));
+      const mesh=copy||verifiedCadMesh(shape,output.displayMesh||undefined,{summary,sourceBrep:output.brep,packed});
+      if(copy)placedParts++;
+      else placements?.remember(output,shape,mesh);
+      reference={mesh,measures:summary.measures??measurePhase('inspection',()=>displayMeasures(mesh))};
+      shapes.set(key,reference);
+      if(prepareSave==='reuse'&&remaining&&!alreadyCompact(output.brep)){
+       try{reference.compact=serializeWithoutMesh(shape);}catch{/* Optional save optimization. */}
+      }
      }finally{shape.delete();}
-     if(measure)costs.push([featureIndex,outputIndex,Math.max(.01,performance.now()-started)]);
-   }
+    };
+    if(timer){
+     withPhaseTimings(timer,build);
+     const {totalMs,phases}=timer.report();
+     costs.push([featureIndex,outputIndex,Math.max(.01,totalMs),phases.geometry||0,phases.display||0,phases.inspection||0]);
+    }else build();
+   }else sharedParts++;
    if(reference.compact)remember(entry,reference.compact);
    const actual=entry.measures??displayMeasures(output),expected=reference.measures;
    if(!Number.isFinite(actual.area)||!Number.isFinite(actual.volume)||Math.abs(actual.area-expected.area)>Math.max(.001,expected.area*1e-5)||Math.abs(actual.volume-expected.volume)>Math.max(.001,Math.abs(expected.volume)*1e-5))records.push({featureIndex,outputIndex,mesh:reference.mesh});
   }catch(error){warnings.push({bodyId:output.id,message:error.message});}
   yield records[before]||{featureIndex,outputIndex};
  }
- return {records,checked:entries.length,warnings,...(placedParts?{placedParts}:{}),...(measure?{costs}:{}),...(prepareSave==='reuse'?{compacted}:{})};
+ return {records,checked:entries.length,warnings,...(placedParts?{placedParts}:{}),...(measure?{costs,sharedParts}:{}),...(prepareSave==='reuse'?{compacted}:{})};
 }

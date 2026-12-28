@@ -2,7 +2,7 @@ import {meshPacket,restoreDocumentBuffers,restoreLoadedBuffers} from './document
 
 // Prepare independent, transferable buffers at dispatch time. A timeout,
 // cancellation or fallback must never detach a mesh in the editor or cache.
-function packet(){
+function packet(memo){
  const transfer=[],chunks=[],coordinates=new Map(),faces=new Map(),colors=[];
  function copy(source,indices){
   const copies=indices?faces:coordinates;
@@ -17,11 +17,14 @@ function packet(){
  function pack(mesh,plain){
   if(!mesh)return mesh;
   const part={...mesh};
+  if(memo&&typeof mesh.brep==='string'&&!memo.lookup(part,'brep',mesh.brep,false))memo.remember('brep',mesh.brep);
   for(const key of ['vertices','triangles']){
    const source=mesh[key];
    if(!(source?.length>=512))continue;
+   if(memo?.lookup(part,key,source,plain))continue;
    const data=copy(source,key==='triangles');
    if(!data)continue;
+   if(!Array.isArray(source)||key!=='triangles'||data instanceof Uint32Array)memo?.remember(key,data);
    // Validation hashes distinguish typed arrays from normal arrays. Also
    // preserve the normal error path for fractional or malformed indices.
    if(Array.isArray(source)&&(plain||key==='triangles'&&!(data instanceof Uint32Array))){
@@ -52,15 +55,17 @@ function unpackColors(colors){
   part.colors=list;
  }
 }
-export function exportPacket(payload){
+export function exportPacket(payload,memo){
  const {parts,action}=payload;
  if(!['keys','stl','index','3mf'].includes(action)||!Array.isArray(parts))return {payload};
- const {pack,transfer,chunks,colors}=packet();
+ const {pack,transfer,chunks,colors}=packet(memo);
  const items=parts.map(part=>pack(part,action==='keys'));
- return transfer.length?{payload:{...payload,parts:items,wire:{chunks,colors}},transfer}:{payload};
+ const geometry=memo&&(memo.wire.references.length||memo.wire.store.length)?memo.wire:undefined;
+ return transfer.length||geometry?{payload:{...payload,parts:items,wire:{chunks,colors,...(geometry?{geometry}:{})}},transfer}:{payload};
 }
-export function readExportPacket(payload){
+export function readExportPacket(payload,receiver){
  if(payload.wire){
+  if(payload.wire.geometry&&!receiver?.restore(payload))return null;
   restoreDocumentBuffers(payload.wire.chunks);
   unpackColors(payload.wire.colors);delete payload.wire;
  }

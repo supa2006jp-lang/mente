@@ -4,7 +4,7 @@ import {omitResidentMeshes} from './display-memory.js';
 import {restoreDocumentBuffers,transferDocument} from './document-transfer.js';
 import {createSaveFragments,projectJsonPieces} from './save-fragments.js';
 import {readDisplayCheck,repairBuffers,prepareDisplayInputs} from './display-repair-store.js';
-import {encodeWorkerProject,encodeProjectDocument,encodeProjectParts,decodeProjectDocument,projectText} from './project-codec.js';
+import {encodeWorkerProject,encodeProjectDocument,encodeProjectParts,decodeProjectDocument,projectText,compactProjectData,hasCompactHeader,decodePackedProject} from './project-codec.js';
 import {projectByteLimit,assertProjectBytes} from './project-limits.js';
 import {displayStore,fingerprint,optionalStore} from './display-store.js';
 import {createDraftEncoder,mergeDraftDocument} from './draft-changes.js';
@@ -44,14 +44,16 @@ const prefetch=displayPrefetch(),files=decodedFileCache();
 // Use one exact UTF-8 snapshot for the lookup and draft. Keep the previous
 // decoder's BOM and invalid-byte behaviour and avoid pinning very large files.
 async function openingSource(input,options){
- if(options?.draftSource&&typeof Blob!=='undefined'&&input instanceof Blob&&
-    input.size>=512*1024&&input.size<=96*1024*1024){
+ if(typeof Blob!=='undefined'&&input instanceof Blob&&input.size>=512*1024&&
+    (options?.draftSource&&input.size<=96*1024*1024||await hasCompactHeader(input))){
   assertProjectBytes(input.size,'ファイル',projectByteLimit(options.maxBytes));
   const data=new Uint8Array(await input.arrayBuffer());
   try{
-   const text=new TextDecoder('utf-8',{fatal:true}).decode(data);
    const bytes=data[0]===239&&data[1]===187&&data[2]===191?data.subarray(3):data;
-   return {text,bytes};
+   const archive=compactProjectData(bytes);
+   if(archive)return {archive,bytes};
+   const text=new TextDecoder('utf-8',{fatal:true}).decode(data);
+   return {text,bytes:options?.draftSource?bytes:undefined};
   }catch{return {text:new TextDecoder().decode(data)};}
  }
  return {text:await projectText(input,options)};
@@ -88,8 +90,9 @@ export async function processDocument({action,text,document,options,parts,chunks
  text=source.text;
  // Start the exact file digest before JSON parsing / gzip expansion. The
  // calculation and the store lookup overlap decoding and packet preparation.
- const identity=version&&typeof text==='string'&&text.length<=projectByteLimit(options?.maxBytes)&&
-  (text.includes('"brep"')||text.includes('"forma-cad-compressed"'))
+ const sourceLength=source.bytes?.byteLength??text?.length;
+ const identity=version&&sourceLength<=projectByteLimit(options?.maxBytes)&&
+  (source.archive||typeof text==='string'&&(text.includes('"brep"')||text.includes('"forma-cad-compressed"')))
   ?optionalStore(()=>fingerprint(source.bytes||text),3000).then(hash=>{
    if(hash&&options?.draftSource)lookup?.start('verified:'+version+':'+hash,!!source.bytes);
    return hash;
@@ -104,7 +107,7 @@ export async function processDocument({action,text,document,options,parts,chunks
    return hit;
   }
  }
- const decoded=await decodeProjectDocument(text,options);
+ const decoded=source.archive?await decodePackedProject(source.archive,options):await decodeProjectDocument(text,options);
  if(version&&Array.isArray(decoded.document?.features)&&decoded.document.features.some(f=>
   (f?.cadResult?.outputs||f?.outputs)?.some?.(o=>o?.brep))){
   // This is an identity for the complete file, before any display repair.
@@ -112,7 +115,7 @@ export async function processDocument({action,text,document,options,parts,chunks
   const hash=await (identity||optionalStore(()=>fingerprint(text)));
   if(hash){
    decoded.displayKey='verified:'+version+':'+hash;
-   if(options?.draftSource&&text.length>=512*1024&&text.length<=96*1024*1024&&!decoded.document.failure){
+   if(options?.draftSource&&sourceLength>=512*1024&&sourceLength<=96*1024*1024&&!decoded.document.failure){
     const file=new Blob([source.bytes||text],{type:'application/json'});
     if(file.size<=128*1024*1024)decoded.draftSource={file,hash,sourceBytes:decoded.sourceBytes};
    }

@@ -1,3 +1,4 @@
+import {exportGeometryReceiver} from './export-geometry-cache.js';
 import {readExportPacket,inspectionPacket} from './export-transfer.js';
 import {assemblePlateZip} from './plate-archive.js';
 import {binaryTriangles,binaryWithChecks} from './stl-binary.js';
@@ -6,7 +7,7 @@ import {create3mfReuse} from './color-3mf-reuse.js';
 import {checkColorParts} from './export-mesh-check.js';
 import {exportLookup} from './export-repair-cache.js';
 
-const reuseColor=create3mfReuse();
+const reuseColor=create3mfReuse(),geometry=exportGeometryReceiver();
 async function run({action,parts,options,reuse,checks,native}){
  switch(action){
   case 'index':return checkColorParts(parts,reuse,checks);
@@ -23,13 +24,17 @@ async function run({action,parts,options,reuse,checks,native}){
 }
 self.onmessage=async({data:{id,payload}})=>{
  try{
-  const result=await run(readExportPacket(payload));
+  const memo=!!payload.wire?.geometry;
+  const input=readExportPacket(payload,geometry);
+  if(!input){self.postMessage({id,result:{needExportGeometry:true}});return;}
+  const result=await run(input);
+  const reply=result=>memo?{exportResult:result,storedGeometry:geometry.acknowledge()}:result;
   if(payload.action==='index'){
    const out=inspectionPacket(result);
-   self.postMessage({id,result:out.result},out.transfer);
+   self.postMessage({id,result:reply(out.result)},out.transfer);
    return;
   }
   const data=result?.data??result;
-  self.postMessage({id,result},ArrayBuffer.isView(data)?[data.buffer]:[]);
+  self.postMessage({id,result:reply(result)},ArrayBuffer.isView(data)?[data.buffer]:[]);
  }catch(e){self.postMessage({id,error:e.message||String(e),code:e.code});}
 };

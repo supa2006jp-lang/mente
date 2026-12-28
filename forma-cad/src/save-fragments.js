@@ -334,6 +334,16 @@ export function createSaveFragments({maxChars=160*1024*1024}={}){
    }};
   }
   const pieces=[...generate()];
+  // A normal save replaces the base token, not necessarily the prepared
+  // archive. Keep exactly one Blob without pinning an old feature snapshot.
+  // Uncached rows stay uncached and must prove their original bytes again
+  // on the next gzip request. A row becoming cached requires a fresh gzip.
+  if(prior?.archive&&prior.token===base&&prior.count===rows.length&&rows.every((row,i)=>
+   row.before===i&&row.keep===null&&completed.items[i]===prior.items[i]||
+   !completed.items[i]&&!prior.items[i]&&prior.proofs.has(i))){
+   const {archive,mode,envelope,proofs}=prior;
+   Object.assign(completed,{archive,mode,envelope,proofs});
+  }
   return {...(split?{pieces}:{text:pieces.join('')}),...commit()};
  };
 }

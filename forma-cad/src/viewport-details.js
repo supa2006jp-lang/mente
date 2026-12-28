@@ -8,6 +8,7 @@ import {afterPaint} from './after-paint.js';
 import {beginWork} from './work-timings.js';
 import {relatedSnapshot,restoreRelated} from './related-analysis.js';
 import {parallelEdges,coplanarFaces} from './solid-selection-info.js';
+import {displayBudget} from './display-budget.js';
 import {viewportQuery} from './viewport-persistence.js';
 
 const makeLane=()=>jobWorker(()=>versionedWorker('viewport-analysis-worker.js'));
@@ -28,10 +29,17 @@ const count=g=>(g.index?.count??g.attributes.position.count)/3;
 export function denseBody(g){return count(g)>=2048;}
 function key(g){
  const p=g.attributes.position,n=g.attributes.normal,v=cadPosition(g),i=g.index;
- return [p,p.version,p.array,n,n?.version,n?.array,v,v.version,v.array,i,i?.version,i?.array,g.userData.faceGroups,g.userData.planarFaces];
+ return [p,p.version,p.array,n,n?.version,n?.array,v,v.version,v.array,i,i?.version,i?.array,g.userData.faceGroups,g.userData.planarFaces,g.attributes.color,g.attributes.color?.array,g.attributes.color?.version];
 }
 function matches(g,signature){
  return !!signature&&key(g).every((item,i)=>item===signature[i]);
+}
+function colorInput(g){
+ const attr=g.attributes.color;
+ if(!attr)return {};
+ if(g.userData.qrColors||g.groups.length||attr.isInterleavedBufferAttribute||attr.normalized||
+    !(attr.array instanceof Float32Array)||![3,4].includes(attr.itemSize))return {colors:null};
+ return {colors:attr.array,colorSize:attr.itemSize};
 }
 export function viewportSnapshot(g,{faceted=false,warmOnly=false}={}){
  const p=g.attributes.position,v=cadPosition(g),n=g.attributes.normal;
@@ -40,7 +48,7 @@ export function viewportSnapshot(g,{faceted=false,warmOnly=false}={}){
  // transfer their buffers. Only worker-created arrays are transferred back.
  return {positions:p.array,native:v===p?null:v.array,indices:g.index?.array,
   picking:!warmOnly&&canPreparePicking(g),
-  normals:warmOnly?null:n?.array,faceGroups:g.userData.faceGroups,planarFaces:g.userData.planarFaces,faceted,warmOnly};
+  normals:warmOnly?null:n?.array,faceGroups:g.userData.faceGroups,planarFaces:g.userData.planarFaces,faceted,warmOnly,...(!warmOnly&&denseBody(g)?colorInput(g):{})};
 }
 export function restoreOutline(record){
  const g=new THREE.BufferGeometry().setAttribute('position',new THREE.BufferAttribute(record.positions,3));
@@ -96,6 +104,7 @@ export function smallOutlineBytes(g){
 }
 export async function prepareSmallDetails(tasks,signal,lane,onError,worker=lanes[lane]??=makeLane()){
  const pending=[];
+ await displayBudget.wait(signal,tasks[0]?.priority===-1);
  for(const task of tasks){
   if(signal.aborted)return;
   try{if(task.cached())continue;}
@@ -110,6 +119,7 @@ export async function prepareSmallDetails(tasks,signal,lane,onError,worker=lanes
    viewportSnapshot(g))}}),{signal,priority:true});
   if(response?.smallOutlines?.length===pending.length)rows=response.smallOutlines;
  }catch{/* Keep offline, unsupported and failed workers on the exact local path. */}
+ await displayBudget.wait(signal,tasks[0]?.priority===-1);
  for(const [i,{task,g,signature}] of pending.entries()){
   if(signal.aborted)return;
   if(task.mesh.geometry!==g)continue;
@@ -213,9 +223,10 @@ export function prepareDrawIndex(mesh,signal,install,fromDetail=null){
    // exact index together with its outline. Reuse only the index and level.
    const {level,picking}=await viewportJob(analysis,()=>fromDetail&&!g.attributes.color?
     {...viewportSnapshot(g,fromDetail),drawOnly:true,indexFromDetail:true}:{
-    drawOnly:true,picking:true,positions:g.attributes.position.array,
-    indices:g.index?.array,normals:g.attributes.color?null:g.attributes.normal?.array
+    drawOnly:true,picking:!g.boundsTree,positions:g.attributes.position.array,
+    indices:g.index?.array,normals:g.attributes.normal?.array,...colorInput(g)
    },{signal});
+   await displayBudget.wait(signal);
    if(!current())return;
    accelerateMeshPicking(mesh,picking);
    if(level)install(mesh,level);

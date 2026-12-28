@@ -1,6 +1,21 @@
 import {PROJECT_MAX_BYTES,utf8ByteLength,assertProjectBytes,projectByteLimit} from './project-limits.js';
+import {projectJsonStream} from './project-json-stream.js';
 import {projectJsonPieces} from './save-fragments.js';
 const compressedFormat='forma-cad-compressed';
+const header='{"format":"'+compressedFormat+'","version":1,"encoding":"gzip-base64","data":"';
+const prefix=new TextEncoder().encode(header);
+const chunkChars=512*1024;
+
+// The standard writer emits plain ASCII. Avoid parsing the base64 payload
+// into another large JS string. Escapes and alternate key orders use JSON.
+export function compactProjectData(bytes){
+ if(bytes.length<prefix.length+2||!prefix.every((c,i)=>bytes[i]===c)||bytes.at(-2)!==34||bytes.at(-1)!==125)return;
+ const data=bytes.subarray(prefix.length,-2);
+ if(!data.includes(34)&&!data.includes(92))return data;
+}
+export async function hasCompactHeader(blob){
+ return new TextDecoder().decode(await blob.slice(0,header.length+3).arrayBuffer()).startsWith(header);
+}
 
 function decodeBase64(text){
  if(typeof Uint8Array.fromBase64==='function')return Uint8Array.fromBase64(text);
@@ -22,21 +37,38 @@ export async function readBytes(stream,maxBytes=PROJECT_MAX_BYTES){
  const bytes=new Uint8Array(size);let at=0;for(const chunk of chunks){bytes.set(chunk,at);at+=chunk.byteLength;}return bytes;
 }
 
-// Decode incrementally. Keep the byte budget on the uncompressed stream,
-// including incomplete UTF-8 sequences that straddle chunk boundaries.
-async function readCompressedText(gzip,limit){
+// Decode on demand and cap the actual uncompressed byte count, including
+// incomplete UTF-8 sequences that straddle gzip chunk boundaries.
+async function readCompressedDocument(data,limit){
  const decoder=new TextDecoder('utf-8',{fatal:true});
- const reader=new Blob([gzip]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
- let size=0,text='';
+ const ascii=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+ const parser=projectJsonStream();
+ let offset=0,size=0,invalid=false;
+ const source=new ReadableStream({
+  pull(controller){
+   if(offset===data.length){controller.close();return;}
+   const end=Math.min(offset+chunkChars,data.length);
+   const text=typeof data==='string'?data.slice(offset,end):ascii.decode(data.subarray(offset,end));
+   // Only the final input block may end with base64 padding.
+   const padding=end<data.length?0:text.endsWith('==')?2:text.endsWith('=')?1:0;
+   if(/[^A-Za-z0-9+/]/.test(text.slice(0,text.length-padding)))throw Error('軽量保存データが壊れています。');
+   offset=end;controller.enqueue(decodeBase64(text));
+  }
+ });
+ const reader=source.pipeThrough(new DecompressionStream('gzip')).getReader();
  try{
   while(true){
    const {done,value}=await reader.read();
    if(done)break;
    size+=value.byteLength;
    assertProjectBytes(size,'展開後の作業データ',limit);
-   text+=decoder.decode(value,{stream:true});
+   const chunk=decoder.decode(value,{stream:true});
+   // Finish CRC and size checks even if the JSON is already invalid.
+   if(!invalid)try{parser.push(chunk);}catch{invalid=true;}
   }
-  return {text:text+decoder.decode(),size};
+  const tail=decoder.decode();
+  if(!invalid)try{parser.push(tail);return {document:parser.finish(),size};}catch{invalid=true;}
+  throw Object.assign(Error('軽量保存データの内容を読み込めません。'),{code:'INVALID_PROJECT_JSON'});
  }catch(error){
   try{await reader.cancel();}catch{}
   throw error;
@@ -107,7 +139,7 @@ async function gzipPieces(pieces,{maxBytes,allowBlobOnly}){
   cancel(){input.return();}
  });
  const reader=source.pipeThrough(new CompressionStream('gzip')).getReader();
- const parts=['{"format":"'+compressedFormat+'","version":1,"encoding":"gzip-base64","data":"'];
+ const parts=[header];
  try{
   while(true){
    const {value,done}=await reader.read();
@@ -219,17 +251,26 @@ export async function decodeProjectDocument(text,{maxBytes=PROJECT_MAX_BYTES,dra
  if(typeof text!=='string')throw Error('ファイルの内容が不正です。');
  const bytes=utf8ByteLength(text,limit);
  assertProjectBytes(bytes,'ファイル',limit);
+ if(text.startsWith(header)&&text.endsWith('"}')&&text.indexOf('"',header.length)===text.length-2&&!text.includes('\\',header.length)){
+  return decodePackedProject(text.slice(header.length,-2),{maxBytes:limit,draftSource});
+ }
  const document=JSON.parse(text);
  if(document?.format!==compressedFormat)return {document,compressed:false,...(draftSource?{sourceBytes:bytes}:{})};
  if(document.version!==1||document.encoding!=='gzip-base64')throw Error('対応していない軽量保存の形式です。');
- if(typeof document.data!=='string'||!document.data.length||document.data.length%4!==0||!/^[A-Za-z0-9+/]*={0,2}$/.test(document.data))throw Error('軽量保存データが壊れています。');
+ return decodePackedProject(document.data,{maxBytes:limit,draftSource});
+}
+
+export async function decodePackedProject(data,{maxBytes=PROJECT_MAX_BYTES,draftSource=false}={}){
+ const limit=projectByteLimit(maxBytes);
+ if(!(typeof data==='string'||data instanceof Uint8Array)||!data.length||data.length%4!==0)throw Error('軽量保存データが壊れています。');
  if(typeof DecompressionStream!=='function')throw Error('軽量保存データを開くには、最新のChrome / Edgeなどをご利用ください。');
  let expanded;
- try{expanded=await readCompressedText(decodeBase64(document.data),limit);}
- catch(error){if(error.code==='PROJECT_SIZE_LIMIT')throw error;throw Error('軽量保存データを展開できません。ファイルが壊れていないか確認してください。');}
- let unpacked;
- try{unpacked=JSON.parse(expanded.text);}
- catch{throw Error('軽量保存データの内容を読み込めません。');}
+ try{expanded=await readCompressedDocument(data,limit);}
+ catch(error){
+  if(error.code==='PROJECT_SIZE_LIMIT'||error.code==='INVALID_PROJECT_JSON'||error.message==='軽量保存データが壊れています。')throw error;
+  throw Error('軽量保存データを展開できません。ファイルが壊れていないか確認してください。');
+ }
+ const unpacked=expanded.document;
  if(unpacked?.format!=='forma-cad'||unpacked.version!==1)throw Error('対応するFORMA CADファイルではありません。');
  return {document:unpacked,compressed:true,...(draftSource?{sourceBytes:expanded.size}:{})};
 }
