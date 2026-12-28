@@ -32,7 +32,7 @@
         return result;
     }
     function clearLens(d) {
-        for (const key of [...lensGeometry, ...styleKeys, 'lensGroup', 'lensPair', 'lensRecord', 'lensInk']) delete d[key];
+        for (const key of [...lensGeometry, ...styleKeys, 'lensGroup', 'lensPair', 'lensRecord', 'lensInk', 'lensSources', 'lensFollow']) delete d[key];
     }
     const attribute = value => String(value === true ? 1 : value).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
         .replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -576,6 +576,7 @@
         if (!image) return null;
         const projection = projected(bounds, bounds);
         const source = geometry(mark, projection);
+        if(options.center)Object.assign(source,options.center);
         const data = options.ignoreMargin ? { ...mark.dataset, marginSlot: '' } : mark.dataset;
         const lens = lensBox(source, photo, data);
         const masked = sharedMasks(layer, r => projected(r, bounds)), stamps = [];
@@ -843,7 +844,7 @@
         for (const m of marks) if (m.dataset.mode === 'mosaic') masks.push(geometry(m, projection));
         const render = async (region, changes = new Map(), includeShared = true, renderOptions = {}) => {
             const pad = document.createElement('canvas');
-            const scale = 1540 / Math.max(region.width, region.height);
+            const scale = Math.min(1540, Math.max(200, renderOptions.maxSide||1540)) / Math.max(region.width, region.height);
             pad.width = Math.max(1, Math.round(region.width * scale));
             pad.height = Math.max(1, Math.round(region.height * scale));
             const ctx = pad.getContext('2d');
@@ -878,6 +879,10 @@
                 return clone;
             }).filter(m => m && m.dataset.mode !== 'mosaic');
             if(renderOptions.extra)list.push(...renderOptions.extra);
+            if(image&&!renderOptions.inkOnly&&!renderOptions.hideGuides){
+                const guide=this.photoGuideState(layer);
+                this.paintPhotoSheetGuides?.(ctx,photo,renderOptions.margin?{...guide,margin:renderOptions.margin}:guide,list);
+            }
             const options = { videoFrameMode: 'placeholder' };
             const rest = image ? await this.photoEffectMarks(ctx, list, projection, renderOptions.image || image, photo, masks, options) : list;
             for (const m of rest) await this.drawShiftPhotoCompareLayerMark(ctx, m, projection, options);
@@ -941,6 +946,8 @@
         const saved = raw.find(m => m.dataset.mode === 'registration');
         const data = saved?.dataset || (Array.isArray(options.marks) ? null : this.photoRegistration(wrap));
         image = this.paintPhotoRegistration(ctx, image, photo, data);
+        const guide=Array.isArray(options.marks)?this.normalizePhotoGuide(options.marks.find(m=>m.mode==='photoGuide')):this.photoGuideState(wrap);
+        this.paintPhotoSheetGuides?.(ctx,photo,guide,list);
         if (!list.some(hasEffect)) return list;
         const bounds = this.getShiftPhotoCompareDisplayImageRect(wrap);
         const layer = this.getShiftPhotoCompareMarkLayerRect(wrap);
@@ -955,10 +962,12 @@
     P.renderPhotoDrawingLayer = function (layer) {
         if (!layer?.isConnected) return;
         this.refreshPhotoArrows(layer);
+        this.refreshPhotoLensTracking?.(layer);
         this.renderPhotoRegistration(layer);
         this.renderPhotoAnnotationMarks(layer);
         this.renderPhotoReadings?.(layer);
         this.renderPhotoDimensionRises?.(layer);
+        this.renderPhotoSheetGuides?.(layer);
         let canvas = layer.querySelector(':scope > .photo-drawing-effects');
         if (!canvas && !layer.querySelector('[data-lens-zoom],[data-spotlight],[data-highlighter]')) return;
         const marks = Array.from(layer.querySelectorAll(previewSelector)).filter(mark =>
@@ -2005,6 +2014,8 @@
         const context = this._shiftPhotoCompareContext;
         const listeners = new AbortController();
         this.installPhotoTouchCursor(overlay, context, listeners.signal);
+        this.installPhotoFineEdit?.(overlay,context,listeners.signal);
+        this.installPhotoLinkedPreview?.(overlay,context,listeners.signal);
         const panel = bindPhotoDrawingPanel(this, overlay, context, listeners.signal);
         const plus = this.initializePhotoDrawingPlus(overlay, context, listeners.signal,
             (...args) => drawNewLens(this, context, ...args), (...args) => paintPrecision(this, ...args));
@@ -2052,7 +2063,7 @@
             changes.observe(grid, { subtree: true, childList: true, attributes: true, attributeFilter: [
                 'class', 'style', 'data-points', 'data-lens-zoom', 'data-lens-x', 'data-lens-y', 'data-lens-width', 'data-lens-height', 'data-spotlight',
                 'data-lens-color', 'data-lens-stroke', 'data-lens-round', 'data-lens-shadow', 'data-lens-leader',
-                'data-layer-hidden','data-edit-link','data-lens-sources','data-lens-caption', 'data-lens-caption-side', 'data-highlighter', 'data-arrow-target', 'data-mode', 'data-color', 'data-size', 'data-angle', 'data-stroke',
+                'data-layer-hidden','data-edit-link','data-lens-sources','data-lens-follow','data-lens-caption', 'data-lens-caption-side', 'data-highlighter', 'data-arrow-target', 'data-mode', 'data-color', 'data-size', 'data-angle', 'data-stroke',
                 'data-stretch', 'data-stretch-y', 'data-shape-vertices', 'data-corner-round', 'data-extra-contours', 'data-leader-for', 'data-leader-id', 'data-measure-kind', 'data-measure-text', 'data-wire-paint', 'data-auto-measure', 'data-outer-outline-color', 'data-inner-outline-color', 'data-fill-color', 'data-text-effect', 'data-font', 'data-text', 'data-arc-sweep', 'data-lens-ink', 'data-line-alpha', 'data-fill-alpha', 'data-curve', 'data-dashed',
                 'data-inner-outline', 'data-outline', 'data-fill-pattern', 'data-fill-with-border', 'data-arrow-head-hidden', 'data-copy-group', 'data-auto-edge', 'data-line-sections', 'data-wire-id', 'data-chain-dims', 'data-chain-axes', 'data-pen-parent', 'data-auto-route', 'data-route-pins'
             ] });

@@ -40,14 +40,14 @@
                 ctx.lineCap = ctx.lineJoin = 'round';
                 try { paint(view); } finally { ctx.restore(); }
             },
-            async load(wrap, exclude=[]) {
+            async load(wrap, exclude=[], renderOptions={}) {
                 const stamp = ++seq;
                 base = null; scene = ui.app.photoReviewScene(wrap);
                 canvas.width=1;canvas.height=1;
                 ui.say('写真を準備しています…');
                 if (!scene?.photo?.width) return ui.say('写真を読み込んでから開いてください。');
                 try {
-                    const pad = await scene.render(scene.photo,new Map(exclude.map(m=>[m,null])));
+                    const pad = await scene.render(scene.photo,new Map(exclude.map(m=>[m,null])),true,renderOptions);
                     if (seq !== stamp || !canvas.isConnected) return;
                     canvas.width=pad.width;canvas.height=pad.height;
                     canvas.style.setProperty('--pad-ratio',String(canvas.width/canvas.height));

@@ -201,6 +201,8 @@
         if(reports?.length)out.reports=reports;
         const margin=this.photoMarginSpec?.(raw.margin);
         if(margin)out.margin=margin;
+    const ruler=out.scale&&this.photoScaleBarSpec?.(raw.scaleBar);
+    if(ruler)out.scaleBar=ruler;
         return out.zones||out.scale||out.checks||out.reports||out.margin?out:null;
     };
     P.photoGuideState=function (wrap) {
@@ -215,6 +217,8 @@
     P.savePhotoGuide=function (wrap,changes) {
         const layer=wrap.querySelector('.shift-photo-compare-mark-layer')||wrap;
         const next=this.normalizePhotoGuide({...this.photoGuideState(wrap),...changes});
+        if(changes.scale&&next?.scaleBar?.length&&this.photoAdaptScaleBar)
+            next.scaleBar=this.photoAdaptScaleBar(this.getShiftPhotoCompareDisplayImageRect(wrap),next.scale,next.scaleBar);
         layer.querySelector('.photo-work-guides')?.remove();
         if(next)layer.insertAdjacentHTML('beforeend',this.photoGuideHTML(next));
     };
@@ -249,6 +253,31 @@
             if(el)el.textContent=text;
         }
     };
+    // After a drag some touch browsers send touchend without a click.
+    // Accept a single tap inside its original button and leave scrolling alone.
+    P.photoEnableTap=function(control,busy){
+        let start=null;
+        control.addEventListener('touchstart',e=>{
+            start=!control.disabled && e.touches.length===1 ? e.touches[0] : null;
+        },{passive:true});
+        control.addEventListener('touchmove',e=>{
+            const p=e.touches[0];
+            if(start && (e.touches.length!==1 || p.identifier!==start.identifier ||
+                Math.hypot(p.clientX-start.clientX,p.clientY-start.clientY)>10))start=null;
+        },{passive:true});
+        control.addEventListener('touchcancel',()=>{start=null;},{passive:true});
+        control.addEventListener('touchend',e=>{
+            const from=start;
+            start=null;
+            if(!from || control.disabled || busy?.() || !e.cancelable || e.touches.length || e.changedTouches.length!==1)return;
+            const p=e.changedTouches[0];
+            if(p.identifier!==from.identifier || Math.hypot(p.clientX-from.clientX,p.clientY-from.clientY)>10 ||
+                !control.contains(document.elementFromPoint(p.clientX,p.clientY)))return;
+            e.preventDefault();
+            control.focus({preventScroll:true});
+            control.click();
+        },{passive:false});
+    };
     P.photoMeasureEditor=function (ui) {
         const {app,selected,wraps,body,row,select,button,check,hint,wrapOf,photoName,primary,say,commit,stateOf,keyboard}=ui;
         if(!wraps.length)return hint(body,'写真を開いてください。');
@@ -267,10 +296,11 @@
                 app.savePhotoGuide(wrap,{scale:null});
                 for(const m of wrap.querySelectorAll('[data-auto-measure]'))delete m.dataset.autoMeasure;
                 return [{wrap}];
-            },'基準を解除しました。寸法線は表示中の値で残ります');
+            },'基準を解除しました。縮尺バーは外れ、寸法線は表示中の値で残ります。');
         },'clear-scale');
         app.photoSnapToggle(ui,controls);
-        const exact=button(controls,'実寸で作図',()=>{ui.context.realPhoto=wraps[target.selectedIndex];ui.render('realDraw');},'draw-to-scale');
+        button(controls,'縮尺バー',()=>{ui.context.realPhoto=wraps[target.selectedIndex];ui.render('scaleBar');},'measure-bar');
+    const exact=button(controls,'実寸で作図',()=>{ui.context.realPhoto=wraps[target.selectedIndex];ui.render('realDraw');},'draw-to-scale');
         const guide=hint(body,'');
         let wrap,saved,sets,mode,active,drag,ref,reading,eligible=[];
         const view=app.photoStudioCanvas(ui,'基準と測定する区間を指定',paint);
@@ -281,6 +311,8 @@
             const custom=kinds[mode], result=reading;
             const text=custom?app.photoMeasureLabel(mode,reading,ref?.unit):'';
             const data=custom&&app.photoMeasureMark(mode,sets[mode].map(world),view.scene,text);
+            const bar=app.photoGuideState(wrap)?.scaleBar;
+            const changed=bar?.length&&ref&&app.photoAdaptScaleBar(view.scene.photo,ref,bar)!==bar;
             if(custom&&!data)return;
             commit(()=>{
                 if(ref)app.savePhotoGuide(wrap,{scale:ref});
@@ -307,33 +339,11 @@
                 }
                 app.updatePhotoMeasurements(wrap);
                 return states;
-            },custom?text+' を追加しました':result?'寸法線を追加しました　'+label(result,ref.unit):'基準を保存しました。次の寸法線から自動計算します',!!custom||!!result);
+            },(custom?text+' を追加しました':result?'寸法線を追加しました　'+label(result,ref.unit):'基準を保存しました。次の寸法線から自動計算します')+
+                (changed?'。この基準に合わせて縮尺バーを自動の長さに戻しました。':''),!!custom||!!result);
         });
-        // A fast tap after dragging the scale may deliver touchend without a click.
-        // Keep scrolling native and only accept a short tap on the original control.
-        for (const control of [calibrate,measure,...Object.values(buttons),back,clear,apply]) {
-            let start=null;
-            control.addEventListener('touchstart',e=>{
-                start=!control.disabled && e.touches.length===1 ? e.touches[0] : null;
-            },{passive:true});
-            control.addEventListener('touchmove',e=>{
-                const p=e.touches[0];
-                if(start && (e.touches.length!==1 || p.identifier!==start.identifier ||
-                    Math.hypot(p.clientX-start.clientX,p.clientY-start.clientY)>10))start=null;
-            },{passive:true});
-            control.addEventListener('touchcancel',()=>{start=null;},{passive:true});
-            control.addEventListener('touchend',e=>{
-                const from=start;
-                start=null;
-                if(!from || control.disabled || drag || !e.cancelable || e.touches.length || e.changedTouches.length!==1)return;
-                const p=e.changedTouches[0];
-                if(p.identifier!==from.identifier || Math.hypot(p.clientX-from.clientX,p.clientY-from.clientY)>10 ||
-                    !control.contains(document.elementFromPoint(p.clientX,p.clientY)))return;
-                e.preventDefault();
-                control.focus({preventScroll:true});
-                control.click();
-            },{passive:false});
-        }
+        for (const control of [calibrate,measure,...Object.values(buttons),back,clear,apply])
+            app.photoEnableTap(control,()=>!!drag);
         function world([x,y]){const r=view.scene.photo;return [r.x+x*r.width,r.y+y*r.height];}
         function relative([x,y]){const r=view.scene.photo;return [clamp((x-r.x)/r.width,0,1),clamp((y-r.y)/r.height,0,1)];}
         function setMode(key){if(drag)return;mode=key;active=0;view.draw();}

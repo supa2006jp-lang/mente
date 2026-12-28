@@ -15,7 +15,8 @@
         const out=empty();
         for(const k of sides)if(number(raw[k],.04,1))out[k]=round(raw[k]);
         if(/^#[a-f\d]{6}$/i.test(raw.color))out.color=raw.color;
-        return hasRoom(out)?out:null;
+        if(sides.includes(raw.legend)&&out[raw.legend])out.legend=raw.legend;
+    return hasRoom(out)?out:null;
     };
     P.photoMarginSlot=function(d){
         if(!d?.marginSlot||(!textMark(d)&&!d.lensZoom)||typeof d.marginSlot!=='string'||d.marginSlot.length>400)return;
@@ -210,15 +211,19 @@
     };
     P.photoMarginEditor=function(ui){
         const {app,context,body,row,node,check,select,button,primary,commit,hint,say,wraps,wrapOf,selected,markSelector}=ui;
-        const target=context.marginTarget||selected[0];delete context.marginTarget;
+        const fromNotes=context.marginNotes;delete context.marginNotes;
+        const drafts=fromNotes&&context.marginNotesDrafts||new Map();
+        if(drafts.size)hint(body,'入力した説明も「説明欄を反映」でまとめて保存します。');
+        const target=context.marginTarget||(!fromNotes&&selected[0]);delete context.marginTarget;
         const top=row(body);
-        const pick=select(top,'説明欄の写真',wraps.map(ui.photoName),Math.max(0,target?wraps.indexOf(wrapOf(target)):0));
+        const pick=select(top,'説明欄の写真',wraps.map(ui.photoName),Math.max(0,fromNotes?wraps.indexOf(fromNotes):target?wraps.indexOf(wrapOf(target)):0));
         const side=select(top,'余白の位置',names);
         const width=app.photoNumericField(ui,top,'余白の幅 %',28,0,100,1);
         const color=app.photoEditorColor(ui,top,'余白の色','#ffffff');
         const remove=button(top,'この辺を解除',()=>{width.value='0';change();},'margin-clear-side');
         const overview=node(body,'div',null,'pp-sheet-sides');
         const shortcuts=sides.map((k,i)=>button(overview,names[i],()=>{side.selectedIndex=i;nextSide();},'margin-'+k));
+        const legend=check(top,'番号一覧をこの辺に自動配置',false);
         const list=node(body,'div',null,'pp-sheet-list');
         const controls=row(body);
         const comment=node(node(controls,'label','説明を直接追加','pa-field pp-new-comment'),'textarea');
@@ -237,7 +242,16 @@
         const apply=primary('説明欄を反映',()=>{
             if(!ready||drag||apply.disabled||!wrap.isConnected)return;
             if(edits.some(o=>!o.item.m.isConnected||!moving(app,o.item.m)))return say('対象の固定や連動を確認してください。');
-            commit(()=>app.photoSetMargin(wrap,app.photoMarginSpec(spec),previous,edits,added,scene.photo.width),
+            if([...drafts.keys()].some(m=>!wrap.contains(m)||app.isShiftPhotoCompareMarkLocked(m)))
+                return say('番号の位置とロックを確認してください。');
+            commit(()=>{
+                for(const [mark,note] of drafts){
+                    if(note.trim())mark.dataset.numberNote=note.trim();
+                    else delete mark.dataset.numberNote;
+                }
+                if(drafts.size)app.refreshPhotoNumberLegend(wrap);
+                return app.photoSetMargin(wrap,app.photoMarginSpec(spec),previous,edits,added,scene.photo.width);
+            },
                 hasRoom(spec)?'説明欄を反映しました。文字は移動ツールで編集できます。':'余白を解除しました');
         },'margin-apply');
         function sync(){
@@ -246,7 +260,8 @@
                 shortcuts[i].textContent=names[i]+'　'+Math.round(spec[s]*100)+'%';
                 shortcuts[i].setAttribute('aria-pressed',String(k===s));
             }
-            remove.disabled=!spec[k];
+            remove.disabled=!spec[k];legend.checked=spec.legend===k;
+            if(spec.legend)shortcuts[sides.indexOf(spec.legend)].textContent+='　番号一覧';
             for(const o of items){
                 o.toggle.checked=o.pos?.side===k;
                 o.toggle.parentElement.classList.toggle('pp-active-slot',o===active);
@@ -257,6 +272,7 @@
             if(!ratio.parentElement.hidden&&document.activeElement!==ratio)ratio.value=Math.round((active.pos.ratio||1)*100);
             guide.textContent='写真の幅・高さに対する割合で指定します。移す印にチェックして、下の見本でドラッグします。'+
                 (items.length?'チェックを外すと元の位置に戻ります。':'文字や拡大窓があれば、ここで余白に移せます。');
+            if(spec.legend)guide.textContent=name(spec.legend)+'の番号一覧は、番号の追加・削除・振り直しや説明の編集に追従します。非表示の番号は載せません。';
         }
         function spread(){
             const k=key(),group=entries().map(o=>o.pos);
@@ -289,6 +305,13 @@
                 if(mark)extra.push(mark);
                 spots.push({item:null,patch:added});
             }
+            for(const [mark,note] of drafts){
+                const current=changes.get(mark);
+                changes.set(mark,{...current,data:{...current?.data,numberNote:note.trim()}});
+            }
+            if(spec.legend&&(items.some(o=>o.pos?.side===spec.legend)||added&&where.side===spec.legend)){
+                return say('番号一覧と重なります。'+name(spec.legend)+'の文字や拡大窓のチェックを外すか、一覧を別の辺に移してください。');
+            }
             outputBox=frame;positions=spots;
             const tooSmall=spots.some(q=>q.patch.tooSmall);
             const invalid=+width.value!==0&&+width.value<4||!width.validity.valid||!width.value;
@@ -297,7 +320,7 @@
             raf=requestAnimationFrame(async()=>{
                 if(seq!==stamp)return;
                 try{
-                    const pad=await scene.render(frame,changes,true,{extra,paper:spec.color});
+                    const pad=await scene.render(frame,changes,true,{extra,paper:spec.color,margin:spec});
                     if(seq!==stamp||!canvas.isConnected)return;
                     if(canvas.width!==pad.width||canvas.height!==pad.height){
                         canvas.width=pad.width;canvas.height=pad.height;
@@ -321,7 +344,7 @@
                     const w=scene.image.naturalWidth||scene.image.width,h=scene.image.naturalHeight||scene.image.height;
                     const out=app.photoMarginOutput(w,h,3200,app.photoMarginSpec(spec));
                     say(invalid?'余白は4〜100%で指定します。0で解除します。':tooSmall?'余白を広げるか説明を短くしてください。':
-                        !hasRoom(spec)?'余白を取り除きます。':(out.width+' × '+out.height+' px　'+spots.length+'件配置'));
+                        !hasRoom(spec)?'余白を取り除きます。':(out.width+' × '+out.height+' px　'+spots.length+'件配置'+(spec.legend?'　番号 '+app.photoNumberRows(wrap).filter(q=>!q.mark.dataset.layerHidden).length+'件':'')));
                 }catch(e){if(seq===stamp){console.warn('Sheet preview',e);say('説明欄の見本を作成できませんでした。');}}
             });
         }
@@ -329,6 +352,7 @@
             const k=key();
             spec[k]=+width.value>=4?Math.min(1,+width.value/100):0;
             if(width.value==='0'){
+                if(spec.legend===k)delete spec.legend;
                 if(active?.pos?.side===k)active=null;
                 for(const o of entries())if(o.can)o.pos=null;
             }
@@ -336,7 +360,7 @@
         }
         function nextSide(){
             const k=key();
-            if(!spec[k]&&!previous&&!dirty&&!items.some(o=>o.pos)&&!comment.value.trim()){
+            if(!spec[k]&&!spec.legend&&!previous&&!dirty&&!items.some(o=>o.pos)&&!comment.value.trim()){
                 const c=spec.color;spec=empty();spec.color=c;spec[k]=.28;
             }
             width.value=round(spec[k]*100);
@@ -354,9 +378,10 @@
             color.value=spec.color;list.replaceChildren();
             items=Array.from(wrap.querySelectorAll(markSelector)).filter(m=>(textMark(m.dataset)||m.dataset.lensZoom)&&!m.dataset.layerHidden)
                 .map(m=>original(app,m,scene)).filter(Boolean);
-            const chosen=items.filter(o=>o.can&&(o.m===target||selected.includes(o.m)));
-            const k=chosen[0]?.pos?.side||sides.find(s=>spec[s])||'right';
-            if(!previous)spec[k]=.28;
+            const chosen=items.filter(o=>o.can&&!fromNotes&&!spec.legend&&(o.m===target||selected.includes(o.m)));
+            const k=spec.legend||chosen[0]?.pos?.side||(wrap===fromNotes?sides.find(s=>!items.some(o=>o.was?.side===s)):null)||sides.find(s=>spec[s])||'right';
+            if(wrap===fromNotes){spec.legend=k;spec[k]||=.34;dirty=!!drafts.size||!previous?.legend;}
+            if(!previous&&!spec[k])spec[k]=.28;
             side.selectedIndex=sides.indexOf(k);width.value=Math.round(spec[k]*100);where=slot(k);
             for(const [i,o] of items.entries()){
                 const d=o.m.dataset;
@@ -410,6 +435,13 @@
         color.oninput=color.onchange=()=>{dirty=true;spec.color=color.value;paint();};
         ratio.oninput=ratio.onchange=()=>{if(active?.lens&&active.pos){active.pos.ratio=clamp(+ratio.value/100,.1,1.5);dirty=true;paint();}};
         width.onchange=width.oninput=change;ink.oninput=ink.onchange=paint;
+        legend.onchange=()=>{
+            if(legend.checked){
+                useSpace();spec.legend=key();
+                for(const o of entries())if(!o.was&&o.can)o.pos=null;
+            }else delete spec.legend;
+            dirty=true;paint();
+        };
         pick.onchange=load;side.onchange=nextSide;load();
         return ()=>{stamp++;cancelAnimationFrame(raf);};
     };

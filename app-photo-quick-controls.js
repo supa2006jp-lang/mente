@@ -6,7 +6,7 @@
     const favorites={
         move:'移動',freehand:'ペン',highlight:'蛍光ペン',polyline:'直線',arrow:'矢印',circle:'丸',rect:'四角',triangle:'三角',
         solidCircle:'塗り丸',solidRect:'塗り四角',solidTriangle:'塗り三角',dimension:'寸法線',xmark:'バツ',
-        text:'文字',boxedText:'枠付き文字',callout:'吹き出し',number:'番号',clipboard:'画像を貼る',palette:'パレット',
+        text:'文字',noteArrow:'矢印付き説明',boxedText:'枠付き文字',callout:'吹き出し',number:'番号',clipboard:'画像を貼る',palette:'パレット',
         lensDraw:'拡大窓',ink:'窓に描画',polygon:'多角形',freeFill:'自由塗り',arc:'円弧矢印',contour:'輪郭・角丸',
         vertices:'頂点編集',leaders:'引き出し矢印',repeat:'連続複製',measure:'寸法測定',layout:'配置調整',
         lasso:'投げ縄',inkCut:'部分消し',loupe:'精密ルーペ',precision:'精密カーソル',snap:'図形に吸着',
@@ -16,15 +16,41 @@
         reselect:'再選択', syncEdit:'同期編集', section:'区間の色・太さ', edge:'自動縁取り', parallel:'平行コピー',
         mirror:'対称描画', sector:'扇形・ドーナツ', chain:'連続寸法',
         temporary:'一時編集', layers:'レイヤー管理', similar:'同じ図形を選択', groupEdit:'個別編集', objectHistory:'図形の履歴', recovery:'下書き復旧', triplet:'3点円', attachDim:'寸法の追従', lensMarks:'窓に図形を反映', linked:'図形の連動',
-        convert:'図形を変換', peel:'めくって編集', protect:'部分ロック', repeatEdit:'操作を繰り返す', pull:'線をつまんで修正', pathCopies:'線に沿って複製', gaps:'間隔ガイド', connector:'接続線', rise:'寸法線の引き出し', replaceText:'文字を一括置換', relations:'連動先を見る', moveOptions:'選択・スクロール', lineType:'線の種類を変換', realDraw:'実寸で作図', renumber:'番号の挿入・振り直し', lensEdit:'窓から編集', margin:'写真の外に説明欄', preflight:'保存前チェック'
+        convert:'図形を変換', peel:'めくって編集', protect:'部分ロック', repeatEdit:'操作を繰り返す', pull:'線をつまんで修正', pathCopies:'線に沿って複製', gaps:'間隔ガイド', connector:'接続線', rise:'寸法線の引き出し', replaceText:'文字を一括置換', relations:'連動先を見る', moveOptions:'選択・スクロール', lineType:'線の種類を変換', realDraw:'実寸で作図', renumber:'番号の挿入・振り直し', lensEdit:'窓から編集', margin:'写真の外に説明欄', scaleBar:'縮尺バー', realSize:'図形の実寸変更', replaceImage:'貼り付け画像の差し替え', preflight:'保存前チェック'
     };
     const defaults=['move','arrow','solidCircle','freeFill','lensDraw','measure','palette','precision'];
+    const profileKey='photo-tool-profiles-v1';
+    const profiles=[
+        ['draw','通常描画',defaults],
+        ['measure','寸法測定',['move','measure','realDraw','realSize','scaleBar','dimension','chain','attachDim','rise','triplet','metrics','precision']],
+        ['pipe','配管・配線',['move','polyline','connector','cross','parallel','cut','section','pull','pathCopies','lineType','snap','palette']],
+        ['check','点検記録',['move','number','renumber','notes','margin','checks','noteArrow','lensDraw','lensEdit','clipboard','replaceImage','preflight']]
+    ];
+    const profileNames=profiles.map(v=>v[1]);
+    const profileIndex=id=>Math.max(0,profiles.findIndex(v=>v[0]===id));
+    P.photoToolbarProfiles=function(raw,legacy){
+        let saved;
+        try{saved=JSON.parse(raw);}catch{}
+        const index=profileIndex(saved?.id);
+        const lists=profiles.map(([id,,recommended],i)=>{
+            const list=saved?.items?.[id];
+            return this.photoFavoriteIds(Array.isArray(list)?list:i?recommended:legacy);
+        });
+        return {index,lists};
+    };
+    function persist(profilesState){
+        const {index,lists}=profilesState;
+        const data={id:profiles[index][0],items:Object.fromEntries(profiles.map(([id],i)=>[id,lists[i]]))};
+        const ok=storeSet(profileKey,JSON.stringify(data));
+        if(ok)storeSet(key,JSON.stringify(lists[0]));
+        return ok;
+    }
     const controls={
         move:'.shift-photo-compare-move',clipboard:'.shift-photo-compare-clipboard',palette:'.shift-photo-compare-palette-toggle',
         solidCircle:'[data-solid-shape="circle"]',solidRect:'[data-solid-shape="rect"]',solidTriangle:'[data-solid-shape="triangle"]',
         highlight:'[data-highlighter="1"][data-mark-mode]',loupe:'[data-loupe]'
     };
-    const tabs=['ink','contour','vertices','leaders','repeat','measure','layout','align','copy','sets','style','notes','unify','combine','redraw','crop','sync','metrics','sheet','region','cut','cross','pivot','focus','lengths','checks','section','edge','parallel','mirror','sector','chain','layers','similar','groupEdit','objectHistory','recovery','triplet','attachDim','lensMarks','linked','convert','peel','protect','repeatEdit','pull','pathCopies','gaps','connector','rise','replaceText','relations','moveOptions','lineType','realDraw','renumber','lensEdit','margin','preflight'];
+    const tabs=['ink','contour','vertices','leaders','repeat','measure','layout','align','copy','sets','style','notes','unify','combine','redraw','crop','sync','metrics','sheet','region','cut','cross','pivot','focus','lengths','checks','section','edge','parallel','mirror','sector','chain','layers','similar','groupEdit','objectHistory','recovery','triplet','attachDim','lensMarks','linked','convert','peel','protect','repeatEdit','pull','pathCopies','gaps','connector','rise','replaceText','relations','moveOptions','lineType','realDraw','renumber','lensEdit','margin','scaleBar','realSize','replaceImage','preflight'];
     const offsetKey='photo-drawing-touch-offset';
     const storeGet=k=>{try{return localStorage.getItem(k);}catch{return null;}};
     const storeSet=(k,s)=>{try{localStorage.setItem(k,s);return true;}catch{return false;}};
@@ -40,13 +66,22 @@
     };
     P.photoFavoriteEditor=function(ui){
         const {body,context,button,node,hint,row,primary,say,app}=ui;
-        const ids=context.photoFavorites.slice();
+        const {index,lists}=context.photoProfiles;
+        const drafts=lists.map(v=>v.slice());
+        let ids=drafts[index];
         const top=row(body);
-        button(top,'おすすめを入れる',()=>{ids.splice(0,ids.length,...defaults);draw();},'favorite-defaults');
+        const pick=ui.select(top,'ツールバーの用途',profileNames,index);
+        pick.onchange=()=>{ids=drafts[pick.selectedIndex];draw();};
+        button(top,'おすすめを入れる',()=>{ids.splice(0,ids.length,...profiles[pick.selectedIndex][2]);draw();},'favorite-defaults');
         button(top,'すべて外す',()=>{ids.length=0;draw();},'favorite-none');
-        hint(body,'下の機能を押して登録。矢印で順番を変えられます。登録したボタンは「描画」の下段に並びます。');
+        hint(body,'用途ごとに16個まで。機能を押して登録し、矢印で並べ替えます。保存すると表示中の用途に切り替わります。');
         const order=node(body,'div',null,'pa-fav-list');
-        node(body,'h3','登録できる機能','pa-fav-title');
+        const search=node(row(body),'input');
+        search.type='search';search.placeholder='登録できる機能を絞り込み';search.setAttribute('aria-label','お気に入りの機能を絞り込み');
+        search.oninput=()=>{
+            const text=search.value.normalize('NFKC').trim().toLowerCase();
+            for(const el of Object.values(choices))el.hidden=!el.textContent.normalize('NFKC').toLowerCase().includes(text);
+        };
         const pool=node(body,'div',null,'pa-fav-pool');
         const choices={};
         for(const [id,name]of Object.entries(favorites)){
@@ -74,11 +109,12 @@
                 }
             }
             for(const [id,el]of Object.entries(choices))el.setAttribute('aria-pressed',String(ids.includes(id)));
-            say(ids.length+' / 16 個 ・ この端末に保存');
+            say(profileNames[pick.selectedIndex]+'　'+ids.length+' / 16 個 ・ この端末に保存');
         }
         primary('お気に入りを保存',()=>{
-            const saved=storeSet(key,JSON.stringify(ids));
-            context.photoFavorites=ids;context.drawFavorites();
+            context.photoProfiles={index:pick.selectedIndex,lists:drafts};
+            const saved=persist(context.photoProfiles);
+            context.drawFavorites();
             ui.close();app.showShiftPhotoCompareActionMessage(!saved?'今回の画面に反映しました。端末には保存できませんでした。':
                 ids.length?'描画にお気に入りを表示しました':'お気に入りを非表示にしました');
         });
@@ -143,11 +179,30 @@
         context.runPhotoTool=run;
         context.availablePhotoTools=favorites;
         signal.addEventListener('abort',()=>{delete context.runPhotoTool;delete context.availablePhotoTools;});
-        context.photoFavorites=app.photoFavoriteIds(storeGet(key));
+        context.photoProfiles=app.photoToolbarProfiles(storeGet(profileKey),storeGet(key));
+        const switcher=(parent,label)=>{
+            const el=document.createElement('select');
+            el.className='ps-profile';el.setAttribute('aria-label',label);el.title='用途に合わせてツールバーを切り替えます';
+            profileNames.forEach((name,i)=>el.add(new Option(name,String(i))));
+            el.onchange=()=>{
+                if(el.selectedIndex<0)return;
+                context.photoProfiles.index=el.selectedIndex;
+                const saved=persist(context.photoProfiles);
+                context.drawFavorites();
+                app.showShiftPhotoCompareActionMessage(profileNames[context.photoProfiles.index]+(saved?'に切り替えました。':'に切り替えました。端末には保存できませんでした。'));
+            };
+            parent.append(el);return el;
+        };
+        const quick=switcher(options,'用途別ツールバー');
         context.refreshFavorites=update;
         context.drawFavorites=()=>{
+            const {index,lists}=context.photoProfiles;
+            context.photoFavorites=lists[index];
+            quick.selectedIndex=index;
             strip.replaceChildren();strip.hidden=!context.photoFavorites.length;
             const star=button(strip,'★',edit,'photo-favorite-edit');star.title='お気に入りを編集';star.setAttribute('aria-label',star.title);
+            if(!strip.hidden)switcher(strip,'描画の用途を切り替え').selectedIndex=index;
+            strip.scrollLeft=0;
             for(const id of context.photoFavorites)button(strip,favorites[id],()=>run(id)).dataset.favorite=id;
             update();
         };
@@ -156,7 +211,7 @@
         for(const el of overlay.querySelectorAll('[data-mark-mode],[data-loupe],[data-photo-geometry],.shift-photo-compare-palette-toggle'))
             observer.observe(el,{attributes:true,attributeFilter:['aria-pressed','class']});
         const trigger=overlay.querySelector('.photo-assist-trigger');
-        if(trigger)trigger.title='お気に入り設定・精密カーソル・投げ縄・部分消し・精密ルーペ・手ブレ補正';
+        if(trigger)trigger.title='用途別ツールバー・お気に入り設定・精密カーソル・投げ縄・部分消し・精密ルーペ・手ブレ補正';
         signal.addEventListener('abort',()=>{observer.disconnect();strip.remove();options.remove();delete context.drawFavorites;delete context.refreshFavorites;});
     };
 

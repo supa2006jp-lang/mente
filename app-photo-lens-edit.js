@@ -37,7 +37,7 @@
         const picker=select(bar,'編集する拡大窓',lenses.map((m,i)=>photoName(wrapOf(m))+'　'+(m.dataset.layerName||m.dataset.lensCaption||'拡大窓 '+(i+1))),
             Math.max(0,first?lenses.indexOf(first):lenses.findIndex(m=>selected.includes(m))));
         const which=select(bar,'窓の中の元図形',[]);
-        const source=button(bar,'反映する図形を選ぶ',()=>{ui.context.lensMarksTarget=mark;ui.render('lensMarks');},'lens-edit-sources');
+        const source=button(bar,'反映する図形・自動追尾',()=>{ui.context.lensMarksTarget=mark;ui.render('lensMarks');},'lens-edit-sources');
         const controls=row(body);
         const size=app.photoNumericField(ui,controls,'元図形の大きさ %',100,5,800,.1);
         const turn=app.photoNumericField(ui,controls,'元図形の角度 °',0,-360,360,.1);
@@ -138,7 +138,7 @@
             add.parentElement.hidden=!items.some(o=>!ids.includes(o.m.dataset.editId));
             add.disabled=app.isShiftPhotoCompareMarkLocked(mark);
             if(add.disabled)add.checked=false;
-            caption.textContent=!it?'窓の範囲に図形がありません。「反映する図形を選ぶ」で元の印を確認できます。':
+            caption.textContent=!it?'窓の範囲に図形がありません。「反映する図形・自動追尾」で元の印を確認できます。':
                 !allowed(app,it.m)?'固定・グループ・他の図形への追従がある印は元写真で編集してください。':
                 'ドラッグで移動、青い点で拡縮、赤い点で回転。重なった印は窓を押して Tab で切り替えられます。';
         }

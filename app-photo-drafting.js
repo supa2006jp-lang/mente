@@ -150,6 +150,163 @@
             fillWithBorder:spec.fill,fillColor:spec.color,fillPattern:'solid',...(basis<24?{measureFit:Math.max(.05,basis/24)}:{})};
         return plan;
     };
+    P.photoCanRedimension=function(m){
+        const d=m?.dataset;
+        if(!d||this.isShiftPhotoCompareMarkLocked(m)||d.layerHidden||d.fixedParts||d.copyGroup||d.editLink||
+            d.patternItem||d.groupId||d.measureKind||d.animationMotion==='1'||d.lensZoom||d.lensGroup||d.penParent||d.shapeVertices||
+            d.extraContours||d.arcSweep||d.sector||d.polygon||d.lineSections||d.spotlight||d.circleReading||d.marginSlot)return false;
+        return ['rect','circle','triangle'].includes(d.mode)||!!this.photoStraightType(d);
+    };
+    // Anchors live in the rotated shape's local coordinate system. The
+    // triangle's visual centre is offset from the origin used by its mark.
+    P.photoPhysicalBox=function(mark,b){
+        const d=mark.dataset,kind=this.photoStraightType(d);
+        if(kind){
+            const ends=this.photoStraightEnds(mark,b),[p,q]=ends;
+            if(!p||!q)return;
+            const width=sizeOf(p,q);
+            if(!positive(width))return;
+            return {kind,line:true,width,height:0,center:[(p[0]+q[0])/2,(p[1]+q[1])/2],
+                angle:angle(Math.atan2(q[1]-p[1],q[0]-p[0])*180/Math.PI)};
+        }
+        const triangle=d.mode==='triangle',t=(+d.angle||0)*Math.PI/180;
+        const w=+d.size*(+d.stretch||1),h=+d.size*(+d.stretchY||1),shift=triangle?.01*h:0;
+        const x=this.photoMarkPercent(mark,'left')*b.width/100,y=this.photoMarkPercent(mark,'top')*b.height/100;
+        return {kind:d.mode,angle:+d.angle||0,center:[x+shift*Math.sin(t),y-shift*Math.cos(t)],
+            width:w*(triangle?.76:1),height:h*(triangle?.66:1),round:d.mode==='circle'&&Math.abs(w-h)<.001};
+    };
+    P.photoFixedResize=function(box,width,height,at){
+        if(!box||!positive(width)||(!box.line&&!positive(height)))return;
+        const [x,y]=box.center,t=box.angle*Math.PI/180,c=Math.cos(t),s=Math.sin(t);
+        const move=(u,v)=>[x+u*c-v*s,y+u*s+v*c];
+        const anchor=move(at[0]*box.width,at[1]*box.height);
+        const center=move(at[0]*(box.width-width),at[1]*(box.height-height));
+        return {anchor,center};
+    };
+    function resized(app,m,data,box,w,h,anchor,scene,scale,step){
+        const {center}=anchor,[x,y]=center,t=box.angle*Math.PI/180,c=Math.cos(t),s=Math.sin(t);
+        const {bounds:b,photo:r}=scene,inside=([px,py])=>px>=r.x-.001&&py>=r.y-.001&&px<=r.x+r.width+.001&&py<=r.y+r.height+.001;
+        const pos=(dx,dy)=>[x+dx*c-dy*s,y+dx*s+dy*c];
+        const output={...data,realDrawing:'1',fitPhoto:true};
+        for(const k of ['measureFit','wrapWidth','wrapHeight','imageDisplayWidth','imageDisplayHeight','imageX','imageY','imagePoints','freehandSourcePoints'])delete output[k];
+        const plan={closed:!box.line};
+        if(box.line){
+            const ends=plan.path=[pos(-w/2,0),pos(w/2,0)];
+            plan.inside=ends.every(inside);
+            if(w<.85||w>1e5)return plan;
+            if(data.mode==='polyline'){
+                const pts=ends.map(p=>coord(p,b));
+                if(+m.dataset.polylineStartArrow&&!+m.dataset.polylineEndArrow)pts.reverse();
+                Object.assign(output,pts[0],{points:pts});
+            }else{
+                const size=Math.min(data.size||44,w/.7);
+                if(size<1.2||w/(.86*size)>1000)return plan;
+                if(size<24)output.measureFit=size/24;
+                Object.assign(output,coord(center,b),{size,stretch:w/(.86*size)});
+                if(data.mode==='dimension'){
+                    output.autoMeasure='1';output.text=app.photoMeasureLabel('length',w*step,scale.unit);
+                }
+            }
+        }else{
+            const circle=box.kind==='circle',tri=box.kind==='triangle';
+            plan.path=circle?Array.from({length:120},(_,i)=>pos(w/2*Math.cos(i*Math.PI/60),h/2*Math.sin(i*Math.PI/60))):
+                (tri?[[0,-.5],[.5,.5],[-.5,.5]]:[[-.5,-.5],[.5,-.5],[.5,.5],[-.5,.5]]).map(([u,v])=>pos(w*u,h*v));
+            const rx=Math.hypot(c*w,s*h)/2,ry=Math.hypot(s*w,c*h)/2;
+            plan.inside=circle?inside([x-rx,y-ry])&&inside([x+rx,y+ry]):plan.path.every(inside);
+            const dx=w/(tri?.76:1),dy=h/(tri?.66:1),small=Math.min(dx,dy),big=Math.max(dx,dy);
+            if(small<1.2||big>3500||big>small*10)return plan;
+            const base=clamp(data.size,big/5,Math.min(700,small*2)),size=Math.max(24,base);
+            Object.assign(output,coord(pos(0,tri?.01*dy:0),b),{size,stretch:dx/size,stretchY:dy/size});
+            if(base<24)output.measureFit=base/24;
+        }
+        plan.record=output;return plan;
+    }
+    P.photoRealSizeEditor=function(ui){
+        const {app,body,row,wraps,selected,wrapOf,hint,select,say,commit,primary,check,button}=ui;
+        const all=wraps.flatMap(w=>[...w.querySelectorAll(ui.markSelector)]).filter(m=>app.photoCanRedimension(m));
+        if(!all.length)return void hint(body,'写真に丸・四角・三角・直線・矢印・寸法線を描いてください。変形した頂点や曲線、固定・連動中の図形は対象外です。');
+        const top=row(body);
+        const which=select(top,'寸法を変える図形',all.map((m,i)=>app.photoWorkshopName(ui,m,i)),Math.max(0,all.findIndex(m=>selected.includes(m))));
+        const unit=select(top,'変更する単位',units);
+        const calibrate=button(top,'寸法基準を指定',()=>{
+            ui.context._measureTarget=wrap;try{ui.render('measure');}finally{delete ui.context._measureTarget;}
+        },'resize-calibrate');
+        const bar=row(body),field=key=>app.photoNumericField(ui,bar,key,20,.000001,1e8,'any');
+        const width=field('幅'),height=field('高さ'),lock=check(bar,'縦横比を保つ',false);
+        const fixed=select(bar,'固定する位置',['中心']);
+        const note=hint(body,'');
+        const view=app.photoStudioCanvas(ui,'寸法変更の見本。黄色の点が動かさない位置です。',paint);
+        let mark,wrap,scale,box,step,data,record,anchors,prior;
+        const apply=primary('この寸法に変更',()=>{
+            if(!record||!view.ready||apply.disabled||!app.photoCanRedimension(mark))return;
+            const replace=preview(ui,mark,record,wrap);
+            if(!replace)return say('図形を選び直してください。');
+            commit(replace,'固定点を保って寸法を変更しました。',true);
+        },'resize-real');
+        function load(){
+            mark=all[which.selectedIndex];wrap=wrapOf(mark);scale=app.photoGuideState(wrap)?.scale;
+            data=app.readShiftPhotoCompareMarksFromWrap(wrap).find(q=>q.editId===mark.dataset.editId);
+            const r=app.getShiftPhotoCompareDisplayImageRect(wrap);
+            box=app.photoPhysicalBox(mark,app.getShiftPhotoCompareMarkLayerRect(wrap));
+            step=r?.width&&app.photoEstimateLength(scale,r.width,r.height,1);
+            unit.selectedIndex=prior=Math.max(0,units.indexOf(scale?.unit));
+            apply.disabled=true;record=null;calibrate.textContent=scale?'寸法基準を変更':'寸法基準を指定';
+            if(!box)return say('長さのある図形を選び直してください。');
+            const label=box.line?'長さ':box.round?'直径':'幅';
+            width.parentElement.firstChild.nodeValue=label;width.setAttribute('aria-label',label);
+            height.parentElement.hidden=lock.parentElement.hidden=!!(box.line||box.round);
+            lock.checked=false;
+            anchors=box.line?[[0,0],[-.5,0],[.5,0]]:[[0,0],[-.5,0],[.5,0],[0,-.5],[0,.5]];
+            const labels=box.line?['中心','始点','終点（矢先）']:['中心','左端','右端','上端','下端'];
+            if(box.kind==='rect'){labels.push('左上','右上','左下','右下');anchors.push([-.5,-.5],[.5,-.5],[-.5,.5],[.5,.5]);}
+            fixed.replaceChildren(...labels.map((v,i)=>new Option(v,String(i))));
+            for(const f of [unit,width,height,fixed,lock])f.disabled=!step;
+            width.value=step?format(step*box.width):'';height.value=step&&!box.line?format(step*box.height):'';
+            note.textContent=step?'黄色の点を固定します。写真内の基準と同じ平面での目安です。回転した図形では、端や角も図形と一緒に回転します。':
+                '先に長さの分かる2点で寸法基準を保存してください。';
+            view.load(wrap,[mark]);
+        }
+        function paint({ctx:g,unit:u,scene}){
+            apply.disabled=true;record=null;
+            if(!step||!scale)return say('寸法基準が必要です。');
+            const factor=factors[unit.selectedIndex]/factors[units.indexOf(scale.unit)]/step;
+            const w=width.valueAsNumber*factor,h=box.line?0:box.round?w:height.valueAsNumber*factor;
+            const anchor=app.photoFixedResize(box,w,h,anchors[fixed.selectedIndex]);
+            if(!anchor||!data)return say('正の値を入力してください。');
+            const plan=resized(app,mark,data,box,w,h,anchor,scene,scale,step);
+            const {path,inside,closed}=plan,color=inside?data.color:'#f43f5e';
+            g.beginPath();for(const p of path)g.lineTo(...p);if(closed)g.closePath();
+            if(closed&&mark.dataset.fillWithBorder==='1'){g.fillStyle=data.fillColor||color;g.globalAlpha=.8;g.fill();g.globalAlpha=1;}
+            g.lineWidth=5*u;g.strokeStyle='#fff';g.stroke();g.lineWidth=2.5*u;g.strokeStyle=color;g.stroke();
+            if(box.line)for(const [i,pt] of path.entries()){
+                if(box.kind==='line'||box.kind==='arrow'&&!i)continue;
+                g.save();g.translate(...pt);g.rotate(box.angle*Math.PI/180+i*Math.PI);g.scale(u,u);
+                app.photoPathEditorStroke(g,[[16,-7],[0,0],[16,7]],color,3);g.restore();
+            }
+            point(g,anchor.anchor,'#facc15',u*1.5);
+            if(!inside)return say('写真からはみ出します。固定する位置か寸法を変更してください。');
+            if(!plan.record)return say('この大きさや縦横比では変更できません。');
+            record=plan.record;apply.disabled=Math.abs(w-box.width)+Math.abs(h-box.height)<.0005;
+            const show=(a,b)=>format(a/factor)+(height.parentElement.hidden?'':' × '+format(b/factor))+' '+units[unit.selectedIndex];
+            say(show(box.width,box.height)+' → '+show(w,h));
+        }
+        which.onchange=load;fixed.onchange=view.draw;
+        unit.onchange=()=>{
+            const ratio=factors[prior]/factors[unit.selectedIndex];prior=unit.selectedIndex;
+            for(const f of [width,height])if(f.value)f.value=format(f.valueAsNumber*ratio);
+            view.draw();
+        };
+        const sync=f=>{
+            if(lock.checked&&f.value){
+                if(f===width)height.value=format(f.valueAsNumber*box.height/box.width);
+                else width.value=format(f.valueAsNumber*box.width/box.height);
+            }
+            view.draw();
+        };
+        lock.onchange=()=>sync(width);
+        for(const f of [width,height])f.oninput=f.onchange=()=>sync(f);
+        load();return view.dispose;
+    };
     P.photoRealDrawEditor=function(ui){
         const {app,body,row,wraps,selected,wrapOf,hint,select,say,commit,primary,check,button}=ui;
         const bar=row(body);
@@ -170,6 +327,7 @@
             ui.render('measure');
             delete ui.context._measureTarget;
         },'real-calibrate');
+        button(reference,'描いた図形の実寸を変更',()=>ui.render('realSize'),'real-resize');
         button(reference,'中央に戻す',()=>{center=[.5,.5];view.draw();},'real-center');
         hint(body,'写真を押すかドラッグして中心を指定します。寸法は同一平面での目安です。遠近や傾きがあると誤差が出ます。');
         const view=app.photoStudioCanvas(ui,'実寸図形を置く位置',paint);

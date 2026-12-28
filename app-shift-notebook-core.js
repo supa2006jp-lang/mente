@@ -6362,6 +6362,7 @@
         };
         wrap.querySelectorAll('.shift-photo-compare-mark').forEach(mark => apply(mark, wrapRect));
         this.enforcePhotoProtection?.(wrap,true);
+        this.renderPhotoSheetGuides?.(wrap.querySelector?.('.shift-photo-compare-mark-layer'));
         const globalLayer = wrap.closest('.shift-photo-compare-grid')?.querySelector('.shift-photo-compare-global-layer');
         const photoIndex = Number(wrap.dataset.photoIndex);
         const sourceIndex = Number(photos?.[photoIndex]?.index ?? photoIndex);
@@ -6426,7 +6427,9 @@
         this.enforcePhotoProtection?.(wrap);
         this.refreshPhotoDependencies?.(wrap.querySelector?.('.shift-photo-compare-mark-layer'));
         this.updatePhotoMeasurements?.(wrap);
+        this.refreshPhotoLensTracking?.(wrap.querySelector?.('.shift-photo-compare-mark-layer'),true);
         this.syncPhotoAnnotations?.(wrap);
+        this.renderPhotoSheetGuides?.(wrap.querySelector?.('.shift-photo-compare-mark-layer'));
         let marks = this.readShiftPhotoCompareMarksFromWrap(wrap);
         marks = this.addShiftPhotoCompareImageCoordinates(marks, wrap);
         const domMarks = Array.from(wrap?.querySelectorAll('.shift-photo-compare-mark') || [])
@@ -17712,7 +17715,8 @@
                             <button type="button" class="shift-photo-compare-mark-btn" data-mark-mode="text" onclick="app.setShiftPhotoCompareMarkMode('text')" title="文字を置く">
                                 <i class="fa-solid fa-font"></i>
                             </button>
-                            <button type="button" class="shift-photo-compare-mark-btn" data-mark-mode="boxedText" onclick="app.setShiftPhotoCompareMarkMode('boxedText')" title="枠付き文字を置く">
+                            <button type="button" class="shift-photo-compare-mark-btn ps-note-arrow" data-mark-mode="noteArrow" onclick="app.setShiftPhotoCompareMarkMode('noteArrow')" title="矢先から説明文を置く位置までドラッグして、文字を入力"><i class="fa-solid fa-arrow-left-long" aria-hidden="true"></i><span>矢印付き説明</span></button>
+                        <button type="button" class="shift-photo-compare-mark-btn" data-mark-mode="boxedText" onclick="app.setShiftPhotoCompareMarkMode('boxedText')" title="枠付き文字を置く">
                                 <i class="fa-regular fa-message"></i>
                             </button>
                             <button type="button" class="shift-photo-compare-mark-btn" data-mark-mode="callout" onclick="app.setShiftPhotoCompareMarkMode('callout')" title="角丸の吹き出しを置く（先端は後から追加）">
@@ -21629,10 +21633,11 @@
         const mode = direct ? 'directColor' : this._shiftPhotoCompareMarkMode || '';
         const brushMode = direct ? '' : this._shiftPhotoCompareImageBrushMode || '';
         const labels = {
+            noteArrow: '説明したい部分からドラッグ　・　離した場所で説明を入力　・　Escで中止',
             lensDraw: '拡大したい場所をドラッグ　・　窓を押して調整　・　形や連動は「補助」から',
             inkCut: 'ペン・蛍光ペンの消す部分をなぞる　・　消し幅は「部分消し」から',
             lasso: '図形の中心や線を囲んで選択　・　Escで中止',
-            directColor: '強制変換中　・　長押しで候補一覧　・　Tabで切り替え　・　Fで固定　・　Escで解除',
+            directColor: direct?.widthMode ? '太さ調整中　・　ホイールまたは＋－　・　Tabで切り替え　・　Escで終了' : '強制変換中　・　長押しで候補一覧　・　Tabで切り替え　・　Fで固定　・　Escで解除',
             erase: '消したい記号をクリック　・　Ctrl＋Zで元に戻す　・　Vで移動',
             eraseRange: '範囲削除モード中: ドラッグで囲むと範囲内の記号をまとめて削除します。',
             mosaicRange: 'モザイク範囲モード中: ドラッグで囲んだ範囲にモザイクをかけます。',
@@ -21671,8 +21676,8 @@
         const chip = document.getElementById('shift-photo-compare-mode-chip');
         if (chip) {
             const shortLabels = {
-                lensDraw: '拡大窓', inkCut: '部分消し', lasso: '投げ縄',
-                directColor: '強制変換',
+                noteArrow: '矢印付き説明', lensDraw: '拡大窓', inkCut: '部分消し', lasso: '投げ縄',
+                directColor: direct?.widthMode ? '太さ調整' : '強制変換',
                 erase: '削除',
                 eraseRange: '範囲削除',
                 mosaicRange: 'モザイク',
@@ -22397,6 +22402,7 @@
                 <div class="shift-photo-compare-picker-size-row" aria-label="パレットサイズと強制変換">
                     ${['small', 'normal', 'large'].map(size => `<button type="button" data-palette-size="${size}" onclick="app.setShiftPhotoComparePickerPaletteSize('${size}')" title="パレットを${size === 'small' ? '小さく' : size === 'large' ? '大きく' : '標準サイズに'}する">${size === 'small' ? '小' : size === 'large' ? '大' : '標準'}</button>`).join('')}
                     <button type="button" id="shift-photo-compare-force-color" aria-pressed="false" onclick="app.togglePhotoDirectColor()" title="選んだ色を、クリックした文字の中・縁・線などに直接適用"><i class="fa-solid fa-fill-drip" aria-hidden="true"></i> 強制変換</button>
+                    <button type="button" id="photo-direct-weight" aria-pressed="false" onclick="app.togglePhotoStrokeAdjust()" title="線と縁の太さをホイールや＋－で直接変更">太さ</button>
                 </div>
                 <div class="photo-direct-color">
                     <label><span>変換色</span> <input type="color" aria-label="強制変換の色"><output></output></label>
@@ -39738,6 +39744,7 @@
             return;
         }
         event.preventDefault();
+        if (mode === 'noteArrow') return this.startPhotoNoteArrow(event,wrap);
         if (this.isShiftPhotoCompareDragShape(mode)) return this.startShiftPhotoCompareShapeDrag(event, wrap);
         let clickedMark = this.getShiftPhotoCompareDirectMarkAtEvent(event, wrap);
         if (!clickedMark && (!mode || mode === 'move')) {
@@ -39864,6 +39871,7 @@
         if (!clickedMark && regionHit) clickedMark = regionHit.mark;
         if (!this._shiftPhotoCompareGlobalTarget && (!clickedMark || (mode && mode !== 'move'))) return;
         event.preventDefault();
+        if (mode === 'noteArrow') return this.startPhotoNoteArrow(event,layer);
         if (this.isShiftPhotoCompareDragShape(mode)) return this.startShiftPhotoCompareShapeDrag(event, layer);
         const polylinePointHandle = event.target?.closest?.('.shift-photo-polyline-endpoint, .shift-photo-polyline-vertex');
         if (polylinePointHandle && clickedMark?.dataset?.mode === 'polyline' && layer.contains(clickedMark)

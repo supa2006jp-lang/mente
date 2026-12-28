@@ -410,6 +410,7 @@
     const poses = new WeakMap();
     const pose = m => [m.style.left, m.style.top, ...['size', 'angle', 'stretch', 'stretchY', 'curve', 'points', 'shapeVertices','extraContours','cornerRound','arcSweep','polygon'].map(k => m.dataset[k])].join('/');
     const remember = m => poses.set(m, P.photoLinkSignatures?.(m)||pose(m));
+    P.photoKeepCopyPosition=function(m){if(m?.dataset.copyGroup)remember(m);};
     P.rememberPhotoRegistrationMarks = function (layer) {
         for(const mark of layer.querySelectorAll(markSelector+'[data-copy-group]'))remember(mark);
     };
@@ -634,6 +635,9 @@
 
     P.photoNumberRows = function (wrap) {
         const list = Array.from(wrap.querySelectorAll(markSelector));
+        return this.photoRowsForList(list);
+    };
+    P.photoRowsForList = function (list) {
         const paired = new Map(list.filter(m => m.dataset.pairId && m.dataset.pairRole === 'text').map(m => [m.dataset.pairId, m]));
         const rows = list.filter(m => m.dataset.mode === 'number').map((mark, i) => {
             const label = mark.dataset.text?.trim() || String(i + 1);

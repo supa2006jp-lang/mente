@@ -2353,8 +2353,165 @@
         } };
     };
 
+    // Reuse the exact same glyph/line hit testing and front-to-back order
+    // as direct recolouring. Ignore fill regions and never edit a mask.
+    P.photoWidthTarget=function(d,key){
+        if(!d||d.layerHidden||d.mode==='mosaic')return;
+        const text=['text','boxedText','callout','number'].includes(d.mode);
+        if(key==='innerOutlineColor'&&d.innerOutline==='1')return ['innerOutlineWidth','内縁',1,30,1];
+        if(key==='outerOutlineColor'&&d.outline==='1')return ['outerOutlineWidth','外縁',1,40,1];
+        if(text&&(key==='textColor'||key==='color'&&!['boxedText','callout'].includes(d.mode))){
+            if(d.outline!=='1')return ['outerOutlineWidth','外縁を追加',1,40,1];
+            return;
+        }
+        if(key!=='color')return;
+        if(d.mode==='boxedText')return ['boxedBorderWidth','枠線',0,80,1];
+        if(d.mode==='callout')return ['calloutBorderWidth','枠線',0,80,1];
+        if(['polyline','freehand'].includes(d.mode))return ['stroke','線',.1,8,.1];
+        if(['rect','triangle','circle','xmark','arrow','dimension'].includes(d.mode)||d.mode==='image'&&d.imageShape==='circle')
+            return ['stroke',d.mode==='image'?'枠線':'線',.35,3,.1];
+    };
+    P.togglePhotoStrokeAdjust=function(){
+        const app=this,context=app._shiftPhotoCompareContext;
+        if(context?.directColor?.widthMode)return context.directColor.stop();
+        const overlay=document.getElementById('shift-photo-compare-overlay'),palette=document.getElementById('shift-photo-compare-picker-palette');
+        if(!overlay||!palette||palette.hidden||!isEditable(context))return;
+        context.directColor?.stop();context.cancelDrawing?.();context.photoAppearance?.close();
+        if(app._shiftPhotoCompareEyedropperTarget)app.cancelShiftPhotoCompareEyedropper();
+        if(app._shiftPhotoCompareFallbackEyedropper)app.stopShiftPhotoCompareFallbackEyedropper();
+        app.clearShiftPhotoComparePalettePreview();app.hideShiftPhotoComparePlacementPreview?.();
+        app.closeShiftPhotoCompareImageContextMenu();
+        const toggle=palette.querySelector('#photo-direct-weight');
+        const pad=document.createElement('canvas');pad.width=pad.height=1;
+        const ctx=pad.getContext('2d',{willReadFrequently:true});
+        const controller=new AbortController(),capture={signal:controller.signal,capture:true};
+        const tip=uiNode('div','photo-direct-tip has-choice ps-weight-tip'),box=uiNode('div','photo-direct-choice');
+        tip.hidden=box.hidden=true;
+        overlay.append(tip);palette.before(box);
+        const panel=uiNode('div','ps-width-panel'),value=uiNode('output','ps-width-current');
+        const buttons=uiNode('div','ps-width-controls');
+        const minus=actionButton('−','ps-width-less',()=>step(-1),'細くする');
+        const plus=actionButton('＋','ps-width-more',()=>step(1),'太くする');
+        const next=actionButton('次の候補','ps-width-next',()=>cycle(1),'Tabで切り替え');
+        const done=actionButton('完了','ps-width-done',()=>stop());
+        buttons.append(minus,plus,next,done);
+        panel.append(value,buttons,uiNode('small','','線や文字に合わせてホイールで調整。タップで固定し、＋ − でも調整できます。Tabで切替、Escで終了。'));
+        toggle.closest('.shift-photo-compare-picker-size-row').after(panel);
+        let x=NaN,y=NaN,items=[],index=0,last,frame=0,frozen=false;
+        const current=()=>items[index],active=()=>isEditable(context)&&context===app._shiftPhotoCompareContext&&!document.querySelector('dialog[open]');
+        const surfaceEvent=e=>active()&&overlay.contains(e.target)&&!!e.target.closest?.(surface)&&!palette.contains(e.target);
+        const get=item=>{
+            const {mark,key}=item,d=mark.dataset;
+            if(key==='outerOutlineWidth'&&d.outline!=='1')return 0;
+            if(key==='boxedBorderWidth'||key==='calloutBorderWidth')return d[key]!==undefined&&d[key]!==''?+d[key]:parseFloat(getComputedStyle(mark).borderLeftWidth)||0;
+            return +d[key]||(key==='stroke'?1:key==='outerOutlineWidth'?5:2);
+        };
+        function show(){
+            const q=current();
+            if(!q?.mark.isConnected||app.isShiftPhotoCompareMarkLocked(q.mark)){
+                box.hidden=tip.hidden=true;
+                value.textContent='線や文字の縁に合わせてください';
+                next.disabled=minus.disabled=plus.disabled=true;return;
+            }
+            const n=get(q);
+            const label=q.key==='stroke'?Math.round(n*100)+'%':n+' px';
+            value.textContent=(frozen?'固定　':'')+(items.length>1?(index+1)+'/'+items.length+'　':'')+
+                (q.key==='outerOutlineWidth'&&n?'外縁':q.label)+'　'+label;
+            minus.disabled=n<=q.min;plus.disabled=n>=q.max;next.disabled=items.length<2;
+            tip.hidden=false;tip.textContent=value.textContent+(items.length>1?'　Tab':'');
+            const r=partRect(app,q,4);box.hidden=!r;
+            if(r)placeRect(box,r);
+            placePanel(tip,x,y,[[palette,250]]);
+        }
+        function hit(px,py,force=false){
+            if(!force&&current()?.mark.isConnected&&Math.hypot(px-x,py-y)<4)return;
+            x=px;y=py;index=0;items=[];
+            const found=choicesAt(app,overlay,ctx,x,y,'',7);
+            for(const part of found.items){
+                if(!part.mark||part.region!=null||part.cell!=null)continue;
+                const target=app.photoWidthTarget(part.mark.dataset,part.key);
+                if(!target)continue;
+                const [key,label,min,max,step]=target;
+                if(items.some(v=>v.mark===part.mark&&v.key===key))continue;
+                items.push({mark:part.mark,wrap:part.wrap,key,label,min,max,step});
+            }
+            show();
+        }
+        function cycle(direction){
+            if(!items.length)return;
+            index=(items.length+index+direction)%items.length;show();
+        }
+        function step(sign,fine=false){
+            const q=current();
+            if(!active()||!q?.mark.isConnected||app.isShiftPhotoCompareMarkLocked(q.mark))return show();
+            const {mark,wrap,key}=q,old=get(q);
+            const step=fine&&key==='stroke'?.01:q.step;
+            const n=clamp(+((old+sign*step).toFixed(3)),q.min,q.max);
+            if(n===old||!old&&sign<0)return;
+            const stack=app._shiftPhotoCompareUndoStack;
+            const merge=mark===last?.mark&&key===last.key&&performance.now()-last.time<650&&last.snapshot===stack?.at(-1);
+            const before=merge?null:app.getShiftPhotoCompareSnapshot();
+            const settings={[key]:n};
+            if(key==='outerOutlineWidth'&&!old)settings.outline=true;
+            app.applyShiftPhotoCompareSettingsToMark(mark,settings);
+            if(mark.dataset.mode==='freehand')app.updateShiftPhotoCompareFreehandMark(mark,app.parseShiftPhotoCompareFreehandPoints(mark.dataset.points));
+            app.commitPhotoSelectionEdit({states:[{mark,wrap}]},before);
+            app.renderPhotoDrawingLayer(mark.closest('.shift-photo-compare-mark-layer,.shift-photo-compare-global-layer'));
+            app.updateShiftPhotoCompareSelectionBounds();
+            last={mark,key,time:performance.now(),snapshot:app._shiftPhotoCompareUndoStack?.at(-1)};
+            show();
+        }
+        const consume=e=>{e.stopImmediatePropagation();if(e.cancelable)e.preventDefault();};
+        window.addEventListener('pointermove',e=>{
+            if(frozen||!surfaceEvent(e))return;
+            cancelAnimationFrame(frame);frame=requestAnimationFrame(()=>hit(e.clientX,e.clientY));
+        },capture);
+        window.addEventListener('pointerdown',e=>{
+            if(!surfaceEvent(e))return;
+            consume(e);cancelAnimationFrame(frame);
+            if(e.button===2)return stop();
+            if(e.button)return;
+            const same=current()?.mark.isConnected&&Math.hypot(e.clientX-x,e.clientY-y)<7;
+            if(!same)hit(e.clientX,e.clientY,true);
+            frozen=!!items.length&&(!same||!frozen);
+            show();
+        },capture);
+        for(const type of ['pointerup','click','dblclick','contextmenu'])window.addEventListener(type,e=>{
+            if(surfaceEvent(e))consume(e);
+        },capture);
+        window.addEventListener('wheel',e=>{
+            if(!surfaceEvent(e)||e.ctrlKey||e.metaKey||!e.deltaY)return;
+            cancelAnimationFrame(frame);
+            if(!frozen)hit(e.clientX,e.clientY);
+            if(!current())return;
+            consume(e);step(e.deltaY<0?1:-1,e.shiftKey);
+        },{...capture,passive:false});
+        window.addEventListener('keydown',e=>{
+            if(!active()||e.isComposing||e.altKey||e.ctrlKey||e.metaKey||e.target.matches?.('input,textarea,select,[contenteditable=true]'))return;
+            if(e.key==='Escape'){consume(e);return stop();}
+            if(!current())return;
+            if(e.key==='Tab'&&items.length>1){consume(e);return cycle(e.shiftKey?-1:1);}
+            if(['+','=','-','ArrowUp','ArrowDown'].includes(e.key)){
+                consume(e);step(['-','ArrowDown'].includes(e.key)?-1:1);return;
+            }
+            if(e.key.toLowerCase()==='f'){consume(e);frozen=!frozen;show();}
+        },capture);
+        window.addEventListener('resize',()=>{frozen=false;items=[];show();},capture);
+        function stop(){
+            if(controller.signal.aborted)return;
+            controller.abort();cancelAnimationFrame(frame);box.remove();tip.remove();panel.remove();
+            overlay.classList.remove('photo-direct-active','ps-adjust-width');
+            toggle.setAttribute('aria-pressed','false');delete context.directColor;
+            app.updateShiftPhotoComparePaletteEyedropperState();app.updateShiftPhotoCompareModeHint();
+        }
+        context.directColor={widthMode:true,color:app.getShiftPhotoCompareCurrentApplyColor(),stop,dismissPending:()=>false,choose:()=>{}};
+        overlay.classList.add('photo-direct-active','ps-adjust-width');
+        toggle.setAttribute('aria-pressed','true');app.updateShiftPhotoCompareModeHint();show();
+    };
+
     P.togglePhotoDirectColor = function () {
         const context = this._shiftPhotoCompareContext;
+        if(context?.directColor?.widthMode)context.directColor.stop();
         if (context?.directColor) return context.directColor.stop();
         const overlay = document.getElementById('shift-photo-compare-overlay');
         const palette = document.getElementById('shift-photo-compare-picker-palette');

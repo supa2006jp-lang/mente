@@ -281,7 +281,7 @@
             }
             this.syncPhotoSelectionSizes(model.states[0].mark);
         }
-        const changes = this._shiftPhotoCompareContext?.drawingEffects?.linkedChanges?.(model.states) || model.states;
+        const changes = model.skipPhotoPeers ? model.states : this._shiftPhotoCompareContext?.drawingEffects?.linkedChanges?.(model.states) || model.states;
         for (const wrap of new Set(changes.map(item => item.wrap))) {
             if (wrap.classList.contains('shift-photo-compare-global-layer')) this.syncShiftPhotoCompareGlobalMarks(wrap);
             else this.syncShiftPhotoCompareMarks(wrap);
@@ -328,9 +328,13 @@
             if (!before) {
                 before = this.getShiftPhotoCompareSnapshot();
                 overlay.dataset.manipulating = operation;
-                if(operation==='move')model.gaps=this.photoStartGapGuides?.(model);
+                if(operation==='move'){
+                    model.gaps=this.photoStartGapGuides?.(model);
+                    model.linkReview=this.photoBeginLinkedMove?.(model);
+                }
             }
             const label = apply(e, dx, dy);
+            model.linkReview?.show();
             changed = !!label;
             this.updateShiftPhotoCompareSelectionBounds();
             if (readout) {
@@ -341,6 +345,7 @@
         };
         const stop = () => {
             model.gaps?.dispose();
+            model.linkReview?.hide();
             delete overlay.dataset.manipulating;
             if (readout) readout.hidden = true;
             this.clearShiftPhotoCompareSnapGuides();
@@ -349,6 +354,7 @@
             stop();
             if (!before) return;
             this.restorePhotoSelectionModel(model);
+            model.linkReview?.restore();
             this.updateShiftPhotoCompareMiniToolbar();
         };
         // The backdrop's click handler closes the editor. Capture inside the panel.
@@ -360,6 +366,7 @@
                 if (!before) return click?.(e);
                 if (!changed) return rollback();
                 stop();
+                if(this.reviewPhotoMove?.(model,before,operation))return;
                 if (operation === 'rotate') this.syncPhotoSelectionSizes(model.states[0].mark);
                 this.commitPhotoSelectionEdit(model, before, operation === 'resize' || operation === 'endpoint');
             },
@@ -781,6 +788,7 @@
         let primary = null;
         context.renderPhotoSelection = (selected, bounds) => {
             context.updatePhotoChoices?.(selected);
+            context.fineSelection?.(selected);
             const active = !!bounds && this.isPhotoDrawingSelection(selected) && this._shiftPhotoCompareMarkMode === 'move';
             if (context.rotationGroup && (!active || context.rotationGroup.geometry.some(([mark]) => !selected.includes(mark)))) {
                 delete context.rotationGroup;

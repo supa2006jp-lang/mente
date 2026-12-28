@@ -249,6 +249,29 @@ P.photoMeasuredSymbols=function(wrap){
     }
     // Resolve prerequisites first. A cycle or a missing mark never silently
     // binds to another object. Removal leaves an ordinary editable shape.
+    // A one-move exemption for a mirror/parallel relation is attached to
+    // a photo-space position. Saving or reopening does not consume it.
+    P.photoReadHeldLink=function(d){
+        if(!d.editLink||typeof d.heldLink!=='string'||d.heldLink.length>160)return;
+        const link=this.photoReadDependency(d);
+        if(!link?.from)return;
+        let v;
+        try{v=JSON.parse(d.heldLink);}catch{return;}
+        if(Array.isArray(v)&&v.length===3&&v[0]===link.from&&v.slice(1).every(n=>inRange(n,-10,10)))return v;
+    };
+    // A cached image may already be decoded while the toolbar and its
+    // selection strip still change the viewport. A mark's % coordinates
+    // still belong to its saved frame until responsive layout reprojects it.
+    P.photoAwaitingProjection=function(m,b){
+        const d=m.dataset;
+        return (+d.wrapWidth>0&&Math.abs(+d.wrapWidth-b.width)>.05)||
+            (+d.wrapHeight>0&&Math.abs(+d.wrapHeight-b.height)>.05);
+    };
+    P.photoLinkPosition=function(m,b,r){
+        const p=path(m.dataset)?this.parseShiftPhotoCompareFreehandPoints(m.dataset.points)[0]:null;
+        const x=p?p.x:percent(m,'left'),y=p?p.y:percent(m,'top');
+        return [m.dataset.editId,round((x*b.width/100-r.x)/r.width),round((y*b.height/100-r.y)/r.height)];
+    };
     P.refreshPhotoDependencies=function(layer,remove=false){
         if(!layer?.querySelector?.('[data-edit-link]'))return;
         const wrap=layer.closest('.shift-photo-compare-image-wrap');
@@ -272,6 +295,15 @@ P.photoMeasuredSymbols=function(wrap){
                 return false;
             }
             if(this.isShiftPhotoCompareMarkLocked(m))return true;
+            if(m.dataset.heldLink){
+                // The photo can still have the fallback dimensions of its wrapper
+                // during restoration. That is not a movement of the parent.
+                const image=wrap.querySelector(':scope>img');
+                if((image&&!image.naturalWidth)||this.photoAwaitingProjection(list[0],b))return true;
+                const old=this.photoReadHeldLink(m.dataset),p=old&&this.photoLinkPosition(list[0],b,r);
+                if(p&&Math.abs(p[1]-old[1])<.00002&&Math.abs(p[2]-old[2])<.00002)return true;
+                if(remove)delete m.dataset.heldLink;
+            }
             let ok;
             if(link.kind==='parallel'){
                 const pts=this.photoParallelPath(this.photoLinePixels(list[0],b),link.offset*r.width);

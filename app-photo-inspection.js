@@ -66,10 +66,130 @@
             links.set(m,{fixed,key,signature:signature()});
         }
     };
+    // Press on the point of interest, release at the caption. Draft marks
+    // are excluded from save/history and become normal editable objects together.
+    P.startPhotoNoteArrow=function(e,wrap){
+        const app=this,context=app._shiftPhotoCompareContext,overlay=wrap.closest('#shift-photo-compare-overlay');
+        if(!overlay||context?.cancelDrawing||context?.directColor||context?._closing)return;
+        const global=wrap.classList.contains('shift-photo-compare-global-layer');
+        const area=()=>global?wrap.getBoundingClientRect():app.getShiftPhotoCompareDisplayImageRect(wrap);
+        const layer=global?wrap:wrap.querySelector('.shift-photo-compare-mark-layer');
+        const frame=area();
+        if(!frame?.width||!frame.height)return;
+        const clampPoint=p=>{
+            const r=area();
+            return [clamp((p.clientX-r.left)/r.width,0,1),clamp((p.clientY-r.top)/r.height,0,1)];
+        };
+        const px=([x,y])=>{const r=area();return {x:r.left+x*r.width,y:r.top+y*r.height};};
+        if(!global&&(e.clientX<frame.left||e.clientY<frame.top||e.clientX>frame.right||e.clientY>frame.bottom))
+            return app.showShiftPhotoCompareActionMessage('矢先を置く位置を写真の中で押してください。');
+        const origin=clampPoint(e),ink=color(app._shiftPhotoCompareMarkColor);
+        const template=document.createElement('template');
+        function draft(data){
+            template.innerHTML=app.getShiftPhotoCompareMarkHtml({...data,x:50,y:50,fitPhoto:true});
+            const mark=template.content.firstElementChild;
+            mark.dataset.drawingPreview='1';mark.classList.add('ps-caption-draft');
+            layer.append(mark);return mark;
+        }
+        const arrow=draft({mode:'arrow',size:26,stroke:clamp((+app._shiftPhotoCompareMarkStroke||100)/100,.35,3),
+            color:ink,outline:true,outerOutlineWidth:2,outerOutlineColor:'#ffffff'});
+        arrow.hidden=true;
+        function move(event){
+            const start=px(clampPoint(event)),end=px(origin);
+            arrow.hidden=Math.hypot(start.x-end.x,start.y-end.y)<7;
+            app.updateShiftPhotoCompareArrowFromEndpoints(arrow,wrap,start,end);
+        }
+        const cancel=()=>arrow.remove();
+        const finish=event=>{
+            const pos=clampPoint(event),a=px(origin),z=px(pos);
+            if(Math.hypot(a.x-z.x,a.y-z.y)<15){
+                cancel();app.showShiftPhotoCompareActionMessage('矢先から説明文を置く場所までドラッグしてください。');return;
+            }
+            arrow.hidden=false;
+            const dialog=document.createElement('dialog');
+            dialog.className='ps-caption-editor';dialog.setAttribute('aria-label','矢印付き説明文');
+            dialog.innerHTML='<label>矢印付き説明文<textarea aria-label="矢印の説明文" rows="2" maxlength="240" placeholder="説明を入力" autofocus></textarea></label>'+
+                '<div><label><input type="checkbox" checked>枠付き</label><label>色 <input type="color" aria-label="矢印と枠の色"></label></div>'+
+                '<small>Enterで追加　Shift＋Enterで改行</small><div><button type="button">取消</button><button type="button" class="ps-caption-add" disabled>追加</button></div>';
+            const text=dialog.querySelector('textarea'),colorInput=dialog.querySelector('[type=color]'),boxed=dialog.querySelector('[type=checkbox]');
+            const [back,ok]=dialog.querySelectorAll('button'),desc=dialog.querySelector('small');
+            colorInput.value=ink;
+            let label,accepted=false;
+            const cleanup=()=>{
+                window.removeEventListener('resize',paint);
+                if(!accepted){label?.remove();arrow.remove();}
+                if(context.cancelDrawing===abort)delete context.cancelDrawing;
+                dialog.remove();
+            };
+            const abort=()=>{dialog.close();cleanup();};
+            const place=()=>{
+                const w=dialog.offsetWidth,h=dialog.offsetHeight,c=px(pos);
+                const left=clamp(c.x-w/2,6,innerWidth-w-6);
+                const below=c.y+h+45<innerHeight;
+                const top=clamp(below?c.y+38:c.y-h-38,6,innerHeight-h-6);
+                dialog.style.left=left+'px';dialog.style.top=top+'px';
+            };
+            function paint(){
+                if(!dialog.open||!wrap.isConnected)return;
+                label?.remove();
+                const value=text.value.trim(),r=area(),b=layer.getBoundingClientRect(),center=px(pos),end=px(origin);
+                const pen=colorInput.value;
+                app.applyShiftPhotoCompareSettingsToMark(arrow,{color:pen});
+                const size=clamp(r.width*.063,30,52);
+                label=draft({mode:boxed.checked?'boxedText':'text',text:value||'説明',size,anchor:'center',textAlign:'center',
+                    outline:!boxed.checked,outerOutlineWidth:3,outerOutlineColor:'#ffffff',color:pen,fillColor:'#ffffff',
+                    textColor:'#111827',boxedBorderWidth:2,textFit:'shrink',stretch:1,stretchY:1});
+                const natural=label.getBoundingClientRect();
+                const k=Math.min(1,(r.width-6)/Math.max(1,natural.width),(r.height-6)/Math.max(1,natural.height));
+                if(k<1)app.applyShiftPhotoCompareSettingsToMark(label,{stretch:Math.max(.5,k),stretchY:Math.max(.5,k)});
+                const box=label.getBoundingClientRect(),padX=Math.min(r.width/2,box.width/2+2),padY=Math.min(r.height/2,box.height/2+2);
+                const x=clamp(center.x,r.left+padX,r.right-padX),y=clamp(center.y,r.top+padY,r.bottom-padY);
+                label.style.left=(x-b.left)*100/b.width+'%';label.style.top=(y-b.top)*100/b.height+'%';
+                const [u,v]=app.photoLeaderTail(labelBox(label,b),[end.x,end.y],+arrow.dataset.size);
+                app.updateShiftPhotoCompareArrowFromEndpoints(arrow,wrap,{x:u,y:v},end);
+                const small=box.width>r.width||box.height>r.height;
+                ok.disabled=!value||small;
+                desc.textContent=small?'説明を短くするか、改行してください。':'Enterで追加　Shift＋Enterで改行';
+                place();
+            }
+            function apply(){
+                if(ok.disabled||!dialog.open||!wrap.isConnected||!label?.isConnected||context!==app._shiftPhotoCompareContext||context._saving)return;
+                const before=app.getShiftPhotoCompareSnapshot(),id=store.generateId();
+                accepted=true;dialog.close();cleanup();
+                for(const m of [arrow,label]){
+                    delete m.dataset.drawingPreview;m.classList.remove('ps-caption-draft');
+                }
+                arrow.dataset.leaderFor=id;label.dataset.leaderId=id;
+                app.ensurePhotoEditIds(wrap);
+                app.refreshPhotoLeaders(layer);
+                app.setShiftPhotoCompareMarkModeDirect('move');
+                app.selectShiftPhotoCompareMark(label,false,{followToolbar:false});
+                app.commitPhotoSelectionEdit({states:[{mark:arrow,wrap},{mark:label,wrap}]},before);
+                app.updateShiftPhotoCompareSelectionBounds();
+                app.showShiftPhotoCompareActionMessage('説明文を動かすと矢印が追従します。');
+            }
+            text.oninput=boxed.onchange=colorInput.oninput=paint;back.onclick=abort;ok.onclick=apply;
+            dialog.addEventListener('cancel',event=>{event.preventDefault();abort();});
+            dialog.addEventListener('close',cleanup,{once:true});
+            dialog.onkeydown=event=>{
+                event.stopPropagation();
+                if(event.isComposing||event.keyCode===229)return;
+                if(event.key==='Escape'){event.preventDefault();abort();}
+                if(event.target===text&&event.key==='Enter'&&!event.shiftKey){event.preventDefault();apply();}
+            };
+            context.cancelDrawing=abort;
+            overlay.append(dialog);dialog.showModal();window.addEventListener('resize',paint);
+            paint();text.focus({preventScroll:true});
+        };
+        app.trackShiftPhotoCompareDrawing(e,wrap,{move,finish,cancel,edgeScroll:true});
+    };
     P.photoLeaderEditor = function (ui) {
         const {app,selected,wraps,global,body,row,node,button,select,primary,say,hint,commit,stateOf,wrapOf,markSelector,keyboard}=ui;
         const list=[...wraps,global].filter(Boolean).flatMap(w=>Array.from(w.querySelectorAll(markSelector)))
             .filter(m=>captions.includes(m.dataset.mode)&&m.dataset.numberLegend!=='1'&&m.dataset.regionComment!=='1');
+        button(row(body),'矢印と説明文を一筆で作成',()=>{
+            ui.close();app.setShiftPhotoCompareMarkModeDirect('noteArrow');
+        },'leader-draw');
         if(!list.length){
             hint(body,'先に「文字」から説明文を写真に置いてください。文字・枠付き文字・吹き出しに複数の矢印を付けられます。');
             return;

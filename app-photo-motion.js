@@ -9,11 +9,12 @@
             try{d=JSON.parse(localStorage.getItem(src));}catch{}
             c.motionOptions={
                 range:modes.includes(d?.range)?d.range:'direction',
-                edge:d?.edge!==false,speed:[0,1,2].includes(d?.speed)?d.speed:1
+                fine:d?.fine!==false,preview:d?.preview===true,edge:d?.edge!==false,speed:[0,1,2].includes(d?.speed)?d.speed:1
             };
         }
         return c.motionOptions;
     };
+    P.photoMoveSettings=function(){return options(this._shiftPhotoCompareContext||{});};
     P.photoRangeHint=function(){
         const choice=options(this._shiftPhotoCompareContext||{}).range;
         return ({direction:'左からは完全に囲み、右からは触れて選択',inside:'完全に囲んだ印を選択',cross:'触れた印も選択',center:'中心・線の頂点で選択'})[choice]+'　・　Shiftで追加、Ctrlで除外　・　「選択・スクロール」で変更';
@@ -29,13 +30,18 @@
         const controls=row(body),on=check(controls,'ドラッグ中に画面端で自動スクロール',d.edge);
         const speed=select(controls,'端のスクロール速度',['ゆっくり','標準','速い'],d.speed);
         hint(body,'写真が画面に収まらないときは、移動・作図中に表示範囲の端で少し待ちます。端に近いほど速くなり、指やマウスを戻すと止まります。');
+        const special=row(body);
+        const fine=check(special,'小さい図形を自動で拡大編集',d.fine);
+        const preview=check(special,'移動後に連動先を確認',d.preview);
+        hint(body,'小さい印を選ぶと、一時的に拡大して操作できます。連動先の確認をオンにすると、ドラッグを終えたところで今回の移動を反映する範囲を選べます。');
         const sync=()=>{speed.disabled=!on.checked;sample.hidden=mode.value!=='0';};
         const save=()=>{
+            d.fine=fine.checked;d.preview=preview.checked;context.fineSelection?.(app.getShiftPhotoCompareSelectedMarks());
             d.range=modes[mode.selectedIndex];d.edge=on.checked;d.speed=speed.selectedIndex;sync();app.updateShiftPhotoCompareModeHint();
             try{localStorage.setItem(src,JSON.stringify(d));say('この端末に設定を保存しました。');}
             catch{say('今回の編集に適用しました。');}
         };
-        mode.onchange=on.onchange=speed.onchange=save;sync();
+        fine.onchange=preview.onchange=mode.onchange=on.onchange=speed.onchange=save;sync();
     };
 
     // New samples are passed in the original coordinate space only for

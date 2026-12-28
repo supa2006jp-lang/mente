@@ -279,7 +279,7 @@
     };
 
     P.getImageEditToolbarCategoryForMode = function (mode) {
-        if (['text', 'boxedText', 'callout', 'number', 'table'].includes(mode)) return 'text';
+        if (['text', 'boxedText', 'callout', 'number', 'table','noteArrow'].includes(mode)) return 'text';
         if (['image', 'video', 'mosaic', 'mosaicRange'].includes(mode)) return 'image';
         if (['circle', 'triangle', 'arrow', 'dimension', 'rect', 'xmark', 'freehand', 'polyline'].includes(mode)) return 'draw';
         return '';
@@ -485,6 +485,97 @@
         dialog.showModal();
         area.focus({ preventScroll: true });
     }
+
+    P.photoReplaceImageEditor=function(ui){
+        const {app,dialog,context,body,row,selected,wraps,global,wrapOf,commit,primary,say,select,hint,button,node}=ui;
+        const images=[...wraps,global].filter(Boolean).flatMap(w=>Array.from(w.querySelectorAll(ui.markSelector+'[data-mode="image"]')))
+            .filter(m=>!m.dataset.layerHidden&&!app.isShiftPhotoCompareMarkLocked(m));
+        if(!images.length)return void hint(body,'写真に画像を貼り付けてください。ロック中や非表示の画像は差し替えできません。');
+        const top=row(body),which=select(top,'差し替える画像',images.map((m,i)=>app.photoWorkshopName(ui,m,i)),
+            Math.max(0,images.findIndex(m=>selected.includes(m))));
+        const fit=select(top,'枠への合わせ方',['縦横比を保って収める','枠いっぱいに伸縮']);
+        const controls=row(body);
+        const choose=button(controls,'クリップボードから読む',()=>read(readClipboardImage),'replace-clipboard');
+        const file=node(controls,'input');file.type='file';file.accept='image/*';file.hidden=true;
+        button(controls,'ファイルを選ぶ',()=>{file.value='';file.click();},'replace-file');
+        const area=node(controls,'div','ここで Ctrl＋V または長押しで貼り付け','ps-replace-zone');
+        area.contentEditable='true';area.inputMode='none';area.setAttribute('role','textbox');area.setAttribute('aria-label','差し替え画像の貼り付け先');
+        area.onbeforeinput=area.ondrop=e=>e.preventDefault();
+        const before=ui.check(controls,'変更前を表示',false);
+        const help=hint(body,'');
+        const canvas=node(node(body,'div',null,'pa-pad pa-studio'),'canvas');
+        canvas.setAttribute('aria-label','画像差し替えプレビュー');
+        let mark,wrap,scene,oldPage,oldSrc,pending,image,disposed=false,request=0,frame=0;
+        const apply=primary('画像を差し替える',()=>{
+            if(!image||pending||apply.disabled||!valid())return say('画像を選び直してください。');
+            commit(()=>{
+                const d=mark.dataset;
+                d.imageFit=fit.selectedIndex?'fill':'';
+                d.imageZoom='1';d.imageOffsetX=d.imageOffsetY='0';
+                app.applyShiftPhotoCircleImageView(mark);
+                delete d.clipEdit;delete d.clipBaseSrc;
+                d.originalImageSrc='';
+                app.setShiftPhotoImageMarkSource(mark,image.src,false);
+                app.renderPhotoDrawingLayer(scene.layer);
+                return [ui.stateOf(mark)];
+            },'配置と回転を保って画像を差し替えました。',true);
+        },'replace-apply');
+        const valid=()=>!disposed&&dialog.open&&app._shiftPhotoCompareContext===context&&wrap.contains(mark)&&
+            mark.dataset.currentPage===oldPage&&mark.dataset.imageSrc===oldSrc&&!app.isShiftPhotoCompareMarkLocked(mark);
+        function start(){
+            mark=images[which.selectedIndex];wrap=wrapOf(mark);scene=app.photoReviewScene(wrap);
+            oldPage=mark.dataset.currentPage;oldSrc=mark.dataset.imageSrc;
+            const pages=app.getShiftPhotoCompareMarkPagesFromDataset(mark);
+            help.textContent='位置・枠の大きさ・回転・反転・透明度はそのままです。画像内の切り抜きや拡大はリセットします。'+
+                (pages.length>1?'表示中の'+(Number(oldPage||0)+1)+'ページ目だけを差し替えます。':'');
+            paint();
+        }
+        async function paint(){
+            const n=++frame;
+            apply.disabled=true;before.disabled=!image;choose.disabled=!!pending;
+            if(!scene?.photo?.width)return say('写真を表示してください。');
+            const r=scene.photo,margin=app.photoGuideState(wrap)?.margin;
+            const patch=new Map();
+            if(image&&!before.checked)patch.set(mark,{data:{imageSrc:image.src,originalImageSrc:'',imageZoom:'1',imageOffsetX:'0',imageOffsetY:'0',imageFit:fit.selectedIndex?'fill':''}});
+            try{
+                const result=await scene.render(margin?app.photoMarginFrame(r,margin):r,patch,true,{paper:margin?.color});
+                if(disposed||n!==frame)return;
+                canvas.width=result.width;canvas.height=result.height;canvas.style.setProperty('--pad-ratio',String(result.width/result.height));
+                canvas.getContext('2d').drawImage(result,0,0);
+                if(pending)return;
+                apply.disabled=!image||!valid()||before.checked;
+                say(!image?'新しい画像を貼り付けてください。':before.checked?'変更前を表示中です。チェックを外すと差し替え後に戻ります。':
+                    image.width+' × '+image.height+' px　見本を確認してから確定します。');
+            }catch{if(n===frame&&!disposed)say('見本を表示できませんでした。もう一度画像を選んでください。');}
+        }
+        async function read(getBlob){
+            const n=++request;
+            frame++;apply.disabled=choose.disabled=pending=true;before.checked=false;image=null;
+            say('画像を読み込んでいます…');
+            let error;
+            try{
+                const blob=await getBlob();
+                if(!imageBlob(blob))error='画像をコピーしてから貼り付けてください。';
+                else{
+                    const next=await app.optimizeShiftPhotoCompareImageBlob(blob);
+                    if(next?.src&&next.width&&next.height){if(n===request)image=next;}
+                    else error='画像を読み取れませんでした。';
+                }
+            }catch{error='直接読み取れません。枠を押して Ctrl＋V、長押し、またはファイル選択をお使いください。';}
+            if(n!==request||disposed)return;
+            pending=false;await paint();
+            if(n===request&&error&&!disposed){say(error);area.focus({preventScroll:true});}
+        }
+        const receive=e=>{
+            e.preventDefault();e.stopPropagation();
+            const blob=app.photoImageFromPaste(e.clipboardData);
+            read(()=>blob);
+        };
+        dialog.addEventListener('paste',receive,true);
+        file.onchange=()=>{if(file.files[0])read(()=>file.files[0]);};
+        which.onchange=start;before.onchange=fit.onchange=paint;start();
+        return ()=>{disposed=true;request++;frame++;dialog.removeEventListener('paste',receive,true);};
+    };
 
     P.pastePhotoImage = async function (options = {}) {
         const context = this._shiftPhotoCompareContext;

@@ -16,7 +16,7 @@
         region:'範囲ペン', cut:'ハサミ', cross:'交差線', pivot:'支点回転', focus:'集中編集', lengths:'曲線・外周', checks:'点検記録',
         section:'区間の色・太さ', edge:'自動縁取り', parallel:'平行コピー', mirror:'対称描画', sector:'扇形・ドーナツ', chain:'連続寸法',
         layers:'レイヤー管理', similar:'同じ図形を選択', groupEdit:'個別編集', objectHistory:'図形の履歴', recovery:'下書き復旧', triplet:'3点円', attachDim:'寸法の追従', lensMarks:'窓に図形を反映', linked:'図形の連動',
-        convert:'図形を変換', peel:'めくって編集', protect:'部分ロック', repeatEdit:'操作を繰り返す', pull:'線をつまんで修正', pathCopies:'線に沿って複製', gaps:'間隔ガイド', connector:'接続線', rise:'寸法線の引き出し', replaceText:'文字を一括置換', relations:'連動先を見る', moveOptions:'選択・スクロール', lineType:'線の種類を変換', realDraw:'実寸で作図', renumber:'番号の挿入・振り直し', lensEdit:'窓から編集', margin:'写真の外に説明欄', preflight:'保存前チェック' };
+        convert:'図形を変換', peel:'めくって編集', protect:'部分ロック', repeatEdit:'操作を繰り返す', pull:'線をつまんで修正', pathCopies:'線に沿って複製', gaps:'間隔ガイド', connector:'接続線', rise:'寸法線の引き出し', replaceText:'文字を一括置換', relations:'連動先を見る', moveOptions:'選択・スクロール', lineType:'線の種類を変換', realDraw:'実寸で作図', renumber:'番号の挿入・振り直し', lensEdit:'窓から編集', margin:'写真の外に説明欄', scaleBar:'縮尺バー', realSize:'図形の実寸変更', replaceImage:'貼り付け画像の差し替え', preflight:'保存前チェック' };
     function node(parent, tag, text, cls) {
         const el = document.createElement(tag);
         if (cls) el.className = cls;
@@ -235,6 +235,9 @@
                 renumber:app.photoRenumberEditor,
                 lensEdit:app.photoLensEditEditor,
                 margin:app.photoMarginEditor,
+                scaleBar:app.photoScaleBarEditor,
+                realSize:app.photoRealSizeEditor,
+                replaceImage:app.photoReplaceImageEditor,
                 preflight:app.photoOutputCheckEditor })[key](ui);
             context.guidePhotoTool?.(ui,key);
         };
@@ -496,11 +499,23 @@
             if(drafts.size)return say('編集中の説明を保存してから開いてください。');
             context.numberLayer=wrap;render('renumber');
         },'notes-renumber');
+        const margin=button(bar,'写真の外に自動配置',()=>{
+            if([...drafts.keys()].some(m=>wrapOf(m)!==wrap))
+                return say('複数の写真の説明を変更中です。「説明を保存」で先に保存してください。');
+            if(drafts.size&&legend&&app.isShiftPhotoCompareMarkLocked(legend))
+                return say('写真上の一覧のロックを解除してください。');
+            context.marginNotes=wrap;
+            context.marginNotesDrafts=new Map(drafts);
+            try{render('margin');}finally{delete context.marginNotesDrafts;delete context.marginNotes;}
+        },'notes-margin');
         let wrap, rows, legend;
         function show() {
             wrap = layers[+scope.value];
             legend = wrap.querySelector(markSelector + '[data-number-legend="1"]');
-            embed.checked = true;
+            margin.hidden=wrap===global;
+            const side=app.photoGuideState(wrap)?.margin?.legend;
+            margin.textContent=side?'外側の一覧を設定':'写真の外に自動配置';
+            embed.checked = !!legend||!side;
             embed.disabled = !!legend;
             embed.nextElementSibling.textContent = legend ? '配置済みの一覧も更新' : '一覧を写真にも配置';
             list.replaceChildren();

@@ -35,9 +35,13 @@
             out.circleReading = d.circleReading;
         const link = this.photoReadDependency?.(d);
         if (link) out.editLink = JSON.stringify(link);
+        const held=link&&this.photoReadHeldLink?.(d);
+        if(held)out.heldLink=JSON.stringify(held);
         if (+d.lensZoom && d.lensSources) {
             const list = this.photoReadLensSources?.(d.lensSources);
             if (list?.length) out.lensSources = JSON.stringify(list);
+            const track=this.photoReadLensFollow?.(d);
+            if(track)out.lensFollow=JSON.stringify(track);
         }
         return out;
     };

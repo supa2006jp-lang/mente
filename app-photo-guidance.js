@@ -45,8 +45,9 @@
                 if(d.shapeVertices)add('vertices');
                 add('protect','similar');
             }else if(['text','callout','boxedText'].includes(d.mode))add('replaceText','leaders','margin');
-            else if(d.mode==='image')add('crop','layout');
+            else if(d.mode==='image')add('replaceImage','crop','layout');
         }
+        if(options.realSize&&!options.locked)out.unshift('realSize');
         if(options.linked)out.splice(Math.min(1,out.length),0,'relations');
         if(options.multiplePhotos)add('copy');
         add('layers','objectHistory','preflight');
@@ -88,7 +89,7 @@
                 else if(link)edit(link.from,link.kind==='mirror'?'対称描画':'平行コピー');
                 const conn=d.connector&&this.photoReadConnector(d);
                 if(conn){edit(conn.a[0],'接続線');edit(conn.b[0],'接続線');}
-                if(d.lensSources)for(const id of this.photoReadLensSources(d.lensSources))edit(id,'拡大窓の元図形');
+                if(d.lensSources)for(const id of this.photoReadLensSources(d.lensSources))edit(id,this.photoReadLensFollow?.(d)?.[0]===id?'拡大窓の自動追尾':'拡大窓の元図形');
                 if(d.wireLinks)for(const wire of this.photoWireLinks(d.wireLinks))ref('wireId',wire.to,'交差線');
                 ref('leaderId',d.leaderFor,'引き出し矢印');
                 ref('shapeId',d.arrowTarget,'矢印の先端');
@@ -117,6 +118,13 @@
         const {app,overlay,selected,body,hint,button,node,photoName,row,wrapOf,close,context}=ui;
         const layers=collect(overlay),peers=app.photoRelatedMarks(layers,selected);
         const panel=row(body),show=ui.check(panel,'選択時に連動する図形を光らせる',context.showRelated!==false);
+        if(selected.length&&peers.length){
+            button(panel,'次の移動で変更を確認',()=>{
+                context.reviewNextMove=true;close();app.setShiftPhotoCompareMarkModeDirect('move');
+                app.showShiftPhotoCompareActionMessage('図形をドラッグしてください。移動後に連動先を確認できます。');
+            },'review-next-move');
+            button(panel,'毎回確認する設定',()=>ui.render('moveOptions'),'review-move-options');
+        }
         show.onchange=()=>{
             context.showRelated=show.checked;
             try{localStorage.setItem('photo-related-visible',String(show.checked));}catch{}
@@ -154,7 +162,7 @@
         hint?.after(quick);mini?.prepend(extra);
         let selected=[],pending=0,highlight=[],prior='';
         const title=trigger.title;
-        const short={style:'線・透明度',align:'位置合わせ',sync:'同期拡大',attachDim:'寸法線',gaps:'間隔',objectHistory:'履歴',layers:'レイヤー',pathCopies:'線上複製',redraw:'線の修正',groupEdit:'個別編集',protect:'固定',preflight:'保存前',similar:'類似選択',lineType:'線の変換',renumber:'連番',convert:'変換',replaceText:'文字置換',leaders:'引出線',rise:'引出寸法',section:'区間色',lensMarks:'窓に反映',lensEdit:'窓で編集',margin:'説明欄',copy:'写真複写',linked:'連動'};
+        const short={style:'線・透明度',align:'位置合わせ',sync:'同期拡大',attachDim:'寸法線',gaps:'間隔',objectHistory:'履歴',layers:'レイヤー',pathCopies:'線上複製',redraw:'線の修正',groupEdit:'個別編集',protect:'固定',preflight:'保存前',similar:'類似選択',lineType:'線の変換',realSize:'実寸変更',replaceImage:'差し替え',renumber:'連番',convert:'変換',replaceText:'文字置換',leaders:'引出線',rise:'引出寸法',section:'区間色',lensMarks:'窓に反映',lensEdit:'窓で編集',margin:'説明欄',copy:'写真複写',linked:'連動'};
         try{context.showRelated=localStorage.getItem('photo-related-visible')!=='false';}catch{}
         const clear=()=>{for(const m of highlight)m.classList.remove('pp-linked');highlight=[];};
         function sync(){
@@ -175,6 +183,7 @@
                 cross:valid.length>1&&valid.every(m=>path(m.dataset)&&!app.isShiftPhotoCompareMarkLocked(m)&&
                     !app.normalizeShiftPhotoComparePolylineRegionFills(m.dataset.polylineRegionFills).length&&
                     !app.normalizeShiftPhotoComparePolylineArrowPoints(m.dataset.polylineArrowPoints).length),
+                realSize:valid.length===1&&app.photoCanRedimension?.(valid[0])&&!!app.photoGuideState(scope(valid[0]))?.scale,
                 line:!!app.photoStraightType?.(d),
                 segment:d?.mode!=='polyline'||app.parseShiftPhotoCompareFreehandPoints(d.points).length===2,
                 linked:related.length>0,multiplePhotos:overlay.querySelectorAll('.shift-photo-compare-image-wrap').length>1
@@ -221,14 +230,17 @@
         convert:[['変換する図形','形を変える図形を選びます。'],['@to-rect','上のボタンから新しい形を選びます。'],['内側','枠線または塗りつぶしを選びます。']],
         replaceText:[['検索する文字','変更したい文字を入れます。'],['置き換える文字','新しい文字を入れます。空欄なら削除します。'],['?','置換する項目だけを残します。']],
         lensEdit:[['編集する拡大窓','編集する範囲を選びます。'],['窓の中の元図形','元写真で変更したい印を選びます。'],['#','印をドラッグします。青い点で拡縮、赤い点で回転できます。']],
-        lensMarks:[['図形を反映する拡大窓','拡大窓を選びます。'],['?','窓にも映したい元の印を選びます。'],['#','窓の中の位置を確認します。']],
+        lensMarks:[['図形を反映する拡大窓','拡大窓を選びます。'],['自動追尾する図形','拡大範囲の中心にしたい図形を指定します。窓はそのままの位置に残ります。'],['?','ほかに窓にも映したい元の印を選びます。'],['#','窓の中の位置を確認します。']],
         ink:[['#','窓だけに書く線は、ここをドラッグします。元の印の変更は「窓から編集」を使います。']],
+        scaleBar:[['縮尺バーの写真','バーを載せる写真を選びます。'],['@bar-calibrate','基準がなければ、長さが分かる2点と実寸を設定します。'],['縮尺バーの位置','配置する隅を選びます。写真の四隅を押しても変更できます。'],['目盛りの分割数','目盛りの間隔を指定します。'],['?','指定の長さにしたいときは自動を外して数値と単位を設定します。']],
+        realSize:[['寸法を変える図形','寸法を変更する図形を選びます。'],['変更する単位','mm、cm、mから選びます。'],['@resize-calibrate','基準がなければ写真の寸法基準を設定します。'],['長さ','線の長さを入力します。'],['直径','丸の直径を入力します。'],['幅','幅と高さを入力します。'],['固定する位置','動かさない位置を選びます。見本の黄色い点です。']],
+        replaceImage:[['差し替える画像','交換したい画像を選びます。'],['枠への合わせ方','縦横比を維持するか、枠に合わせて伸ばすかを選びます。'],['差し替え画像の貼り付け先','ここに画像を貼り付けるか、ファイルを選びます。'],['#','位置や回転を確認します。変更前と見比べることもできます。']],
         realDraw:[['作図する形','描く形を選びます。'],['!size','寸法基準の単位で大きさを入力します。'],['#','写真を押して中心を指定します。']],
         renumber:[['番号の操作','途中に挿入するか、欠番を整理するか選びます。'],['挿入する位置','新しい番号を入れる場所を選びます。'],['#','新しい番号を置く位置を押します。']],
         lineType:[['変換する線','向きを保ったまま変える線を選びます。'],['変換後の種類','直線・矢印・両矢印・寸法線を選びます。'],['#','始点と終点を確かめます。']],
-        margin:[['余白の位置','説明を置く辺を選びます。'],['余白の幅 %','写真に対する余白の割合を決めます。'],['?','余白に移すものにチェックします。'],['#','余白内の項目はドラッグして移動します。']],
-        moveOptions:[['範囲選択の判定','囲む方向に合わせるか決めます。'],['?','端での自動スクロールを切り替えます。']],
-        relations:[['?','連動先の強調表示を切り替えます。'],['@related-jump','押すとこの図形に移動します。']],
+        margin:[['余白の位置','説明を置く辺を選びます。'],['余白の幅 %','写真に対する余白の割合を決めます。'],['?','番号一覧はこの辺を専用に使います。説明文や拡大窓は別の辺に置けます。'],['#','余白内の項目はドラッグして移動します。']],
+        moveOptions:[['範囲選択の判定','囲む方向に合わせるか決めます。'],['?','端での自動スクロールを切り替えます。'],['=小さい図形を自動で拡大編集','小さい印を選んだときの拡大編集を切り替えます。'],['=移動後に連動先を確認','ドラッグ後に毎回、他の写真や追尾先の位置を確認します。']],
+        relations:[['?','連動先の強調表示を切り替えます。'],['@review-next-move','次にドラッグして離すと、変更前と変更後を比較できます。'],['@related-jump','押すとこの図形に移動します。']],
         copy:[['コピー先','コピー先の写真を選びます。'],['?','継続して連動する場合はチェックし、項目を選びます。']],
         measure:[['#','2点を押して測ります。実寸には長さの分かる区間を基準にします。']]
     };
@@ -236,6 +248,7 @@
         if(key[0]==='@')return body.querySelector('[data-anno-action="'+key.slice(1)+'"]');
         if(key[0]==='!')return body.querySelector('[data-guide="'+key.slice(1)+'"]');
         if(key==='#')return [...body.querySelectorAll('canvas')].find(visible);
+        if(key[0]==='=')return [...body.querySelectorAll('label.pa-check')].find(el=>el.textContent.trim()===key.slice(1));
         if(key==='?')return [...body.querySelectorAll('label.pa-check')].find(el=>visible(el)&&!el.querySelector(':disabled'));
         return body.querySelector('[aria-label="'+key+'"]');
     };

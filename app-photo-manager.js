@@ -7818,7 +7818,10 @@
             const img = await this.loadShiftPhotoCompareImage(item.src);
             const canvas = document.createElement('canvas');
             const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height));
-            const spec = item.managerMarks?.find(m=>m.mode==='photoGuide'&&m.margin) || item.marks?.find(m=>m.mode==='photoGuide'&&m.margin);
+            const guide = marks => marks?.find(m => m.mode === 'photoGuide' && (m.margin || m.scaleBar));
+        const spec = this.photoSheetOutputGuide
+            ? this.photoSheetOutputGuide(guide(item.marks), guide(item.managerMarks))
+            : guide(item.managerMarks) || guide(item.marks);
             const sheet = this.photoMarginOutput?.(img.naturalWidth || img.width, img.naturalHeight || img.height, maxSide, this.photoMarginSpec?.(spec?.margin));
             canvas.width = sheet?.width || Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
             canvas.height = sheet?.height || Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
@@ -7847,7 +7850,8 @@
                         }
                     }
                 }
-                const marks = await this.photoEffectMarks(ctx, Array.from(projections.keys()), mark => projections.get(mark), sourceImage, output, masks);
+                if (!global) this.paintPhotoSheetGuides?.(ctx,output,spec,Array.from(projections.keys()));
+            const marks = await this.photoEffectMarks(ctx, Array.from(projections.keys()), mark => projections.get(mark), sourceImage, output, masks);
                 for (const mark of marks) await this.drawShiftPhotoCompareLayerMark(ctx, mark, projections.get(mark));
             };
             await drawLayers([item.marks, item.managerMarks], item, false);
