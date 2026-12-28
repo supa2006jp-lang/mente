@@ -587,13 +587,23 @@
         return late.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
     }
 
-    updateTelop(deliveries) {
+    getCalendarOverdueTodos(days = this.indexCalendarTodos?.() || new Map()) {
+        const late = [];
+        for (const entries of days.values()) {
+            for (const entry of entries) if (entry.late) late.push(entry);
+        }
+        return late.sort((a, b) => a.date.localeCompare(b.date));
+    }
+
+    updateTelop(deliveries, todoDays) {
         const text = document.getElementById('cal-telop-text');
         const button = document.getElementById('cal-telop-container');
         const arrivals = document.getElementById('cal-overdue-deliveries');
         if (!text || !button) return;
         const groups = this.getCalendarOverdueGroups();
-        const count = groups.reduce((sum, group) => sum + group.dates.length, 0);
+        const tasks = groups.reduce((sum, group) => sum + group.dates.length, 0);
+        const todos = this.getCalendarOverdueTodos(todoDays);
+        const count = tasks + todos.length;
         const late = arrivals ? this.getCalendarOverdueDeliveries(deliveries) : [];
         const showCount = (control, label, number, first, caption, kind) => {
             control.title = caption + '\n' + first;
@@ -607,14 +617,20 @@
         button.hidden = !count && !!late.length;
         if (count) {
             button.classList.remove('all-clear');
-            const { machine, task, dates } = groups[0];
-            const first = [dates[0].replaceAll('-', '/'), machine?.model || machine?.name, task.content].filter(Boolean).join(' ');
-            showCount(button, '期限切れ', count, first, '昨日までの未完了を表示（全期間）', 'plan');
+            const { machine, task, dates } = groups[0] || {};
+            const todo = todos[0];
+            const first = todo && (!dates || todo.date < dates[0])
+                ? [todo.date.replaceAll('-', '/'), todo.time, 'ToDo', todo.title].filter(Boolean).join(' ')
+                : [dates[0].replaceAll('-', '/'), machine?.model || machine?.name, task.content].filter(Boolean).join(' ');
+            const caption = todos.length ? `メンテ ${tasks}件・ToDo ${todos.length}件（全期間）` : '昨日までの未完了を表示（全期間）';
+            const kind = !todos.length ? 'plan' : !tasks ? 'todo' : late.length ? 'due' : 'all';
+            showCount(button, '期限切れ', count, first, caption, kind);
         } else {
-            button.title = '昨日までの未完了はありません';
+            button.title = this.calendarShowTodos === false ? 'メンテの期限切れはありません（ToDo非表示）' : 'メンテ・ToDoの期限切れはありません';
             button.classList.add('all-clear');
             button.removeAttribute?.('aria-label');
-            text.innerHTML = '<i class="fa-solid fa-circle-check" aria-hidden="true"></i> 期限切れなし'
+            text.innerHTML = '<i class="fa-solid fa-circle-check" aria-hidden="true"></i> '
+                + (this.calendarShowTodos === false ? 'メンテ期限切れなし' : '期限切れなし')
                 + '<span class="sr-only">未完了の定期メンテナンスはありません</span>';
             button.onclick = null;
         }
@@ -637,6 +653,9 @@
         for (const { task, machine, dates } of this.getCalendarOverdueGroups(this.buildCalendarRenderCache())) {
             for (const date of dates) rows.push({ kind: 'plan', date, task, machine });
         }
+        for (const todo of this.getCalendarOverdueTodos()) {
+            rows.push({ kind: 'todo', date: todo.date, todo });
+        }
         for (const delivery of this.getCalendarOverdueDeliveries()) {
             rows.push({ kind: 'delivery', date: delivery.dueDate, delivery });
         }
@@ -647,7 +666,7 @@
     calendarOverdueEntry(row) {
         if (!row.entry) {
             row.entry = this.calendarAgendaEntries(row.date, row.task ? [row.task] : [],
-                row.delivery ? [row.delivery] : [], [], '', () => row.machine)[0];
+                row.delivery ? [row.delivery] : [], [], '', () => row.machine, undefined, row.todo ? [row.todo] : [])[0];
         }
         return row.entry;
     }
@@ -662,7 +681,8 @@
         openDate.textContent = date.replaceAll('-', '/');
         openDate.title = this.calendarDayLabel(date) + 'をカレンダーで表示';
         const lag = document.createElement('span');
-        lag.textContent = (today - this.parseTaskScheduleDate(date)) / 86400000 + '日超過';
+        const daysLate = (today - this.parseTaskScheduleDate(date)) / 86400000;
+        lag.textContent = row.todo && daysLate === 0 ? '本日・時刻超過' : daysLate + '日超過';
         openDate.append(lag);
         openDate.setAttribute('aria-label', openDate.title + '、' + lag.textContent);
         openDate.onclick = () => {
@@ -680,7 +700,15 @@
         info.textContent = entry.info;
         description.append(label, name, info);
         item.append(openDate, description);
-        if (task) {
+        if (row.todo) {
+            name.textContent = entry.name;
+            const open = document.createElement('button');
+            open.className = 'secondary-btn';
+            open.type = 'button';
+            open.textContent = 'ToDoを開く';
+            open.onclick = () => finish(item, row);
+            item.append(open);
+        } else if (task) {
             name.textContent = entry.name;
             label.after(info);
             const report = document.createElement('button');
@@ -710,6 +738,7 @@
         const line = this.calLineFilter;
         const current = () => this.currentView === 'calendar' && department === store.data.currentDepartmentId && line === this.calLineFilter;
         const labels = { all: 'すべて', plan: 'メンテ', delivery: '入荷' };
+        if (this.calendarShowTodos !== false) labels.todo = 'ToDo';
         let rows = this.getCalendarOverdueRows();
         let newest = previous?.newest || false;
         this.openModal('calendar-overdue', '期限切れ・納期超過');
@@ -718,7 +747,7 @@
         tools.className = 'calendar-agenda-tools calendar-overdue-tools';
         tools.innerHTML = `
             <div class="calendar-agenda-search">
-                <input type="search" placeholder="設備・部品・発注者・注文番号・日付など" aria-label="期限切れ・納期超過を検索">
+                <input type="search" placeholder="設備・部品・ToDo・担当者・注文番号など" aria-label="期限切れ・納期超過を検索">
                 <button type="button" class="calendar-agenda-reset">条件クリア</button>
             </div>
             <div class="calendar-agenda-kinds" role="group" aria-label="表示する種類と並び順">
@@ -734,7 +763,7 @@
         const sort = tools.querySelector('.calendar-overdue-sort');
         const kinds = tools.querySelectorAll('[data-kind]');
         const status = tools.querySelector('[role="status"]');
-        tools.querySelector('.calendar-agenda-scope span').textContent = this.calendarLineCaption() + '・昨日までの全期間（入荷は部署共通）';
+        tools.querySelector('.calendar-agenda-scope span').textContent = this.calendarLineCaption() + (labels.todo ? '・全期間（入荷・ToDoは部署共通）' : '・昨日までの全期間（入荷は部署共通）');
         const list = document.createElement('div');
         list.className = 'calendar-overdue-list';
         const empty = document.createElement('p');
@@ -745,7 +774,7 @@
         body.append(list, empty, more);
 
         // An id alone does not distinguish machines, recurring dates or split deliveries.
-        const key = row => JSON.stringify([row.kind, row.date, row.task?.machineId, row.task?.id ?? row.delivery?.order.id]);
+        const key = row => JSON.stringify([row.kind, row.date, row.task?.machineId, row.task?.id ?? row.delivery?.order.id ?? row.todo?.todo.id]);
         let matches = [];
         let today = this.getLocalDateString();
         const remember = item => {
@@ -753,9 +782,12 @@
             return { index, key: index >= 0 ? key(matches[index]) : null, scroll: body.scrollTop,
                 count: list.children.length, newest, query: input.value };
         };
-        const finish = (item, { task, date }) => {
+        const finish = (item, { task, date, todo }) => {
             if (!current()) return;
             const saved = remember(item);
+            if (todo) return this.openCalendarTodo(todo, () => {
+                if (current()) this.openCalendarOverdueList(kind, saved);
+            });
             body.resumeCalendarDay = () => {
                 if (current()) this.openCalendarOverdueList(kind, saved);
             };
@@ -768,17 +800,18 @@
         const render = saved => {
             const words = this.calendarAgendaWords(input.value);
             const test = this.calendarAgendaFilter(input.value);
-            const totals = { all: 0, plan: 0, delivery: 0 };
+            const totals = { all: 0, plan: 0, delivery: 0, todo: 0 };
             matches = rows.filter(row => {
                 if (words.length && !test(this.calendarOverdueEntry(row), row.date)) return false;
                 totals.all++;
                 totals[row.kind]++;
-                return kind === 'all' || kind === row.kind;
+                return kind === 'all' || kind === row.kind || (kind === 'due' && row.kind !== 'delivery');
             });
             if (newest) matches.reverse();
             for (const button of kinds) {
                 button.querySelector('b').textContent = totals[button.dataset.kind];
-                button.setAttribute('aria-pressed', String(button.dataset.kind === kind));
+                const active = kind === 'due' ? ['plan', 'todo'].includes(button.dataset.kind) : button.dataset.kind === kind;
+                button.setAttribute('aria-pressed', String(active));
             }
             sort.textContent = newest ? '新しい順' : '古い順';
             reset.disabled = !input.value && kind === 'all' && !newest;
@@ -786,6 +819,8 @@
             empty.hidden = matches.length > 0;
             empty.textContent = !rows.length ? '期限切れ・納期超過はありません。'
                 : words.length ? '条件に合う項目がありません。'
+                : kind === 'todo' ? '期限切れのToDoはありません。'
+                : kind === 'due' ? '期限切れのメンテ・ToDoはありません。'
                 : kind === 'plan' ? '期限切れのメンテナンスはありません。' : '納期を過ぎた入荷予定はありません。';
             list.replaceChildren();
             const midnight = this.parseTaskScheduleDate(today);
@@ -822,7 +857,7 @@
             render(saved);
         };
         body.refreshCalendarDay = () => {
-            if (!current() || !body.isConnected || body.closest('#modal-overlay.hidden') || today === this.getLocalDateString()) return;
+            if (!current() || !body.isConnected || body.closest('#modal-overlay.hidden')) return;
             const dialog = document.querySelector('dialog[open]');
             if (dialog) {
                 dialog.addEventListener('close', body.refreshCalendarDay, { once: true });

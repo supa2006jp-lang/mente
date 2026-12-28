@@ -444,9 +444,12 @@
                 const record = (store.activeData.history || []).find(h => String(h.id) === String(hId));
                 if (!record || store.isGuideArchived(record.id)) throw new Error('対象の手順書が見つかりません。');
                 if (!record.guide || typeof record.guide === 'string') record.guide = { text: record.guide || '', author: '', photos: [] };
-                record.guide.title = String(title || '').trim();
-                record.guide.updatedAt = new Date().toISOString();
-                record.guide.changeNote = changeNote;
+                const nextTitle = String(title || '').trim();
+                if (record.guide.title !== nextTitle) {
+                    record.guide = this.prepareGuideWrite(record, {
+                        ...record.guide, title: nextTitle, updatedAt: new Date().toISOString(), changeNote
+                    });
+                }
                 return record;
             });
         } catch (error) {
@@ -615,55 +618,36 @@
 
         const guideLineVal = guideLineEl?.value || 'all';
 
-        // 1. Generate Tags
-        const tagFrequency = Object.create(null);
-        historyWithGuide.forEach(h => {
-            this.getGuideTags(h.guide).forEach(t => {
-                tagFrequency[t] = (tagFrequency[t] || 0) + 1;
-            });
-        });
-        let sortedTags = Object.entries(tagFrequency).sort((a,b) => b[1] - a[1]);
-        if (normQuery) {
-            const terms = normQuery.split(/[\s　]+/).filter(Boolean);
-            sortedTags = sortedTags.filter(([tag]) => {
-                const nt = MaintenanceStore.toHalfWidthLower(tag);
-                return terms.every(t => nt.includes(t));
-            });
+        // Count the documents each tag would show for the selected line and current search.
+        const terms = (normQuery || '').split(/[\s　]+/).filter(Boolean);
+        const tagFrequency = new Map();
+        const filteredResult = [];
+        let matchingCount = 0;
+        for (const h of historyWithGuide) {
+            if (guideLineVal === 'COMMON_ONLY' ? h.machineId !== 'COMMON' :
+                guideLineVal !== 'all' && guideLine(h) !== guideLineVal) continue;
+            const tags = new Set(this.getGuideTags(h.guide).map(tag => tag.trim()).filter(Boolean));
+            if (terms.length) {
+                const machine = this.getHistoryMachineFromMap(h, machinesById, owners);
+                const queryText = [this.getGuideDisplayTitle(h), h.guide.text, h.guide.author, ...tags,
+                    machine?.name, machine?.model, h.cause, h.notes].join(' ');
+                const normalized = MaintenanceStore.toHalfWidthLower(queryText.toLowerCase());
+                if (!terms.every(term => normalized.includes(term))) continue;
+            }
+            matchingCount++;
+            for (const tag of tags) tagFrequency.set(tag, (tagFrequency.get(tag) || 0) + 1);
+            if (!this.guideTagFilter || tags.has(this.guideTagFilter)) filteredResult.push(h);
         }
-
+        if (this.guideTagFilter && !tagFrequency.has(this.guideTagFilter)) tagFrequency.set(this.guideTagFilter, 0);
+        const sortedTags = [...tagFrequency].sort((a, b) => b[1] - a[1]);
         tagCloud.innerHTML = `
-            <button class="tag-badge ${!this.guideTagFilter ? 'active' : ''}" onclick="app.guideTagFilter=null; app.renderGuides()">全て</button>
+            <button class="tag-badge ${!this.guideTagFilter ? 'active' : ''}" aria-pressed="${!this.guideTagFilter}" onclick="app.guideTagFilter=null; app.renderGuides()">全て (${matchingCount})</button>
             ${sortedTags.map(([tag, count]) => `
-                <button class="tag-badge ${this.guideTagFilter === tag ? 'active' : ''}" data-guide-tag="${this.escapeHtml(tag)}" onclick="app.guideTagFilter=this.dataset.guideTag; app.renderGuides()">
-                    ${this.escapeHtml(tag)} <span style="opacity:0.6; margin-left:2px; font-weight:400;">(${count})</span>
+                <button class="tag-badge ${this.guideTagFilter === tag ? 'active' : ''}" aria-pressed="${this.guideTagFilter === tag}" data-guide-tag="${this.escapeHtml(tag)}" onclick="app.guideTagFilter=app.guideTagFilter===this.dataset.guideTag?null:this.dataset.guideTag; app.renderGuides()">
+                    ${this.escapeHtml(tag)} <span style="opacity:0.8; margin-left:2px;">(${count})</span>
                 </button>
             `).join('')}
         `;
-
-        // 2. Filter Guides
-        const filteredResult = historyWithGuide.filter(h => {
-            // Line Filter
-            if (guideLineVal === 'COMMON_ONLY') {
-                if (h.machineId !== 'COMMON') return false;
-            } else if (guideLineVal !== 'all') {
-                if (guideLine(h) !== guideLineVal) return false;
-            }
-
-            // Tag Filter
-            const tags = this.getGuideTags(h.guide);
-            if (this.guideTagFilter && !tags.includes(this.guideTagFilter)) return false;
-
-            // Search Filter
-            if (normQuery) {
-                const terms = normQuery.split(/[\s　]+/).filter(Boolean);
-                const machine = this.getHistoryMachineFromMap(h, machinesById, owners);
-                const title = this.getGuideDisplayTitle(h);
-                const searchStr = `${title} ${h.guide.text || ''} ${h.guide.author || ''} ${tags.join(' ')} ${machine?.name || ''} ${machine?.model || ''} ${h.cause || ''} ${h.notes || ''}`.toLowerCase();
-                const normSearch = MaintenanceStore.toHalfWidthLower(searchStr);
-                return terms.every(t => normSearch.includes(t));
-            }
-            return true;
-        });
 
         // 3. Render
         this._guideCoverObserver?.disconnect();

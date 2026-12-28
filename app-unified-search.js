@@ -383,7 +383,7 @@
         return {
             query,
             period,
-            orderBasis: this.orderSearchBasis(), guideBasis: this.guideSearchBasis(),
+            orderBasis: this.orderSearchBasis(), guideBasis: this.guideSearchBasis(), todoBasis: this.todoSearchBasis(),
             unopened: !!document.getElementById('search-unopened-only')?.checked,
             types: this.getUnifiedSearchTargetTypes(),
             activeTab: document.querySelector('.notebook-search-tabs button.active')?.dataset.searchTab || 'all',
@@ -640,7 +640,7 @@
         this.openEquipmentWorkspace(hit.id);
     }
 
-    collectUnifiedSearchResults(query, period = 'all', orderBasis = this.orderSearchBasis(), guideBasis = this.guideSearchBasis()) {
+    collectUnifiedSearchResults(query, period = 'all', orderBasis = this.orderSearchBasis(), guideBasis = this.guideSearchBasis(), todoBasis = this.todoSearchBasis()) {
         const terms = this.getSearchTerms(query);
         const historyTerms = this.getHistorySearchTerms(query);
         const results = this.collectPartSearchResults(query, period);
@@ -813,8 +813,23 @@
         const now = new Date();
         (store.activeData.localTodos || []).forEach(todo => {
             const deadline = this.getKanbanDeadline(todo);
-            const date = deadline.date || japanSearchDate(todo.completedAt) || japanSearchDate(todo.updatedAt) || japanSearchDate(todo.createdAt);
-            if (!this.matchesNotebookSearchPeriod(date, period, todoRange)) return;
+            const stamp = todo.completedAt;
+            const valid = typeof stamp === 'string' && /^\d{4}-\d{2}-\d{2}/.test(stamp)
+                ? MaintenanceStore.validOrderDay(stamp.slice(0, 10)) : typeof stamp === 'number' && Number.isFinite(stamp) && stamp > 0;
+            const completedDate = valid ? japanSearchDate(stamp) : '';
+            const completed = (todo.status === 'done' || (!todo.status && todo.done !== false)) ? completedDate : '';
+            // Keep the legacy deadline-first fallback for old presets. Explicit filters require that date to exist.
+            const fallback = deadline.date || completedDate || japanSearchDate(todo.updatedAt) || japanSearchDate(todo.createdAt);
+            const within = day => !!day && this.matchesNotebookSearchPeriod(day, period, todoRange);
+            let date = fallback;
+            if (todoBasis === 'deadline') date = deadline.date;
+            if (todoBasis === 'completed') date = completed;
+            if (todoBasis === 'either') date = within(deadline.date) && (!within(completed) || deadline.date >= completed) ? deadline.date : completed;
+            if ((!date && todoBasis !== 'priority') || !this.matchesNotebookSearchPeriod(date, period, todoRange)) return;
+            const dateLabel = !date ? '' : date === completed && (todoBasis === 'completed' || date !== deadline.date)
+                ? '完了日' : date === deadline.date ? '期限日' : date === japanSearchDate(todo.updatedAt) ? '更新日' : date === japanSearchDate(todo.createdAt) ? '登録日' : '';
+            const otherDate = dateLabel === '完了日' && deadline.date ? '期限日 ' + deadline.date
+                : dateLabel === '期限日' && completed ? '完了日 ' + completed : '';
             const { names, everyone, needsReissue } = this.getKanbanTodoAssignment(todo);
             const assigned = everyone ? '全員' : names.join(' ');
             const assigneeTerms = everyone && todo.isRequest ? [assigned, ...names].join(' ') : assigned;
@@ -827,7 +842,8 @@
                 overdue ? '期限超過' : '', todo.archived ? 'アーカイブ' : ''].join(' ');
             const typeWords = todo.isRequest ? 'ToDo タスク 依頼 依頼事項' : 'ToDo タスク';
             const comment = String(todo.completionComment || '').trim();
-            const searchable = `${date} ${typeWords} ${stateWords} ${todo.title || ''} ${todo.description || ''} ${assigneeTerms} ${requester} ${deadline.date} ${deadline.time} ${comment}`;
+            const searchable = `${fallback} ${typeWords} ${stateWords} ${todo.title || ''} ${todo.description || ''} ${assigneeTerms} ${requester} ${deadline.date} ${deadline.time} ${comment}`
+                + (completed ? ' 完了日 ' + completed : '');
             if (!this.matchesSearchTerms(searchable, terms.filter(term => !(term === '未完了' && this.isPendingKanbanTodo(todo))))) return;
             const hasCommentHit = value => {
                 const normalized = MaintenanceStore.toHalfWidthLower(value);
@@ -838,7 +854,9 @@
                 ? comment.split(/(?<=[。！？!?])|[\r\n]+/u).find(hasCommentHit) || comment
                 : `${todo.title || ''}\n${todo.description || ''}\n${statusLabel}\n${assigned}\n${requester}`;
             const matchLabels = this.getUnifiedSearchMatchLabels({
-                '日付': date,
+                '日付': fallback,
+                '期限日': deadline.date,
+                '完了日': completed,
                 'タイトル': todo.title,
                 '内容': todo.description,
                 '担当': assigneeTerms,
@@ -851,11 +869,11 @@
                 type: 'todo',
                 resultKey: `todo:${todo.id}`, revision: revisionFor([searchable, todo.priority === 'normal' ? 'medium' : (todo.priority || 'medium')]),
                 typeLabel: todo.isRequest ? 'ToDo依頼' : 'ToDo',
-                date,
+                date, dateLabel,
                 title: todo.title || '無題のToDo',
                 text: todo.description || statusLabel || '詳細なし',
                 snippet: this.getUnifiedSearchSnippet(excerpt, query),
-                sub: `${statusLabel}${assigned ? ` / ${todo.isRequest ? '依頼先' : '担当'}: ${assigned}` : ''}${requester ? ` / 依頼者: ${requester}` : ''}`,
+                sub: `${statusLabel}${otherDate ? ' / ' + otherDate : ''}${assigned ? ` / ${todo.isRequest ? '依頼先' : '担当'}: ${assigned}` : ''}${requester ? ` / 依頼者: ${requester}` : ''}`,
                 matchLabels,
                 openAction: `app.closeModal(); app.openKanbanTodoFromSearch('${this.escapeJs(todo.id)}')`
             });
@@ -1014,7 +1032,9 @@
         const basis = this.orderSearchBasis();
         if (saved?.query === query && saved.period === period && saved.guideBasis) this._guideSearchBasis = saved.guideBasis;
         const guideBasis = this.guideSearchBasis();
-        const results = this.collectUnifiedSearchResults(query, period, basis, guideBasis);
+        if (saved?.query === query && saved.period === period) this._todoSearchBasis = saved.todoBasis;
+        const todoBasis = this.todoSearchBasis();
+        const results = this.collectUnifiedSearchResults(query, period, basis, guideBasis, todoBasis);
         const typeCounts = results.reduce((acc, result) => {
             acc[result.type] = (acc[result.type] || 0) + 1;
             return acc;
@@ -1171,6 +1191,14 @@
                         </select>
                         ${guideBasis === 'updated' ? '<small>更新日の記録ありのみ</small>' : ''}
                     </label>
+                    <label class="order-basis-picker todo-basis-picker">ToDoの期間
+                        <select id="search-results-todo-basis" title="期限日優先では、期限がない場合に完了日・更新日・登録日の順で検索します">
+                            <option value="priority">期限日優先</option>
+                            <option value="deadline">期限日のみ</option>
+                            <option value="completed">完了日のみ</option>
+                            <option value="either">期限日か完了日</option>
+                        </select>
+                    </label>
                     <button type="button" class="secondary-btn unified-search-save-btn" title="検索語・期間・分類・並び順・未確認のみを保存">
                         <i class="fa-solid fa-bookmark" aria-hidden="true"></i> この表示を保存
                     </button>
@@ -1224,6 +1252,12 @@
             guidePicker.onchange = () => {
                 this._guideSearchBasis = guidePicker.value;
                 changeBasis(guidePicker);
+            };
+            const todoPicker = content.querySelector('#search-results-todo-basis');
+            todoPicker.value = todoBasis;
+            todoPicker.onchange = () => {
+                this._todoSearchBasis = todoPicker.value;
+                changeBasis(todoPicker);
             };
             for (const button of content.querySelectorAll('button[data-notebook-result]')) {
                 const result = results[Number(button.dataset.notebookResult)];

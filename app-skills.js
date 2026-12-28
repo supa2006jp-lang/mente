@@ -19,6 +19,24 @@
         return { key, content, machineId };
     }
 
+    transferEditedHistorySkill(original, updated, dept = store.activeData) {
+        if (original.isManualGuide || updated.isManualGuide || this.isPlannedHistory(original) || this.isPlannedHistory(updated)
+            || String(original.machineId) !== String(updated.machineId)) return;
+        const findTask = MaintenanceStore.scheduledTaskLookup(dept.tasks);
+        const keyOf = h => this.getHistorySkillItem(h, findTask).key;
+        const from = keyOf(original), to = keyOf(updated);
+        if (from === to) return;
+        const hasRating = key => Object.values(dept.skillEvaluations || {}).some(row => row && Object.hasOwn(row, key))
+            || dept.skillEvaluationHistory?.some(entry => entry.taskKey === key)
+            || dept.archivedTasks?.includes(key) || dept.deletedSkillKeys?.includes(key);
+        if (!hasRating(from)) return;
+        const shared = key => (dept.history || []).some(h => h !== original && keyOf(h) === key)
+            || (dept.tasks || []).some(task => (task.skillKey || `${task.machineId}__${task.content}`) === key);
+        // A correction must not merge two independently assessed skills or remove a shared rating.
+        if (shared(from) || shared(to) || hasRating(to)) return '評価がほかの作業と重なるため、自動で引き継ぎませんでした。スキルマップを確認してください。';
+        MaintenanceStore.moveSkillKeys(dept, new Set([from]), to);
+    }
+
     getSkillMapData() {
         const history = store.getHistory({}).filter(h => !h.hideFromSkillMap && (h.isManualGuide || h.isFirstTime !== false));
         const machinesById = new Map(store.getMachines(true).map(machine => [String(machine.id), machine]));

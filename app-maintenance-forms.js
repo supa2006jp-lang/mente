@@ -3033,6 +3033,38 @@
         this.renderGuidePhotoPreviews();
     }
 
+    previousGuideSnapshot(record) {
+        const guide = record.guide;
+        const snapshot = this.normalizeGuideRevision(guide);
+        // A rotated attachment can keep its ID while its image and annotations change.
+        snapshot.layers = snapshot.photos.map((photo, i) => {
+            if (!photo.src) return null;
+            const { managerMarks, managerGlobalMarks } = this.getGuidePhotoRenderItem(photo, record.id, i);
+            return { managerMarks, managerGlobalMarks };
+        });
+        return structuredClone(snapshot);
+    }
+
+    prepareGuideWrite(record, next, { draft = false, auto = false, explicitNote = false } = {}) {
+        const old = record.guide;
+        if (draft || !old || typeof old !== 'object') {
+            return { ...next, version: 'v1.0', revisions: [], ...(auto && !draft ? { revisionPending: true } : {}) };
+        }
+        const revisions = old.revisionPending ? (old.revisions || []).slice(-1) : [this.previousGuideSnapshot(record)];
+        if (auto) {
+            return { ...next, revisionPending: true, version: old.version || 'v1.0', revisions };
+        }
+        const { revisionPending, pendingChangeNote, ...body } = next;
+        // Clicking Save on an unchanged document must not consume its single undo slot.
+        if (!old.revisionPending && !explicitNote) {
+            const lhs = this.normalizeGuideRevision(old);
+            const rhs = this.normalizeGuideRevision(body);
+            const fields = ['title', 'text', 'html', 'author', 'tags', 'fontSize', 'photos'];
+            if (fields.every(k => JSON.stringify(lhs[k]) === JSON.stringify(rhs[k]))) return old;
+        }
+        return { ...body, version: `v${this.getNextGuideVersion(old).toFixed(1)}`, revisions };
+    }
+
     getGuideDraftFromModal(record, field) {
         const draft = field.dataset.draft === 'true';
         const oldGuide = record.guide || {};
@@ -3046,7 +3078,8 @@
         const tags = tagsInput !== undefined
             ? tagsInput.split(/[,，、\s]+/).map(tag => tag.trim()).filter(Boolean)
             : (Array.isArray(oldGuide.tags) ? oldGuide.tags : []);
-        return {
+        const changeNote = document.getElementById('g-change-note')?.value || '';
+        return this.prepareGuideWrite(record, {
             ...oldGuide,
             title,
             text,
@@ -3057,9 +3090,9 @@
             photos: (this._tempPhotos || []).map(photo => this.normalizeGuidePhoto(photo)).filter(photo => photo.src || photo.videoId),
             version: oldGuide.version || 'v1.0',
             updatedAt: new Date().toISOString(),
-            changeNote: draft ? document.getElementById('g-change-note')?.value || '' : oldGuide.changeNote || '自動保存',
-            revisions: []
-        };
+            changeNote: draft ? changeNote : oldGuide.changeNote || '自動保存',
+            ...(!draft ? { pendingChangeNote: changeNote } : {})
+        }, { draft, auto: true });
     }
 
     autoSaveGuideDraftFromModal() {
@@ -5336,6 +5369,7 @@
         } else if (type === 'edit-history') {
             const hId = document.getElementById('e-h-id').value;
             let unverifiedStock = [];
+            let skillWarning;
             const machineId = document.getElementById('e-machine-id').value;
             const lineNo = document.getElementById('e-line-no').value;
             const date = document.getElementById('e-date').value;
@@ -5403,6 +5437,10 @@
                         updated.isDokatei = isDokatei;
                         updated.isNonProductionStop = isNonProductionStop;
                     }
+                    if (sameMachine && !wasPlanned && (store.activeData.skillEvaluations || store.activeData.skillEvaluationHistory?.length
+                        || store.activeData.archivedTasks?.length || store.activeData.deletedSkillKeys?.length)) {
+                        skillWarning = this.transferEditedHistorySkill(oldRecord, updated);
+                    }
                     store.activeData.history[index] = updated;
 
                     // Update Master Category (Sync back)
@@ -5423,6 +5461,8 @@
             this.renderDashboard();
             if (this.currentView === 'machines') this.renderMachines();
             this._tempPhotos = [];
+            if (this.currentView === 'workers') this.renderWorkers();
+            if (skillWarning) this.showToast?.(skillWarning, 'warning');
             if (unverifiedStock.length) this.showToast?.(`単位を訂正しました。「${unverifiedStock.join('、')}」には元の出庫記録がないため、現在庫を実数と照合してください。`, 'warning');
         } else if (type === 'guide') {
             const field = document.getElementById('g-h-id');
@@ -5442,21 +5482,17 @@
                 const records = draft ? dept.manualGuideDrafts : dept.history;
                 const record = records?.find(h => String(h.id) === hId);
                 if (!record || (draft && dept.history.some(h => String(h.id) === hId))) throw new Error('対象の手順書が変わりました。一覧を開き直してください。');
-                const oldGuide = draft ? null : record.guide;
-                const version = oldGuide ? `v${this.getNextGuideVersion(oldGuide).toFixed(1)}` : 'v1.0';
-                record.guide = {
+                record.guide = this.prepareGuideWrite(record, {
                     title,
                     text,
                     html,
                     author,
                     tags,
                     fontSize,
-                    version,
                     updatedAt: new Date().toISOString(),
                     changeNote,
                     photos: (this._tempPhotos || []).map(photo => this.normalizeGuidePhoto(photo)).filter(photo => photo.src || photo.videoId),
-                    revisions: []
-                };
+                }, { draft, explicitNote: !!document.getElementById('g-change-note')?.value.trim() });
                 if (draft) {
                     record.isManualGuide = true;
                     dept.history.push(record);
@@ -5722,6 +5758,7 @@
             content.innerHTML = `
                 <input type="hidden" id="g-h-id" value="${this.escapeHtml(hId)}" data-department="${this.escapeHtml(store.data.currentDepartmentId)}" data-draft="${!!draft}">
                 ${draft ? '<p class="storage-duplicate-note">下書きは自動保存されます。「手順書を登録」で手順書一覧に追加します。</p>' : ''}
+                ${!draft && h.guide ? '<p class="storage-duplicate-note">編集中も自動保存します。「変更ログ」から直前の確定版に戻せます。</p>' : ''}
                 ${isRef ? `
                 <div style="background:var(--secondary-light); color:var(--secondary); padding:10px 16px; border-radius:8px; margin-bottom:12px; font-size:0.75rem; border:1px solid var(--secondary); font-weight:800;">
                     <i class="fa-solid fa-circle-info"></i> 過去の同一作業から手順書を自動参照しています。今回用に編集して保存できます。
@@ -5811,7 +5848,7 @@
 
                         <div class="form-group">
                             <label for="g-change-note">今回の変更内容</label>
-                            <input type="text" id="g-change-note" value="${this.escapeHtml(draft ? (draft.guide?.changeNote || '') : '')}" placeholder="例: 写真を追加、注意点を追記、手順2を修正">
+                            <input type="text" id="g-change-note" value="${this.escapeHtml(draft ? (draft.guide?.changeNote || '') : (isRef ? '' : guide.pendingChangeNote || ''))}" placeholder="例: 写真を追加、注意点を追記、手順2を修正">
                         </div>
                     </div>
 
@@ -5837,10 +5874,8 @@
             const photoIn = document.getElementById('g-photos');
             photoIn.onchange = () => this.attachGuidePhotos(photoIn);
 
-            if (draft) {
-                document.getElementById('modal-save-btn').textContent = '手順書を登録';
-                document.getElementById('g-change-note').addEventListener('input', () => this.autoSaveGuideDraftFromModal());
-            }
+            if (draft) document.getElementById('modal-save-btn').textContent = '手順書を登録';
+            document.getElementById('g-change-note').addEventListener('input', () => this.autoSaveGuideDraftFromModal());
 
             // Add Print button to footer
             const footer = document.querySelector('.modal-footer');
@@ -6179,10 +6214,10 @@
             updatedAt: revision?.updatedAt || '',
             title: String(revision?.title || '').trim(),
             author: revision?.author || '',
-            changeNote: revision?.changeNote || '',
+            changeNote: revision?.pendingChangeNote?.trim() || revision?.changeNote || '',
             text: revision?.text || '',
             html: this.sanitizeGuideRichHtml(revision?.html || this.getGuideRichHtmlFromText(revision?.text || '')),
-            tags: Array.isArray(revision?.tags) ? revision.tags : [],
+            tags: this.getGuideTags(revision || {}),
             photos: Array.isArray(revision?.photos) ? revision.photos.map(photo => this.normalizeGuidePhoto(photo)) : [],
             fontSize: this.getGuideFontSize(revision)
         };
@@ -6194,10 +6229,12 @@
         const current = this.normalizeGuideRevision({
             ...h.guide,
             version: this.getGuideVersionLabel(h.guide),
-            changeNote: '現在の版'
+            changeNote: h.guide.revisionPending ? (h.guide.pendingChangeNote?.trim() || '自動保存') : h.guide.changeNote
         });
-        const revisions = [...(h.guide.revisions || []).map(r => this.normalizeGuideRevision(r)), current]
-            .sort((a, b) => this.getGuideVersionNumber({ version: b.version }) - this.getGuideVersionNumber({ version: a.version }));
+        const editing = !!h.guide.revisionPending;
+        const previous = (h.guide.revisions || []).map(r => this.normalizeGuideRevision(r))
+            .sort((a, b) => this.getGuideVersionNumber(b) - this.getGuideVersionNumber(a));
+        const revisions = [current, ...previous];
 
         this.openModal('guide-version-history', '手順書の変更ログ', () => {
             const content = document.getElementById('modal-content');
@@ -6206,7 +6243,7 @@
                     ${revisions.length <= 1 ? `
                         <div class="storage-duplicate-note">
                             <i class="fa-solid fa-circle-info"></i>
-                            容量を抑えるため、古い手順書バージョンは保存しない設定です。現在の最新版だけを保持しています。
+                            まだ戻せる版がありません。登録済みの手順書を編集すると、直前の確定版を1件残します。
                         </div>
                     ` : ''}
                     ${revisions.map((rev, idx) => {
@@ -6214,9 +6251,9 @@
                         return `
                             <article class="guide-version-card ${isCurrent ? 'current' : ''}">
                                 <div class="guide-version-card-head">
-                                    <span>${this.escapeHtml(rev.version)}</span>
+                                    <span>${isCurrent && editing ? '編集中' : this.escapeHtml(rev.version)}</span>
                                     <b>${this.escapeHtml(this.getGuideUpdateDateLabel(rev.updatedAt))}</b>
-                                    ${isCurrent ? '<em>現在</em>' : ''}
+                                    <em>${isCurrent ? (editing ? '自動保存' : '現在') : idx === 1 ? '直前の版' : '以前の版'}</em>
                                 </div>
                                 <div class="guide-version-meta">
                                     更新者: ${this.escapeHtml(rev.author || '不明')} / 変更内容: ${this.escapeHtml(rev.changeNote || '未入力')}
@@ -6235,6 +6272,15 @@
             `;
             const saveBtn = document.getElementById('modal-save-btn');
             if (saveBtn) saveBtn.style.display = 'none';
+            const back = document.querySelector('#modal-container .modal-footer .secondary-btn');
+            const department = store.data.currentDepartmentId;
+            if (back) {
+                back.textContent = '手順書に戻る';
+                back.onclick = () => {
+                    if (store.data.currentDepartmentId === department) this.openGuideModal(hId);
+                    else this.closeModal();
+                };
+            }
         });
     }
 
@@ -6243,7 +6289,7 @@
         if (!h?.guide) return;
         const target = (h.guide.revisions || []).find(r => String(r.version) === String(version));
         if (!target) return alert('指定した版が見つかりません。');
-        if (!confirm(`${version} の内容へ戻しますか？\n容量を抑えるため、現在の内容は古い版として保存しません。`)) return;
+        if (!confirm(`${version} の内容へ戻しますか？\n現在の内容は直前の版として1件残すので、変更ログから戻せます。`)) return;
 
         const department = store.data.currentDepartmentId;
         try {
@@ -6253,15 +6299,27 @@
                 if (store.data.currentDepartmentId !== department || !current?.revisions?.includes(target)) {
                     throw new Error('手順書が更新されました。変更ログを開き直してください。');
                 }
+                const before = this.previousGuideSnapshot(record);
                 const restored = this.normalizeGuideRevision(target);
+                restored.photos.forEach((photo, i) => {
+                    const saved = target.layers?.[i];
+                    if (!saved || !photo.src) return;
+                    const id = this.getGuidePhotoManagerId(record.id, photo, i);
+                    // Preserve live annotations for an unchanged image. Restore them with a rotated or removed image.
+                    if (before.photos.some((item, j) => item.src === photo.src && this.getGuidePhotoManagerId(record.id, item, j) === id)) return;
+                    for (const [table, list] of [['photoManagerOverlays', saved.managerMarks], ['photoManagerEditorGlobals', saved.managerGlobalMarks]]) {
+                        if (Array.isArray(list) && list.length) (store.activeData[table] ??= {})[id] = structuredClone(list);
+                        else if (store.activeData[table]) delete store.activeData[table][id];
+                    }
+                });
                 record.guide = {
                     ...restored,
-                    title: restored.title || current.title || '',
-                    author: restored.author || current.author || '',
+                    title: target.title == null ? (current.title || '') : restored.title,
+                    author: target.author == null ? (current.author || '') : restored.author,
                     version: `v${this.getNextGuideVersion(current).toFixed(1)}`,
                     updatedAt: new Date().toISOString(),
-                    changeNote: `${version} へロールバック`,
-                    revisions: []
+                    changeNote: `${version} に復元`,
+                    revisions: [before]
                 };
             });
         } catch (error) {

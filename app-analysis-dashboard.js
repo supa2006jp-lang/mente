@@ -160,7 +160,7 @@
         const groups = new Map();
         const groupFor = (unit, used = false) => {
             const key = JSON.stringify([unit, used]);
-            if (!groups.has(key)) groups.set(key, { unit, used, totalUsed: 0, byDate: new Map(), price: null });
+            if (!groups.has(key)) groups.set(key, { unit, used, future: 0, undated: 0, byDate: new Map(), price: null });
             return groups.get(key);
         };
         groupFor(cardUnit);
@@ -169,25 +169,32 @@
             const factor = MaintenanceStore.partUnitFactor(sourceUnit, cardUnit);
             const group = groupFor(factor === null ? sourceUnit : cardUnit, record.stockCondition === 'used');
             const count = record.count * (factor ?? 1);
-            group.totalUsed += count;
-            const valid = record.date && record.date >= range.start && record.date <= range.end;
-            if (!valid || !(count > 0) || !Number.isFinite(count)) continue;
+            if (!(count > 0) || !Number.isFinite(count)) continue;
+            if (!record.date || !MaintenanceStore.validOrderDay(record.date)) {
+                group.undated = MaintenanceStore.addStockQuantities(group.undated, count);
+                continue;
+            }
+            if (record.date > range.end) {
+                group.future = MaintenanceStore.addStockQuantities(group.future, count);
+                continue;
+            }
+            if (record.date < range.start) continue;
             if (group.price === null && record.price != null) group.price = record.price / (factor ?? 1);
-            group.byDate.set(record.date, (group.byDate.get(record.date) || 0) + count);
+            group.byDate.set(record.date, MaintenanceStore.addStockQuantities(group.byDate.get(record.date) || 0, count));
         }
-        return [...groups.values()].map(({ unit, used, totalUsed, byDate, price }) => {
+        return [...groups.values()].map(({ unit, used, future, undated, byDate, price }) => {
             const dates = [...byDate.keys()].sort();
             const start = range.start || dates[0], end = range.end;
             const days = start && start <= end ? (Date.parse(end) - Date.parse(start)) / 86400000 + 1 : 0;
             const usedDays = dates.length;
-            const quantity = [...byDate.values()].reduce((sum, count) => sum + count, 0);
+            const quantity = [...byDate.values()].reduce((sum, count) => MaintenanceStore.addStockQuantities(sum, count), 0);
             const dailyRate = days >= 7 && usedDays >= 2 ? quantity / days : null;
             // Reliability measures the coverage of observations. Repeated rows on one date are one use day.
             const spread = usedDays ? (Date.parse(dates[usedDays - 1]) - Date.parse(dates[0])) / 86400000 : 0;
             const confidence = dailyRate === null ? '計測中'
                 : days >= 90 && usedDays >= 6 && spread >= 60 ? '高'
                 : days >= 30 && usedDays >= 3 && spread >= 14 ? '中' : '低';
-            const result = { unit, totalUsed, dailyRate, observation: { start, end, days, usedDays, quantity, confidence } };
+            const result = { unit, totalUsed: quantity, future, undated, dailyRate, observation: { start, end, days, usedDays, quantity, confidence } };
             if (used) return { ...result, stockCondition: 'used', price: 0 };
             const standardPrice = this.getHistoryPartPrice({ name: part.name, model: part.model, unit }, partIndex).price;
             return { ...result, price: standardPrice ?? price };
@@ -418,6 +425,11 @@
             const labelUnit = (unit, text) => usage.length > 1 ? `${this.escapeHtml(unit)}　${text}` : text;
             const totalUsed = perUnit(({ totalUsed, unit }) =>
                 `${numberFormat.format(totalUsed)} <span style="font-size:0.7rem">${this.escapeHtml(unit)}</span>`);
+            const excludedUsage = usage.flatMap(entry => {
+                const kind = split ? (entry.stockCondition === 'used' ? '中古 ' : '新品 ') : '';
+                const value = n => kind + numberFormat.format(n) + this.escapeHtml(entry.unit);
+                return [entry.future && '未来日 ' + value(entry.future), entry.undated && '日付要確認 ' + value(entry.undated)].filter(Boolean);
+            });
             const paceDisplay = this.getPartConsumptionPaceHtml(usage);
             const yearlyEst = perUnit(({ dailyRate, unit }) => dailyRate === null ? labelUnit(unit, '計測中...')
                 : `${(dailyRate * 365).toLocaleString('ja-JP', { maximumFractionDigits: 3 })} ${this.escapeHtml(unit)}`);
@@ -486,6 +498,7 @@
                     <div><div>年間推定消費量</div><div>${yearlyEst}</div></div>
                     <div><div>年間推定コスト</div><div>${yearlyCost}</div></div>
                 </div>
+                ${excludedUsage.length ? `<p class="pi-excluded-usage">使用実績・消費予測の対象外　${excludedUsage.join(' ／ ')}</p>` : ''}
                 ${this.getPartEstimateHtml(usage)}
                 <div class="pi-card-bottom">
                     <button type="button" class="pi-archive" data-part-name="${escapedName}" data-part-model="${escapedModel}" onclick="app.archivePart(this.dataset.partName, this.dataset.partModel)" title="アーカイブへ送る" aria-label="${escapedName} ${escapedModel} を一覧から外す（アーカイブ）"><i class="fa-solid fa-box-archive" aria-hidden="true"></i> 一覧から外す</button>
@@ -776,7 +789,9 @@
     }
 
     getDashboardMemoTargetDate(todayStr) {
-        const selected = this.dashboardMemoDate || todayStr;
+        const drafts = this.getDashboardMemoDrafts();
+        const selected = drafts.recoveredDate || this.dashboardMemoDate || todayStr;
+        delete drafts.recoveredDate;
         const memos = store.activeData.memos || {};
         if (selected === todayStr || memos[selected] || this.getDashboardMemoDrafts().has(selected)) return selected;
         return todayStr;
@@ -812,11 +827,50 @@
         setTimeout(() => this.openDayQuickMenu(dateStr), 0);
     }
 
+    dashboardMemoStorageKey(departmentId) {
+        return 'maintenance.dashboard.memo.v1:' + JSON.stringify([store.DB_NAME, String(departmentId)]);
+    }
+
     getDashboardMemoDrafts(departmentId = store.data.currentDepartmentId) {
         this._dashboardMemoDrafts ??= new Map();
-        const key = String(departmentId);
-        if (!this._dashboardMemoDrafts.has(key)) this._dashboardMemoDrafts.set(key, new Map());
-        return this._dashboardMemoDrafts.get(key);
+        const key = this.dashboardMemoStorageKey(departmentId);
+        if (this._dashboardMemoDrafts.has(key)) return this._dashboardMemoDrafts.get(key);
+        const drafts = new Map();
+        this._dashboardMemoDrafts.set(key, drafts);
+        try {
+            const entries = JSON.parse(sessionStorage.getItem(key) || '[]');
+            if (Array.isArray(entries)) {
+                for (const item of entries) {
+                    if (!/^\d{4}-\d{2}-\d{2}$/.test(item?.date) || typeof item.value !== 'string' || typeof item.base !== 'string') continue;
+                    const current = store.data.deptData[departmentId]?.memos?.[item.date] || '';
+                    if (item.value.trim() === current) continue;
+                    drafts.set(item.date, { value: item.value, base: item.base, state: 'recovered' });
+                    drafts.recoveredDate = item.date;
+                }
+                if (entries.length && !drafts.size) sessionStorage.removeItem(key);
+            }
+        } catch { /* Storage may be disabled. Keep the regular save path available. */ }
+        return drafts;
+    }
+
+    persistDashboardMemoDrafts(departmentId, drafts) {
+        const key = this.dashboardMemoStorageKey(departmentId);
+        const items = [...drafts].map(([date, { value, base }]) => ({ date, value, base }));
+        try {
+            if (items.length) sessionStorage.setItem(key, JSON.stringify(items));
+            else sessionStorage.removeItem(key);
+            drafts.unprotected = false;
+        } catch {
+            drafts.unprotected = items.length > 0;
+            if (!this._memoUnloadCheck) {
+                this._memoUnloadCheck = event => {
+                    if (![...this._dashboardMemoDrafts.values()].some(map => map.size && map.unprotected)) return;
+                    event.preventDefault();
+                    event.returnValue = '';
+                };
+                window.addEventListener('beforeunload', this._memoUnloadCheck);
+            }
+        }
     }
 
     hasUnsavedDashboardMemos() {
@@ -833,10 +887,19 @@
         const state = draft?.state || (store.activeData.memos?.[date] ? 'saved' : 'empty');
         const labels = { pending: '入力中…', saving: '保存中…', error: '保存に失敗しました', saved: '保存済み', empty: '未入力' };
         clearTimeout(this._dashboardMemoStatusTimer);
-        status.textContent = labels[state];
+        const recovered = state === 'recovered';
+        const changed = recovered && (store.data.deptData[departmentId]?.memos?.[date] || '') !== draft.base;
+        status.textContent = recovered ? (changed ? '保存済みメモと異なる下書きがあります' : '入力途中のメモを復元しました') : labels[state];
+        const hint = document.getElementById('dashboard-memo-hint');
+        if (hint) hint.classList.toggle('needs-attention', !!this.getDashboardMemoDrafts(departmentId).unprotected);
+        if (hint) hint.textContent = this.getDashboardMemoDrafts(departmentId).unprotected
+            ? '一時保存できません。保存を確認してから更新してください。'
+            : recovered ? '内容を確認し、保存するか破棄してください。' : '入力内容は自動保存されます';
+        document.getElementById('dashboard-memo-discard').hidden = !recovered;
         status.title = draft?.error || '';
         status.dataset.state = state;
-        retry.hidden = state !== 'error';
+        retry.hidden = state !== 'error' && !recovered;
+        retry.textContent = recovered ? '下書きを保存' : '再試行';
         status.classList.remove('fade');
         if (state === 'saved' || state === 'empty') {
             this._dashboardMemoStatusTimer = setTimeout(() => status.classList.add('fade'), 1600);
@@ -845,10 +908,15 @@
 
     scheduleDashboardMemoSave(dateStr, value, departmentId = store.data.currentDepartmentId) {
         const drafts = this.getDashboardMemoDrafts(departmentId);
-        clearTimeout(drafts.get(dateStr)?.timer);
-        const draft = { value, state: 'pending' };
+        const previous = drafts.get(dateStr);
+        clearTimeout(previous?.timer);
+        const base = store.data.deptData[departmentId]?.memos?.[dateStr] || '';
+        const recovered = previous?.state === 'recovered';
+        const draft = { value, base: recovered ? previous.base : base, state: recovered ? 'recovered' : 'pending' };
+        drafts.delete(dateStr);
         drafts.set(dateStr, draft);
-        draft.timer = setTimeout(() => this.saveDashboardMemo(dateStr, value, departmentId), 500);
+        this.persistDashboardMemoDrafts(departmentId, drafts);
+        if (!recovered) draft.timer = setTimeout(() => this.saveDashboardMemo(dateStr, value, departmentId), 500);
         this.updateDashboardMemoSaveStatus();
     }
 
@@ -856,11 +924,13 @@
         const drafts = this.getDashboardMemoDrafts(departmentId);
         let draft = drafts.get(dateStr);
         clearTimeout(draft?.timer);
+        if (draft?.state === 'recovered') return Promise.resolve(false);
         const memo = value.trim();
         if (!draft && (store.data.deptData[departmentId]?.memos?.[dateStr] || '') === memo) return Promise.resolve(true);
         if (!draft || draft.value !== value) {
-            draft = { value };
+            draft = { value, base: store.data.deptData[departmentId]?.memos?.[dateStr] || '' };
             drafts.set(dateStr, draft);
+            this.persistDashboardMemoDrafts(departmentId, drafts);
         }
         if (draft.promise) return draft.promise;
         draft.state = 'saving';
@@ -870,17 +940,23 @@
             if (drafts.get(dateStr) !== draft) return;
             const dept = store.data.deptData[departmentId];
             if (!dept) throw new Error('対象の部署が見つかりません。');
+            if ((dept.memos?.[dateStr] || '') !== draft.base && dept.memos?.[dateStr] !== memo) {
+                throw Object.assign(new Error('保存済みの内容が変わりました。'), { memoConflict: true });
+            }
             dept.memos ??= {};
             if (memo) dept.memos[dateStr] = memo;
             else delete dept.memos[dateStr];
         }).then(() => {
-            if (drafts.get(dateStr) === draft) drafts.delete(dateStr);
+            if (drafts.get(dateStr) === draft) {
+                drafts.delete(dateStr);
+                this.persistDashboardMemoDrafts(departmentId, drafts);
+            }
             this.updateDashboardMemoSaveStatus();
             if (String(store.data.currentDepartmentId) === String(departmentId)) this.renderCalendar();
             return true;
         }, error => {
             draft.promise = null;
-            draft.state = 'error';
+            draft.state = error.memoConflict ? 'recovered' : 'error';
             draft.error = error.message;
             this.updateDashboardMemoSaveStatus();
             return false;
@@ -890,7 +966,24 @@
 
     retryDashboardMemo() {
         const editor = document.getElementById('dashboard-memo-editor');
-        return this.saveDashboardMemo(editor.dataset.date, editor.value, editor.dataset.departmentId);
+        const { date, departmentId } = editor.dataset;
+        const draft = this.getDashboardMemoDrafts(departmentId).get(date);
+        if (draft?.state === 'recovered') {
+            const current = store.data.deptData[departmentId]?.memos?.[date] || '';
+            if (current !== draft.base && !confirm(`保存済みの内容が変わっています。下書きで上書きしますか？\n\n保存済みのメモ\n${current || '（空欄）'}`)) return false;
+            draft.base = current;
+            draft.state = 'pending';
+        }
+        return this.saveDashboardMemo(date, editor.value, departmentId);
+    }
+
+    discardDashboardMemoDraft() {
+        const { date, departmentId } = document.getElementById('dashboard-memo-editor').dataset;
+        const drafts = this.getDashboardMemoDrafts(departmentId);
+        if (drafts.get(date)?.state !== 'recovered' || !confirm('復元した下書きを破棄し、保存済みのメモに戻しますか？')) return;
+        drafts.delete(date);
+        this.persistDashboardMemoDrafts(departmentId, drafts);
+        this.renderDashboard();
     }
 
     autoResizeDashboardMemo(textarea = document.getElementById('dashboard-memo-editor')) {
@@ -948,9 +1041,10 @@
                     oninput="app.autoResizeDashboardMemo(this); app.scheduleDashboardMemoSave(this.dataset.date, this.value, this.dataset.departmentId)"
                     onblur="app.saveDashboardMemo(this.dataset.date, this.value, this.dataset.departmentId)">${this.escapeHtml(memo)}</textarea>
                 <div class="dashboard-memo-foot">
-                    <span>${memo ? '編集中の内容は自動保存されます' : '未入力です。ここに直接入力できます'}</span>
+                    <span id="dashboard-memo-hint">入力内容は自動保存されます</span>
                     <span id="dashboard-memo-save-status" class="dashboard-memo-save-status" role="status"></span>
                     <button type="button" id="dashboard-memo-retry" class="secondary-btn" onclick="app.retryDashboardMemo()" hidden>再試行</button>
+                    <button type="button" id="dashboard-memo-discard" class="secondary-btn" onclick="app.discardDashboardMemoDraft()" hidden>下書きを破棄</button>
                 </div>
             </div>
         `;
@@ -1290,6 +1384,8 @@
                         return this.getPartsWithUsage(allHistory, lowStockParts.slice(0, 3)).map(part => {
                             const p = part.master;
                             const pace = this.getPartConsumptionPaceHtml(this.getPartConsumptionByUnit(part));
+                            const unitPrice = MaintenanceStore.reportPartPrice({ unit: p.unit || '個' }, p);
+                            const priceLabel = unitPrice == null ? '価格未設定' : '¥' + unitPrice.toLocaleString('ja-JP', { maximumSignificantDigits: 15 });
                             const unit = this.escapeHtml(p.unit || '個');
                             return `
                             <div class="hover-shadow dashboard-clickable" style="padding:12px; background:white; border-radius:12px; border:1px solid #fecaca; display:flex; gap:12px; align-items:start; cursor:pointer;" onclick="app.openPartMasterModal('${this.escapeHtml(this.escapeJs(p.name))}', '${this.escapeHtml(this.escapeJs(p.model || ''))}')">
@@ -1318,7 +1414,7 @@
                                     </div>
 
                                     <div style="display:flex; gap:10px; font-size:0.65rem; color:var(--text-light); font-weight:700;">
-                                        <span style="display:flex; align-items:center; gap:3px;"><i class="fa-solid fa-tag"></i> ¥${(p.price || 0).toLocaleString()}</span>
+                                        <span style="display:flex; align-items:center; gap:3px;"><i class="fa-solid fa-tag"></i> ${priceLabel}</span>
                                         <span style="display:flex; align-items:center; gap:3px; max-width:120px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"><i class="fa-solid fa-truck-fast"></i> ${this.escapeHtml(p.supplier || '未指定')}</span>
                                     </div>
                                 </div>

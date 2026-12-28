@@ -428,6 +428,8 @@
                     ${preview.stocktakeDraftCount ? `<div class="admin-preview-note">
                         <b>棚卸の途中入力 ${preview.stocktakeDraftCount}件</b>
                         <p>部署別・新品と中古の区分別に復元します。同じ区分に一時保存がある場合は端末の入力を優先します。在庫は棚卸の確定まで変わりません。</p>
+                        <button type="button" id="restore-only-stocktake-drafts" class="secondary-btn">棚卸の途中入力だけを復元</button>
+                        <p>途中入力だけを復元する場合は、現在の在庫・棚番などが一致する明細が対象です。</p>
                     </div>` : ''}
                     ${preview.editDraftCount ? `<div class="admin-preview-note">
                         <b>入力途中の下書き ${preview.editDraftCount}件</b>
@@ -459,36 +461,55 @@
                 </div>
             `;
             this.setupWorkspaceImport?.(content.querySelector('#workspace-import-settings'), preview);
-            for (const onlyDrafts of content.querySelectorAll('#restore-only-edit-drafts, #restore-only-tips-drafts')) {
+            for (const onlyDrafts of content.querySelectorAll('#restore-only-edit-drafts, #restore-only-tips-drafts, #restore-only-stocktake-drafts')) {
                 onlyDrafts.onclick = async () => {
                     const tips = onlyDrafts.id === 'restore-only-tips-drafts';
+                    const stocktake = onlyDrafts.id === 'restore-only-stocktake-drafts';
                     if (onlyDrafts.disabled || this._fullImportInProgress || this._draftImportInProgress) return;
                     if (store.storageLock || store.recoveryFile) return alert('保存状態から復元を選んでください。');
-                    if (!confirm('現在の記録を置き換えず、同じ部署の' + (tips ? 'TIPSの' : '入力途中の') + '下書きだけを追加しますか？')) return;
+                    if (!stocktake && !confirm('現在の記録を置き換えず、同じ部署の' + (tips ? 'TIPSの' : '入力途中の') + '下書きだけを追加しますか？')) return;
                     this._draftImportInProgress = onlyDrafts.disabled = true;
                     try {
                         const database = { data: store.data, DB_NAME: store.DB_NAME };
                         await this.inspectProtectedCopy(preview.jsonText, preview.fileName);
                         const source = JSON.parse(preview.jsonText);
-                        const manifest = tips ? source.tipsDrafts : source.editDrafts;
+                        const manifest = stocktake ? source.stocktakeDrafts : tips ? source.tipsDrafts : source.editDrafts;
                         const sameDepartments = () => {
                             const names = data => new Map(data.departments.map(d => [String(d.id), d.name]));
                             const incoming = names(source.mainData), current = names(store.data);
-                            return manifest.drafts.every(({ department }) => incoming.has(department)
-                                && current.has(department) && incoming.get(department) === current.get(department));
+                            return manifest.drafts.every(({ department }) => incoming.has(String(department))
+                                && current.has(String(department)) && incoming.get(String(department)) === current.get(String(department)));
                         };
                         if (!sameDepartments()) throw new Error('部署名または部署IDが異なるため、下書きだけを追加できません。保存状態から別の管理帳に復元してください。');
                         for (const key of this.getSeparateMediaReferenceKeys(manifest)) {
                             if (!await store.loadMediaBlob(key)) throw new Error('参照する音声・動画がこの管理帳にありません。完全バックアップ全体から復元してください。');
                         }
                         const current = () => store.data === database.data && store.DB_NAME === database.DB_NAME
+                            && !store.storageLock && !store.recoveryFile
                             && this.pendingFullImportPreview === preview && onlyDrafts.isConnected && sameDepartments();
                         if (!current()) return;
-                        const restored = tips ? await this.restoreTipsDraftBackup(manifest, database)
+                        let plan;
+                        if (stocktake) {
+                            await store.waitForSaveQueueIdle();
+                            if (!current()) return;
+                            plan = this.planStocktakeDraftImport(manifest, database);
+                            const details = plan.details.join('\n');
+                            if (!plan.eligible) return alert('復元できる途中入力がありません。端末の記録は変更していません。\n\n' + details);
+                            if (!confirm('棚卸の途中入力だけを' + plan.eligible + '件復元しますか？\n在庫数とほかの記録は変わりません。\n\n' + details)) return;
+                            if (!current()) return;
+                            const checked = this.planStocktakeDraftImport(manifest, database);
+                            if (JSON.stringify(checked.manifest) !== JSON.stringify(plan.manifest)) {
+                                throw new Error('確認中に在庫または途中入力が変わりました。もう一度確認してください。');
+                            }
+                        }
+                        const restored = stocktake ? this.restoreStocktakeBackup(plan.manifest, database)
+                            : tips ? await this.restoreTipsDraftBackup(manifest, database)
                             : this.restoreEditDraftBackup(manifest, database);
                         if (!current()) { await restored.rollback(); return; }
                         if (tips && this.currentView === 'tips') this.renderTips();
-                        this.showToast(`下書きを${restored.count}件追加しました（重複${restored.skipped}件）。`, 'success');
+                        if (stocktake) {
+                            this.showToast(`棚卸の途中入力を${restored.count}件復元しました（端末優先${plan.existing + restored.skipped}件・在庫等の変更${plan.changed}件を除外）。在庫数は変わりません。`, 'success');
+                        } else this.showToast(`下書きを${restored.count}件追加しました（重複${restored.skipped}件）。`, 'success');
                         this.pendingFullImportPreview = null;
                         this.closeModal();
                     } catch (error) { alert(error.message || '下書きを復元できませんでした。'); }

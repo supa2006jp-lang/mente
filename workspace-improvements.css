@@ -16,7 +16,9 @@
 .today-scheduled-list .today-action-item { max-width: 100%; }
 .today-scheduled-list .today-action-item span { white-space: normal; overflow-wrap: anywhere; }
 .today-scheduled-list > button { margin-top: 8px; }
-.today-scheduled-list > button[hidden], #dashboard-memo-retry[hidden] { display: none; }
+.today-scheduled-list > button[hidden], #dashboard-memo-retry[hidden], #dashboard-memo-discard[hidden] { display: none; }
+.dashboard-memo-save-status[data-state="recovered"] { color: #92400e; white-space: normal; }
+.dashboard-memo-foot:has([data-state="recovered"]) { flex-wrap: wrap; }
 .schedule-feedback:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; margin: 8px 0; background: #fffbeb; color: #78350f; border: 1px solid #fcd34d; border-radius: 8px; }
 .schedule-feedback[hidden] { display: none; }
 .dashboard-memo-save-status[data-state="pending"] { color: #2563eb; }
@@ -3120,6 +3122,7 @@ dialog.draft-manager button { height:auto; margin:0; font-size:.85rem; padding:.
 :is(.unified-search-classification,.notebook-search-results) .order { --hit-bg:#fff1de; --hit-ink:#974400; }
 :is(.unified-search-classification,.notebook-search-results) .movement { --hit-bg:#d9f4fb; --hit-ink:#075970; }
 .pi-movement-id { overflow-wrap:anywhere; }
+.todo-basis-picker select:not(:has(option[value="priority"]:checked)),
 .guide-basis-picker select:not(:has(option[value="either"]:checked)) { color:#075970; background:#d9f4fb; font-weight:800; }
 :is(.unified-search-classification,.notebook-search-results) .machine { --hit-bg:#dfebff; --hit-ink:#16478b; }
 :is(.unified-search-classification,.notebook-search-results) .supplier { --hit-bg:#eceaff; --hit-ink:#5742a0; }
@@ -3930,6 +3933,7 @@ button.rate-open, #cost-labor-rate-box button.rate-open {
     .shift-notebook-search-modal .notebook-search-summary { padding:6px; gap:5px; }
     .unified-search-options { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px; }
     .unified-search-target-picker { grid-column:1/-1; }
+    .unified-search-options .todo-basis-picker { grid-column:1/-1; grid-template-columns:auto minmax(0,1fr); align-items:center; }
     .unified-search-options .order-basis-picker { display:grid; gap:3px; font-size:.76rem; }
     .unified-search-options .order-basis-picker select { width:100%; min-width:0; padding-inline:4px; font-size:.8rem; }
     .unified-search-options :is(.unified-search-save-btn,.unified-search-gap-btn) {
@@ -3947,6 +3951,29 @@ button.rate-open, #cost-labor-rate-box button.rate-open {
     .shift-notebook-search-modal:has(.notebook-search-tabs [data-search-tab].active:not([data-search-tab="all"])) .unified-search-result-section { display:none; }
     .shift-notebook-search-modal .notebook-search-summary > span:not([data-hit-count]) { display:none; }
     .shift-notebook-search-modal .notebook-search-result:is(.guide,.movement,.task,.todo) { padding:8px; }
+}
+
+.pi-part-card .pi-excluded-usage {
+    margin: 0.35rem 0; padding: .4rem .6rem; border: 1px solid #c6a261;
+    background: #fff5de; color: #70400a; border-radius: 7px;
+    font-size: .8rem; font-weight: 700; line-height: 1.45; overflow-wrap: anywhere;
+}
+
+/* 期限切れ一覧で同じ部署の ToDo も区別する。 */
+.calendar-overdue-row[data-kind="todo"] { border-left: 4px solid #7953b6; }
+.calendar-overdue-row[data-kind="todo"] small { display: block; margin-top: 3px; }
+@media (max-width: 680px) {
+    .calendar-overdue-tools .calendar-agenda-kinds:has([data-kind="todo"]) {
+        display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
+    }
+    .calendar-overdue-tools .calendar-agenda-kinds:has([data-kind="todo"]) button {
+        min-width: 0; padding-inline: 2px; line-height: 1.35; white-space: normal;
+    }
+    .calendar-overdue-tools .calendar-agenda-kinds:has([data-kind="todo"]) b { display: block; }
+}
+@media (max-width: 400px) {
+    .calendar-overdue-tools .calendar-agenda-kinds:has([data-kind="todo"]) button { font-size: .71rem; }
+    .calendar-overdue-tools .calendar-overdue-sort::before { content: none; }
 }
 
 /* Number notes and calibrated scale, derived from the photograph settings. */
@@ -4050,3 +4077,29 @@ button.rate-open, #cost-labor-rate-box button.rate-open {
 .ps-move-review button:disabled { opacity:.55; }
 .ps-move-review [data-review-move=all] { background:#047857; border-color:#6ee7b7; }
 .ps-move-review [data-review-move=single] { color:#fef3c7; }
+
+/* 小さな画面でも、復元と確定のボタンを表示範囲に収める。 */
+#dashboard-memo-hint.needs-attention { display:block; color:#92400e; flex:1 0 100%; }
+.dashboard-memo-foot:has(.needs-attention) { flex-wrap:wrap; }
+#dashboard-memo-save-status[data-state="recovered"] { flex-basis:100%; text-align:center; }
+.dashboard-memo-foot:has([data-state="recovered"]) .secondary-btn { padding:7px 9px; font-size:.8rem; min-height:36px; }
+.dashboard-memo-foot:has([data-state="recovered"]) #dashboard-memo-retry { color:#155e51; background:#edfcf6; border-color:#87c6b8; }
+#modal-container[data-modal-type="guide"] .modal-footer { flex-wrap:wrap; align-items:center; gap:8px; }
+#modal-container[data-modal-type="guide"] .modal-footer button[hidden] { display:none; }
+#modal-container[data-modal-type="guide"] .modal-footer .modal-save-status { min-width:0; flex-wrap:wrap; }
+@media (max-width:740px) {
+    #modal-container[data-modal-type="guide"] .modal-footer { padding:8px 12px; gap:6px; }
+    #modal-container[data-modal-type="guide"] .modal-footer button {
+        flex:1 0 auto; padding:6px 8px; min-width:0; min-height:36px; font-size:.8rem; line-height:1.35; white-space:normal;
+    }
+    #modal-container[data-modal-type="guide"] .modal-footer .modal-save-status {
+        order:-1; flex:1 0 100%; justify-content:center; padding:4px 6px; border-radius:7px; white-space:normal; font-size:.72rem;
+    }
+}
+@media (max-width:500px) {
+    #modal-container[data-modal-type="guide"] .modal-footer button { flex-basis:calc(50% - 4px); }
+    #modal-container[data-modal-type="guide"] .modal-header { padding:10px 14px; }
+    #modal-container[data-modal-type="guide"] #modal-title { font-size:1rem; }
+    #modal-container[data-modal-type="guide"] .modal-body { padding:12px; }
+    #modal-container[data-modal-type="guide-version-history"] .guide-version-card-head { flex-wrap:wrap; }
+}

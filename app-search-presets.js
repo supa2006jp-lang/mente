@@ -42,6 +42,8 @@
     const validView = name => !!document.getElementById('view-' + name);
     const guideBasis = value => ['work', 'updated'].includes(value) ? value : 'either';
     P.guideSearchBasis = function () { return guideBasis(this._guideSearchBasis); };
+    const todoBasis = value => ['deadline', 'completed', 'either'].includes(value) ? value : 'priority';
+    P.todoSearchBasis = function () { return todoBasis(this._todoSearchBasis); };
     P.orderSearchBasis = function () {
         return document.getElementById('order-search-basis')?.value === 'delivery' ? 'delivery' : 'ordered';
     };
@@ -120,6 +122,7 @@
         if (scope === 'all') {
             out.display = searchDisplay(preset.display, out.targets);
             out.guideBasis = guideBasis(preset.guideBasis);
+            out.todoBasis = todoBasis(preset.todoBasis);
             out.orderBasis = preset.orderBasis === 'delivery' ? 'delivery' : 'ordered';
             out.period = typeof preset.period === 'string' && preset.period.length <= 32 ? preset.period : 'all';
             return out;
@@ -346,9 +349,11 @@
         const period = explicit ? results.period : document.getElementById('notebook-search-period')?.value || 'all';
         const orderBasis = explicit ? results.orderBasis : this.orderSearchBasis();
         const guideDates = explicit ? guideBasis(results.guideBasis) : this.guideSearchBasis();
+        const todoDates = explicit ? todoBasis(results.todoBasis) : this.todoSearchBasis();
         const last = explicit ? results : this._lastSearchDisplay;
         const display = scope === 'all' && last?.owner === key() && last.query === query.trim()
-            && last.period === period && last.orderBasis === orderBasis && guideBasis(last.guideBasis) === guideDates ? last : null;
+            && last.period === period && last.orderBasis === orderBasis && guideBasis(last.guideBasis) === guideDates
+            && todoBasis(last.todoBasis) === todoDates ? last : null;
         const targets = explicit ? readTargets(results.types, 5) : this.getSavedUnifiedSearchTargetTypes();
         const fields = {};
         const tips = scope === 'view' && this.currentView === 'tips' ? this.captureTipsSearch() : null;
@@ -359,7 +364,7 @@
             ...(scope === 'view' && this.currentView === 'photos' ? { mediaAlpha: this._photoManagerAlphaFilterMode || '' } : {}),
             ...(scope === 'view' && this.currentView === 'history' ? { historyMatch: historyMatch(this.historyReturnContext) } : {}),
             query, period,
-            ...(scope === 'all' ? { orderBasis, guideBasis: guideDates, display: searchDisplay(display, targets) } : {}),
+            ...(scope === 'all' ? { orderBasis, guideBasis: guideDates, todoBasis: todoDates, display: searchDisplay(display, targets) } : {}),
             targetVersion: 5, targets,
             dates: explicit ? results.dates : this.getPeriodDateState(scope === 'all' ? 'all' : this.currentView),
             props: Object.fromEntries((scope === 'view' ? viewProps[this.currentView] || [] : []).map(p => [p, clone(this[p])])) };
@@ -436,12 +441,13 @@
             if (preset.scope === 'all') {
                 period.value = preset.period || 'all';
                 this._guideSearchBasis = guideBasis(preset.guideBasis);
+                this._todoSearchBasis = todoBasis(preset.todoBasis);
                 document.getElementById('order-search-basis').value = preset.orderBasis === 'delivery' ? 'delivery' : 'ordered';
                 const types = Array.isArray(preset.targets) && (preset.targets.length || preset.targetVersion >= 2)
                     ? readTargets(preset.targets, preset.targetVersion) : this.getSavedUnifiedSearchTargetTypes();
                 this.saveUnifiedSearchTargetTypes(types);
                 this._restoreUnifiedSearchState = { query: input.value.trim(), period: period.value, types,
-                    ...searchDisplay(preset.display, types), orderBasis: this.orderSearchBasis(), guideBasis: this.guideSearchBasis() };
+                    ...searchDisplay(preset.display, types), orderBasis: this.orderSearchBasis(), guideBasis: this.guideSearchBasis(), todoBasis: this.todoSearchBasis() };
                 try { await this.openShiftNotebookSearchResults(input.value, period.value); }
                 finally { this._restoreUnifiedSearchState = null; }
             } else if (preset.view !== 'tips') {
@@ -549,6 +555,7 @@
         }
         if (all) {
             if (this.orderSearchBasis() === 'delivery') conditions.push('発注：入荷予定日');
+            if (this.todoSearchBasis() !== 'priority') conditions.push('ToDo：' + { deadline: '期限日', completed: '完了日', either: '期限日か完了日' }[this.todoSearchBasis()]);
             if (this.guideSearchBasis() !== 'either') conditions.push(this.guideSearchBasis() === 'updated' ? '手順書：更新日' : '手順書：作業日');
             const targets = this.getSavedUnifiedSearchTargetTypes?.();
             if (targets && targets.length < allTargets.length) conditions.push('検索対象の種類を限定');

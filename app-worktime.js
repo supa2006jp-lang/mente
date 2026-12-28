@@ -786,6 +786,7 @@
         const createWorkTimeStats = name => ({
             name,
             totalTime: 0, pt: 0, st: 0, np: 0, dt: 0, pc: 0, sc: 0, npc: 0, dc: 0,
+            knownSudden: 0, knownDokatei: 0,
             machineTimeMap: new Map(),
             troubleCountMap: {},
             contentTypeMap: { periodic: {}, sudden: {}, nonProductionStop: {}, dokatei: {} }
@@ -822,12 +823,14 @@
                 } else if (h.isDokatei) {
                     s.dt += time;
                     s.dc++;
+                    if (!facts.unknownTime) s.knownDokatei++;
                 } else if (h.isNonProductionStop) {
                     s.np += time;
                     s.npc++;
                 } else {
                     s.st += time;
                     s.sc++;
+                    if (!facts.unknownTime) s.knownSudden++;
                 }
                 if (!s.machineTimeMap.has(equipment.key)) s.machineTimeMap.set(equipment.key, { label: equipment.label, minutes: 0 });
                 s.machineTimeMap.get(equipment.key).minutes += time;
@@ -837,15 +840,17 @@
             });
         });
 
+        const averages = s => ({
+            avgSudden: s.knownSudden ? (s.st / s.knownSudden).toFixed(1) : '—',
+            avgDokatei: s.knownDokatei ? (s.dt / s.knownDokatei).toFixed(1) : '—'
+        });
         let results = Object.entries(statsMap).map(([key, s]) => {
-            const avgSudden = s.sc > 0 ? (s.st / s.sc).toFixed(1) : 0;
-            const avgDokatei = s.dc > 0 ? (s.dt / s.dc).toFixed(1) : 0;
             const pct = totalTimeSum > 0 ? ((s.totalTime / totalTimeSum) * 100).toFixed(1) : 0;
             
             const topMachines = topMachineList(s.machineTimeMap);
             const topTroubles = Object.entries(s.troubleCountMap).sort((a,b)=>b[1]-a[1]).slice(0,3).map(x=>`・${this.escapeWorkTimeHtml(x[0])} (${x[1]}件)`).join('<br>');
 
-            return { key, name: s.name, totalTime: s.totalTime, pct, pt: s.pt, st: s.st, np: s.np, dt: s.dt, pc: s.pc, sc: s.sc, npc: s.npc, dc: s.dc, avgSudden, avgDokatei, topMachines, topTroubles, contentTypeMap: s.contentTypeMap, isArchived: false };
+            return { key, name: s.name, totalTime: s.totalTime, pct, pt: s.pt, st: s.st, np: s.np, dt: s.dt, pc: s.pc, sc: s.sc, npc: s.npc, dc: s.dc, ...averages(s), topMachines, topTroubles, contentTypeMap: s.contentTypeMap, isArchived: false };
         });
 
         if (currentGroupBy === 'worker' && (archivedStats.pc + archivedStats.sc + archivedStats.npc + archivedStats.dc) > 0) {
@@ -853,7 +858,7 @@
             const pct = totalTimeSum > 0 ? ((s.totalTime / totalTimeSum) * 100).toFixed(1) : 0;
             const topMachines = topMachineList(s.machineTimeMap);
             const topTroubles = Object.entries(s.troubleCountMap).sort((a,b)=>b[1]-a[1]).slice(0,3).map(x=>`・${x[0]} (${x[1]}件)`).join('<br>');
-            results.push({ name: '旧作業者合計', totalTime: s.totalTime, pct, pt: s.pt, st: s.st, np: s.np, dt: s.dt, pc: s.pc, sc: s.sc, npc: s.npc, dc: s.dc, avgSudden: (s.sc > 0 ? (s.st / s.sc).toFixed(1) : 0), avgDokatei: (s.dc > 0 ? (s.dt / s.dc).toFixed(1) : 0), topMachines, topTroubles, contentTypeMap: s.contentTypeMap, isArchived: true });
+            results.push({ name: '旧作業者合計', totalTime: s.totalTime, pct, pt: s.pt, st: s.st, np: s.np, dt: s.dt, pc: s.pc, sc: s.sc, npc: s.npc, dc: s.dc, ...averages(s), topMachines, topTroubles, contentTypeMap: s.contentTypeMap, isArchived: true });
         }
 
         if (q && !equipmentDetail) results = results.filter(r => this.matchesWorkTimeGroupQuery(r.name, q));

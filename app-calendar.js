@@ -774,7 +774,7 @@
         }
 
         this.updateCalendarStats(visibleDates, caption);
-        this.updateTelop(deliveries);
+        this.updateTelop(deliveries, todoDays);
         } finally {
             this._calendarRenderCache = previousCache || null;
         }

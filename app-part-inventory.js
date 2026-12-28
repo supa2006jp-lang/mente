@@ -746,6 +746,39 @@
         return drafts.length ? {version:1, drafts} : null;
     };
 
+    // A draft-only import must fit the current ledger. A full restore still carries
+    // the original revisions so stale counts can be reviewed with the restored stock.
+    P.planStocktakeDraftImport = function (manifest, database = store) {
+        const drafts = this.inspectStocktakeBackup(manifest, database.data);
+        const ready = [], details = [];
+        let eligible = 0, existing = 0, changed = 0;
+        for (const item of drafts) {
+            const { department: id, condition, entries } = item;
+            const name = database.data.departments.find(d => d.id === id).name;
+            const label = name + '・' + (condition === 'used' ? '中古' : '新品');
+            const {key, legacy} = countKeys(database, id, name, condition);
+            if (localStorage.getItem(key) !== null || sessionStorage.getItem(legacy) !== null) {
+                existing += entries.length;
+                details.push(label + '　端末の入力を優先（' + entries.length + '件）');
+                continue;
+            }
+            // Build a read-only per-department view without switching the user's active department.
+            const scoped = Object.create(S.prototype);
+            scoped.data = { ...database.data, currentDepartmentId: id };
+            const index = scoped.getPartInventory(condition);
+            const matches = entries.filter(([key, revision]) => {
+                const row = index.exact.get(key);
+                return row && !row.retired && !row.duplicate && row.stock != null && row.revision === revision;
+            });
+            const skipped = entries.length - matches.length;
+            eligible += matches.length;
+            changed += skipped;
+            if (matches.length) ready.push({ ...item, entries: matches });
+            details.push(label + '　復元 ' + matches.length + '件' + (skipped ? '／在庫・登録内容の変更で除外 ' + skipped + '件' : ''));
+        }
+        return { eligible, existing, changed, details, manifest: { version: 1, drafts: ready } };
+    };
+
     P.restoreStocktakeBackup = function (manifest, database = store) {
         const drafts = this.inspectStocktakeBackup(manifest, database.data);
         const added = [];
