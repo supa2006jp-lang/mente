@@ -6231,8 +6231,10 @@
         };
     }
 
-    applyShiftPhotoCompareResponsiveImageMarks(wrap, referenceImage = wrap?.querySelector?.(':scope > img'), photos = this._shiftPhotoCompareContext?.photos) {
+    applyShiftPhotoCompareResponsiveImageMarks(wrap, referenceImage = wrap?.querySelector?.(':scope > img'), photos = this._shiftPhotoCompareContext?.photos, previousMargin) {
         if (!referenceImage?.naturalWidth || !referenceImage.naturalHeight) return;
+        const margin = this.layoutPhotoMargin?.(wrap,referenceImage);
+        const oldMargin = previousMargin === undefined ? margin : previousMargin;
         const wrapRect = this.getShiftPhotoCompareMarkLayerRect(wrap);
         const imageRect = this.getShiftPhotoCompareDisplayImageRect(wrap, referenceImage);
         if (!wrapRect?.width || !wrapRect?.height || !imageRect?.width || !imageRect?.height) return;
@@ -6248,7 +6250,7 @@
             let storedImageHeight = Math.max(0, Number(mark.dataset.imageDisplayHeight) || 0);
             let imageX = mark.dataset.imageX !== '' ? Number(mark.dataset.imageX) : NaN;
             let imageY = mark.dataset.imageY !== '' ? Number(mark.dataset.imageY) : NaN;
-            const legacyLimit = mark.dataset.mosaicPhotoIndex === undefined && mark.dataset.anchorPhotoIndex === undefined
+            const legacyLimit = !oldMargin && mark.dataset.mosaicPhotoIndex === undefined && mark.dataset.anchorPhotoIndex === undefined
                 && [imageX, imageY].some(value => value === -20 || value === 120);
             if (!storedImageWidth || !storedImageHeight || !Number.isFinite(imageX) || !Number.isFinite(imageY) || legacyLimit) {
                 const storedImageRect = this.getShiftPhotoContainedRect(
@@ -6264,8 +6266,9 @@
                 imageY = ((oldY - storedImageRect.top) / storedImageRect.height) * 100;
             }
             if (this.isShiftPhotoComparePointPathMode(mark.dataset.mode)) {
-                const previous = this.getShiftPhotoContainedRect(storedWrapWidth, storedWrapHeight, referenceImage.naturalWidth, referenceImage.naturalHeight);
-                if (Math.abs(storedWrapWidth - wrapRect.width) > 0.01 || Math.abs(storedWrapHeight - wrapRect.height) > 0.01) {
+                const previous = oldMargin ? this.photoMarginPathFrame(mark,storedWrapWidth,storedWrapHeight,referenceImage,oldMargin)
+                    : this.getShiftPhotoContainedRect(storedWrapWidth, storedWrapHeight, referenceImage.naturalWidth, referenceImage.naturalHeight);
+                if (previousMargin !== undefined || Math.abs(storedWrapWidth - wrapRect.width) > 0.01 || Math.abs(storedWrapHeight - wrapRect.height) > 0.01) {
                     const project = point => ({
                         x: (currentLeft + (point.x * storedWrapWidth / 100 - previous.left) * imageRect.width / previous.width) * 100 / wrapRect.width,
                         y: (currentTop + (point.y * storedWrapHeight / 100 - previous.top) * imageRect.height / previous.height) * 100 / wrapRect.height
@@ -6277,12 +6280,13 @@
                 }
                 mark.dataset.wrapWidth = String(wrapRect.width);
                 mark.dataset.wrapHeight = String(wrapRect.height);
+                this.rememberPhotoPathFrame?.(mark,wrapRect,imageRect);
                 return;
             }
             const nextLeft = currentLeft + (imageX / 100) * imageRect.width;
             const nextTop = currentTop + (imageY / 100) * imageRect.height;
             // A dragged box or arrow describes an area on the photograph. Clicked stamps retain their preset size.
-            const fitted = mark.dataset.mode === 'mosaic' || mark.dataset.fitPhoto === '1' || measuredSymbols?.has(mark);
+            const fitted = margin || oldMargin || mark.dataset.mode === 'mosaic' || mark.dataset.fitPhoto === '1' || measuredSymbols?.has(mark);
             const scalesWithImage = mark.dataset.mode === 'image' || fitted;
             const sizeRatio = scalesWithImage && storedImageWidth > 0 ? imageRect.width / storedImageWidth : 1;
             const maxSize = this.getShiftPhotoCompareMarkSizeMax(mark.dataset.mode);
@@ -21632,7 +21636,7 @@
             erase: '消したい記号をクリック　・　Ctrl＋Zで元に戻す　・　Vで移動',
             eraseRange: '範囲削除モード中: ドラッグで囲むと範囲内の記号をまとめて削除します。',
             mosaicRange: 'モザイク範囲モード中: ドラッグで囲んだ範囲にモザイクをかけます。',
-            selectRange: '範囲選択モード中: ドラッグで選択、Shiftで追加、Ctrlで除外できます。',
+            selectRange: this.photoRangeHint?.() || '範囲選択　Shiftで追加、Ctrlで除外',
             move: '記号をドラッグして移動　・　空白をドラッグして範囲選択　・　Shift＋クリックで複数選択',
             freehand: this._shiftPhotoCompareContext?.highlighter ? '半透明の蛍光ペン　・　重ねても濃さは一定　・　Vで移動'
                 : this._shiftPhotoCompareContext?.autoShape ? '丸・四角・三角を閉じて長押しで整形　・　動かすと手描きに戻ります'
@@ -21744,6 +21748,7 @@
 
     getShiftPhotoCompareSnapshot() {
         const snapshot = this.captureImageEditSnapshot();
+        if (snapshot && Number.isInteger(this._shiftPhotoCompareNumberNext)) snapshot.nextPhotoNumber = this._shiftPhotoCompareNumberNext;
         const selected = this._shiftPhotoCompareMarkMode === 'move' ? this.getShiftPhotoCompareSelectedMarks() : [];
         if (snapshot && this.isPhotoDrawingSelection?.(selected)) {
             const all = this.getPhotoHistoryMarks();
@@ -21779,6 +21784,7 @@
         if (!snapshot) return;
         this._shiftPhotoCompareStyleEditingActive = null;
         this.applyImageEditSnapshot(snapshot);
+        if (Number.isInteger(snapshot.nextPhotoNumber)) this._shiftPhotoCompareNumberNext = snapshot.nextPhotoNumber;
         if (snapshot.drawingSelection?.length && this._shiftPhotoCompareMarkMode === 'move') {
             const all = this.getPhotoHistoryMarks();
             const selected = snapshot.drawingSelection.map(i => all[i]).filter(Boolean);
@@ -38622,7 +38628,7 @@
     }
 
     // Track just the initiating pointer. A cancelled preview must never consume redo or trigger autosave.
-    trackShiftPhotoCompareDrawing(event, wrap, { move, finish, cancel }) {
+    trackShiftPhotoCompareDrawing(event, wrap, { move, finish, cancel, edgeScroll }) {
         const context = this._shiftPhotoCompareContext;
         // A click on the photograph returns keyboard focus from the toolbar and its text inputs.
         if (event.isTrusted) wrap.closest('#shift-photo-compare-overlay')?.focus({ preventScroll: true });
@@ -38646,8 +38652,9 @@
             if (e.cancelable) e.preventDefault();
             action(this.photoCursorEvent?.(e) || e);
         };
-        window.addEventListener('pointermove', forPointer(move), options);
-        window.addEventListener('pointerup', forPointer(end), options);
+        const edge = edgeScroll && this.photoEdgeTracker?.(event, wrap, move, listeners.signal, edgeScroll);
+        window.addEventListener('pointermove', forPointer(edge ? edge.sample : move), options);
+        window.addEventListener('pointerup', forPointer(e => end(edge ? edge.up(e) : e)), options);
         window.addEventListener('pointercancel', forPointer(abort), options);
         window.addEventListener('blur', abort, options);
         if (wrap.hasPointerCapture?.(event.pointerId) || event.isTrusted) {
@@ -38745,6 +38752,7 @@
         };
         addPoint(event);
         this.trackShiftPhotoCompareDrawing(event, wrap, {
+            edgeScroll: 'fixed',
             move: e => {
                 for (const sample of e.getCoalescedEvents?.() || []) addPoint(sample);
                 addPoint(e);
@@ -39230,7 +39238,7 @@
             }
         };
         this.trackShiftPhotoCompareDrawing(event, wrap, {
-            move, finish,
+            edgeScroll: 'live', move, finish,
             cancel: () => {
                 if (isNew) mark.remove();
                 else {
@@ -39421,10 +39429,10 @@
             .forEach(mark => mark.classList.remove('range-select-target'));
     }
 
-    updateShiftPhotoCompareRangeSelectTargets(wrap, range) {
+    updateShiftPhotoCompareRangeSelectTargets(wrap, range, cache, box) {
         if (!wrap || !range) return [];
         const marks = Array.from(wrap.querySelectorAll('.shift-photo-compare-mark'));
-        const targets = marks.filter(mark => this.isShiftPhotoCompareMarkInRange(mark, range));
+        const targets = this.photoSelectWindow?.(wrap, range, marks, cache, box) || marks.filter(mark => this.isShiftPhotoCompareMarkInRange(mark, range));
         marks.forEach(mark => mark.classList.toggle('range-select-target', targets.includes(mark)));
         return targets;
     }
@@ -39433,6 +39441,7 @@
         const start = this.getShiftPhotoCompareFreehandPoint(event, wrap);
         if (!start || !wrap) return;
         const box = document.createElement('div');
+        const geometry = new WeakMap();
         box.className = 'shift-photo-compare-range-box select';
         this.updateShiftPhotoCompareRangeBox(box, { left: start.x, top: start.y, right: start.x, bottom: start.y });
         wrap.appendChild(box);
@@ -39444,7 +39453,8 @@
             current = next;
             const range = this.getShiftPhotoCompareRangeRect(start, current);
             this.updateShiftPhotoCompareRangeBox(box, range);
-            this.updateShiftPhotoCompareRangeSelectTargets(wrap, range);
+            range.reverse = current.x < start.x;
+            this.updateShiftPhotoCompareRangeSelectTargets(wrap, range, geometry, box);
         };
         const stop = (stopEvent) => {
             current = this.getShiftPhotoCompareFreehandPoint(stopEvent, wrap) || current;
@@ -39461,7 +39471,8 @@
                 return;
             }
             const range = this.getShiftPhotoCompareRangeRect(start, current);
-            const marks = this.updateShiftPhotoCompareRangeSelectTargets(wrap, range);
+            range.reverse = current.x < start.x;
+            const marks = this.updateShiftPhotoCompareRangeSelectTargets(wrap, range, geometry);
             this.clearShiftPhotoCompareRangeSelectTargets();
             const additive = !!stopEvent?.shiftKey || this._shiftPhotoCompareContext?.photoMultiSelect;
             const subtractive = !!(stopEvent?.ctrlKey || stopEvent?.metaKey);
@@ -39488,7 +39499,7 @@
             }
         };
         this.trackShiftPhotoCompareDrawing(event, wrap, {
-            move, finish: stop,
+            edgeScroll: 'live', move, finish: stop,
             cancel: () => { box.remove(); this.clearShiftPhotoCompareRangeSelectTargets(); }
         });
     }
@@ -39662,24 +39673,26 @@
         let resized = false;
         const update = e => {
             // Alt keeps the established drag-to-place gesture for a fixed-size stamp.
+            const now = this.getShiftPhotoCompareMarkLayerRect(wrap);
+            const anchor = { x:start.x + now.left - rect.left, y:start.y + now.top - rect.top };
             const end = { x:e.clientX, y:e.clientY };
             const aligned = !fixedSize && this.snapPhotoPixel?.(wrap,end,[mark],e.altKey||e.shiftKey);
-            const geometry = !fixedSize && this.getShiftPhotoCompareDragGeometry(mode, start,
+            const geometry = !fixedSize && this.getShiftPhotoCompareDragGeometry(mode, anchor,
                 aligned || end, initial.size, e.shiftKey);
             if (!geometry) {
                 if (resized) this.applyShiftPhotoCompareSettingsToMark(mark, initial);
                 resized = false;
-                this.positionShiftPhotoCompareMark(mark, fixedSize ? e : event, wrap);
+                this.positionShiftPhotoCompareMark(mark, fixedSize ? e : { clientX:anchor.x, clientY:anchor.y }, wrap);
                 return;
             }
             if (!resized && !aligned) this.clearShiftPhotoCompareSnapGuides();
             resized = true;
-            mark.style.left = Math.max(0, Math.min(100, (geometry.x - rect.left) * 100 / rect.width)) + '%';
-            mark.style.top = Math.max(0, Math.min(100, (geometry.y - rect.top) * 100 / rect.height)) + '%';
+            mark.style.left = Math.max(0, Math.min(100, (geometry.x - now.left) * 100 / now.width)) + '%';
+            mark.style.top = Math.max(0, Math.min(100, (geometry.y - now.top) * 100 / now.height)) + '%';
             this.applyShiftPhotoCompareSettingsToMark(mark, geometry);
         };
         this.trackShiftPhotoCompareDrawing(event, wrap, {
-            move: update,
+            edgeScroll: 'live', move: update,
             finish: e => {
                 if (Math.hypot(e.clientX - event.clientX, e.clientY - event.clientY) < 5 && this.editTappedPhotoDrawing(event, wrap)) {
                     mark.remove();
@@ -40871,6 +40884,7 @@
             const copy = this.copyShiftPhotoCompareFormStateToClone(item, item.cloneNode(true));
             delete copy.dataset.animationId;
             delete copy.dataset.editId;
+            delete copy.dataset.patternItem;
             delete copy.dataset.editLink;
                 delete copy.dataset.connector;
             copy.querySelectorAll('.shift-photo-compare-animation-end-order-badge').forEach(badge => badge.remove());
@@ -41896,8 +41910,9 @@
         const naturalH = img.naturalHeight || img.height || 1;
         const scale = Math.min(1, maxSide / Math.max(naturalW, naturalH));
         const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(naturalW * scale));
-        canvas.height = Math.max(1, Math.round(naturalH * scale));
+        const page = this.photoMarginOutput?.(naturalW,naturalH,maxSide,this.photoMarginSpec?.(options.marks?.find?.(m=>m.mode==='photoGuide')?.margin) || this.photoGuideState?.(wrap)?.margin);
+        canvas.width = page?.width || Math.max(1, Math.round(naturalW * scale));
+        canvas.height = page?.height || Math.max(1, Math.round(naturalH * scale));
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
@@ -41905,8 +41920,13 @@
             ctx.fillStyle = '#ffffff';
             ctx.fillRect(0, 0, canvas.width, canvas.height);
         }
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const rect = { x: 0, y: 0, width: canvas.width, height: canvas.height };
+        const rect = page?.photo || { x: 0, y: 0, width: canvas.width, height: canvas.height };
+        if (page) {
+            ctx.fillStyle=page.color;
+            ctx.fillRect(0,0,canvas.width,canvas.height);
+            if(options.preserveTransparency)ctx.clearRect(rect.x,rect.y,rect.width,rect.height);
+        }
+        ctx.drawImage(img,rect.x,rect.y,rect.width,rect.height);
         for (const mark of await this.photoWrapOutputMarks(ctx, wrap, img, rect, options)) {
             await this.drawShiftPhotoCompareMarkFromWrap(ctx, mark, wrap, rect, Number(options.markSizeMultiplier) || 1, options);
         }
@@ -41926,18 +41946,24 @@
         const naturalH = img.naturalHeight || img.height || 1;
         const scale = Math.min(1, maxSide / Math.max(naturalW, naturalH));
         const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(naturalW * scale));
-        canvas.height = Math.max(1, Math.round(naturalH * scale));
+        const page = this.photoMarginOutput?.(naturalW,naturalH,maxSide,this.photoMarginSpec?.(options.marks?.find?.(m=>m.mode==='photoGuide')?.margin) || this.photoGuideState?.(wrap)?.margin);
+        canvas.width = page?.width || Math.max(1, Math.round(naturalW * scale));
+        canvas.height = page?.height || Math.max(1, Math.round(naturalH * scale));
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const rect = { x: 0, y: 0, width: canvas.width, height: canvas.height };
+        const rect = page?.photo || { x: 0, y: 0, width: canvas.width, height: canvas.height };
+        if (page) {
+            ctx.fillStyle=page.color;
+            ctx.fillRect(0,0,canvas.width,canvas.height);
+            if(options.preserveTransparency)ctx.clearRect(rect.x,rect.y,rect.width,rect.height);
+        }
+        ctx.drawImage(img,rect.x,rect.y,rect.width,rect.height);
         const template = document.createElement('template');
         const liveMarks = this.getShiftPhotoCompareOutputMarks(wrap, options);
-        const orderedMarks = [...marks]
+        const orderedMarks = marks.filter(m => m.mode !== 'photoGuide')
             .sort((left, right) => Number(left?.mode === 'mosaic') - Number(right?.mode === 'mosaic'));
         const output = [], videoFallback = new Map();
         for (const markData of orderedMarks) {
@@ -42013,7 +42039,9 @@
             const imageRect = this.getShiftPhotoCompareDisplayImageRect(wrap, image);
             if (!imageRect) continue;
             const photo = project(imageRect);
-            const frame = project(element.getBoundingClientRect());
+            const margin = this.photoGuideState?.(wrap)?.margin;
+            const frame = project(margin ? this.photoMarginFrame(imageRect,margin) : element.getBoundingClientRect());
+            if (margin) { ctx.fillStyle=margin.color; ctx.fillRect(frame.x,frame.y,frame.width,frame.height); }
             ctx.save();
             try {
                 ctx.beginPath();
@@ -42150,7 +42178,10 @@
         if (!imgEl) return '';
         const img = await this.loadShiftPhotoCompareImage(imgEl.src);
         const wrapRect = wrap.getBoundingClientRect();
-        const imageRect = this.getShiftPhotoCompareRenderedImageRect(img, wrapRect.width, wrapRect.height);
+        const margin = this.photoGuideState?.(wrap)?.margin;
+        const frame = margin && this.photoMarginFrame(this.getShiftPhotoCompareDisplayImageRect(wrap),margin);
+        const imageRect = frame ? { x:frame.left-wrapRect.left, y:frame.top-wrapRect.top, width:frame.width, height:frame.height }
+            : this.getShiftPhotoCompareRenderedImageRect(img, wrapRect.width, wrapRect.height);
         const localX = clientX - wrapRect.left - imageRect.x;
         const localY = clientY - wrapRect.top - imageRect.y;
         if (localX < 0 || localY < 0 || localX > imageRect.width || localY > imageRect.height) return '';
@@ -44663,7 +44694,7 @@
             ctx.shadowColor = outlineEnabled ? outerOutlineColor : 'transparent';
             ctx.shadowBlur = outlineEnabled ? Math.max(5, size * 0.06) : 0;
             const textScale = mode === 'text' ? Math.max(0.5, Math.min(3, Number(mark.dataset.textScale) || 1)) : 1;
-            const fontSize = Math.max(12, size * (mode === 'number' ? 0.62 : 0.48 * textScale));
+            const fontSize = Math.max(mark.dataset.marginSlot ? 2 : 12, size * (mode === 'number' ? 0.62 : 0.48 * textScale));
             const lineHeight = fontSize * 1.15;
             const lines = String(text || '').split(/\r?\n/);
             const startY = -((lines.length - 1) * lineHeight) / 2;
@@ -44999,15 +45030,16 @@
             if (!img?.src) continue;
             await img.decode();
             const image = this.getShiftPhotoCompareDisplayImageRect(wrap);
-            if (image?.width && image.height) photos.push({ wrap, img, image });
+            const margin = this.photoGuideState?.(wrap)?.margin;
+            if (image?.width && image.height) photos.push({ wrap, img, image, margin, frame:margin ? this.photoMarginFrame(image,margin) : image });
         }
         if (!photos.length) return null;
         for (const { wrap } of photos) this.syncShiftPhotoCompareMarks(wrap);
         const globalLayer = grid.querySelector('.shift-photo-compare-global-layer');
         this.syncShiftPhotoCompareGlobalMarks(globalLayer);
-        const left = Math.min(...photos.map(p => p.image.left)), top = Math.min(...photos.map(p => p.image.top));
-        const width = Math.max(...photos.map(p => p.image.right)) - left;
-        const height = Math.max(...photos.map(p => p.image.bottom)) - top;
+        const left = Math.min(...photos.map(p => p.frame.left)), top = Math.min(...photos.map(p => p.frame.top));
+        const width = Math.max(...photos.map(p => p.frame.right)) - left;
+        const height = Math.max(...photos.map(p => p.frame.bottom)) - top;
         const sourceScale = Math.min(...photos.map(({ img, image }) =>
             Math.min(img.naturalWidth / image.width, img.naturalHeight / image.height)));
         const scale = Math.min(sourceScale, maxSide / Math.max(width, height));
@@ -45018,12 +45050,14 @@
         ctx.imageSmoothingQuality = 'high';
         const bounds = { left, top, width, height };
         const output = { x: 0, y: 0, width: canvas.width, height: canvas.height };
-        for (const { wrap, img, image } of photos) {
+        for (const { wrap, img, image, frame, margin } of photos) {
             const { rect } = this.getShiftPhotoCompareExportProjection(image, bounds, output);
+            const page = margin ? this.getShiftPhotoCompareExportProjection(frame,bounds,output).rect : rect;
+            if (margin) { ctx.fillStyle=margin.color; ctx.fillRect(page.x,page.y,page.width,page.height); }
             ctx.drawImage(img, rect.x, rect.y, rect.width, rect.height);
             ctx.save();
             try {
-                ctx.beginPath(); ctx.rect(rect.x, rect.y, rect.width, rect.height); ctx.clip();
+                ctx.beginPath(); ctx.rect(page.x, page.y, page.width, page.height); ctx.clip();
                 const marks = await this.photoWrapOutputMarks(ctx, wrap, img, rect);
                 for (const mark of marks) await this.drawShiftPhotoCompareMarkFromWrap(ctx, mark, wrap, rect);
             } finally { ctx.restore(); }

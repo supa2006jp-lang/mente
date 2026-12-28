@@ -269,6 +269,7 @@
             app.showShiftPhotoCompareActionMessage(targets.length + '件選択しました。');
         };
         app.trackShiftPhotoCompareDrawing(e,wrap,{
+            edgeScroll: 'fixed',
             move: p => {
                 for (const sample of p.getCoalescedEvents?.() || []) move(sample);
                 move(p);

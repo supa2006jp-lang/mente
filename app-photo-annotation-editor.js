@@ -16,7 +16,7 @@
         region:'範囲ペン', cut:'ハサミ', cross:'交差線', pivot:'支点回転', focus:'集中編集', lengths:'曲線・外周', checks:'点検記録',
         section:'区間の色・太さ', edge:'自動縁取り', parallel:'平行コピー', mirror:'対称描画', sector:'扇形・ドーナツ', chain:'連続寸法',
         layers:'レイヤー管理', similar:'同じ図形を選択', groupEdit:'個別編集', objectHistory:'図形の履歴', recovery:'下書き復旧', triplet:'3点円', attachDim:'寸法の追従', lensMarks:'窓に図形を反映', linked:'図形の連動',
-        convert:'図形を変換', peel:'めくって編集', protect:'部分ロック', repeatEdit:'操作を繰り返す', pull:'線をつまんで修正', pathCopies:'線に沿って複製', gaps:'間隔ガイド', connector:'接続線', rise:'寸法線の引き出し', replaceText:'文字を一括置換', preflight:'保存前チェック' };
+        convert:'図形を変換', peel:'めくって編集', protect:'部分ロック', repeatEdit:'操作を繰り返す', pull:'線をつまんで修正', pathCopies:'線に沿って複製', gaps:'間隔ガイド', connector:'接続線', rise:'寸法線の引き出し', replaceText:'文字を一括置換', relations:'連動先を見る', moveOptions:'選択・スクロール', lineType:'線の種類を変換', realDraw:'実寸で作図', renumber:'番号の挿入・振り直し', lensEdit:'窓から編集', margin:'写真の外に説明欄', preflight:'保存前チェック' };
     function node(parent, tag, text, cls) {
         const el = document.createElement(tag);
         if (cls) el.className = cls;
@@ -228,7 +228,15 @@
                 connector:app.photoConnectorEditor,
                 rise:app.photoDimensionRiseEditor,
                 replaceText:app.photoReplaceEditor,
+                relations:app.photoRelationsEditor,
+                moveOptions:app.photoMoveOptionsEditor,
+                lineType:app.photoLineTypeEditor,
+                realDraw:app.photoRealDrawEditor,
+                renumber:app.photoRenumberEditor,
+                lensEdit:app.photoLensEditEditor,
+                margin:app.photoMarginEditor,
                 preflight:app.photoOutputCheckEditor })[key](ui);
+            context.guidePhotoTool?.(ui,key);
         };
         for (const [key, label] of Object.entries(tabs)) {
             buttons[key] = button(nav, label, () => { if (current !== key) render(key); });
@@ -236,11 +244,14 @@
         }
         const checkLayout = app.watchPhotoLayout(overlay, signal, trigger, buttons.layout, markSelector);
         context.openAnnotation = key => {
+            const automatic=!key;
             if (dialog.open || !active(app, context) || context.cancelDrawing) return;
             const grid = overlay.querySelector('.shift-photo-compare-grid');
             wraps = Array.from(grid.querySelectorAll('.shift-photo-compare-image-wrap'));
             global = grid.querySelector('.shift-photo-compare-global-layer');
             selected = app.getShiftPhotoCompareSelectedMarks().filter(m => grid.contains(m) && m.matches(markSelector));
+            context.updatePhotoChoices?.(selected);
+            context.refreshPhotoChoices?.();
             const first = selected[0]?.dataset;
             contextText.textContent = selected.length ? photoName(wrapOf(selected[0])) + ' ・ ' + selected.length + '件選択中' : wraps.length + '枚';
             if (!key && first?.sector) key='sector';
@@ -255,7 +266,8 @@
             dialog.showModal();
             render(key);
             (nav.hidden ? roomy : buttons[key]).focus({ preventScroll: true });
-            if (!nav.hidden) buttons[key].scrollIntoView({block:'nearest',inline:'nearest'});
+            if (automatic && selected.length && !nav.hidden) nav.scrollTop=0;
+            else if (!nav.hidden) buttons[key].scrollIntoView({block:'nearest',inline:'nearest'});
         };
         dialog.addEventListener('close', () => { if (dialog.open) return; cleanup?.(); cleanup = handleKey = null; body.replaceChildren(); actions.replaceChildren(); });
         dialog.addEventListener('click', e => { e.stopPropagation(); if (e.target === dialog && e.clientY < dialog.getBoundingClientRect().top) close(); });
@@ -280,6 +292,7 @@
         app.initializePhotoAssist164(overlay, context, signal);
         app.installPhotoFocus(overlay,context,signal);
         app.installPhotoFinder(overlay,context,signal,header,tabs);
+        app.installPhotoGuidance(overlay,context,signal,header,tabs,trigger,nav);
     };
 
     function hintOnly(parent, text) { hint(parent, text); }
@@ -467,15 +480,22 @@
         });
     }
 
-    function numbers({ app, body, selected, wraps, global, primary, actions, commit, say }) {
+    function numbers({ app, body, selected, wraps, global, primary, actions, commit, say, context, render }) {
         const layers = [...wraps, global].filter(w => w && app.photoNumberRows(w).length);
-        if (!layers.length) return hintOnly(body, '「描画」で番号を置くと、この画面に番号順の説明欄が自動で並びます。');
+        if (!layers.length) {
+            hintOnly(body,'番号を置くと番号順の説明欄が並びます。');
+            button(row(body),'番号を追加',()=>render('renumber'),'notes-add');return;
+        }
         const bar = row(body), scope = select(bar, '一覧の対象', layers.map(photoName),
             Math.max(0, layers.indexOf(selected[0] && wrapOf(selected[0]))));
         const embed = check(bar, '一覧を写真にも配置', true);
         hint(body, '番号順に並びます。番号を押すと写真上の場所を確認できます。配置した一覧は動かせます。');
         const list = node(body, 'div', null, 'pa-notes');
         const drafts = new Map();
+        button(bar,'挿入・振り直し',()=>{
+            if(drafts.size)return say('編集中の説明を保存してから開いてください。');
+            context.numberLayer=wrap;render('renumber');
+        },'notes-renumber');
         let wrap, rows, legend;
         function show() {
             wrap = layers[+scope.value];

@@ -22,8 +22,13 @@
         if(fixed)out.fixedParts=fixed;
         if(d.copyGroup&&d.copyParts&&this.photoCopyParts)out.copyParts=this.photoCopyParts(d);
         Object.assign(out,this.photoConnectionFields?.(d));
+        const marginSlot=this.photoMarginSlot?.(d);
+        if(marginSlot)out.marginSlot=JSON.stringify(marginSlot);
+        const pattern=this.photoPatternInfo?.(d);
+        if(pattern)out.patternItem=JSON.stringify(pattern);
         const fit = this.photoMeasureFit?.(d);
     if (fit) out.measureFit = fit;
+        if(d.realDrawing==='1'&&['rect','triangle','circle','polyline','arrow','dimension'].includes(d.mode))out.realDrawing='1';
     if (name(d.layerName)) out.layerName = name(d.layerName);
         if (d.layerHidden === '1' && d.mode !== 'mosaic') out.layerHidden = '1';
         if (d.mode === 'circle' && d.measureKind === 'diameter' && ['both','radius','diameter','center'].includes(d.circleReading))

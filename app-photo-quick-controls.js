@@ -16,7 +16,7 @@
         reselect:'再選択', syncEdit:'同期編集', section:'区間の色・太さ', edge:'自動縁取り', parallel:'平行コピー',
         mirror:'対称描画', sector:'扇形・ドーナツ', chain:'連続寸法',
         temporary:'一時編集', layers:'レイヤー管理', similar:'同じ図形を選択', groupEdit:'個別編集', objectHistory:'図形の履歴', recovery:'下書き復旧', triplet:'3点円', attachDim:'寸法の追従', lensMarks:'窓に図形を反映', linked:'図形の連動',
-        convert:'図形を変換', peel:'めくって編集', protect:'部分ロック', repeatEdit:'操作を繰り返す', pull:'線をつまんで修正', pathCopies:'線に沿って複製', gaps:'間隔ガイド', connector:'接続線', rise:'寸法線の引き出し', replaceText:'文字を一括置換', preflight:'保存前チェック'
+        convert:'図形を変換', peel:'めくって編集', protect:'部分ロック', repeatEdit:'操作を繰り返す', pull:'線をつまんで修正', pathCopies:'線に沿って複製', gaps:'間隔ガイド', connector:'接続線', rise:'寸法線の引き出し', replaceText:'文字を一括置換', relations:'連動先を見る', moveOptions:'選択・スクロール', lineType:'線の種類を変換', realDraw:'実寸で作図', renumber:'番号の挿入・振り直し', lensEdit:'窓から編集', margin:'写真の外に説明欄', preflight:'保存前チェック'
     };
     const defaults=['move','arrow','solidCircle','freeFill','lensDraw','measure','palette','precision'];
     const controls={
@@ -24,7 +24,7 @@
         solidCircle:'[data-solid-shape="circle"]',solidRect:'[data-solid-shape="rect"]',solidTriangle:'[data-solid-shape="triangle"]',
         highlight:'[data-highlighter="1"][data-mark-mode]',loupe:'[data-loupe]'
     };
-    const tabs=['ink','contour','vertices','leaders','repeat','measure','layout','align','copy','sets','style','notes','unify','combine','redraw','crop','sync','metrics','sheet','region','cut','cross','pivot','focus','lengths','checks','section','edge','parallel','mirror','sector','chain','layers','similar','groupEdit','objectHistory','recovery','triplet','attachDim','lensMarks','linked','convert','peel','protect','repeatEdit','pull','pathCopies','gaps','connector','rise','replaceText','preflight'];
+    const tabs=['ink','contour','vertices','leaders','repeat','measure','layout','align','copy','sets','style','notes','unify','combine','redraw','crop','sync','metrics','sheet','region','cut','cross','pivot','focus','lengths','checks','section','edge','parallel','mirror','sector','chain','layers','similar','groupEdit','objectHistory','recovery','triplet','attachDim','lensMarks','linked','convert','peel','protect','repeatEdit','pull','pathCopies','gaps','connector','rise','replaceText','relations','moveOptions','lineType','realDraw','renumber','lensEdit','margin','preflight'];
     const offsetKey='photo-drawing-touch-offset';
     const storeGet=k=>{try{return localStorage.getItem(k);}catch{return null;}};
     const storeSet=(k,s)=>{try{localStorage.setItem(k,s);return true;}catch{return false;}};
@@ -176,7 +176,7 @@
         const clear=()=>{active=null;cross.hidden=true;cross.remove();};
         const place=e=>{
             if(!active||active.id!==e.pointerId)return;
-            const {rect,dy}=active;
+            const {dy}=active,rect=active.target.getBoundingClientRect();
             const shift=raw=>{
                 const x=clamp(raw.clientX,rect.left,rect.right),y=clamp(raw.clientY+dy,rect.top,rect.bottom);
                 return new Proxy(raw,{get(t,key){
@@ -201,7 +201,7 @@
             if(!target)return;
             const rect=target.getBoundingClientRect();
             if(!rect.width||!rect.height)return;
-            active={id:e.pointerId,dy:context.cursorOffset,rect};
+            active={id:e.pointerId,dy:context.cursorOffset,target};
             (canvas?.closest('dialog')||overlay).append(cross);place(e);
         },opts);
         window.addEventListener('pointermove',place,opts);

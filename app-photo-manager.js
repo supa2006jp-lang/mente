@@ -7818,11 +7818,14 @@
             const img = await this.loadShiftPhotoCompareImage(item.src);
             const canvas = document.createElement('canvas');
             const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || img.width, img.naturalHeight || img.height));
-            canvas.width = Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
-            canvas.height = Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
+            const spec = item.managerMarks?.find(m=>m.mode==='photoGuide'&&m.margin) || item.marks?.find(m=>m.mode==='photoGuide'&&m.margin);
+            const sheet = this.photoMarginOutput?.(img.naturalWidth || img.width, img.naturalHeight || img.height, maxSide, this.photoMarginSpec?.(spec?.margin));
+            canvas.width = sheet?.width || Math.max(1, Math.round((img.naturalWidth || img.width) * scale));
+            canvas.height = sheet?.height || Math.max(1, Math.round((img.naturalHeight || img.height) * scale));
             const ctx = canvas.getContext('2d', { willReadFrequently: true });
-            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-            const output = { x: 0, y: 0, width: canvas.width, height: canvas.height };
+            const output = sheet?.photo || { x: 0, y: 0, width: canvas.width, height: canvas.height };
+            if (sheet) { ctx.fillStyle=sheet.color; ctx.fillRect(0,0,canvas.width,canvas.height); }
+            ctx.drawImage(img,output.x,output.y,output.width,output.height);
             const drawLayers = async (layers, source, global) => {
                 // Asset IDs are local to each saved layer, including the pages of a stamp.
                 const ordered = layers.flatMap(marks => this.expandShiftPhotoCompareMarkImageRefs(marks))
@@ -7830,7 +7833,7 @@
                 const projections = new Map();
                 const sourceImage = this.paintPhotoRegistration(ctx, img, output, !global && ordered.find(m => m.mode === 'registration'));
                 for (const mark of ordered) {
-                    if (mark.mode === 'registration') continue;
+                    if (mark.mode === 'registration'||mark.mode === 'photoGuide') continue;
                     const projected = this.getPhotoManagerMarkProjection(mark, img, source, output, global);
                     if (projected) projections.set(this.createPhotoManagerMarkElement(mark), projected);
                 }

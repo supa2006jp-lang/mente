@@ -353,6 +353,7 @@
         };
         // The backdrop's click handler closes the editor. Capture inside the panel.
         this.trackShiftPhotoCompareDrawing(event, overlay.querySelector('.shift-photo-compare-panel'), {
+            edgeScroll: ['move','resize','endpoint'].includes(operation) ? 'fixed' : null,
             move: update,
             finish: e => {
                 update(e);
@@ -779,6 +780,7 @@
         const lock = find('lock');
         let primary = null;
         context.renderPhotoSelection = (selected, bounds) => {
+            context.updatePhotoChoices?.(selected);
             const active = !!bounds && this.isPhotoDrawingSelection(selected) && this._shiftPhotoCompareMarkMode === 'move';
             if (context.rotationGroup && (!active || context.rotationGroup.geometry.some(([mark]) => !selected.includes(mark)))) {
                 delete context.rotationGroup;

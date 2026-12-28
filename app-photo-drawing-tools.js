@@ -305,10 +305,11 @@
         const x = photo.x + clamp(num(d.lensX, 75) * photo.width / 100, edgeX, photo.width - edgeX);
         const y = photo.y + clamp(num(d.lensY, 25) * photo.height / 100, edgeY, photo.height - edgeY);
         const style = lensStyle(d);
-        return { ...source, corners: null, rings: null, mode: source.mode === 'circle' ? 'circle' : 'rect', x, y, zoom, w, h, edgeX, edgeY, margin,
+        const lens = { ...source, corners: null, rings: null, mode: source.mode === 'circle' ? 'circle' : 'rect', x, y, zoom, w, h, edgeX, edgeY, margin,
             color: style.lensColor || source.color, stroke: style.lensStroke || 2.5,
             round: Math.min(w, h) * (style.lensRound || 0) / 100, shadow: !!style.lensShadow,
             leader: style.lensLeader || 'straight', caption: style.lensCaption, side: style.lensCaptionSide };
+        return d.marginSlot ? P.photoPlaceMarginLens?.(lens,photo,d) || lens : lens;
     }
     // A grip fixes the opposite edge. Typed dimensions grow around the centre and
     // move it inward only as far as needed to keep the rotated frame in the photo.
@@ -485,6 +486,7 @@
     // Keep the entire caption inside the actual photograph, including during export.
     function labelLayout(lens, photo, ctx) {
         if (!lens.caption) return null;
+        if (lens.field) photo=lens.field;
         const scale = lens.sizeScale;
         const font = Math.min(14 * scale, photo.height / 7, photo.width / 6);
         const gap = Math.min(lens.margin, font * .48);
@@ -573,7 +575,9 @@
         const { image, photo } = localPhoto(this, layer, bounds);
         if (!image) return null;
         const projection = projected(bounds, bounds);
-        const source = geometry(mark, projection), lens = lensBox(source, photo, mark.dataset);
+        const source = geometry(mark, projection);
+        const data = options.ignoreMargin ? { ...mark.dataset, marginSlot: '' } : mark.dataset;
+        const lens = lensBox(source, photo, data);
         const masked = sharedMasks(layer, r => projected(r, bounds)), stamps = [];
         const marks = Array.from(layer.querySelectorAll(markSelector)).filter(m => m.dataset.layerHidden !== '1');
         for (const m of marks) if (m.dataset.mode === 'mosaic') masked.push(geometry(m, projection));
@@ -686,9 +690,9 @@
             ctx.save();
             const frame = new Path2D();
             frame.rect(photo.x, photo.y, photo.width, photo.height);
-            ctx.clip(frame);
             if (spots.length) {
                 ctx.save();
+                ctx.clip(frame);
                 for (const { source } of spots) ctx.clip(trace(new Path2D(frame), source), 'evenodd');
                 ctx.fillStyle = 'rgba(0,0,0,' + (spots.find(s => s.active) || spots[0]).shade + ')';
                 ctx.fill(frame);
@@ -697,6 +701,10 @@
             const budget = 14000000 / Math.max(1, lenses.filter(o => o.mark.dataset.lensSources).length);
             for (const { mark, source, lens } of lenses) {
                 ctx.save(); ctx.globalAlpha *= dim(mark);
+                if(lens.field){
+                    const field=lens.field,area=new Path2D(frame);
+                    area.rect(field.x,field.y,field.width,field.height);ctx.clip(area);
+                } else ctx.clip(frame);
                 const overlay = live && mark.dataset.lensSources
                     ? this.photoLensSourceLayer(mark, marks, project, source, lens, Math.hypot(ctx.getTransform().a, ctx.getTransform().b), { live, budget })
                     : prepared?.get(mark);
@@ -842,7 +850,7 @@
             ctx.scale(pad.width / region.width, pad.height / region.height);
             ctx.translate(-region.x, -region.y);
             if (!renderOptions.inkOnly) {
-                ctx.fillStyle = '#334155';
+                ctx.fillStyle = renderOptions.paper || '#334155';
                 ctx.fillRect(region.x, region.y, region.width, region.height);
                 if (image) ctx.drawImage(image, photo.x, photo.y, photo.width, photo.height);
             }
@@ -1141,6 +1149,7 @@
         if (under) mark.style.display = 'none';
         else update(event);
         app.trackShiftPhotoCompareDrawing(event, wrap, {
+            edgeScroll: 'fixed',
             move: p => {
                 pointer = p;
                 if (!frame) frame = requestAnimationFrame(() => { frame = 0; update(pointer); });
@@ -1561,7 +1570,7 @@
         controls.setAttribute('aria-label', '拡大窓の位置と大きさ');
         controls.hidden = true;
         controls.innerHTML = `
-            <strong>拡大窓</strong>
+            <button type="button" data-lens-origin title="位置と大きさを確定して窓から元図形を編集" aria-label="位置と大きさを確定して窓から元図形を編集">元図形</button>
             <div class="photo-lens-dimensions" role="group" aria-label="拡大窓の大きさ（px）">
                 <label>幅<input type="number" data-axis="w" min="1" step="1" inputmode="numeric" aria-label="拡大窓の幅（px）"></label>
                 <button type="button" data-ratio aria-pressed="true" aria-label="拡大窓の縦横比を固定" title="縦横比を固定中。押すと幅と高さを別々に調整できます"><i class="fa-solid fa-link"></i></button>
@@ -1668,6 +1677,7 @@
         const beginPosition = mark => {
             if (!mark.dataset.lensZoom || app.isShiftPhotoCompareMarkLocked(mark) || !editable(app, context)) return;
             close();
+            if (mark.dataset.marginSlot) {context.marginTarget=mark;context.openAnnotation('margin');return;}
             const layer = mark.closest(layerSelector);
             const { lensX, lensY, lensZoom, lensWidth, lensHeight } = mark.dataset;
             placing = { mark, layer, lensX, lensY, lensZoom, lensWidth, lensHeight, updateFrame, ...lensStyle(mark.dataset) };
@@ -1828,7 +1838,12 @@
         controls.addEventListener('click', e => {
             const btn = e.target.closest('button');
             if (!btn || !placing || placing.abort) return;
-            if (btn === pan) {
+            if (btn.hasAttribute('data-lens-origin')) {
+                const mark = placing.mark;
+                finishPosition(true, true);
+                context.lensEditTarget = mark;
+                context.openAnnotation('lensEdit');
+            } else if (btn === pan) {
                 togglePan(!placing.panning);
                 app.showShiftPhotoCompareActionMessage(placing.panning
                     ? '窓の中をドラッグ、または矢印キーで写真を動かしてください。窓の外を押すと拡大する場所を指定できます。'
@@ -1881,13 +1896,18 @@
             const { photo } = localPhoto(app, layer, bounds);
             if (!photo) return;
             app.selectShiftPhotoCompareMark(mark);
-            const d = mark.dataset, start = { x: d.lensX, y: d.lensY };
+            const d = mark.dataset, start = { x: d.lensX, y: d.lensY, slot:d.marginSlot };
+            const slot = lens.field && app.photoMarginSlot(d);
             let before;
             const move = p => {
                 const dx = p.clientX - e.clientX, dy = p.clientY - e.clientY;
                 if (!before && Math.hypot(dx, dy) < 3) return;
                 before ||= app.getShiftPhotoCompareSnapshot();
-                setLensCenter(d, lens.x + dx, lens.y + dy, photo, lens);
+                if (slot) {
+                    d.marginSlot=JSON.stringify({...slot,u:clamp((lens.x+dx-lens.field.x)/lens.field.width,0,1),
+                        v:clamp((lens.y+dy-lens.field.y)/lens.field.height,0,1)});
+                    app.renderPhotoDrawingLayer(layer);
+                } else setLensCenter(d, lens.x + dx, lens.y + dy, photo, lens);
             };
             app.trackShiftPhotoCompareDrawing(e, wrapOf(mark), {
                 move,
@@ -1898,11 +1918,11 @@
                         if (placing?.mark === mark) placing.tap = {x:p.clientX, y:p.clientY, time:performance.now()};
                         return;
                     }
-                    if (Math.hypot(d.lensX - start.x, d.lensY - start.y) > .00001) {
+                    if (start.slot!==d.marginSlot || Math.hypot(d.lensX - start.x, d.lensY - start.y) > .00001) {
                         app.commitPhotoSelectionEdit({ states: [{ mark, wrap: wrapOf(mark) }] }, before);
                     }
                 },
-                cancel: () => { d.lensX = start.x; d.lensY = start.y; }
+                cancel: () => { d.lensX = start.x; d.lensY = start.y; if(slot){d.marginSlot=start.slot;app.renderPhotoDrawingLayer(layer);} }
             });
         };
         window.addEventListener('pointerdown', e => {

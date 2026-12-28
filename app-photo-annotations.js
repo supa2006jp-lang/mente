@@ -485,7 +485,7 @@
             if (this.isShiftPhotoComparePointPathMode(item.mode)) item.points = item.points.map(from.relative);
             for (const key of Object.keys(item)) {
                 if (/^(?:animation|image|wrap|mosaic)/.test(key) || ['copyGroup','copyParts','fixedParts','lensGroup','lensPair','lensRecord','locked','groupIconHidden',
-                    'freehandSourcePoints','speechEnabled','videoId','videoSrc','originalImageSrc','circleLibraryId'].includes(key)) delete item[key];
+                    'marginSlot','freehandSourcePoints','speechEnabled','videoId','videoSrc','originalImageSrc','circleLibraryId'].includes(key)) delete item[key];
             }
             return { ...item, ...p, fitPhoto: true };
         });
@@ -501,7 +501,7 @@
         if (!to || !(bundle?.unit > 0) || !Array.isArray(bundle.marks) || !bundle.marks.length) return [];
         const normalized = this.parseShiftPhotoCompareMarks(JSON.stringify(bundle.marks));
         if (normalized.length !== bundle.marks.length || !normalized.every(canCopy)) return [];
-        const shape = new Map(), pair = new Map(), group = new Map(), leaders = new Map(), wires = new Map(), edits = new Map();
+        const shape = new Map(), pair = new Map(), group = new Map(), leaders = new Map(), wires = new Map(), edits = new Map(), patterns = new Map();
         const groupId = set && normalized.length > 1 ? store.generateId() : '';
         let factor = to.unit / bundle.unit;
         let cx = .5, cy = .5;
@@ -530,6 +530,7 @@
             const peers=(this.photoWireLinks?.(d.wireLinks)||[]).filter(v=>wires.has(v.to)).map(v=>({...v,to:wires.get(v.to)}));
             const item = { ...d, ...convert(raw), ...scaled(this, d, factor),
                 connector:this.photoRemapConnector?.(d,edits)||'',
+                patternItem:this.photoRemapPattern?.(d,edits,patterns)||'',
                 editId:edits.get(d.editId)||'', editLink:this.photoRemapDependency?.(d,edits,set?{
                     start:{x:clamp(cx,.05,.95)-cx*bundle.width*factor/to.width,y:clamp(cy,.05,.95)-cy*bundle.height*factor/to.height},
                     x:bundle.width*factor/to.width,y:bundle.height*factor/to.height

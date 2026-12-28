@@ -10,12 +10,17 @@
   const sel='.shift-photo-compare-mark:not([data-animation-ghost="1"]):not([data-drawing-preview])';
   const allowable=(p,r)=>p[0]>=r.x-.001&&p[1]>=r.y-.001&&p[0]<=r.x+r.width+.001&&p[1]<=r.y+r.height+.001;
   P.photoReadConnector=function(d){
-    if(d.mode!=='polyline'||d.editLink||d.leaderFor||d.measureKind||typeof d.connector!=='string'||d.connector.length>300)return;
+    if(d.mode!=='polyline'||d.editLink||d.leaderFor||d.measureKind||typeof d.connector!=='string'||d.connector.length>720)return;
     let v;
     try{v=JSON.parse(d.connector);}catch{return;}
     const end=p=>Array.isArray(p)&&p.length===2&&id(p[0])&&p[0]!==d.editId&&typeof p[1]==='string'&&Object.hasOwn(sides,p[1]);
-    if(v&&end(v.a)&&end(v.b)&&v.a[0]!==v.b[0]&&['auto','straight','elbow'].includes(v.route))
-      return {a:v.a,b:v.b,route:v.route};
+    if(!v||!end(v.a)||!end(v.b)||v.a[0]===v.b[0]||!['auto','straight','elbow'].includes(v.route))return;
+    const clean={a:v.a,b:v.b,route:v.route};
+    if(v.via!==undefined){
+      if(!Array.isArray(v.via)||v.via.length>12||v.via.some(p=>!Array.isArray(p)||p.length!==2||p.some(t=>!Number.isFinite(t)||t<0||t>1)))return;
+      if(v.via.length)clean.via=v.via.map(p=>p.map(round));
+    }
+    return clean;
   };
   P.photoRemapConnector=function(d,map){
     const v=this.photoReadConnector(d);
@@ -112,18 +117,28 @@
     return result;
   };
   const closest=(pool,key,p)=>pool[key]||['right','left','bottom','top'].map(k=>pool[k]).sort((a,b)=>dist(a,p)-dist(b,p))[0];
+  const pinPixels=(via,r)=>via.map(([x,y])=>[r.x+r.width*x,r.y+r.height*y]);
   const cache=new WeakMap();
   P.photoPlanConnector=function(m,v,from,to,marks,b,r){
     const first=anchors(this,from,b),second=anchors(this,to,b);
-    const p=closest(first,v.a[1],second.center),q=closest(second,v.b[1],first.center);
-    if(dist(p,q)<1)return null;
+    const via=pinPixels(v.via||[],r);
+    const p=closest(first,v.a[1],via[0]||second.center),q=closest(second,v.b[1],via.at(-1)||first.center);
+    if(!via.length&&dist(p,q)<1)return null;
     const obs=v.route!=='auto'?[]:marks.filter(t=>t!==from&&t!==to&&t!==m&&!t.dataset.layerHidden&&
       (mode(t.dataset)||t.dataset.mode==='mosaic')&&t.getClientRects().length).map(t=>box(this,t,b));
-    const key=JSON.stringify([p,q,v.route,r,obs]);
+    const key=JSON.stringify([p,via,q,v.route,r,obs]);
     if(m&&cache.get(m)?.key===key)return cache.get(m).plan;
-    let path=v.route==='straight'?[p,q]:this.photoOrthoRoute(p,q,r,obs,7);
-    const blocked=!path;
-    if(!path)path=simplified([p,[q[0],p[1]],q]);
+    const stops=[p,...via,q],path=[p];
+    let blocked=false;
+    // Only simplify within a leg. Even a collinear waypoint is an anchor.
+    for(let i=1;i<stops.length;i++){
+      const start=stops[i-1],end=stops[i];
+      if(dist(start,end)<.1)return null;
+      let leg=v.route==='straight'?[start,end]:this.photoOrthoRoute(start,end,r,obs,7);
+      if(!leg){blocked=true;leg=simplified([start,[end[0],start[1]],end]);}
+      path.push(...leg.slice(1));
+      if(path.length>500)return null;
+    }
     const plan={path,blocked};
     if(m)cache.set(m,{key,plan});
     return plan;
@@ -174,18 +189,40 @@
     let wrap,marks,items=[],wires=[],active=0,record,pins=[];
     const ports=['始点','終点'].map((s,i)=>{
       const r=row(body);
-      const btn=button(r,(i?'② ':'① ')+s,()=>{active=i;view.draw();},i?'connect-end':'connect-start');
+      const btn=button(r,(i?'② ':'① ')+s,()=>{active=i;adding=false;view.draw();},i?'connect-end':'connect-start');
       const target=select(r,s+'の図形',[]);
       const side=select(r,s+'の位置',Object.values(sides));
-      target.onchange=side.onchange=()=>{active=i;view.draw();};
+      target.onchange=side.onchange=()=>{active=i;adding=false;view.draw();};
       return {btn,target,side};
     });
     const wire=()=>wires[+edit.value-1];
-    const detach=button(row(body),'接続解除して線を残す',()=>{
+    const controls=row(body);
+    let via=[],adding=false,drag=null,current=-1;
+    const add=button(controls,'＋ 経由点',()=>{adding=!adding;view.draw();},'pin-add');
+    add.title='有効にしてから、写真を通過する順に押します。もう一度押すと終了します。';
+    const which=select(controls,'固定した経由点',[]);
+    which.onchange=()=>{current=which.selectedIndex;view.draw();};
+    const erase=button(controls,'1点削除',()=>{
+      if(current>=0)via.splice(current,1);
+      current=Math.min(via.length-1,current);view.draw();
+    },'pin-remove');
+    const clear=button(controls,'全点解除',()=>{via=[];current=-1;adding=false;view.draw();},'pin-clear');
+    const updatePins=()=>{
+      if(which.options.length!==via.length){
+        which.replaceChildren();
+        via.forEach((_,i)=>which.add(new Option('経由 '+(i+1),i)));
+      }
+      which.selectedIndex=current;
+      which.parentElement.hidden=erase.hidden=clear.hidden=!via.length;
+      add.setAttribute('aria-pressed',String(adding));
+      add.textContent=adding?'経由点を終了':'＋ 経由点';
+      add.disabled=via.length>=12;
+    };
+    const detach=button(controls,'接続解除して線を残す',()=>{
       const m=wire();if(!m||app.isShiftPhotoCompareMarkLocked(m))return;
       commit(()=>{delete m.dataset.connector;delete m.dataset.connectionBlocked;return [stateOf(m)];},'追従を解除しました。',true);
     },'connect-detach');
-    hint(body,'つなぐ図形を写真で順に押します。端の位置を自動にすると、図形の移動に合わせて近い端へつなぎ替えます。');
+    hint(body,'白い点で接続先を指定します。「＋ 経由点」で写真を順に押すと最大12か所を固定。ピンクの点はドラッグで移せます。');
     const view=app.photoStudioCanvas(ui,'接続したい図形を2つ選択',paint);
     const apply=primary('接続線を追加',()=>{
       if(!record||apply.disabled||!view.ready)return;
@@ -215,7 +252,8 @@
       route.value=String(Math.max(0,['auto','straight','elbow'].indexOf(v?.route)));
       ends.value=m?m.dataset.polylineStartArrow==='1'?m.dataset.polylineEndArrow==='1'?'2':'3':m.dataset.polylineEndArrow==='1'?'1':'0':'1';
       color.value=m?.dataset.color||app._shiftPhotoCompareMarkColor||'#dc2626';
-      detach.hidden=!m;active=0;
+      detach.hidden=!m;active=0;adding=false;drag=null;
+      via=v?.via||[];current=via.length-1;updatePins();
       apply.textContent=m?'接続線を更新':'接続線を追加';apply.disabled=true;
       view.load(wrap,m?[m]:[]);
     }
@@ -233,19 +271,21 @@
       choose();
     }
     function paint({scene:{bounds:b,photo:r},ctx:g,unit:u}){
-      apply.disabled=true;record=null;pins=[];
-      for(const [i,p] of ports.entries())p.btn.setAttribute('aria-pressed',String(i===active));
+      apply.disabled=true;record=null;pins=[];updatePins();
+      const drawPins=()=>pinPixels(via,r).forEach((q,i)=>dot(g,q,u,i===current?'#fda4af':'#fbcfe8',i+1,i===current?10:8));
+      for(const [i,p] of ports.entries())p.btn.setAttribute('aria-pressed',String(!adding&&i===active));
       if(items.length<2)return say('同じ写真に丸、四角、三角、文字などを2つ以上置いてください。');
       for(const m of items){
         const p=anchors(app,m,b).center;
         pins.push(p);dot(g,p,u,'#ffffff','',4);
       }
       const [from,to]=ports.map(p=>items[+p.target.value]);
-      if(!from||!to||from===to||ports.some(p=>p.target.selectedIndex<0))return say('別々の図形を2つ選んでください。');
+      if(!from||!to||from===to||ports.some(p=>p.target.selectedIndex<0)){drawPins();return say('別々の図形を2つ選んでください。');}
       const [a,z]=ports.map(p=>[items[+p.target.value].dataset.editId,Object.keys(sides)[+p.side.value]]);
       const v={a,b:z,route:['auto','straight','elbow'][+route.value]};
+      if(via.length)v.via=via;
       const plan=app.photoPlanConnector(null,v,from,to,marks.filter(m=>m!==wire()),b,r);
-      if(!plan)return say('接続点が重なっています。端を変えてください。');
+      if(!plan){drawPins();return say('点が重なるか経路が長すぎます。点を動かすか減らしてください。');}
       const {path,blocked}=plan;
       const points=app.photoPathPercent(path,b);
       record={mode:'polyline',...points[0],points,fitPhoto:true,color:color.value,size:36,stroke:1,outline:true,outerOutlineWidth:2,
@@ -260,14 +300,39 @@
         }
         dot(g,p,u,i?'#fde047':'#5eead4',i+1,8);
       }
+      drawPins();
       if(path.some(q=>!allowable(q,r)))return say('接続点が写真の外です。端または図形を変更してください。');
       if(blocked)return say('この位置には迂回の余地がありません。接続する端か経路を変えてください。');
-      say('次に選ぶのは'+(active?'② 終点':'① 始点')+'　折れ曲がり '+(path.length-2)+'か所');
+      say(adding?'写真を押して経由点を追加します　'+via.length+' / 12':via.length?'経由点 '+via.length+'か所を固定。ドラッグで調整できます。':'次に選ぶのは'+(active?'② 終点':'① 始点')+'　折れ曲がり '+(path.length-2)+'か所');
       apply.disabled=false;
     }
+    const pinPoint=p=>{
+      const r=view.scene.photo;
+      return [round(clamp((p[0]-r.x)/r.width,0,1)),round(clamp((p[1]-r.y)/r.height,0,1))];
+    };
+    const movePin=e=>{
+      if(!drag||e.pointerId!==drag.id||!view.ready)return;
+      via[current]=pinPoint(view.project(e));view.draw();
+    };
+    view.canvas.onpointermove=movePin;
+    view.canvas.onpointerup=e=>{if(drag?.id===e.pointerId){movePin(e);drag=null;}};
+    view.canvas.onlostpointercapture=view.canvas.onpointercancel=e=>{
+      if(drag?.id!==e.pointerId)return;
+      ({via,current,adding}=drag);drag=null;view.draw();
+    };
     view.canvas.onpointerdown=e=>{
-      if(e.button||!view.ready||!pins.length)return;
-      const p=view.project(e),i=pins.reduce((n,q,i)=>dist(p,q)<dist(p,pins[n])?i:n,0);
+      if(drag||e.button||!view.ready||!pins.length)return;
+      const p=view.project(e),near=pinPixels(via,view.scene.photo).reduce((best,q,i)=>{
+        const delta=dist(p,q)/view.unit;return delta<best.delta?{delta,i}:best;
+      },{delta:e.pointerType==='touch'?18:12,i:-1});
+      if(near.i>=0||adding&&via.length<12){
+        e.preventDefault();view.canvas.setPointerCapture(e.pointerId);
+        drag={id:e.pointerId,via:via.slice(),current,adding};
+        if(near.i>=0)current=near.i;
+        else {current=via.length;via.push(pinPoint(p));if(via.length>=12)adding=false;}
+        view.draw();return;
+      }
+      const i=pins.reduce((n,q,i)=>dist(p,q)<dist(p,pins[n])?i:n,0);
       const hit=box(app,items[i],view.scene.bounds);
       if(dist(p,pins[i])>25*view.unit&&(p[0]<hit.x||p[0]>hit.x+hit.w||p[1]<hit.y||p[1]>hit.y+hit.h))return say('図形の中心にある白い点を押してください。');
       ports[active].target.value=String(i);active=1-active;view.draw();

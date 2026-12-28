@@ -199,7 +199,9 @@
         const checks=this.photoSavedChecks?.(raw.checks),reports=this.photoSavedReports?.(raw.reports);
         if(checks?.length)out.checks=checks;
         if(reports?.length)out.reports=reports;
-        return out.zones||out.scale||out.checks||out.reports?out:null;
+        const margin=this.photoMarginSpec?.(raw.margin);
+        if(margin)out.margin=margin;
+        return out.zones||out.scale||out.checks||out.reports||out.margin?out:null;
     };
     P.photoGuideState=function (wrap) {
         const raw=wrap?.querySelector('.photo-work-guides')?.dataset.guide;
@@ -268,6 +270,7 @@
             },'基準を解除しました。寸法線は表示中の値で残ります');
         },'clear-scale');
         app.photoSnapToggle(ui,controls);
+        const exact=button(controls,'実寸で作図',()=>{ui.context.realPhoto=wraps[target.selectedIndex];ui.render('realDraw');},'draw-to-scale');
         const guide=hint(body,'');
         let wrap,saved,sets,mode,active,drag,ref,reading,eligible=[];
         const view=app.photoStudioCanvas(ui,'基準と測定する区間を指定',paint);

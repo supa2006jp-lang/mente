@@ -69,6 +69,7 @@
         const all=button(top,'すべて選択',()=>toggle(true),'lens-all');
         const clear=button(top,'すべて解除',()=>toggle(false),'lens-clear');
         const fromSelection=button(top,'選択中だけ',()=>toggle(null),'lens-selection');
+        const edit=button(top,'窓から編集',()=>{ui.context.lensEditTarget=mark;ui.render('lensEdit');},'lens-edit-source');
         hint(body,'チェックした図形のうち、拡大範囲に入った部分が窓にも表示されます。元の図形を移動・変更すると窓にも反映します。');
         const panel=node(body,'div',null,'pe-lens-panel'),list=node(panel,'div',null,'pe-lens-items');
         const view=node(panel,'div',null,'pa-pad pe-lens-preview'),canvas=node(view,'canvas');
@@ -91,7 +92,8 @@
         }
         async function refresh(){
             const ticket=++version,next=ids(),dirty=JSON.stringify(next)!==original;
-            pick.disabled=dirty&&lenses.length>1;apply.disabled=true;
+            pick.disabled=dirty&&lenses.length>1;apply.disabled=true;edit.disabled=dirty;
+            edit.title=dirty?'先に図形の反映を確定してください':'選んだ図形を拡大したまま編集します';
             if(next.length>256)return say('1つの拡大窓に指定できるのは256件までです。');
             try{
                 const pad=await app.photoLensPreviewWithSources(mark,next);

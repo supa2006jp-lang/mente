@@ -2,16 +2,24 @@
     'use strict';
     const P = MaintenanceApp.prototype;
     const synonyms = {
+        guide:'案内 使い方 説明 手順 操作ガイド おすすめ ヘルプ',
         convert:'種類を変更 形を変更 入れ替え 丸 四角 三角 塗りつぶし 枠線 形を変える',
         peel:'一時非表示 手前 奥 重なり 下の図形 隠す 選択 めくる',
         protect:'固定 位置だけ 移動 サイズ 大きさ 回転 角度 ロック解除 保護',
         repeatEdit:'直前 繰り返し 移動量 回転 倍率 同じ操作 F4 繰返し',
         pull:'ペン 手書き つまみ修正 曲げる 変形 なめらか 歪み 引っ張る つまむ',
-        pathCopies:'パス 曲線 経路に沿って 配列 カーブ 連続コピー 間隔 番号',
+        pathCopies:'並べ直し 再調整 複製後 個数 組を解除 向き 間隔 パス 曲線 経路に沿って 配列 カーブ 連続コピー 間隔 番号',
         gaps:'移動中 距離 すき間 余白 隙間 吸着 等間隔 スナップ',
-        connector:'コネクタ 両端をつなぐ 自動迂回 追従 矢印 直角 配線 接続',
+        connector:'経由点 固定 配管 コネクタ 両端をつなぐ 自動迂回 追従 矢印 直角 配線 接続',
         rise:'補助線 引出し 寸法値 ずらす オフセット 距離 外側 測定',
         replaceText:'文字検索 テキスト一括置換 置き換え 文言 文字列 吹き出し 修正',
+        relations:'つながり ハイライト 関連 連動先を光らせる 参照 追従 移動 つなぐ 確認',
+        moveOptions:'方向 囲む 左から 右から 範囲選択 移動 自動スクロール 端 速度',
+        lineType:'線の変更 直線 矢印 両矢印 両端 寸法線 変換',
+        realDraw:'縮尺 基準 直径 実寸 mm cm 寸法指定 直線 四角 三角 丸 矢印',
+        renumber:'番号 割り込み 途中 連番 挿入 説明文 振り直し 欠番 整理 丸数字',
+        lensEdit:'元図形 直接 拡大窓 移動 回転 大きさ 色 線幅 拡大表示 拡大吹き出し',
+        margin:'写真の外 余白 台紙 文字 拡大窓 解説 上下左右 コメント 説明欄',
         preflight:'見やすさ 読みやすさ はみ出し 見切れ 確認 文字サイズ コントラスト 背景色 書き出し 点検',
         temporary:'ちょい直し 1回編集 一時的 移動 ツールに戻る Q', groupEdit:'グループの中 個別修正 解除せず 1つだけ',
         similar:'一括選択 同じ色 同じ形 同じ種類 同じ太さ 同じ線幅 同色 まとめて 複数選択',
@@ -87,7 +95,7 @@
         field.setAttribute('aria-label','機能名や操作で検索');
         const feedback=el(finder,'small');feedback.setAttribute('role','status');
         const results=el(finder,'div',null,'ptf-list');
-        const shortcuts={direct:'縁・強制変換',review:'変化箇所を順に確認',rectify:'台形補正と追従',batch:'3枚を一括出力',edgePen:'輪郭ペン'};
+        const shortcuts={guide:'操作ガイド',direct:'縁・強制変換',review:'変化箇所を順に確認',rectify:'台形補正と追従',batch:'3枚を一括出力',edgePen:'輪郭ペン'};
         const open=()=>{
             if(finder.open||context._closing||context._saving||context.cancelDrawing||context._imageComparison)return;
             if(assist?.matches(':popover-open'))assist.hidePopover();
@@ -95,6 +103,12 @@
         };
         function launch(key) {
             finder.close();
+            if(key==='guide'){
+                if(!editor.open)context.openAnnotation?.();
+                const toggle=header.querySelector('.pp-guide');
+                if(editor.open&&toggle?.getAttribute('aria-pressed')==='false')toggle.click();
+                return;
+            }
             if(editor.open&&tabs[key]){
                 const tab=editor.querySelector('[data-anno-tab="'+key+'"]');
                 tab.click();tab.focus();return;

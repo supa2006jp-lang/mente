@@ -83,18 +83,19 @@
     P.photoMeasureFit=function(d,size=d.size){
         const v=Number(d.measureFit);
         if(!inRange(v,.05,1)||v===1)return 0;
-        if(d.mode==='arrow')return Math.abs(Number(size)-24*v)<1e-8?v:0;
+        if(d.mode==='arrow'||(d.mode==='dimension'&&d.realDrawing==='1'))return Math.abs(Number(size)-24*v)<1e-8?v:0;
         return shape(d)&&Number(size)===24?v:0;
     };
     // Only a stored, matching projection may go below the usual input limit.
     P.photoMarkSizeFloor=function(d,size=d.size){
-        return d.mode==='arrow'&&this.photoMeasureFit(d,size)?1.2:24;
+        if(d.marginSlot&&!d.lensZoom&&this.photoMarginSlot?.(d))return 5;
+        return (d.mode==='arrow'||d.mode==='dimension')&&this.photoMeasureFit(d,size)?1.2:24;
     };
     P.photoMeasureSize=function(d,scaled,connected){
-        const arrow=d.mode==='arrow';
+        const arrow=d.mode==='arrow'||(d.mode==='dimension'&&d.realDrawing==='1');
         if(!arrow&&!shape(d))return scaled;
         const fit=this.photoMeasureFit(d);
-        if(!(connected||d.circleReading||fit))return scaled;
+        if(!(connected||d.realDrawing==='1'||d.circleReading||fit))return scaled;
         const target=arrow?Math.max(1.2,scaled):scaled*(fit||1);
         if(target<24){
             const value=String(Math.max(.05,target/24));

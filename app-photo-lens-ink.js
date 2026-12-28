@@ -58,6 +58,10 @@
             ui.context.lensMarksTarget=mark;
             ui.render('lensMarks');
         },'ink-sources');
+        const editSource=button(bar,'窓から編集',()=>{
+            if(drag||!mark||original!==JSON.stringify(strokes))return;
+            ui.context.lensEditTarget=mark;ui.render('lensEdit');
+        },'ink-edit-source');
         const objects = select(bar, '線を選択', ['未選択']);
         const both = check(bar, '元写真にも表示', false);
         const controls = row(body), buttons = {};
@@ -210,6 +214,7 @@
             chooser.disabled = !!drag || (dirty && lenses.length > 1);
             compare.disabled=!!drag||dirty;compare.title=dirty?'先に窓の描画を反映してください':'この拡大範囲で変更前と変更後を比較します';
             reflect.disabled=locked||!!drag||dirty;
+            editSource.disabled=!!drag||dirty;
             reflect.title=dirty?'先に窓の描画を反映してください':'元写真の図形・文字を選んで窓にも表示します';
             apply.disabled = locked || !!drag || !dirty;
             canvas.style.cursor = picking ? 'default' : 'crosshair';
