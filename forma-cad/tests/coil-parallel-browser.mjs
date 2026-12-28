@@ -35,6 +35,8 @@ try{
   const send=Worker.prototype.postMessage;Worker.prototype.postMessage=function(message,...args){window.coilJobs.push(message.spec?.type);if(!this.coilMonitor){this.coilMonitor=true;this.addEventListener('message',event=>{if(event.data?.progress?.stage)window.coilStages.push(event.data.progress.stage);if(event.data?.error)console.error('CAD worker error',JSON.stringify(event.data));});}return send.call(this,message,...args);};
  });
  await page.goto(process.env.FORMA_COIL_TEST_URL||'http://127.0.0.1:'+server.address().port);
+ if(process.env.FORMA_COIL_TEST_URL?.endsWith('/forma-cad/'))await page.waitForURL('**/forma-cad/dist/**');
+ await page.waitForFunction(()=>document.querySelector('#file')?.onchange&&document.querySelector('#canvas-host canvas'));
  const device=await page.evaluate(()=>({cores:navigator.hardwareConcurrency,memory:navigator.deviceMemory})),expectedWorkers=coilMotionWorkerCount({turns:2,radius:10},device);assert(expectedWorkers>=2);
  if(label.startsWith('public-'))assert.equal(await page.locator('#forma-chat-toggle').count(),0);
  const source={format:'forma-cad',version:1,features:[{...defaults,id:'source',kind:'extrusion',name:'試験用円柱',profile:'circle',diameter:20,depth:14}]};

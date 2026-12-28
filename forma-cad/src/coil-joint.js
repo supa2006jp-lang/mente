@@ -1,8 +1,10 @@
-import {localParts,valid} from './coil-parts.js';
+import {localParts,valid,coilPairSignature} from './coil-parts.js';
+import {hasCoilArchive,packCoilPair} from './coil-archive.js';
 import * as R from 'replicad';
 import * as THREE from 'three';
 import {fuseSolid} from './solid-fuse.js';
 import {coilSeatDistance} from './coil-collision.js';
+import {readFixation,rememberFixation} from './coil-fixation-jobs.js';
 import {fixationTurns} from './coil-fixation-checks.js';
 import {finishCadSteps} from './cad-steps.js';
 import {compactBrep} from './cad-serialization.js';
@@ -103,6 +105,10 @@ function* checkMotionSteps(body,lid,q,onProgress){
  const stop=q.stop?checkCoilStop(q):null,ridge=q.latchStyle==='ridge';
  const dimensions=q.jointLatch?(ridge?detentDimensions(q):latchDimensions(q)):null;
  let seating,latch,prepared=false;
+ let release=dimensions?readFixation(q,dimensions):null;
+ if(release)onProgress?.({stage:'同じロックのたわみ計算を再利用しています',reusedFixation:true});
+ if(dimensions&&!release&&typeof Worker!=='undefined')release=yield {type:'coilRelease',q,dimensions};
+ if(release)onProgress?.({stage:'ロックのたわみを確認しました',fixationReady:release.checks.length});
  if(q.rimSeat){
   onProgress?.({stage:'本体と蓋の縁の接触を確認しています'});
   const distance=coilSeatDistance(body,lid,q.split);
@@ -127,16 +133,25 @@ function* checkMotionSteps(body,lid,q,onProgress){
    ready.add(seatIndex);yield seatIndex;
   }
   // Later turns and tip crossings do not depend on a lock deflection.
-  // Start them while the lock is being probed, not at the end of the queue.
-  if(dimensions){
+  // Without a ready release table, use their independence to hide probe
+  // latency. Otherwise start the more expensive locked positions first.
+  if(dimensions&&!release){
    const locked=new Set(fixationTurns(q,dimensions));
    for(let i=0;i<samples.length;i++)if(!ready.has(i)&&!locked.has(poses[i])){ready.add(i);yield i;}
   }
-  if(dimensions){
+  if(release){
+   latch=release;
+   for(const {turns,deflection} of latch.checks){
+    const index=poses.indexOf(turns);
+    if(ready.has(index))continue;
+    samples[index].deflection=deflection;
+    ready.add(index);yield index;
+   }
+  }else if(dimensions){
    const probe=ridge?checkDetentSteps(q,onProgress):checkLatchSteps(q,onProgress);
    try{
     for(let step=probe.next();;step=probe.next()){
-     if(step.done){latch=step.value;break;}
+     if(step.done){latch=rememberFixation(q,dimensions,step.value);break;}
      const {turns,deflection}=step.value,index=poses.indexOf(turns);
      if(index<0||!Number.isFinite(deflection)||deflection<0)throw Error('固定用の解除量を確認できませんでした');
      samples[index].deflection=deflection;
@@ -155,7 +170,7 @@ function* checkMotionSteps(body,lid,q,onProgress){
  // probes. Even an early or incomplete reply cannot mark this joint verified.
  const preparation=prepare();let checks;
  try{
-  checks=yield {type:'coilMotion',body,lid,q,seating,samples,preparation,compactBrep};
+  checks=yield {type:'coilMotion',body,lid,q,seating,samples,preparation,compactBrep,readyRelease:!!release};
   finishCadSteps(preparation);
   if(!prepared)throw Error('開閉の検査が完了していません');
  }finally{preparation.return();}
@@ -182,19 +197,44 @@ function coilCoreKey(q){const {verifyMotion,autoFillet,filletBodyBottom,filletLi
 
 function* closedCoilJointSteps(q,onProgress,preview){
  const key=JSON.stringify(q);let cached=jointCache.get(key);
+ if(typeof Worker!=='undefined'&&cached?.analysis.motion.status!=='clear'){
+  const dimensions=q.jointLatch?(q.latchStyle==='ridge'?detentDimensions(q):latchDimensions(q)):null;
+  yield {type:'coilBegin',q,dimensions};
+ }
  if(!cached){
   const coreKey=coilCoreKey(q);let core=coreJointCache.get(coreKey);
-  if(!core){const parts=yield* localParts(q,onProgress);core={parts};cacheJoint(coreJointCache,coreKey,core,2);}else onProgress?.({stage:'コイルと爪の形状を再利用しています'});
+  if(!core){core={};core.parts=yield* localParts(q,onProgress,core);cacheJoint(coreJointCache,coreKey,core,2);}else onProgress?.({stage:'コイルと爪の形状を再利用しています'});
   let parts;
   if(q.autoFillet){onProgress?.({stage:'本体と蓋の外側の角を丸めています'});const rounded=filletCoilExteriors(core.parts[0],core.parts[1],q);parts=rounded.parts;q.fillet=rounded.analysis;if(q.filletBodyBottom||q.filletLidTop){if(rounded.analysis.capRadius<.05)q.notes.push('端面は丸められませんでした');else if(rounded.analysis.capRadius<q.filletRadius-1e-8)q.notes.push('端面のフィレット半径 '+q.filletRadius.toFixed(2)+' → '+rounded.analysis.capRadius.toFixed(2)+' mm');}if(q.profile&&q.filletVertical){if(rounded.analysis.verticalRadius>=.05){if(rounded.analysis.verticalRadius<q.requestedVerticalFilletRadius-1e-8)q.notes.push('縦角のフィレット半径 '+q.requestedVerticalFilletRadius.toFixed(2)+' → '+rounded.analysis.verticalRadius.toFixed(2)+' mm');}else q.notes.push('縦の角は丸められませんでした');}}
   else parts=core.parts.map(shape=>shape.clone());
   const motion=q.verifyMotion?{status:'pending',checks:[],checkedTurns:0}:
    {status:'skipped',reason:'no-lock',checks:[],checkedTurns:0,sampled:false};
   cached={parts,analysis:{...q,motion}};cacheJoint(jointCache,key,cached,4);
+  if(preview&&q.verifyMotion&&q.jointLatch&&!q.autoFillet&&typeof Worker!=='undefined')
+   yield {type:'coilWarm',q,body:parts[0],lid:parts[1],compactBrep};
  }
  if(!preview&&q.verifyMotion&&cached.analysis.motion.status!=='clear')cached.analysis.motion=yield* checkMotionSteps(cached.parts[0],cached.parts[1],q,onProgress);
  return cached;
 }
+// Called after both outputs have passed the current operation's inspections.
+// Reopening the pair must still check any lock against the actual receiver.
+export function* archiveCoilJoint(analysis,onProgress){
+ if(!hasCoilArchive())return;
+ const {motion,...q}=analysis;
+ if(motion?.status!=='clear'&&!(motion?.status==='skipped'&&!q.verifyMotion))return;
+ const core=coreJointCache.get(coilCoreKey(q));
+ if(!core||core.archived)return;
+ let parts;
+ try{
+  const pair=packCoilPair(core.parts[0],core.parts[1],compactBrep);
+  if(!pair)return;
+  parts=[pair.body,pair.lid];
+ }
+ catch(e){if(e instanceof WebAssembly.RuntimeError)throw e;return;}
+ core.archived=yield {type:'coilArchiveWrite',key:coilPairSignature(q),parts};
+ if(core.archived)onProgress?.({stage:'接合部の形状をブラウザーに保存しました',coilArchive:'stored'});
+}
+
 export function makeCoilJoint(base,p,onProgress,options={}){return finishCadSteps(makeCoilJointSteps(base,p,onProgress,options));}
 export function* makeCoilJointSteps(base,p,onProgress,{preview=false,preferredAxis,inspectOnly=false}={}){
  const q=resolveCoilJoint(coilJointInfo(base,p,preferredAxis),p),opening=p.jointPose==='開閉スライダー'?coilOpening(q,preview?0:p.jointOpenTurns??0):null;if(opening&&p.flipLidToGrid)throw Error('開閉スライダーでは蓋を逆さに置けません。表示姿勢を変更してください');

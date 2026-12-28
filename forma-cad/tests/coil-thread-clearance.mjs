@@ -4,7 +4,7 @@ import * as R from 'replicad';
 import init from '../node_modules/replicad-opencascadejs/dist/replicad_single.js';
 import {makeCoilJoint,screwLidPose} from '../src/coil-joint.js';
 import {coilThreadGuard} from '../src/coil-thread-clearance.js';
-import {coilOverlapVolume,coilMotionOverlap} from '../src/coil-collision.js';
+import {coilMotionContact,coilNearContact,coilOverlapVolume,coilMotionOverlap} from '../src/coil-collision.js';
 import {detentReleaseMotion} from '../src/coil-detent.js';
 
 R.setOC(await init({wasmBinary:await fs.readFile('node_modules/replicad-opencascadejs/dist/replicad_single.wasm')}));
@@ -32,6 +32,15 @@ try{
    const intruder=R.makeCylinder(q.maleRadius+.1,q.neckLength,[0,0,q.split]);
    try{assert.equal(coilThreadGuard(intruder,q),null,'a solid intruding into the bore must disable the shortcut');}
    finally{intruder.delete();}
+   // Compare the measured minimum as well as overlap, including a blocked
+   // pose and a far pair that must not infer a gap from the thread envelope.
+   for(const [turns,deflection] of [[.001,.18907958984374998],[.01,1.6231250000000002],[.125,.46077148437500004],[.002,0],[.5,0]]){
+    const a=deflection?release.at(deflection):body.clone(),b=screwLidPose(lid,q,turns);
+    try{
+     const fast=coilNearContact(a,b,inside),full=coilMotionContact(a,b);
+     for(const k of ['distance','overlap'])assert.ok(Math.abs(fast[k]-full[k])<1e-7,hand+' '+k+' at '+turns);
+    }finally{a.delete();b.delete();}
+   }
    for(const [turns,deflection,blocked] of [[.002,0,true],[.02,0,true],[.02,q.latchEngagement+.2,false],[.3,0,false],[.5,0,false]]){
     const a=deflection?release.at(deflection):body.clone(),b=screwLidPose(lid,q,turns);
     try{

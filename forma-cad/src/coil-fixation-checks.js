@@ -59,9 +59,25 @@ export function releaseBracket(measure,travel,turns,previous,older,oldest){
 
 export const fixationTurns=(q,d)=>[0,.0005,.001,.002,.003,.005,.0075,.01,.015,.02,.03,.05,.125,.15,.175,.2,.225,.25,.275,.3,.325,.35,Math.max(.125,d.h/q.pitch-.001),d.h/q.pitch,.3];
 
+// A worker may reset its slope predictor at the range boundary. Every
+// range still resolves to the same two adjacent 14-bit search bins.
+export function completeFixation(q,d,checks,tighteningOverlap,ridge){
+ const positions=fixationTurns(q,d);
+ if(!Array.isArray(checks)||checks.length!==positions.length||positions.some((turns,i)=>{
+  const c=checks[i];
+  return !c||c.turns!==turns||![c.rigidOverlap,c.releasedOverlap,c.deflection].every(Number.isFinite)||
+   c.rigidOverlap<0||c.releasedOverlap<0||c.releasedOverlap>1e-6||c.deflection<0||c.deflection>d.release||
+   (c.rigidOverlap>1e-7)!==(c.deflection>0);
+ }))throw Error('ロックの検査位置・解除量が一致しません');
+ const openingOverlap=Math.max(...checks.map(c=>c.rigidOverlap));
+ if(checks[0].rigidOverlap>1e-6||openingOverlap<1e-4||!Number.isFinite(tighteningOverlap)||tighteningOverlap<1e-6)
+  throw Error(ridge?'山と溝の掛かり・解除を正常に確認できませんでした':'内蔵爪の掛かり・解除を正常に確認できませんでした');
+ return {dimensions:d,checks,tighteningOverlap,openingOverlap,releaseTravel:d.release,status:'clear',sampled:true,rigidGeometryOnly:true};
+}
+
 // Each angle becomes available to the full-body check as soon as its actual
 // release travel is known. The receiver, arm and all native probes stay local.
-export function* checkFixationSteps(q,shapes,onProgress,stopProbeDegrees){
+export function* checkFixationSteps(q,shapes,onProgress,stopProbeDegrees,range){
  const d=shapes.d,s=q.split,angle=d.hand*(d.phase+(d.toothA+d.toothB)/2);
  const poses=fixationTurns(q,d),checks=[],seen=new Map(),ridge=!!stopProbeDegrees;
  const stage=ridge?'山の掛かりと解除を確認しています':'爪の掛かりと解除を確認しています';
@@ -74,6 +90,7 @@ export function* checkFixationSteps(q,shapes,onProgress,stopProbeDegrees){
   next=cutCoilTools(receiver,[shapes.channel,shapes.pocket,shapes.stopPocket]);
   receiver.delete();receiver=next;
   for(const [index,turns] of poses.entries()){
+   if(range&&(index<range.from||index>=range.to))continue;
    onProgress?.({stage,current:index+1,total:poses.length});
    // The report keeps the full original sequence, including its repeat at .3.
    if(seen.has(turns)){checks.push({...seen.get(turns)});continue;}
@@ -99,11 +116,11 @@ export function* checkFixationSteps(q,shapes,onProgress,stopProbeDegrees){
    }finally{moved.delete();}
    checks.push(check);seen.set(turns,check);yield check;
   }
+  if(range?.from>0)return {...range,checks};
   const stopped=receiver.clone().rotate(-d.hand*(ridge?stopProbeDegrees(d):2),[0,0,0],[0,0,1]);let tighteningOverlap;
   try{tighteningOverlap=coilOverlapVolume(shapes.stop,stopped);}finally{stopped.delete();}
-  const openingOverlap=Math.max(...checks.map(c=>c.rigidOverlap));
-  if(checks[0].rigidOverlap>1e-6||openingOverlap<1e-4||checks.some(c=>!Number.isFinite(c.rigidOverlap)||!Number.isFinite(c.releasedOverlap)||!Number.isFinite(c.deflection)||c.releasedOverlap>1e-6)||!Number.isFinite(tighteningOverlap)||tighteningOverlap<1e-6)throw Error(ridge?'山と溝の掛かり・解除を正常に確認できませんでした':'内蔵爪の掛かり・解除を正常に確認できませんでした');
-  return {dimensions:d,checks,tighteningOverlap,openingOverlap,releaseTravel:d.release,status:'clear',sampled:true,rigidGeometryOnly:true};
+  if(range)return {...range,checks,tighteningOverlap};
+  return completeFixation(q,d,checks,tighteningOverlap,ridge);
  }finally{
   receiver?.delete();
   for(const k of ['arm','stop','channel','pocket','stopPocket'])shapes[k].delete();

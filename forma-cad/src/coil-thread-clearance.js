@@ -198,9 +198,9 @@ function lidClear(f,env,axis){
  return false;
 }
 function bodyClear(f,env){
+ if(f.geomType==='BSPLINE_SURFACE')return patchSafe(f,env);
  const box=bounds(f);
  if(f.geomType==='CYLINDRE')return axialRadius(f)<env.radius&&box[1][2]<env.top;
- if(f.geomType==='BSPLINE_SURFACE')return patchSafe(f,env);
  // Thread end caps are planar. In a radial half-plane each section is
  // a union of segments. A single pitch branch is required at both ends,
  // so convexity of the disk bounds every point between those ends.

@@ -103,7 +103,7 @@ export function detentReleaseMotion(body,q){const shapes=detentShapes(q),d=shape
  return {at(travel=d.release){const shifted=shapes.arm.clone().translate([-travel*Math.cos(a),-travel*Math.sin(a),0]);try{return R.makeCompound([fixed.clone(),shifted]);}catch(error){shifted.delete();throw error;}},delete(){fixed.delete();for(const key of ['arm','stop','channel','pocket','stopPocket'])shapes[key].delete();shapes.cuts.forEach(s=>s.delete());}};
 }
 export function releasedDetentBody(body,q,travel){const motion=detentReleaseMotion(body,q);try{return motion.at(travel);}finally{motion.delete();}}
-export function* checkDetentSteps(q,onProgress){return yield* checkFixationSteps(q,detentShapes(q),onProgress,stopProbeDegrees);}
+export function* checkDetentSteps(q,onProgress,range){return yield* checkFixationSteps(q,detentShapes(q),onProgress,stopProbeDegrees,range);}
 export function checkDetent(q,onProgress){return finishCadSteps(checkDetentSteps(q,onProgress));}
 
 // Verify the real receiver after the mouth runout and exterior finishing cuts.

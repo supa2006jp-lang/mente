@@ -68,7 +68,7 @@ export function latchReleaseMotion(body,q){const shapes=latchShapes(q),d=shapes.
  return {at(travel=d.release){const shifted=shapes.arm.clone().translate([-travel*Math.cos(a),-travel*Math.sin(a),0]);try{return R.makeCompound([fixed.clone(),shifted]);}catch(error){shifted.delete();throw error;}},delete(){fixed.delete();for(const key of ['arm','stop','channel','pocket','stopPocket'])shapes[key].delete();shapes.cuts.forEach(s=>s.delete());}};
 }
 export function releasedLatchBody(body,q,travel){const motion=latchReleaseMotion(body,q);try{return motion.at(travel);}finally{motion.delete();}}
-export function* checkLatchSteps(q,onProgress){return yield* checkFixationSteps(q,latchShapes(q),onProgress);}
+export function* checkLatchSteps(q,onProgress,range){return yield* checkFixationSteps(q,latchShapes(q),onProgress,null,range);}
 export function checkLatch(q,onProgress){return finishCadSteps(checkLatchSteps(q,onProgress));}
 
 // Verify the real receiver after the mouth runout and exterior finishing cuts.

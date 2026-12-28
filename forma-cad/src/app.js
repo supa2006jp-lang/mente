@@ -339,6 +339,7 @@ import {createEnclosureAnglePreview} from './enclosure-angle-preview.js';
 let enclosureHingeView=null,enclosureAnglePreview=null;
 import {faceMoveContact} from './face-move-contact.js';
 import {createViewCube} from './view-cube.js';
+import {hasCoilArchive,clearCoilArchive} from './coil-archive.js';
 import {coilSplitPlacement} from './coil-split-view.js';
 import {coilStopFacePlacement} from './coil-stop-face-view.js';
 import {createProjectPreviewCache,createProjectLoadPreview} from './project-preview.js';
@@ -4530,6 +4531,7 @@ function renderJoinClearanceOptions(){
  const update=()=>{const cutting=$('cad-combineMode').value==='切り取り';input.closest('label').hidden=!cutting;input.disabled=!cutting;note.hidden=!cutting;$('cad-other').closest('label').firstChild.textContent=cutting?'切り抜くボディ':'結合するボディ';};$('cad-combineMode').addEventListener('change',update);update();
 }
 function renderCoilJointOptions(){
+ machiningPreviewClient.primeCoilEngine();
  coilPrintTools?.destroy();coilPrintTools=null;
  const zero=document.createElement('input');zero.type='hidden';zero.id='cad-closeAngleZero';zero.value='2';$('cad-fields').append(zero);$('cad-hand').addEventListener('input',()=>{if(Number(zero.value)!==0)zero.value=$('cad-hand').value==='右ねじ'?'2':'-2';syncCoilAngleReferenceUI();});
  installCoilPresets($('cad-fields'),{read:()=>Object.fromEntries(coilPresetFields.map(key=>[key,['autoAdjust','alignStop','rimSeat','jointLatch','verifyMotion','latchFirm','latchExtraFirm','autoFillet','filletBodyBottom','filletLidTop','filletVertical'].includes(key)?$('cad-'+key).checked:key==='filletRadius'?Number($('cad-filletCapRadius').value):['hand','latchStyle'].includes(key)?$('cad-'+key).value:$('cad-'+key).value.trim()===''?NaN:Number($('cad-'+key).value)])),apply:values=>{for(const [key,value] of Object.entries(values)){if(key==='filletRadius')continue;const input=$('cad-'+key);if(input.type==='checkbox')input.checked=value;else input.value=value;}syncCoilFilletUI();syncCoilLatchUI(true);syncCoilAngleReferenceUI();scheduleMachiningPreview();}});
@@ -4573,6 +4575,18 @@ function organizeCoilJointSettings(){
  const preset=document.createElement('details');preset.id='coil-preset-fold';preset.className='coil-settings-fold';preset.innerHTML='<summary>印刷設定プリセット</summary>';const box=$('coil-presets');box.querySelector('legend').textContent='保存・呼び出し';box.querySelector('p:not([id])').textContent='このブラウザーに保存します。呼び出した後は再計算します。';preset.append(box);parent.append(preset);
  const previous=document.createElement('details');previous.id='coil-previous-strength';previous.className='coil-settings-fold';previous.innerHTML='<summary>従来の強化値を使う</summary><p>すき間0.2 mm・掛かり量0.9 mm。追加強化はOFFにします。</p>';previous.append($('coil-stronger-latch'));help.append(previous);
  const result=$('coil-joint-result'),calculation=document.createElement('details');calculation.id='coil-calculation-details';calculation.className='coil-settings-fold';calculation.innerHTML='<summary>計算結果の詳細</summary><label class="coil-joint-check"><input type="checkbox" id="cad-verifyMotion"> ロックなしでも開閉の干渉を検査する</label><p id="coil-calculation-text"></p>';parent.append(result,calculation,help);
+ if(hasCoilArchive()){
+  const note=document.createElement('p'),clear=document.createElement('button');
+  note.textContent='同じ寸法のときに使えるよう、確定した接合部の形状をこのブラウザーに最大6組保存します。図面や検査結果は含みません。';
+  clear.type='button';clear.id='coil-cache-clear';clear.textContent='保存した接合部のキャッシュを消去';
+  clear.onclick=async()=>{
+   clear.disabled=true;
+   note.setAttribute('role','status');
+   note.textContent=await clearCoilArchive()?'保存したキャッシュを消去しました。編集中のモデルには影響しません。':'保存領域を利用できません。接合部はそのまま作成できます。';
+   clear.disabled=false;
+  };
+  calculation.append(note,clear);
+ }
 }
 function syncCoilAngleReferenceUI(){const help=$('coil-angle-reference-help');if(!help)return;const calibrated=Number($('cad-closeAngleZero').value)!==0;help.textContent=(calibrated?'この0°は、従来の締め過ぎ2°補正を含む新しい基準です。':'この工程・プリセットは従来の角度基準です。')+' ＋は蓋を上から見て反時計回り、−は時計回りに追加補正します。固定部付きは±10°で微調整できます。角度だけの変更なら蓋のみを再印刷します。';}
 function syncCoilFilletUI(){const active=$('cad-autoFillet')?.checked;for(const key of ['filletVerticalRadius','filletCapRadius','filletBodyBottom','filletLidTop','filletVertical'])if($('cad-'+key))$('cad-'+key).disabled=!active;updateCoilFilletEffectiveUI();updateCoilFilletOverlay();}
@@ -7364,7 +7378,15 @@ function scheduleMachiningPreview(event){
  if($('cad-command').value==='enclose'&&enclosurePicking)return;
  try{operationDraft.show(machiningSpec());machiningPhase.textContent='簡易表示：加工対象の範囲。操作を止めると精密形状を計算します。';}catch{operationDraft.clear();}
  if(recoveredMachining?.paused){machiningPhase.textContent='入力条件を復元しました。変更するとプレビューします。';return;}
- if(coilSplitDrag||coilStopFaceDrag||enclosureAnglePreview?.dragging)return; machiningTimer=setTimeout(computeMachiningPreview,350);
+ if(coilSplitDrag||coilStopFaceDrag||enclosureAnglePreview?.dragging)return;
+ // The controls are rebuilt for each opening. Coalesce initial setup events
+ // in the same tick, but debounce subsequent typing and drags as before.
+ const coil=$('cad-command').value==='coilJoint'&&$('cad-closeAngleZero');
+ const initial=coil&&!coil.dataset.previewStarted;
+ machiningTimer=setTimeout(()=>{
+  if(initial)coil.dataset.previewStarted='true';
+  computeMachiningPreview();
+ },initial||event?.target?.id==='cad-jointLatch'?0:350);
 }
 async function computeMachiningPreview({manual=false}={}){
  if(coilSplitDrag||coilStopFaceDrag||enclosureAnglePreview?.dragging)return;

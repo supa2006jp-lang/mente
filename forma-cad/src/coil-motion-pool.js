@@ -1,4 +1,6 @@
-import {parallelCoilParts,takeEngine,releaseEngine} from './coil-engines.js';
+import {loadCoilPair,saveCoilPair} from './coil-archive.js';
+import {startFixation,pendingFixation} from './coil-fixation-jobs.js';
+import {motionBreps,primeCoilMotion,parallelCoilDisplay,parallelCoilParts,takeEngine,releaseEngine} from './coil-engines.js';
 import {cancelledCadJob} from './cad-steps.js';
 import {assetUrl} from './asset-url.js';
 const infrastructureError=message=>Object.assign(Error(message),{coilWorkerUnavailable:true});
@@ -18,7 +20,20 @@ export async function finishCoilSteps(steps,onProgress,{advance=(method,value)=>
    if(signal?.aborted)throw cancelledCadJob();
    const step=advance(method,value);if(step.done)return step.value;
    method='next';value=undefined;
-   if(step.value?.type==='coilMotion'||step.value?.type==='coilParts'){
+   if(step.value?.type==='coilArchiveRead'){
+    value=await loadCoilPair(step.value.key);
+   }else if(step.value?.type==='coilArchiveWrite'){
+    value=await saveCoilPair(step.value.key,step.value.parts);
+   }else if(step.value?.type==='coilBegin'){
+    startFixation(step.value,coilMotionWorkerCount(step.value.q),onProgress);
+   }else if(step.value?.type==='coilWarm'){
+    primeCoilMotion(step.value,coilMotionWorkerCount(step.value.q));
+   }else if(step.value?.type==='coilRelease'){
+    value=await pendingFixation(step.value,signal,onProgress);
+   }else if(step.value?.type==='coilDisplay'){
+    try{value=await parallelCoilDisplay(step.value,{signal});}
+    catch(error){method='throw';value=error;}
+   }else if(step.value?.type==='coilMotion'||step.value?.type==='coilParts'){
     try{value=step.value.type==='coilParts'?await parts(step.value,onProgress):await parallel(step.value,onProgress,{signal});}
     // Resume through the generator's catch blocks so history errors retain
     // their feature IDs and diagnostics, exactly like serial native errors.
@@ -32,16 +47,9 @@ export async function parallelCoilMotion(task,onProgress,{count=coilMotionWorker
  if(!Number.isFinite(count)||count<2||task.samples.length<4)return undefined;
  const workers=[];let timer,prepareTimer,cancel,reuse=false;
  try{
-  let body=task.body.serialize(),lid=task.lid.serialize(),size=body.length+lid.length;
-  if(size>16*1024*1024)return undefined;
-  // A preview may have attached megabytes of triangulations to these BREP
-  // shapes. Remove only display data on independent copies before fan-out.
-  if(task.compactBrep&&size>1024*1024){
-   try{body=task.compactBrep(body);lid=task.compactBrep(lid);}
-   catch{return undefined;} // Transfer is optional. Check the original solids serially.
-   size=body.length+lid.length;
-   if(size>16*1024*1024)return undefined;
-  }
+  const pair=motionBreps(task);
+  if(!pair)return undefined;
+  const {body,lid,size}=pair;
   const extended=task.q.jointLatch&&task.samples.length>=24&&size<=2*1024*1024;
   const capacity=Math.min(size>4*1024*1024?2:extended?6:4,Math.floor(count),task.samples.length);
   const url=assetUrl('coil-motion-worker.js');
@@ -69,7 +77,8 @@ export async function parallelCoilMotion(task,onProgress,{count=coilMotionWorker
      const index=step.value;
      if(!Number.isInteger(index)||index<0||index>=checks.length||prepared.has(index))throw Error('開閉の検査位置が一致しません');
      prepared.add(index);queue.push(index);dispatch();
-     prepareTimer=setTimeout(prepareNext,0);
+     if(task.readyRelease&&prepared.size<checks.length)queueMicrotask(prepareNext);
+     else prepareTimer=setTimeout(prepareNext,0);
     }catch(error){fail(error);}
    };
    timer=setTimeout(()=>fail(infrastructureError('開閉検査の応答がありません')),Math.min(480000,60000+Math.ceil(task.samples.length/capacity)*12000));
@@ -90,7 +99,10 @@ export async function parallelCoilMotion(task,onProgress,{count=coilMotionWorker
      if(settled)return;
      if(data?.slot!==slot){fail(Error('開閉の検査結果が一致しません'));return;}
      if(data.error){fail(data.infrastructure?infrastructureError(data.error):Error(data.error));return;}
-     if(data.ready===true&&!ready){ready=true;takeNext();return;}
+     if(data.ready===true&&!ready){
+      if(data.primed)onProgress?.({stage:'開閉検査の準備を再利用しています',primedCoilMotion:true});
+      ready=true;takeNext();return;
+     }
      if(!ready||pending<0||data.index!==pending||!data.check){fail(Error('開閉の検査結果が不足、または一致していません'));return;}
      checks[pending]=data.check;pending=-1;done++;
      onProgress?.({stage:'開閉の干渉を確認しています',current:done,total:task.samples.length});

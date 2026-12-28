@@ -130,6 +130,15 @@ export class KernelClient {
  }
  // No project data, job or progress listener. The verifier can receive a
  // normal request immediately, even while the WASM download is in flight.
+ primeCoilEngine(){
+  if(this.active!==null||this.pending.size)return false;
+  const worker=this.connectWorker();
+  if(!worker)return false;
+  try{worker.postMessage({type:'primeCoilEngine'});}
+  catch{this.reset();return false;}
+  this.scheduleRelease();
+  return true;
+ }
  primeDisplayEngine(){
   if(this.active!==null||this.pending.size||this.worker)return false;
   const worker=this.connectWorker();

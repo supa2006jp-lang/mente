@@ -11,12 +11,23 @@ const tuple=v=>{try{return v.toTuple();}finally{v.delete();}};
 export function healthBudget(detailed=false){return {deadline:Date.now()+(detailed?2500:60),faces:detailed?3000:100,edges:detailed?6000:200,queries:detailed?180:16,partial:false};}
 function available(budget,key){if(Date.now()>budget.deadline||budget[key]<=0){budget.partial=true;return false;}budget[key]--;return true;}
 
+// The slot lives only on one native closed pair and one exact placement.
+// Reuse its completed intrinsic measurements, never a previous operation's
+// partial diagnostics, baseline, micro-gap checks, body IDs or material.
+const coilMetrics=new WeakMap();
+
 // Findings are observations, never a reason to delete a small intentional part.
-export function inspectShapeHealth(shape,{id,before=null,bodies=new Map(),spec={},threshold,budget=healthBudget(),detailed=false}={}){
- const box=bounds(shape),diagonal=Math.hypot(...box[0].map((v,i)=>box[1][i]-v)),limit=threshold??microLength(diagonal),volume=Math.abs(R.measureVolume(shape)),parts=cadSubshapes(shape,'solid'),findings=[],planes=[];
+export function inspectShapeHealth(shape,{id,before=null,bodies=new Map(),spec={},threshold,budget=healthBudget(),detailed=false,coilSlot}={}){
+ const slot=spec.type==='coilJoint'&&!detailed&&coilSlot;
+ const metrics=slot&&coilMetrics.get(slot);
+ const box=metrics?metrics.bounds.map(p=>[...p]):bounds(shape),diagonal=Math.hypot(...box[0].map((v,i)=>box[1][i]-v)),limit=threshold??microLength(diagonal),volume=metrics?metrics.volume:Math.abs(R.measureVolume(shape)),parts=cadSubshapes(shape,'solid'),findings=[],planes=[];
  let faces=[],edges=[],beforeParts=[],beforeVolume=null;
  const add=(code,detail={})=>{if(findings.length<40)findings.push({code,bodyId:id,...detail});else budget.partial=true;};
- const check=new (R.getOC().BRepCheck_Analyzer)(shape.wrapped,detailed,false);let valid;try{valid=check.IsValid();}finally{check.delete();}
+ let valid=metrics?.valid;
+ if(!valid||parts.length!==metrics?.solids){
+  const check=new (R.getOC().BRepCheck_Analyzer)(shape.wrapped,detailed,false);
+  try{valid=check.IsValid();}finally{check.delete();}
+ }
  try{
   if(before){beforeVolume=Math.abs(R.measureVolume(before));beforeParts=cadSubshapes(before,'solid');}
   if(!valid)add('invalid-solid',{severity:'error',bounds:box});
@@ -25,7 +36,7 @@ export function inspectShapeHealth(shape,{id,before=null,bodies=new Map(),spec={
   const preserved=before&&['move','mirror'].includes(spec.type)&&Math.abs(volume-beforeVolume)<=volumeAllowance(beforeVolume)&&parts.length===beforeParts.length;
   const sampled=parts.slice(0,200);if(sampled.length<parts.length)budget.partial=true;
   for(const [i,part]of sampled.entries()){
-   const b=bounds(part),sizes=b[0].map((v,k)=>b[1][k]-v),smallest=Math.min(...sizes),v=Math.abs(R.measureVolume(part));
+   const b=bounds(part),sizes=b[0].map((v,k)=>b[1][k]-v),smallest=Math.min(...sizes),v=slot&&parts.length===1?volume:Math.abs(R.measureVolume(part));
    if((!preserved||detailed)&&smallest>P.topology&&(smallest<limit||v<limit**3))add('small-component',{component:i,size:smallest,volume:v,bounds:b});
   }
   // Repeated warnings on an unchanged translated/mirrored part are suppressed.
@@ -68,6 +79,7 @@ export function inspectShapeHealth(shape,{id,before=null,bodies=new Map(),spec={
   partPairs: for(let i=0;i<sampled.length;i++)for(let j=i+1;j<sampled.length;j++){
    if(gapBounds(bounds(parts[i]),bounds(parts[j]))>limit)continue;if(!available(budget,'queries'))break partPairs;const distance=R.measureDistanceBetween(parts[i],parts[j]);if(distance>P.contact&&distance<=limit)add('micro-gap',{components:[i,j],size:distance,bounds:box});
   }
+  if(slot&&!metrics&&valid&&parts.length===1&&volume>0)coilMetrics.set(slot,{valid,bounds:box.map(p=>[...p]),volume,solids:parts.length});
   return {id,threshold:limit,valid,before:before?{volume:beforeVolume,solids:beforeParts.length}:null,after:{volume,solids:parts.length,faces:faces.length,edges:edges.length},bounds:box,findings,partial:budget.partial};
  }finally{[...parts,...beforeParts,...faces,...edges].forEach(s=>s.delete());}
 }

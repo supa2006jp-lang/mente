@@ -1,5 +1,7 @@
 import * as R from 'replicad';
 import {BOOLEAN_TOLERANCES} from './model-precision.js';
+import {hasCoilArchive} from './coil-archive.js';
+import {machineCoilThread} from './coil-thread-tools.js';
 import {fuseThread} from './thread-fuse.js';
 import {fuseSolid} from './solid-fuse.js';
 import {solidMeshComplete} from './solid-mesh.js';
@@ -125,7 +127,7 @@ function threadPart(side,dimensions,build,onProgress,q,outer,force){
  return shape.clone();
 }
 
-function threadedBody(q,outer,start,finish,step,onProgress){
+function threadedBody(q,outer,start,finish,step,onProgress,serial){
  const {split:s,wall:w,maleRadius:rm,innerRadius:ri}=q;
  let body,neck,tool;
  try{
@@ -134,15 +136,15 @@ function threadedBody(q,outer,start,finish,step,onProgress){
   const joined=fuseSolid(body,neck);body.delete();body=joined;neck.delete();neck=null;
   tool=R.makeCylinder(ri,s+q.neckLength-w+.1,[0,0,w]);
   const cut=cutChecked(body,tool,true);body.delete();body=cut;tool.delete();tool=null;
-  for(let z=start;z<finish-1e-8;z+=step){
-   onProgress?.({stage:'オスのコイルを作成しています',current:Math.round((z-start)/step)+1,total:Math.ceil(q.threadLength/step)});const ridge=helixTube(q,q.wire/2,z,Math.min(step,finish-z));
-   try{const next=fuseThread(body,ridge,{requireJoined:true});body.delete();body=next;}finally{ridge.delete();}
-  }
+  const raised=machineCoilThread(body,{add:true,start,end:finish,step,onProgress,serial,validVolume,
+   create:(z,span)=>helixTube(q,q.wire/2,z,span),
+   single:(part,ridge)=>fuseThread(part,ridge,{requireJoined:true})});
+  body.delete();body=raised;
   return body;
  }catch(e){body?.delete();throw e;}finally{neck?.delete();tool?.delete();}
 }
 
-function threadedLid(q,outer,finish,step,onProgress){
+function threadedLid(q,outer,finish,step,onProgress,serial){
  const {split:s,wall:w,maleRadius:rm,boreRadius:rb}=q;
  let lid,tool,cut;
  try{
@@ -154,12 +156,11 @@ function threadedLid(q,outer,finish,step,onProgress){
   // Extend the female path through the mouth. On opening, each male turn moves
   // downward along this same path in the lid's frame, including its end caps.
   const grooveStart=s+q.seam-q.extension,grooveEnd=finish+q.extension,pilotTop=s+q.seam+q.pilot+.01,axialReach=(q.wire/2+q.gap)/Math.sqrt(1+(q.pitch/(2*Math.PI*rm))**2);
-  for(let z=grooveStart;z<grooveEnd-1e-8;z+=step){
-   onProgress?.({stage:'メスの受け溝を作成しています',current:Math.round((z-grooveStart)/step)+1,total:Math.ceil((grooveEnd-grooveStart)/step)});const span=Math.min(step,grooveEnd-z),cutter=helixTube(q,q.wire/2+q.gap,z,span);
-   // A cutter wholly swallowed by the pilot is an intentional no-op. Other
-   // groove segments must remove material, including during preview.
-   try{const next=cutChecked(lid,cutter,z+span+axialReach>pilotTop+1e-5);lid.delete();lid=next;}finally{cutter.delete();}
-  }
+  const grooved=machineCoilThread(lid,{add:false,start:grooveStart,end:grooveEnd,step,onProgress,serial,validVolume,
+   create:(z,span)=>helixTube(q,q.wire/2+q.gap,z,span),
+   // Sections wholly inside the pilot need not remove any material.
+   required:(z,span)=>z+span+axialReach>pilotTop+1e-5,single:cutChecked});
+  lid.delete();lid=grooved;
   return lid;
  }catch(e){lid?.delete();throw e;}finally{tool?.delete();}
 }
@@ -198,7 +199,7 @@ function existingSide(plan,onProgress){
 function buildSide(q,plan,onProgress,force=false){
  const {side,dimensions,start,finish,step}=plan,body=side==='body';
  const outer=(height,z=0)=>q.profile?polygonCylinder(q.profile,height,z):R.makeCylinder(q.radius,height,[0,0,z]);
- let part=threadPart(side,dimensions,()=>body?threadedBody(q,outer,start,finish,step,onProgress):threadedLid(q,outer,finish,step,onProgress),onProgress,q,outer,force);
+ let part=threadPart(side,dimensions,()=>body?threadedBody(q,outer,start,finish,step,onProgress,force):threadedLid(q,outer,finish,step,onProgress,force),onProgress,q,outer,force);
  const remounted=threadParts.get(side).remounted;
  const replace=next=>{part.delete();part=next;};
  try{
@@ -222,7 +223,7 @@ function buildSide(q,plan,onProgress,force=false){
  }catch(error){
   part.delete();
   // A joint that cannot be mounted or finished cleanly gets a full rebuild.
-  if(remounted&&!force&&!(error instanceof WebAssembly.RuntimeError))return buildSide(q,plan,onProgress,true);
+  if(!force&&!(error instanceof WebAssembly.RuntimeError))return buildSide(q,plan,onProgress,true);
   throw error;
  }
 }
@@ -231,12 +232,37 @@ export function buildCoilLid(q,onProgress){
  const lid=existingSide(plan,onProgress)||buildSide(q,plan,onProgress);
  try{return {brep:lid.serialize(),key:plan.key};}finally{lid.delete();}
 }
-export function* localParts(q,onProgress){
+export const coilPairSignature=q=>JSON.stringify([sidePlan(q,'body').key,sidePlan(q,'lid').key]);
+function restoredPair(data){
+ if(!data)return null;
+ const parts=[];
+ try{
+  for(const brep of data){
+   const shape=R.deserializeShape(brep).asShape3D();
+   parts.push(shape);
+   if(!valid(shape))throw Error('保存形状を再作成します');
+  }
+  return parts;
+ }catch(e){
+  parts.forEach(s=>s.delete());
+  if(e instanceof WebAssembly.RuntimeError)throw e;
+  return null;
+ }
+}
+export function* localParts(q,onProgress,storage={}){
  const b=sidePlan(q,'body'),l=sidePlan(q,'lid');
  let body,lid,complete=false;
  try{
   onProgress?.({stage:'本体と蓋の筒を作成しています'});
   body=existingSide(b,onProgress);lid=existingSide(l,onProgress);
+  if(!body&&!lid&&hasCoilArchive()){
+   const pair=restoredPair(yield {type:'coilArchiveRead',key:coilPairSignature(q)});
+   if(pair){
+    [body,lid]=pair;storeSide(b,body);storeSide(l,lid);
+    storage.archived=true;
+    onProgress?.({stage:'ブラウザーに保存した接合部の形状を再利用しています',coilArchive:'hit'});
+   }
+  }
   const makeBody=()=>{body??=buildSide(q,b,onProgress);};
   if(!lid&&typeof Worker!=='undefined'){
    const response=yield {type:'coilParts',q,makeBody};

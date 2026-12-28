@@ -39,10 +39,13 @@ export function coilSeatDistance(body,lid,split){
  return R.measureDistanceBetween(body,lid);
 }
 
-function boundaryRecord(solid){
+function boundaryRecord(solid,precise=true){
  const oc=R.getOC(),box=new R.BoundingBox(),vertices=cadSubshapes(solid,'vertex'),wasFree=solid.wrapped.Free();
  try{
-  oc.BRepBndLib.AddOptimal(solid.wrapped,box.wrapped,false,true);
+  // A conservative native box is sufficient to prove an exterior witness.
+  // It may include extra faces, in which case we take the exact fallback.
+  if(precise)oc.BRepBndLib.AddOptimal(solid.wrapped,box.wrapped,false,true);
+  else oc.BRepBndLib.Add(solid.wrapped,box.wrapped,false);
   const bounds=box.bounds,points=vertices.map(v=>({point:v.asTuple(),tolerance:oc.BRep_Tool.Tolerance(v.wrapped)}));
   const tolerance=Math.max(...['TopAbs_VERTEX','TopAbs_EDGE','TopAbs_FACE'].map(kind=>oc.BRep_Tool.MaxTolerance(solid.wrapped,oc.TopAbs_ShapeEnum[kind])));
   return {bounds,vertices:points,tolerance,shape:R.makeCompound([solid.clone()])};
@@ -68,21 +71,21 @@ function faceBounds(face){
 // For poses where no minimum gap is reported we only need to exclude
 // crossing. Keep both sides of every possible surface contact. A positive
 // result requires an exterior witness on EACH solid as well.
-function separatedFaces(left,right,pad,insideThread){
+function nearFaceDistance(left,right,pad,insideThread,range=pad){
  const a=left.faces,b=right.faces;
  let first,second,groupA,groupB;
  try{
-  if(!a.length||!b.length||a.length*b.length>24000)return false;
+  if(!a.length||!b.length||a.length*b.length>24000)return NaN;
   first=a.map(faceBounds);second=b.map(faceBounds);
-  const near=(faces,other)=>faces.filter(x=>other.some(y=>!apart(x.bounds,y.bounds,pad)));
+  const near=(faces,other)=>faces.filter(x=>other.some(y=>!apart(x.bounds,y.bounds,range)));
   const candidates=near(first,second);
   const sa=insideThread&&pad<.002?candidates.filter(({face})=>!insideThread(face)):candidates;
   const sb=near(second,sa);
-  if(!sa.length||!sb.length)return true;
+  if(!sa.length||!sb.length)return Infinity;
   groupA=R.makeCompound(sa.map(x=>x.face.clone()));
   groupB=R.makeCompound(sb.map(x=>x.face.clone()));
   const distance=R.measureDistanceBetween(groupA,groupB);
-  return Number.isFinite(distance)&&distance>pad;
+  return Number.isFinite(distance)?distance:NaN;
  }finally{
   groupA?.delete();groupB?.delete();
   for(const list of [first,second])if(list)for(const x of list)x.face.wrapped.Free(x.free);
@@ -94,7 +97,7 @@ export function coilMotionOverlap(a,b,insideThread){
  const left=a.solids,right=b.solids,records=[];
  try{
   const wrap=solid=>{
-   const item=boundaryRecord(solid);
+   const item=boundaryRecord(solid,false);
    records.push(item);
    return {...item,solid};
   };
@@ -102,13 +105,41 @@ export function coilMotionOverlap(a,b,insideThread){
   if(x.length&&y.length&&x.every(first=>y.every(second=>{
    const pad=MODEL_PRECISION.contact+first.tolerance+second.tolerance;
    return apart(first.bounds,second.bounds,pad)||
-    hasExteriorVertex(first,second)&&hasExteriorVertex(second,first)&&separatedFaces(first.solid,second.solid,pad,insideThread);
+    hasExteriorVertex(first,second)&&hasExteriorVertex(second,first)&&nearFaceDistance(first.solid,second.solid,pad,insideThread)>pad;
   })))return 0;
  }catch{/* Uncertain bounds or a failed surface query require a full solid test. */}
  finally{
   records.forEach(r=>r.shape.delete());left.forEach(s=>s.delete());right.forEach(s=>s.delete());
  }
  return coilOverlapVolume(a,b);
+}
+
+// Use an exact native face distance only when it lies strictly below the
+// proven separation budget. In the supported thread envelope the two radial
+// and tip margins are >= .06 mm. A .026 mm neighbourhood changes the axial
+// phase by at most 1.60*asin(.026/3.7) < .012 mm, leaving room for both
+// native tolerances. Uncertified, contacting or more distant pairs always
+// use the full-solid query, including containment.
+export function coilNearContact(a,b,insideThread){
+ if(insideThread){
+  const left=a.solids,right=b.solids,records=[];
+  try{
+   const wrap=solid=>{const r=boundaryRecord(solid,false);records.push(r);return {...r,solid};};
+   const x=left.map(wrap),y=right.map(wrap);
+   let best=Infinity,verified=x.length>0&&y.length>0;
+   for(const first of x)for(const second of y){
+    const pad=MODEL_PRECISION.contact+first.tolerance+second.tolerance;
+    if(apart(first.bounds,second.bounds,.026+pad))continue;
+    if(!(pad<.002&&hasExteriorVertex(first,second)&&hasExteriorVertex(second,first))){verified=false;break;}
+    const distance=nearFaceDistance(first.solid,second.solid,pad,insideThread,.026+pad);
+    if(!(distance>pad)){verified=false;break;}
+    best=Math.min(best,distance);
+   }
+   if(verified&&best<.026)return {overlap:0,distance:best};
+  }catch(e){if(e instanceof WebAssembly.RuntimeError)throw e;}
+  finally{records.forEach(r=>r.shape.delete());left.forEach(s=>s.delete());right.forEach(s=>s.delete());}
+ }
+ return coilMotionContact(a,b);
 }
 
 // Positive boundary distance excludes crossing, but does not exclude one

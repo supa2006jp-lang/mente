@@ -1,5 +1,5 @@
 import {coilThreadGuard} from './coil-thread-clearance.js';
-import {coilOverlapVolume,coilMotionContact,coilMotionOverlap} from './coil-collision.js';
+import {coilOverlapVolume,coilNearContact,coilMotionOverlap} from './coil-collision.js';
 import {latchReleaseMotion} from './coil-latch.js';
 import {detentReleaseMotion} from './coil-detent.js';
 
@@ -22,17 +22,19 @@ export function validateCoilMotionCheck(check,sample,q){
 
 // A worker keeps the deserialized solids and the release geometry while it
 // takes more poses from the queue. Each pose still uses the same native query.
-export function createCoilMotionChecker(body,lid,q,seating){
+export function createCoilMotionChecker(body,lid,q,initialSeating){
  let releaseMotion,guard;
+ const prepareArm=()=>{releaseMotion??=q.latchStyle==='ridge'?detentReleaseMotion(body,q):latchReleaseMotion(body,q);};
  return {
-  check(sample){
-   if(sample.deflection>0&&!releaseMotion)releaseMotion=q.latchStyle==='ridge'?detentReleaseMotion(body,q):latchReleaseMotion(body,q);
+  prime(){prepareArm();guard=coilThreadGuard(lid,q);},
+  check(sample,seating=initialSeating){
+   if(sample.deflection>0)prepareArm();
    const {turns,deflection}=sample,moved=screwLidPose(lid,q,turns);let openingBody;
    try{
     openingBody=deflection>0?releaseMotion.at(deflection):null;
-    if(guard===undefined&&turns>0&&turns<=q.turns&&!needsCoilDistance(q,turns))guard=coilThreadGuard(lid,q);
+    if(guard===undefined&&turns>0&&turns<=q.turns)guard=coilThreadGuard(lid,q);
     const contact=turns===0&&seating&&!openingBody?{overlap:coilOverlapVolume(body,moved),distance:seating.contactDistance}:
-     needsCoilDistance(q,turns)?coilMotionContact(openingBody||body,moved):{overlap:coilMotionOverlap(openingBody||body,moved,turns>0?guard:null)};
+     needsCoilDistance(q,turns)?coilNearContact(openingBody||body,moved,turns>0?guard:null):{overlap:coilMotionOverlap(openingBody||body,moved,turns>0?guard:null)};
     const result={turns,overlap:contact.overlap,...(q.jointLatch?{deflection}:{}),...(needsCoilDistance(q,turns)?{distance:contact.distance}:{})};
     if(sample.probeSeat){
      const closing=screwLidPose(lid,q,-seating.probeTurns);

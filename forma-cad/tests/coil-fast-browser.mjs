@@ -29,6 +29,8 @@ try{
   const send=Worker.prototype.postMessage;Worker.prototype.postMessage=function(message,...args){window.coilJobs.push(message.spec?.type||message.type);if(!this.coilMonitor){this.coilMonitor=true;this.addEventListener('message',event=>{if(event.data?.progress?.stage)window.stages.push(event.data.progress);if(event.data?.error&&event.data?.details?.code!=='cancelled')console.error('CAD worker error',JSON.stringify(event.data));});}return send.call(this,message,...args);};
  });
  await page.goto(process.env.FORMA_COIL_TEST_URL||'http://127.0.0.1:'+server.address().port);
+ if(process.env.FORMA_COIL_TEST_URL?.endsWith('/forma-cad/'))await page.waitForURL('**/forma-cad/dist/**');
+ await page.waitForFunction(()=>document.querySelector('#file')?.onchange&&document.querySelector('#canvas-host canvas'));
  if(label.startsWith('public-'))assert.equal(await page.locator('#forma-chat-toggle').count(),0);
  const source={format:'forma-cad',version:1,features:[{...defaults,id:'source',kind:'extrusion',name:'試験用角柱',profile:'rect',width:50,height:50,depth:80}]};
  const load=async document=>{
@@ -65,6 +67,10 @@ try{
  await page.waitForFunction(()=>document.getElementById('canvas-host').dataset.coilDraft==='true');
  await ready();
  assert.match(await page.locator('#coil-joint-result').textContent(),/検査は省略/);
+ const workerMode=await page.evaluate(()=>navigator.hardwareConcurrency>=4&&(navigator.deviceMemory??4)>=4);
+ const batch=await page.evaluate(()=>window.stages.filter(p=>p.coilBatch).map(p=>p.coilBatch).sort());
+ assert.deepEqual(batch,['body','lid']);
+ if(workerMode)assert.equal(await page.evaluate(()=>window.stages.some(p=>p.parallelCoilMesh)),true);
  phase='change split';
  const moved=performance.now();
  await page.locator('#cad-jointSplit').fill('40');
@@ -76,6 +82,7 @@ try{
  const initial=await done();
  assert.equal(initial.spec.jointLatch,false);assert.equal(initial.spec.verifyMotion,false);
  assert.equal(initial.analysis.split,40);
+ assert.ok(await page.evaluate(()=>window.stages.some(p=>p.coilArchive==='stored')));
  assert.equal(initial.analysis.motion.status,'skipped');assert.deepEqual(initial.analysis.motion.checks,[]);
  assert.equal(await inspections(),0);
  assert.equal(await page.evaluate(()=>window.stages.some(p=>/開閉の干渉|掛かりと解除|縁の締め止め/.test(p.stage))),false);
@@ -113,13 +120,59 @@ try{
  assert.equal(locked.spec.jointLatch,true);assert.equal(locked.analysis.verifyMotion,true);
  assert.equal(locked.analysis.motion.status,'clear');assert.equal(locked.analysis.motion.checks.length,29);
  assert.equal(locked.analysis.motion.latch.checks.length,25);
+ assert.ok(await page.evaluate(()=>window.stages.filter(p=>p.coilArchive==='stored').length>=2));
+ const ranges=await page.evaluate(()=>window.stages.find(p=>p.fixationGroups)?.fixationGroups??0);
+ if(workerMode)assert.ok(ranges>0);
  assert.equal(await inspections(),3);
  await edit();assert.equal(await latch.isChecked(),true);
+ phase='reuse lock at a different split';
+ await page.evaluate(()=>{
+  window.stages.length=0;
+  const split=document.getElementById('cad-jointSplit');
+  split.value='42';split.dispatchEvent(new Event('input',{bubbles:true}));
+ });
+ await page.waitForFunction(()=>window.stages.some(p=>p.reusedFixation));
+ await ready();
+ const shifted=await done();
+ assert.equal(shifted.analysis.split,42);
+ assert.equal(shifted.analysis.motion.status,'clear');
+ assert.equal(shifted.analysis.motion.checks.length,29);
+ assert.deepEqual(shifted.analysis.motion.latch.checks,locked.analysis.motion.latch.checks);
+ assert.ok(shifted.analysis.motion.latch.actualReceiver);
+ assert.equal(await page.evaluate(()=>window.stages.filter(p=>p.stage==='開閉の干渉を確認しています').length),29);
+ assert.equal(await inspections(),4);
+ console.log('PASS split shift reuses all 25 release samples but rechecks the real lid and all 29 poses');
+ // A full reload drops the worker, geometry and UI caches. A hit here
+ // must come from persistent storage. Never store or trust a clearance verdict.
+ phase='browser cache';
+ const openFromStorage=async()=>{
+  await page.reload();
+  await page.waitForFunction(()=>document.querySelector('#file')?.onchange&&document.querySelector('#canvas-host canvas'));
+  await load(source);
+  await page.evaluate(()=>{
+   document.getElementById('direct-coil-joint').click();
+   const split=document.getElementById('cad-jointSplit');
+   split.value='40';split.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  await ready();
+  return page.evaluate(()=>window.stages.some(p=>p.coilArchive==='hit'));
+ };
+ assert.equal(await openFromStorage(),true);
+ const recalled=await done();
+ for(const [i,o] of recalled.outputs.entries())assert.ok(Math.abs(o.shapeMetrics.volume-initial.outputs[i].shapeMetrics.volume)<1e-5);
+ assert.equal(recalled.analysis.motion.status,'skipped');
+ assert.equal(await inspections(),0);
+ await edit();await detail();
+ await page.locator('#coil-cache-clear').click();
+ await page.waitForFunction(()=>document.getElementById('coil-calculation-details').textContent.includes('消去しました'));
  await page.locator('#cad-cancel').click();
+ assert.equal(await openFromStorage(),false);
+ await page.locator('#cad-cancel').click();
+ console.log('PASS reload restored validated shapes, clearing the cache forces a cold rebuild');
  assert.deepEqual(errors,[]);
  const release=await page.evaluate(async()=>(await fetch('release.json')).json());
  assert.equal(release.version,JSON.parse(await fs.readFile(path.join(root,'release.json'),'utf8')).version);
  await fs.writeFile(path.join(out,label+'-flow.json'),JSON.stringify({passed:true,release,reused,skipped:initial.analysis.motion,manual:inspected.analysis.motion.checks.length,
-  cancelled:true,locked:locked.analysis.motion.checks.length,latch:locked.analysis.motion.latch.checks.length,errors}));
+  batch,ranges,archive:true,cancelled:true,locked:locked.analysis.motion.checks.length,latch:locked.analysis.motion.latch.checks.length,errors}));
  console.log('PASS lock verification, saving and re-editing');
 }finally{clearInterval(monitor);await browser?.close();await new Promise(resolve=>server.close(resolve));}

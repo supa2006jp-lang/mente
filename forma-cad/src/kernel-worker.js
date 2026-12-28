@@ -19,6 +19,9 @@ import {setOC,getOC} from 'replicad';
 import {runOperation,runOperationSteps} from './kernel.js';
 import {PhaseTimings,withPhaseTimings,barrierTimingRequest} from './phase-timings.js';
 import {cancelledCadJob} from './cad-steps.js';
+import {sketchCoilInfo} from './coil-prism.js';
+import {resolveCoilJoint} from './coil-joint.js';
+import {warmCoilLid} from './coil-engines.js';
 import {finishCoilSteps} from './coil-motion-pool.js';
 let ready=null,initialized=false,queue=Promise.resolve(),stlSession=null,activeSupport=null;
 function initialize(){return ready||(ready=fetch(new URL('replicad_single.wasm',self.location.href)).then(response=>{if(!response.ok)throw Error('CADエンジンを取得できませんでした');return response.arrayBuffer();}).then(wasmBinary=>init({wasmBinary})).then(oc=>{setOC(oc);initialized=true;}).catch(e=>{ready=null;throw e;}));}
@@ -42,6 +45,11 @@ async function supportPreview(steps,job,phases){
 }
 let activeDisplay;
 self.onmessage=({data})=>{
+ if(data.type==='primeCoilEngine'){
+  initialize().catch(()=>{});
+  warmCoilLid();
+  return;
+ }
  if(data.type==='primeDisplayEngine'){
   // Leave the request queue free for receipt-only opens. initialize()
   // shares the promise and clears it on failure for a real request to retry.
@@ -101,7 +109,16 @@ self.onmessage=({data})=>{
    if(!initialized)progress({stage:'CADエンジンを準備しています'});
    return initialize();
   };
-  if(data.spec?.type!=='repairProjectDisplay')await ensureReady();
+  if(data.spec?.type!=='repairProjectDisplay'){
+   const startup=ensureReady();
+   if(!initialized&&data.spec?.type==='preview'&&data.spec.operation?.type==='coilJoint'){
+    try{
+     const info=sketchCoilInfo(data.features,data.spec.operation);
+     if(info)progress({stage:'外形と巻き方を表示しています',coilDraft:resolveCoilJoint(info,data.spec.operation),starting:true});
+    }catch{/* The native feature resolver supplies user-facing errors. */}
+   }
+   await startup;
+  }
   if(data.type==='displayShard'||data.spec?.type==='repairProjectDisplay'){
    const job=activeDisplay={id:data.id,view:data.spec?.view,pressure:data.spec?.displayPressure};
    try{
