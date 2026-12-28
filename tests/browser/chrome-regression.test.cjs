@@ -14534,12 +14534,18 @@ test('maintenance ledger: masked 5S output, scoped stock returns, notebook links
             finally { app.downloadCSV = previous; }
             await store.runAtomicSaveBatch(() => { store.activeData.history.push({ id: 'filter', machineId: 'm', date: day,
                 isSudden: true, isFirstTime: true, workers: ['田中'], errorContent: 'フィルター交換', workTime: 10 }); });
-            return { before, after: snapshot(), csv };
+            const experienced = snapshot();
+            const [key] = app._lastSkillData.allTaskEntries.find(([, task]) => task.label === 'フィルター交換');
+            await app.saveSkillEval('田中', key, '○');
+            return { before, experienced, qualified: snapshot(), csv };
         }, day);
         assert.deepEqual(result.before.workers, []);
         assert.ok(result.before.tasks.includes('搬送ベルトの張力調整'));
-        assert.ok(result.after.tasks.includes('搬送ベルトの張力調整'));
-        assert.deepEqual([result.before.risk, result.after.risk], [1, 1]);
+        assert.ok(result.experienced.tasks.includes('搬送ベルトの張力調整'));
+        assert.ok(result.qualified.tasks.includes('搬送ベルトの張力調整'));
+        assert.deepEqual(result.experienced.workers, ['田中']);
+        // Only an explicit rating covers the new task. The archived worker's task stays at risk.
+        assert.deepEqual([result.before.risk, result.experienced.risk, result.qualified.risk], [1, 2, 1]);
         assert.match(result.csv, /搬送ベルトの張力調整[^\n]*リスク（現役の担当者なし）/);
     });
 
@@ -40460,9 +40466,12 @@ test('Workspace safety: isolate draft, query, target, date and opened state betw
         const leaked = document.querySelector('.edit-safety-note').textContent.includes('下書きを復元');
         app.closeKanbanTodoModal();
         return [app.getNamedSearches().length, app.collectEditDraftBackup(), leaked,
-            app.getPeriodDateState('all').start, app.getSavedUnifiedSearchTargetTypes().length,
+            app.getPeriodDateState('all').start, app.getSavedUnifiedSearchTargetTypes().sort(),
             app.getOpenedUnifiedSearchKeys().has('order:x')];
-    }), [0, null, false, '', 12, false]);
+    }), [0, null, false, '', [
+        'fiveS', 'guide', 'history', 'machine', 'memo', 'movement', 'notebook',
+        'order', 'part', 'supplier', 'task', 'tips', 'todo'
+    ], false]);
 });
 
 test('Workspace safety: another department draft uses a saved switch, redraws the calendar and reopens exactly once', async t => {
