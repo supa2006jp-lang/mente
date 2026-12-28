@@ -2,6 +2,27 @@ import * as R from 'replicad';
 import {MODEL_PRECISION} from './model-precision.js';
 import {cadSubshapes} from './cad-topology.js';
 
+// An identical native vertex on the two rims proves distance zero. Use
+// unrounded BREP coordinates only; even a small offset, a rotated polygon or
+// disjoint vertex sets fall back to the full solid distance query.
+export function coilSeatDistance(body,lid){
+ const points=new Set();
+ function matches(shape,record){
+  const vertices=cadSubshapes(shape,'vertex');
+  try{
+   for(const v of vertices){
+    const xyz=v.asTuple();
+    if(!xyz.every(Number.isFinite))continue;
+    const key=xyz.join(',');
+    if(record)points.add(key);else if(points.has(key))return true;
+   }
+   return false;
+  }finally{vertices.forEach(v=>v.delete());}
+ }
+ matches(body,true);
+ return matches(lid,false)?0:R.measureDistanceBetween(body,lid);
+}
+
 function boundaryRecord(solid){
  const oc=R.getOC(),box=new R.BoundingBox(),vertices=cadSubshapes(solid,'vertex'),wasFree=solid.wrapped.Free();
  try{

@@ -160,7 +160,7 @@ import {replayHistory,replayHistorySteps} from './history-replay.js';
 import {vertexBounds} from './template-placement.js';
 import {localKernelHistory} from './kernel-scope.js';
 import {cachedBody,rememberBody,bodyProjectionKey,bodyScan} from './body-cache.js';
-import {makeCoilJointSteps,makeCoilTestPiece,coilJointInfo} from './coil-joint.js';
+import {makeCoilJointSteps,makeCoilTestPieceSteps,coilJointInfo} from './coil-joint.js';
 import {coilOnRim} from './coil-on-rim.js';
 import {fuseThread} from './thread-fuse.js';
 import {nominalMaleThread} from './nominal-male-thread.js';
@@ -816,7 +816,7 @@ function* computeOperation(features,spec,onProgress,context={}){
  if(spec.type==='reinforcementRibLayoutCandidates'){const bodies=kernelBodies(features);try{return {analysis:compareRibLayouts(bodies,spec,onProgress),outputs:[],remove:[]};}finally{for(const body of bodies.values())body.delete();}}
  if(spec.type==='printLayoutInfo'){const bodies=kernelBodies(features);try{return {items:printLayoutBounds(bodies,spec.targets)};}finally{for(const body of bodies.values())body.delete();}}
  if(spec.type==='coilJointInfo'){const bodies=kernelBodies(features);try{return coilJointInfo(bodies.get(spec.target),spec,jointSourceAxis(features,spec.target));}finally{for(const body of bodies.values())body.delete();}}
- if(spec.type==='coilTestPiece'){const bodies=kernelBodies(features);let result;try{result=makeCoilTestPiece(bodies.get(spec.target),spec,onProgress,{preferredAxis:jointSourceAxis(features,spec.target)});return {outputs:result.parts.map((shape,i)=>({id:i?'coil-test-lid':'coil-test-body',...shape.mesh({tolerance:.08,angularTolerance:.15})})),analysis:result.analysis};}finally{result?.parts.forEach(shape=>shape.delete());for(const body of bodies.values())body.delete();}}
+ if(spec.type==='coilTestPiece'){const bodies=kernelBodies(features);let result;try{result=yield* makeCoilTestPieceSteps(bodies.get(spec.target),spec,onProgress,{preferredAxis:jointSourceAxis(features,spec.target)});return {outputs:result.parts.map((shape,i)=>({id:i?'coil-test-lid':'coil-test-body',...shape.mesh({tolerance:.08,angularTolerance:.15})})),analysis:result.analysis};}finally{result?.parts.forEach(shape=>shape.delete());for(const body of bodies.values())body.delete();}}
  if(spec.type==='enclosePrintValidate')return validateEnclosurePrintPose(features,spec);
  if(spec.type==='encloseHingeInspect'){const bodies=kernelBodies(features);try{return inspectEnclosureHinge(bodies,spec.pair);}finally{bodies.forEach(shape=>shape.delete());}}
  if(spec.type==='orthographic'){
@@ -881,7 +881,13 @@ function* computeOperation(features,spec,onProgress,context={}){
   finally{tool?.delete();for(const body of bodies.values())body.delete();}
  }
  if(spec.type==='preview'){
-  const operation=spec.operation,result=runOperation(features,operation,onProgress,{coilPreview:operation.type==='coilJoint',shellPreview:operation.type==='shell'});if(result.removed!==undefined)return result;if(['coilJoint','coilTestPiece'].includes(operation.type)||operation.type==='fillet'&&result.analysis?.fillets?.some(f=>f.arcRecovery))return {...result,removed:[]};const before=kernelBodies(features),removed=[],added=[],previewWarnings=[],showAdded=operation.type==='pull'&&operation.distance>0;
+  const operation=spec.operation;
+  // A test print is an explicit export and must finish the full motion check.
+  if(operation.type==='coilTestPiece'){
+   const piece=yield* runOperationSteps(features,operation,onProgress);
+   return {...piece,removed:[]};
+  }
+  const result=runOperation(features,operation,onProgress,{coilPreview:operation.type==='coilJoint',shellPreview:operation.type==='shell'});if(result.removed!==undefined)return result;if(operation.type==='coilJoint'||operation.type==='fillet'&&result.analysis?.fillets?.some(f=>f.arcRecovery))return {...result,removed:[]};const before=kernelBodies(features),removed=[],added=[],previewWarnings=[],showAdded=operation.type==='pull'&&operation.distance>0;
   try{for(const o of result.outputs){const base=before.get(o.id);if(!base)continue;let tool,cut,after;
    try{
     if(showAdded){after=R.deserializeShape(o.brep).asShape3D();const delta=R.measureVolume(after)-R.measureVolume(base);if(delta<=Math.max(1e-7,R.measureVolume(base)*1e-9))continue;cut=after.cut(base);if(Math.abs(R.measureVolume(cut)-delta)>Math.max(.01,delta*.001))throw Error('追加部分のプレビューを作成できませんでした');added.push({id:o.id,...cut.mesh({tolerance:.08,angularTolerance:.15})});continue;}

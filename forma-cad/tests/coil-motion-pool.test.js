@@ -72,3 +72,79 @@ test('async failures keep history diagnostics and close the suspended generator'
  function* fallback(){const checked=yield {type:'coilMotion'};return checked??'serial';}
  assert.equal(await finishCoilSteps(fallback(),null,{parallel:async()=>undefined}),'serial');
 });
+test('only long latch sweeps with small solids on capable devices get extra engines',async()=>{
+ const q={jointLatch:true,radius:25,turns:2};
+ assert.equal(coilMotionWorkerCount(q,{cores:12,memory:8}),6);
+ assert.equal(coilMotionWorkerCount(q,{cores:12,memory:4}),2);
+ assert.equal(coilMotionWorkerCount({...q,jointLatch:false},{cores:12,memory:16}),4);
+ for(const [length,mb,count] of [[29,0,6],[7,0,4],[29,3,4],[29,5,2]]){
+  const job={...task(),q,samples:Array.from({length},(_,turns)=>({turns,deflection:0}))};
+  job.body.serialize=()=> 'x'.repeat(mb*1024*1024);
+  const fake=fakeWorkers(success);
+  await parallelCoilMotion(job,null,{count:8,factory:fake.factory});
+  assert.equal(fake.workers.length,count);
+  assert(fake.workers.every(w=>w.stopped));
+ }
+});
+test('only the native copies for the workers are compacted, with serial fallback on transfer failure',async()=>{
+ const job=task(),large='x'.repeat(1024*1024+1);
+ job.body.serialize=()=>large;
+ const fake=fakeWorkers((w,d)=>{
+  if(d.type==='init'){assert.equal(d.body,'body');assert.equal(d.lid,'lid');}
+  success(w,d);
+ });
+ job.compactBrep=value=>value===large?'body':value;
+ assert.equal((await parallelCoilMotion(job,null,{count:2,factory:fake.factory})).length,7);
+ assert.equal(job.body.serialize(),large);
+ job.compactBrep=()=>{throw Error('copy failed');};
+ assert.equal(await parallelCoilMotion(job,null,{count:2,factory:fake.factory}),undefined);
+ assert.equal(fake.workers.length,2);
+});
+test('stream probes before the last latch position, preserving order and waiting for final validation',async()=>{
+ const job=task(),released=[],sent=[];
+ let finished=false;
+ job.preparation=(function*(){
+  for(const i of [2,0,3,4,5,1,6]){
+   job.samples[i].deflection=i+.125;
+   released.push(i);yield i;
+  }
+  finished=true;
+ })();
+ const fake=fakeWorkers((w,d)=>{
+  if(d.type==='sample'){
+   assert.ok(released.includes(d.index));
+   assert.equal(d.sample.deflection,d.index+.125);
+   if(!sent.length)assert.ok(!finished&&released.length<job.samples.length);
+   sent.push(d.index);
+  }
+  success(w,d);
+ });
+ const result=await parallelCoilMotion(job,null,{count:2,factory:fake.factory});
+ assert.deepEqual(sent.slice().sort((a,b)=>a-b),[0,1,2,3,4,5,6]);
+ assert.deepEqual(result.map(c=>c.turns),[0,1,2,3,4,5,6]);
+ assert(finished&&fake.workers.every(w=>w.stopped));
+});
+test('bad preparation and late seating failures cannot be accepted even if all poses succeeded',async()=>{
+ for(const issue of ['duplicate','missing','invalid','late']){
+  const job=task(),fake=fakeWorkers(success);
+  job.preparation=(function*(){
+   if(issue==='duplicate')yield 0;
+   if(issue==='invalid')yield -1;
+   if(issue==='missing')return;
+   yield* job.samples.keys();
+   if(issue==='late')throw Error('seat failed');
+  })();
+  await assert.rejects(parallelCoilMotion(job,null,{count:2,factory:fake.factory}),issue==='late'?/seat failed/:/不足|一致/);
+  assert(fake.workers.every(w=>w.stopped));
+ }
+});
+test('a partial worker failure leaves the parent probes resumable for exact serial fallback',async()=>{
+ const job=task(),prepared=[];
+ job.preparation=(function*(){for(const i of job.samples.keys()){prepared.push(i);yield i;}})();
+ const fake=fakeWorkers((w,d)=>d.type==='init'?success(w,d):w.onerror({message:'unavailable'}));
+ assert.equal(await parallelCoilMotion(job,null,{count:2,factory:fake.factory}),undefined);
+ assert(prepared.length>0&&prepared.length<job.samples.length);
+ assert(fake.workers.every(w=>w.stopped));
+ Array.from(job.preparation);
+ assert.deepEqual(prepared,[0,1,2,3,4,5,6]);
+});

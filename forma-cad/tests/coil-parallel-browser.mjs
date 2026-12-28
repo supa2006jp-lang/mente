@@ -10,25 +10,28 @@ import {coilMotionWorkerCount} from '../src/coil-motion-pool.js';
 const root=path.resolve(process.argv[2]||'dist'),label=process.argv[3]||'normal';
 const out=process.argv[4]||'outputs/coil-performance-20261209';await fs.mkdir(out,{recursive:true});
 const mime={'.html':'text/html','.js':'application/javascript','.css':'text/css','.wasm':'application/wasm','.json':'application/json'};
-let workerRequests=0;
+let workerRequests=0;const workerIds=new Set();
 const server=http.createServer(async(req,res)=>{
  try{
   const pathname=decodeURIComponent(new URL(req.url,'http://localhost').pathname),file=path.resolve(root,'.'+(pathname==='/'?'/index.html':pathname));
   if(!file.startsWith(root+path.sep)){res.writeHead(403);return res.end();}
-  if(path.basename(file)==='coil-motion-worker.js')workerRequests++;const content=await fs.readFile(file);res.writeHead(200,{'Content-Type':mime[path.extname(file)]||'application/octet-stream','Cache-Control':'no-store'});res.end(content);
+  const content=await fs.readFile(file);res.writeHead(200,{'Content-Type':mime[path.extname(file)]||'application/octet-stream','Cache-Control':'no-store'});res.end(content);
  }catch{res.writeHead(404);res.end();}
 });
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 let browser,monitor,phase='load',lastState='';
 try{
  browser=await chromium.launch({channel:'msedge',headless:true});
+ const cdp=await browser.newBrowserCDPSession();
+ const observe=({targetInfo})=>{if(targetInfo.type==='worker'&&targetInfo.url.includes('/coil-motion-worker.js')){workerIds.add(targetInfo.targetId);workerRequests=workerIds.size;}};
+ cdp.on('Target.targetCreated',observe);cdp.on('Target.targetInfoChanged',observe);await cdp.send('Target.setDiscoverTargets',{discover:true});
  const page=await browser.newPage({viewport:{width:1700,height:1150},acceptDownloads:true}),errors=[];
  page.setDefaultTimeout(180000);page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept(d.defaultValue()));
  page.on('console',m=>{if(m.type()==='error')console.log(label+': browser '+m.text());});
  monitor=setInterval(async()=>{try{const state=JSON.stringify({phase,...await page.evaluate(()=>({error:document.getElementById('cad-error')?.textContent,preview:document.getElementById('canvas-host')?.dataset.machiningPreview,count:document.getElementById('body-count')?.textContent,disabled:document.getElementById('cad-apply')?.disabled}))});if(state!==lastState){lastState=state;console.log(label+': '+state);}}catch{}},5000);monitor.unref();
  await page.addInitScript(()=>{
-  Object.defineProperty(window,'showSaveFilePicker',{value:undefined,configurable:true});window.coilJobs=[];
-  const send=Worker.prototype.postMessage;Worker.prototype.postMessage=function(message,...args){window.coilJobs.push(message.spec?.type);if(!this.coilMonitor){this.coilMonitor=true;this.addEventListener('message',event=>{if(event.data?.error)console.error('CAD worker error',JSON.stringify(event.data));});}return send.call(this,message,...args);};
+  Object.defineProperty(window,'showSaveFilePicker',{value:undefined,configurable:true});window.coilJobs=[];window.coilStages=[];
+  const send=Worker.prototype.postMessage;Worker.prototype.postMessage=function(message,...args){window.coilJobs.push(message.spec?.type);if(!this.coilMonitor){this.coilMonitor=true;this.addEventListener('message',event=>{if(event.data?.progress?.stage)window.coilStages.push(event.data.progress.stage);if(event.data?.error)console.error('CAD worker error',JSON.stringify(event.data));});}return send.call(this,message,...args);};
  });
  await page.goto(process.env.FORMA_COIL_TEST_URL||'http://127.0.0.1:'+server.address().port);
  const device=await page.evaluate(()=>({cores:navigator.hardwareConcurrency,memory:navigator.deviceMemory})),expectedWorkers=coilMotionWorkerCount({turns:2,radius:10},device);assert(expectedWorkers>=2);
@@ -47,8 +50,16 @@ try{
   document.getElementById('cad-wire').dispatchEvent(new Event('input',{bubbles:true}));
  });
  phase='preview';await page.waitForFunction(()=>document.getElementById('canvas-host').dataset.machiningPreview==='coilJoint'&&document.getElementById('cad-error').textContent.includes('半透明'));
+ const readStages=()=>page.evaluate(()=>window.coilStages.splice(0));
+ const checkReuse=async()=>{
+  const stages=await readStages();
+  assert(!stages.some(s=>/オスのコイルを作成|メスの受け溝を作成/.test(s)),'OK must reuse the preview solids, including a plain extrusion without a BREP input');
+  assert(stages.some(s=>s.includes('開閉の干渉')),'OK must complete motion validation');
+ };
+ assert((await readStages()).some(s=>s.includes('メスの受け溝を作成')));
  phase='apply';
  await page.locator('#cad-apply').click();await page.waitForFunction(()=>!document.getElementById('tools-dialog').open);
+ await checkReuse();
  phase='save';const created=await save();assert.equal(created.features.at(-1).analysis.motion.status,'clear');
  await fs.writeFile(out+'/'+label+'-created.forma.json',JSON.stringify(created));
  assert.equal(created.features.at(-1).spec.jointPose,'分けて並べる');
@@ -82,8 +93,12 @@ try{
  const beforeEdit=workerRequests;phase='geometry replay';
  await page.locator('#features .tree-row').last().locator('button.row-label').click();
  await page.waitForFunction(()=>!!document.getElementById('canvas-host').dataset.coilOpening);
- await page.locator('#cad-pitch').fill('1.2');await page.locator('#cad-apply').click();
+ await readStages();
+ await page.locator('#cad-pitch').fill('1.2');
+ await page.waitForFunction(()=>window.coilStages.some(s=>s.includes('メスの受け溝を作成'))&&document.getElementById('cad-error').textContent.includes('半透明'));
+ await readStages();await page.locator('#cad-apply').click();
  await page.waitForFunction(()=>!document.getElementById('tools-dialog').open);
+ await checkReuse();
  const changed=await save();assert.equal(changed.features.at(-1).spec.pitch,1.2);
  assert.equal(changed.features.at(-1).analysis.motion.status,'clear');
  assert.equal(workerRequests,beforeEdit+expectedWorkers,'geometry replay uses device-appropriate parallel workers');assert.deepEqual(errors,[]);

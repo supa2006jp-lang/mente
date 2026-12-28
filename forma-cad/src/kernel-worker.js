@@ -133,7 +133,8 @@ self.onmessage=({data})=>{
   const phases=new PhaseTimings(undefined,stage=>progress({stage:stage+'中…'}));
   if(reportTimings)timing=phases;
   const result=job?await supportPreview(runOperationSteps(data.features,data.spec,progress),job,phases):
-   (data.spec?.type==='coilJoint'||data.spec?.type==='replay'&&data.features.slice(data.spec.start||0).some(f=>f.spec?.type==='coilJoint'))?await coilOperation(runOperationSteps(data.features,data.spec,progress),phases,progress):
+   (data.spec?.type==='coilJoint'||data.spec?.type==='coilTestPiece'||data.spec?.type==='preview'&&data.spec.operation?.type==='coilTestPiece'||
+    data.spec?.type==='replay'&&data.features.slice(data.spec.start||0).some(f=>f.spec?.type==='coilJoint'))?await coilOperation(runOperationSteps(data.features,data.spec,progress),phases,progress):
    data.spec?.type==='stepImport'?await importStepBodies(data.spec):withPhaseTimings(phases,compute);
   const transfer=data.spec?.type==='stlMeshes'&&data.spec.binaryStl===true?transferStlMeshes(result):[];
   self.postMessage({id:data.id,result,...(data.previewTransfer?{acceptedPreviewId:data.id}:{}),...(timing?{timings:timing.report()}:{})},transfer);

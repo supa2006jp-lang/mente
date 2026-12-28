@@ -1,10 +1,11 @@
 import {assetUrl} from './asset-url.js';
 const infrastructureError=message=>Object.assign(Error(message),{coilWorkerUnavailable:true});
 
-// At most four short-lived engines. Small jobs and low-memory devices retain
-// the serial path; no SharedArrayBuffer or special hosting headers are needed.
+// Keep smaller jobs on the original budget. Only long latch sweeps benefit
+// from extra engines on high-core devices, with a separate BREP size cap.
 export function coilMotionWorkerCount(q,{cores=globalThis.navigator?.hardwareConcurrency??1,memory=globalThis.navigator?.deviceMemory}={}){
  if(!(cores>=4&&(memory==null||memory>=4)&&(q.jointLatch||q.turns>=2)&&q.radius>=8))return 0;
+ if(q.jointLatch&&cores>=12&&memory>=8)return 6;
  return cores>=8&&memory>=8?4:2;
 }
 
@@ -26,15 +27,45 @@ export async function finishCoilSteps(steps,onProgress,{advance=(method,value)=>
 
 export async function parallelCoilMotion(task,onProgress,{count=coilMotionWorkerCount(task.q),factory}={}){
  if(!Number.isFinite(count)||count<2||task.samples.length<4)return undefined;
- const workers=[];let timer;
+ const workers=[];let timer,prepareTimer;
  try{
-  const body=task.body.serialize(),lid=task.lid.serialize(),size=body.length+lid.length;
+  let body=task.body.serialize(),lid=task.lid.serialize(),size=body.length+lid.length;
   if(size>16*1024*1024)return undefined;
-  const capacity=Math.min(size>4*1024*1024?2:4,Math.floor(count),task.samples.length);
+  // A preview may have attached megabytes of triangulations to these BREP
+  // shapes. Remove only display data on independent copies before fan-out.
+  if(task.compactBrep&&size>1024*1024){
+   try{body=task.compactBrep(body);lid=task.compactBrep(lid);}
+   catch{return undefined;} // Transfer is optional. Check the original solids serially.
+   size=body.length+lid.length;
+   if(size>16*1024*1024)return undefined;
+  }
+  const extended=task.q.jointLatch&&task.samples.length>=24&&size<=2*1024*1024;
+  const capacity=Math.min(size>4*1024*1024?2:extended?6:4,Math.floor(count),task.samples.length);
   const url=assetUrl('coil-motion-worker.js');
   return await new Promise((resolve,reject)=>{
-   const checks=new Array(task.samples.length);let next=0,done=0,settled=false;
+   const checks=new Array(task.samples.length),idle=[],prepared=new Set();
+   const queue=task.preparation?[]:task.samples.map((_,i)=>i);
+   let done=0,settled=false,preparing=!!task.preparation,started=false;
    const fail=error=>{if(!settled){settled=true;reject(error);}};
+   const finish=()=>{if(!settled&&!preparing&&done===checks.length){settled=true;resolve(checks);}};
+   const dispatch=()=>{while(!settled&&idle.length&&queue.length)idle.shift()(queue.shift());};
+   // The same parent kernel that built the solids probes one latch position
+   // at a time. Yield between native calls so completed workers can refill.
+   // Never clone native wrappers or send a default deflection for an unready pose.
+   const prepareNext=()=>{
+    if(settled)return;
+    try{
+     const step=task.preparation.next();
+     if(step.done){
+      if(prepared.size!==checks.length)throw Error('開閉の検査結果が不足しています');
+      preparing=false;finish();return;
+     }
+     const index=step.value;
+     if(!Number.isInteger(index)||index<0||index>=checks.length||prepared.has(index))throw Error('開閉の検査位置が一致しません');
+     prepared.add(index);queue.push(index);dispatch();
+     prepareTimer=setTimeout(prepareNext,0);
+    }catch(error){fail(error);}
+   };
    timer=setTimeout(()=>fail(infrastructureError('開閉検査の応答がありません')),Math.min(480000,60000+Math.ceil(task.samples.length/capacity)*12000));
    for(let slot=0;slot<capacity&&!settled;slot++){
     let worker,pending=-1,ready=false;
@@ -42,7 +73,11 @@ export async function parallelCoilMotion(task,onProgress,{count=coilMotionWorker
     const send=data=>{try{worker.postMessage(data);}catch(error){fail(infrastructureError(error.message));}};
     // Faster engines take the next pose instead of waiting for a fixed batch.
     // Shapes and release geometry are reused for this job only.
-    const takeNext=()=>{if(settled||next>=task.samples.length)return;pending=next++;send({type:'sample',slot,index:pending,sample:task.samples[pending]});};
+    const takeNext=()=>{
+     idle.push(index=>{pending=index;send({type:'sample',slot,index,sample:task.samples[index]});});
+     dispatch();
+     if(preparing&&!started){started=true;prepareTimer=setTimeout(prepareNext,0);}
+    };
     worker.onerror=event=>fail(infrastructureError(event.message||'開閉検査を開始できません'));
     worker.onmessageerror=()=>fail(infrastructureError('開閉検査の結果を受信できません'));
     worker.onmessage=({data})=>{
@@ -53,11 +88,11 @@ export async function parallelCoilMotion(task,onProgress,{count=coilMotionWorker
      if(!ready||pending<0||data.index!==pending||!data.check){fail(Error('開閉の検査結果が不足、または一致していません'));return;}
      checks[pending]=data.check;pending=-1;done++;
      onProgress?.({stage:'開閉の干渉を確認しています',current:done,total:task.samples.length});
-     if(done===task.samples.length){settled=true;resolve(checks);}else takeNext();
+     if(done===task.samples.length)finish();else takeNext();
     };
     send({type:'init',slot,body,lid,q:task.q,seating:task.seating});
    }
   });
  }catch(error){if(error.coilWorkerUnavailable)return undefined;throw error;}
- finally{clearTimeout(timer);workers.forEach(worker=>worker.terminate());}
+ finally{clearTimeout(timer);clearTimeout(prepareTimer);workers.forEach(worker=>worker.terminate());}
 }

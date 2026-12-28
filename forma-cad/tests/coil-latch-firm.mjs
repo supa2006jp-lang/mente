@@ -36,6 +36,15 @@ const overlap=(a,b)=>{const hit=a.intersect(b);try{return volume(hit);}finally{h
 function validSingle(shape){const solids=shape.solids,check=new (R.getOC().BRepCheck_Analyzer)(shape.wrapped,true,false);try{assert.equal(solids.length,1);assert.equal(check.IsValid(),true);assert.ok(volume(shape)>0);}finally{check.delete();solids.forEach(s=>s.delete());}}
 function watertight(shape){const m=shape.mesh({tolerance:.05,angularTolerance:.15}),keys=Array.from({length:m.vertices.length/3},(_,i)=>m.vertices.slice(i*3,i*3+3).map(v=>Math.round(v*1e5)).join(',')),edges=new Map();for(let i=0;i<m.triangles.length;i+=3)for(let j=0;j<3;j++){const a=keys[m.triangles[i+j]],b=keys[m.triangles[i+(j+1)%3]];if(a===b)continue;const k=[a,b].sort().join('|');edges.set(k,(edges.get(k)||0)+1);}assert.equal([...edges.values()].filter(n=>n===1).length,0,'open mesh edges');assert.equal([...edges.values()].filter(n=>n>2).length,0,'nonmanifold mesh edges');}
 function bounds(shape){const box=shape.boundingBox;try{return box.bounds.map(p=>p.slice());}finally{box.delete();}}
+// Re-evaluating a hexagon's native extrema after the fuse can move an
+// unchanged coordinate by one floating-point step.
+function sameOutline(after,before,label){
+ const a=bounds(after),b=bounds(before);
+ for(let i=0;i<2;i++)for(let j=0;j<3;j++){
+  const tolerance=Number.EPSILON*Math.max(1,Math.abs(b[i][j]));
+  assert.ok(Math.abs(a[i][j]-b[i][j])<=tolerance,label+' '+a[i][j]+' vs '+b[i][j]);
+ }
+}
 const stopOnly=process.argv.includes('--stop-only');
 for(const shapeInfo of (stopOnly?[hex]:[hex,info]))for(const hand of ['右ねじ','左ねじ']){
  const q=resolveCoilJoint(shapeInfo,{...p,hand}),d=latchDimensions(q),check=checkLatch(q);
@@ -44,7 +53,7 @@ for(const shapeInfo of (stopOnly?[hex]:[hex,info]))for(const hand of ['右ねじ
  let body=outer(q.split).cut(R.makeCylinder(q.innerRadius,q.split+.2,[0,0,q.wall]));const neck=R.makeCylinder(q.maleRadius,q.neckLength+.05,[0,0,q.split-.05]).cut(R.makeCylinder(q.innerRadius,q.neckLength+.2,[0,0,q.split-.1]));const joined=body.fuse(neck);body.delete();neck.delete();body=joined;
  let lid=outer(q.height-q.split,q.split).cut(R.makeCylinder(q.boreRadius,q.height-q.split-q.wall+.1,[0,0,q.split-.1]));const pilot=R.makeCylinder(q.pilotRadius,q.pilot+.02,[0,0,q.split-.01]);const bored=lid.cut(pilot);lid.delete();pilot.delete();lid=bored;
  let added,motion;try{
-  added=attachLatch(body,lid,q);validSingle(added.body);validSingle(added.lid);watertight(added.body);watertight(added.lid);assert.deepEqual(bounds(added.body),bounds(body),'body outline unchanged');assert.deepEqual(bounds(added.lid),bounds(lid),'lid outline unchanged');assert.ok(overlap(added.body,added.lid)<1e-5);
+  added=attachLatch(body,lid,q);validSingle(added.body);validSingle(added.lid);watertight(added.body);watertight(added.lid);sameOutline(added.body,body,'body outline unchanged');sameOutline(added.lid,lid,'lid outline unchanged');assert.ok(overlap(added.body,added.lid)<1e-5);
   const pure=added.lid.clone().rotate((q.leftHand?1:-1)*2,[0,0,0],[0,0,1]);try{assert.ok(overlap(added.body,pure)>1e-6);}finally{pure.delete();}
   // Rounded cylinder contact gives 1.497x rather than an ideal flat 1.5x.
   // Keep a 49% minimum gain and the exact band-height check below.
