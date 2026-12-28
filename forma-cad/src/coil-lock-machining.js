@@ -30,8 +30,36 @@ export function cutCoilTools(base,tools){
  }catch(error){part.delete();throw error;}
 }
 
+// Keep a bounded set of native templates per CAD engine. Each consumer
+// receives its own handles, including the cut list. The template never
+// leaves this OCC instance, nor is it used to cache an interference result.
+const templates=new Map();
+export function shareLockTools(kind,q,d,build){
+ const key=JSON.stringify([kind,q.split,q.leftHand,q.pitch,d]);
+ let entry=templates.get(key);
+ if(!entry){
+  const tools=build(q,d);
+  entry={tools,oc:R.getOC()};
+  templates.set(key,entry);
+  if(templates.size>2){
+   const oldest=templates.keys().next().value;
+   disposeLockTools(templates.get(oldest).tools);templates.delete(oldest);
+  }
+ }
+ if(entry.oc!==R.getOC()){
+  templates.delete(key);disposeLockTools(entry.tools);
+  return shareLockTools(kind,q,d,build);
+ }
+ const copy={d,cuts:[]};
+ try{
+  for(const name of ['arm','stop','channel','pocket','stopPocket'])copy[name]=entry.tools[name].clone();
+  for(const shape of entry.tools.cuts)copy.cuts.push(shape.clone());
+  return copy;
+ }catch(error){disposeLockTools(copy);throw error;}
+}
+
 export function disposeLockTools(shapes){
- for(const key of ['arm','stop','channel','pocket','stopPocket'])shapes[key].delete();
+ for(const key of ['arm','stop','channel','pocket','stopPocket'])shapes[key]?.delete();
  shapes.cuts.forEach(s=>s.delete());
 }
 

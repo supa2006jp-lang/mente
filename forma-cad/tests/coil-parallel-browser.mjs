@@ -69,8 +69,13 @@ try{
  assert.equal(workerRequests,expectedWorkers,'creation uses device-appropriate parallel workers');console.log(label+': verified parallel creation and save');
  phase='opening edit';await page.locator('#features .tree-row').last().locator('button.row-label').click();
  await page.waitForFunction(()=>document.getElementById('tools-dialog').open&&document.getElementById('cad-error').textContent.includes('半透明'));
- await page.locator('#cad-jointPose').selectOption('開閉スライダー');
+ const beforeSwitch=await page.evaluate(()=>window.coilJobs.filter(t=>t==='preview'||t==='coilInspection').length);
+ for(const value of ['閉じた状態','1回転開く','分けて並べる','開閉スライダー']){
+  await page.locator('#cad-jointPose').selectOption(value);
+  assert.equal(await page.locator('#canvas-host').getAttribute('data-machining-preview'),'coilJoint','a pose change must keep the real preview visible');
+ }
  await page.waitForFunction(()=>!!document.getElementById('canvas-host').dataset.coilOpening);
+ assert.equal(await page.evaluate(()=>window.coilJobs.filter(t=>t==='preview'||t==='coilInspection').length),beforeSwitch,'a pose change must not restart the kernel');
  const jobs=await page.evaluate(()=>window.coilJobs.length);
  await page.locator('#cad-jointOpenTurns').fill('.375');
  await page.waitForFunction(()=>JSON.parse(document.getElementById('canvas-host').dataset.coilOpening).turns===.375);
@@ -79,6 +84,7 @@ try{
  assert.equal(await page.locator('#body-count').textContent(),'2');
  const saved=await save(),joint=saved.features.at(-1);
  assert.equal(joint.analysis.motion.status,'clear');assert.ok(joint.analysis.motion.checks.length>=7);
+ assert.equal(joint.analysis.coilViewFrames,undefined);assert.equal(joint.spec.previewPlacement,undefined);
  assert.equal(joint.spec.jointOpenTurns,.375);assert.equal(joint.outputs.length,2);
  assert.ok(joint.analysis.geometryHealth.rows.every(row=>row.valid));
  console.log(label+': verified opening edit and save');

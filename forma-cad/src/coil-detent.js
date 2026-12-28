@@ -1,4 +1,4 @@
-import {attachLock} from './coil-lock-machining.js';
+import {attachLock,shareLockTools} from './coil-lock-machining.js';
 // A local rounded detent on a rooted internal flexure and its matching lid groove.
 import * as R from 'replicad';
 import {finishCadSteps} from './cad-steps.js';
@@ -64,7 +64,8 @@ export function detentDimensions(q){
  if(!Number.isFinite(requiredPitch)||requiredPitch<=0)throw Error('Internal pockets cannot fit within one turn');
  return {requiredSplit:q.wall+length+.5,requiredLidHeight:height+c+.5,requiredPitch,c,e,requested,maxEngagement,net,toothOuter,inner,outer,t,backing,receiverBacking,phase:placement.phase,channel,reliefStart,reliefEnd,reliefOuter,reliefBacking,h,length,beamWidth,crestWidth,rootAngle,endAngle,toothA,toothB,depth:length,slot,release,stopHeight:height,stopA,stopB,stopInner,stopOuter,stopAlpha,stopFaceSetback,hand};
 }
-export function detentShapes(q){const d=detentDimensions(q),s=q.split;if(!Number.isFinite(d.requiredPitch)||q.pitch<d.requiredPitch-1e-7)throw Error('山と回転止めの受けが重なります。ピッチを増やしてください');let beam,tooth,stop,channel,stopPocket,pocket;const cuts=[];
+export function detentShapes(q){return shareLockTools('detent',q,detentDimensions(q),buildTools);}
+function buildTools(q,d){const s=q.split;if(!Number.isFinite(d.requiredPitch)||q.pitch<d.requiredPitch-1e-7)throw Error('山と回転止めの受けが重なります。ピッチを増やしてください');let beam,tooth,stop,channel,stopPocket,pocket;const cuts=[];
  try{
   beam=sector(d.inner,d.outer,d.rootAngle,d.endAngle,s-d.depth,d.depth);
 
@@ -100,7 +101,7 @@ export function attachDetent(body,lid,q){return attachLock(body,lid,detentShapes
 // real arm remains rooted; elastic force and fatigue are not solved here.
 export function detentReleaseMotion(body,q){const shapes=detentShapes(q),d=shapes.d,a=d.hand*(d.phase+(d.toothA+d.toothB)/2);let fixed;
  try{fixed=body.cut(shapes.arm);}catch(error){for(const key of ['arm','stop','channel','pocket','stopPocket'])shapes[key].delete();shapes.cuts.forEach(s=>s.delete());throw error;}
- return {at(travel=d.release){const shifted=shapes.arm.clone().translate([-travel*Math.cos(a),-travel*Math.sin(a),0]);try{return R.makeCompound([fixed.clone(),shifted]);}catch(error){shifted.delete();throw error;}},delete(){fixed.delete();for(const key of ['arm','stop','channel','pocket','stopPocket'])shapes[key].delete();shapes.cuts.forEach(s=>s.delete());}};
+ return {fixed,at(travel=d.release){const shifted=shapes.arm.clone().translate([-travel*Math.cos(a),-travel*Math.sin(a),0]);try{return R.makeCompound([fixed.clone(),shifted]);}catch(error){shifted.delete();throw error;}},delete(){fixed.delete();for(const key of ['arm','stop','channel','pocket','stopPocket'])shapes[key].delete();shapes.cuts.forEach(s=>s.delete());}};
 }
 export function releasedDetentBody(body,q,travel){const motion=detentReleaseMotion(body,q);try{return motion.at(travel);}finally{motion.delete();}}
 export function* checkDetentSteps(q,onProgress,range){return yield* checkFixationSteps(q,detentShapes(q),onProgress,stopProbeDegrees,range);}

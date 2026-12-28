@@ -7,7 +7,8 @@ import {coilPairSignature} from '../src/coil-parts.js';
 import {detentDimensions} from '../src/coil-detent.js';
 import {fixationTurns} from '../src/coil-fixation-checks.js';
 import {fixationSignature,fixationRanges,combineFixation,startFixation,pendingFixation,readFixation,cancelFixation} from '../src/coil-fixation-jobs.js';
-import {primeCoilMotion,runCoilTask,takeEngine,motionBreps} from '../src/coil-engines.js';
+import {parallelCoilMotion} from '../src/coil-motion-pool.js';
+import {primeCoilMotion,runCoilTask,takeEngine,releaseEngine,motionBreps,parallelCoilParts,parallelCoilDisplay} from '../src/coil-engines.js';
 import {packCoilPair,hasCoilArchive,saveCoilPair,loadCoilPair,clearCoilArchive} from '../src/coil-archive.js';
 
 const base={...defaults,id:'test',kind:'extrusion',profile:'rect',width:50,height:50,depth:80,x:21,y:7,z:-11};
@@ -41,7 +42,7 @@ test('only pristine supported primitives may supply a speculative overlay',()=>{
 test('deflection groups cover the original sequence exactly, including both copies of .3',()=>{
  for(const capacity of [2,3,4,5,6]){
   const ranges=fixationRanges(turns.length,capacity);
-  assert.equal(ranges.length,capacity-1);
+  assert.ok(capacity===2?ranges.length===1:ranges.length>capacity-1);
   const pages=ranges.map(answers);
   const merged=combineFixation(q,d,ranges,pages);
   assert.deepEqual(merged.checks.map(c=>c.turns),turns);
@@ -53,11 +54,18 @@ test('deflection groups cover the original sequence exactly, including both copi
 });
 test('out-of-order angle jobs resolve once, isolate mutable results and invalidate changed fits',async()=>{
  const requests=[],input={q,dimensions:d};
- const fake=(slot,{range})=>new Promise(resolve=>requests.push(()=>resolve(answers(range))));
+ const assigned=[];
+ const fake=(slot,{range})=>new Promise(resolve=>{
+  assigned.push({slot,range});
+  requests.push(()=>resolve(answers(range)));
+ });
  startFixation(input,6,null,fake);startFixation(input,6,null,fake);
  assert.equal(requests.length,5);
  const result=pendingFixation(input);
- requests.reverse().forEach(done=>done());
+ // Keep the first four solvers busy and let the fifth pull the remainder.
+ while(requests.length){requests.pop()();await Promise.resolve();}
+ assert.deepEqual(assigned.map(r=>r.range),fixationRanges(turns.length,6));
+ assert.ok(assigned.slice(5).every(r=>r.slot===5));
  const report=await result;
  assert.deepEqual(report.checks.map(c=>c.turns),turns);
  report.checks[0].turns=9;report.actualReceiver={status:'wrong lid'};
@@ -94,6 +102,91 @@ test('large transfer compacts independent copies and tolerates unavailable stora
  assert.equal(await loadCoilPair('unused'),null);
  assert.equal(await saveCoilPair('unused',[text,'lid']),false);
  assert.equal(await clearCoilArchive(),false);
+});
+
+test('the lid solid arrives before its mesh and each delayed reply owns only its own worker',async()=>{
+ const saved=['Worker','navigator'].map(key=>[key,Object.getOwnPropertyDescriptor(globalThis,key)]);
+ const seen=[];
+ try{
+  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{hardwareConcurrency:8,deviceMemory:8}});
+  globalThis.Worker=class extends EventTarget{
+   constructor(){super();seen.push(this);}
+   postMessage({type,ticket}){
+    if(type==='lockRange')this.ticket=ticket;
+    if(type!=='buildLid')return;
+    this.onmessage({data:{type:'building'}});
+    this.onmessage({data:{type:'lid',key:'test',brep:'exact-lid',pendingMesh:true}});
+   }
+   terminate(){this.stopped=true;}
+  };
+  for(const outcome of ['mesh','cancel','error']){
+   const events=[],controller=new AbortController(),signal=controller.signal;
+   const lock=outcome==='mesh';
+   const range=lock&&runCoilTask(1,{type:'lockRange',q,range:{from:0,to:4}});
+   const solver=seen.at(-1);
+   const parts=parallelCoilParts({q:{jointLatch:lock},makeBody(){events.push('solid');}},null,{signal});
+   if(lock){
+    await new Promise(resolve=>setTimeout(resolve,0));
+    assert.deepEqual(events,[]);
+    solver.onmessage({data:{ticket:solver.ticket,type:'loading'}});
+   }
+   const response=await parts;
+   if(lock){
+    assert.deepEqual(events,['solid']);
+    const result=answers({from:0,to:4});
+    solver.onmessage({data:{ticket:solver.ticket,result}});
+    assert.deepEqual(await range,result);
+    assert.equal(takeEngine(1),solver);solver.terminate();
+   }
+   assert.equal(response.brep,'exact-lid');
+   const worker=seen.at(-1);
+   const result=parallelCoilDisplay({pending:response.pendingMesh,body(){events.push('display');}},{signal});
+   assert.deepEqual(events,['solid','display']);
+   const reply=worker.onmessage;
+   if(outcome==='cancel')controller.abort();
+   if(outcome==='error')worker.onerror();
+   const mesh={vertices:[1,2,3]};
+   reply({data:{type:'lidMesh',mesh}});
+   if(outcome==='mesh'){
+    assert.equal(await result,mesh);
+    assert.equal(takeEngine(0),worker);
+    worker.terminate();
+   }else{
+    assert.equal(await result,null);
+    assert.equal(worker.stopped,true);
+   }
+  }
+  assert.equal(seen.length,4);
+ }finally{
+  for(const [key,desc]of saved)if(desc)Object.defineProperty(globalThis,key,desc);else delete globalThis[key];
+ }
+});
+
+test('closed and tightening checks return to their own solvers even when other poses finish first',async()=>{
+ const previous=globalThis.Worker;
+ try{
+  globalThis.Worker=class extends EventTarget{
+   terminate(){this.stopped=true;}
+   postMessage({type,slot,sample,index,seat}){
+    if(type==='warmGeometry')this.seat=seat;
+    if(type==='init'){
+     const reply=()=>this.onmessage({data:{slot,ready:true,primedSeat:this.seat}});
+     if(this.seat)setTimeout(reply,2);else queueMicrotask(reply);
+    }
+    if(type==='sample')queueMicrotask(()=>this.onmessage({data:{slot,index,check:{...sample,slot}}}));
+   }
+  };
+  const task={q:{...q,rimSeat:true},body:{serialize:()=>'body'},lid:{serialize:()=>'lid'},
+   samples:[{turns:0},{turns:.1},{turns:.2},{turns:.5},{turns:2,probeSeat:true}]};
+  for(const slot of [1,2])releaseEngine(takeEngine(slot),slot,false);
+  assert.equal(primeCoilMotion(task,4),true);
+  const results=await parallelCoilMotion(task,null,{count:4,factory:(_,slot)=>takeEngine(slot)});
+  assert.equal(results[0].slot,1);assert.equal(results.at(-1).slot,2);
+  assert.deepEqual(results.map(c=>c.turns),task.samples.map(s=>s.turns));
+ }finally{
+  if(previous===undefined)delete globalThis.Worker;
+  else globalThis.Worker=previous;
+ }
 });
 
 test('motion priming queues behind an unfinished angle job and survives its reply',async()=>{

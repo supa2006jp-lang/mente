@@ -184,15 +184,86 @@ function* checkMotionSteps(body,lid,q,onProgress){
  return {checks,checkedTurns:Math.max(...poses),status:'clear',sampled:true,...(stop?{stop}:{}),...(seating?{seating}:{}),...(latch?{latch}:{})};
 }
 
-function besideBody(body,lid){
+function besideBody(body,lid,transform){
  const flipped=lid.clone().rotate(180,[0,0,0],[1,0,0]),bodyBox=body.boundingBox,lidBox=flipped.boundingBox;
- try{const [bodyLo,bodyHi]=bodyBox.bounds,[lidLo,lidHi]=lidBox.bounds;return flipped.translate([bodyHi[0]+5-lidLo[0],(bodyLo[1]+bodyHi[1]-lidLo[1]-lidHi[1])/2,-lidLo[2]]);}finally{flipped.delete();bodyBox.delete();lidBox.delete();}
+ try{
+  const [bodyLo,bodyHi]=bodyBox.bounds,[lidLo,lidHi]=lidBox.bounds;
+  const shift=[bodyHi[0]+5-lidLo[0],(bodyLo[1]+bodyHi[1]-lidLo[1]-lidHi[1])/2,-lidLo[2]];
+  transform?.makeRotationX(Math.PI).setPosition(...shift);
+  return flipped.translate(shift);
+ }finally{flipped.delete();bodyBox.delete();lidBox.delete();}
 }
-function place(shape,q){const z=new THREE.Vector3(0,0,1),direction=new THREE.Vector3(...q.axis),angle=z.angleTo(direction),axis=z.clone().cross(direction);if(axis.lengthSq()<1e-12)axis.set(1,0,0);axis.normalize();return shape.clone().rotate(angle*180/Math.PI,[0,0,0],axis.toArray()).translate(q.origin);}
+function placementFrame(q){
+ const z=new THREE.Vector3(0,0,1),direction=new THREE.Vector3(...q.axis),angle=z.angleTo(direction),axis=z.clone().cross(direction);
+ if(axis.lengthSq()<1e-12)axis.set(1,0,0);
+ axis.normalize();
+ return {axis,angle,matrix:new THREE.Matrix4().makeRotationAxis(axis,angle).setPosition(...q.origin)};
+}
+function place(shape,q,matrix){
+ const {axis,angle,matrix:frame}=placementFrame(q);
+ matrix.premultiply(frame);
+ return shape.clone().rotate(angle*180/Math.PI,[0,0,0],axis.toArray()).translate(q.origin);
+}
+// Send only rigid transforms to the view. A pose switch does not need a new
+// model or inspection. Derive the flat layout from the same native bounds
+// that will be used for OK, including arbitrary cylinder axes.
+function previewFrames(cached,display,q,beside){
+ const bed=new THREE.Matrix4().makeTranslation(q.origin[0],q.origin[1],0);
+ const closed=placementFrame(q).matrix;
+ if(!cached.previewFrames){
+  const [body,lid]=cached.parts;
+  const flatLid=new THREE.Matrix4();
+  if(beside)flatLid.copy(display.matrices[1]);
+  else{
+   besideBody(body,lid,flatLid).delete();
+   flatLid.premultiply(bed);
+  }
+  let flipped=flatLid;
+  if(Math.hypot(q.axis[0],q.axis[1])>1e-12||q.axis[2]<0){
+   const placed=beside?place(body,q,new THREE.Matrix4()):display.placed[0];
+   try{
+    flipped=new THREE.Matrix4();
+    besideBody(placed,lid,flipped).delete();
+   }finally{if(beside)placed.delete();}
+  }
+  cached.previewFrames={bed:bed.toArray(),closed:closed.toArray(),flatLid:flatLid.toArray(),flipped:flipped.toArray()};
+ }
+ return {...cached.previewFrames,source:display.matrices.map(m=>m.toArray())};
+}
+function disposeDisplay(display){display?.placed.forEach(s=>s.delete());}
+function placedPair(cached,q,p,opening,onProgress){
+ const pose=p.jointPose||'閉じた状態',beside=pose==='分けて並べる';
+ if(!opening&&!beside&&pose!=='閉じた状態'&&pose!=='1回転開く')throw Error('表示する姿勢を選択してください');
+ const turns=opening?.turns??(pose==='1回転開く'?1:0);
+ const key=JSON.stringify([beside,turns,!!p.flipLidToGrid]);
+ if(cached.display?.key===key){
+  onProgress?.({stage:'配置済みの本体と蓋を再利用しています',reusedCoilPlacement:true});
+  return cached.display;
+ }
+ onProgress?.({stage:'本体と蓋を配置しています'});
+ const [body,lid]=cached.parts,placed=[],matrices=[new THREE.Matrix4(),new THREE.Matrix4()];
+ const frame=beside?{axis:[0,0,1],origin:[q.origin[0],q.origin[1],0]}:q;
+ let moved;
+ try{
+  placed.push(place(body,frame,matrices[0]));
+  if(p.flipLidToGrid)placed.push(besideBody(placed[0],lid,matrices[1]));
+  else{
+   if(beside)moved=besideBody(body,lid,matrices[1]);
+   else if(turns){
+    moved=screwLidPose(lid,q,turns);
+    matrices[1].makeRotationZ((q.leftHand?-1:1)*turns*2*Math.PI).setPosition(0,0,turns*q.pitch);
+   }
+   placed.push(place(moved||lid,frame,matrices[1]));
+  }
+  disposeDisplay(cached.display);
+  return cached.display={key,placed,matrices,slots:[{},{}]};
+ }catch(error){placed.forEach(s=>s.delete());throw error;}
+ finally{moved?.delete();}
+}
 // Cache closed geometry separately from verification. Preview never promotes
 // an unverified pair; apply and replay must finish the native motion checks.
 const coreJointCache=new Map(),jointCache=new Map();
-function cacheJoint(cache,key,value,limit){cache.set(key,value);if(cache.size>limit){const first=cache.keys().next().value;cache.get(first).parts.forEach(shape=>shape.delete());cache.delete(first);}}
+function cacheJoint(cache,key,value,limit){cache.set(key,value);if(cache.size>limit){const first=cache.keys().next().value;const old=cache.get(first);disposeDisplay(old.display);old.parts.forEach(shape=>shape.delete());cache.delete(first);}}
 function coilCoreKey(q){const {verifyMotion,autoFillet,filletBodyBottom,filletLidTop,filletVertical,requestedFilletRadius,requestedVerticalFilletRadius,requestedCapFilletRadius,filletRadius,capFilletReason,fillet,notes,...geometry}=q;return JSON.stringify(geometry);}
 
 function* closedCoilJointSteps(q,onProgress,preview){
@@ -204,14 +275,17 @@ function* closedCoilJointSteps(q,onProgress,preview){
  if(!cached){
   const coreKey=coilCoreKey(q);let core=coreJointCache.get(coreKey);
   if(!core){core={};core.parts=yield* localParts(q,onProgress,core);cacheJoint(coreJointCache,coreKey,core,2);}else onProgress?.({stage:'コイルと爪の形状を再利用しています'});
+  // Fillet diagnostics extend the analysis, but are not input to the next motion request.
+  const motionInput=q.autoFillet&&preview?{...q,notes:[...q.notes]}:q;
   let parts;
   if(q.autoFillet){onProgress?.({stage:'本体と蓋の外側の角を丸めています'});const rounded=filletCoilExteriors(core.parts[0],core.parts[1],q);parts=rounded.parts;q.fillet=rounded.analysis;if(q.filletBodyBottom||q.filletLidTop){if(rounded.analysis.capRadius<.05)q.notes.push('端面は丸められませんでした');else if(rounded.analysis.capRadius<q.filletRadius-1e-8)q.notes.push('端面のフィレット半径 '+q.filletRadius.toFixed(2)+' → '+rounded.analysis.capRadius.toFixed(2)+' mm');}if(q.profile&&q.filletVertical){if(rounded.analysis.verticalRadius>=.05){if(rounded.analysis.verticalRadius<q.requestedVerticalFilletRadius-1e-8)q.notes.push('縦角のフィレット半径 '+q.requestedVerticalFilletRadius.toFixed(2)+' → '+rounded.analysis.verticalRadius.toFixed(2)+' mm');}else q.notes.push('縦の角は丸められませんでした');}}
   else parts=core.parts.map(shape=>shape.clone());
   const motion=q.verifyMotion?{status:'pending',checks:[],checkedTurns:0}:
    {status:'skipped',reason:'no-lock',checks:[],checkedTurns:0,sampled:false};
-  cached={parts,analysis:{...q,motion}};cacheJoint(jointCache,key,cached,4);
-  if(preview&&q.verifyMotion&&q.jointLatch&&!q.autoFillet&&typeof Worker!=='undefined')
-   yield {type:'coilWarm',q,body:parts[0],lid:parts[1],compactBrep};
+  const templates=q.autoFillet?{items:[]}:(core.templates??={items:[]});
+  cached={parts,templates,analysis:{...q,motion}};cacheJoint(jointCache,key,cached,4);
+  if(preview&&q.verifyMotion&&typeof Worker!=='undefined')
+   yield {type:'coilWarm',q:motionInput,body:parts[0],lid:parts[1],compactBrep};
  }
  if(!preview&&q.verifyMotion&&cached.analysis.motion.status!=='clear')cached.analysis.motion=yield* checkMotionSteps(cached.parts[0],cached.parts[1],q,onProgress);
  return cached;
@@ -241,22 +315,10 @@ export function* makeCoilJointSteps(base,p,onProgress,{preview=false,preferredAx
  if(preview)onProgress?.({stage:'コイルの簡易形状を表示しています',coilDraft:q});
  const cached=yield* closedCoilJointSteps(q,onProgress,preview);
  if(inspectOnly)return {analysis:structuredClone(cached.analysis)};
- onProgress?.({stage:'本体と蓋を配置しています'});let local=cached.parts.map(shape=>shape.clone());
- try{
-  if(opening){if(!preview){const opened=screwLidPose(local[1],q,opening.turns);local[1].delete();local[1]=opened;}}
-  else if(p.jointPose==='1回転開く'){const opened=screwLidPose(local[1],q,1);local[1].delete();local[1]=opened;}
-  else if(p.jointPose==='分けて並べる'){const beside=besideBody(local[0],local[1]);local[1].delete();local[1]=beside;}
-  else if(p.jointPose&&p.jointPose!=='閉じた状態')throw Error('表示する姿勢を選択してください');
-  const frame=p.jointPose==='分けて並べる'?{...q,axis:[0,0,1],origin:[q.origin[0],q.origin[1],0]}:q,parts=local.map(shape=>place(shape,frame));
-  if(p.flipLidToGrid){
-   const beside=besideBody(parts[0],cached.parts[1]);parts[1].delete();parts[1]=beside;
-  }
-  // Local to this kernel and this exact closed pair. Never share display
-  // arrays across different slider positions, placements or model edits.
-  const poseKey=JSON.stringify([p.jointPose||'閉じた状態',opening?.turns||0,!!p.flipLidToGrid]);
-  if(cached.display?.key!==poseKey)cached.display={key:poseKey,slots:[{},{}]};
-  return {parts,analysis:structuredClone(cached.analysis),displaySlots:cached.display.slots};
- }finally{local.forEach(shape=>shape.delete());}
+ const display=placedPair(cached,q,p,opening,onProgress);
+ return {parts:display.placed.map(s=>s.clone()),analysis:structuredClone(cached.analysis),
+  displaySlots:display.slots,matrices:display.matrices,templates:cached.templates,
+  viewFrames:preview&&p.previewPlacement?previewFrames(cached,display,q,p.jointPose==='分けて並べる'):undefined};
 }
 
 // Keep the closed pair's absolute thread phase and the original claw phase.

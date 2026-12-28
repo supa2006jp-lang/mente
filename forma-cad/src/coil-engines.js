@@ -1,9 +1,20 @@
+import {earlyCoilMesh} from './coil-display.js';
 import {packCoilPair} from './coil-archive.js';
 import {assetUrl} from './asset-url.js';
 
 // One parent kernel executes one CAD request at a time. Slot zero also
 // builds lids so it can retain the previous receiver when the fit changes.
-const idle=new Map(),activeRanges=new Map();
+const idle=new Map(),activeRanges=new Map(),startingRanges=new Set();
+
+// The parent worker may need to pump events for its children's module
+// loads. Wait just for their WASM requests to start, never for a solution.
+async function allowRangeStartup(){
+ if(!startingRanges.size)return;
+ let timer;
+ try{
+  await Promise.race([Promise.all([...startingRanges]),new Promise(resolve=>{timer=setTimeout(resolve,220);})]);
+ }finally{clearTimeout(timer);}
+}
 export function takeEngine(slot){
  const entry=idle.get(slot);
  if(!entry){
@@ -27,7 +38,7 @@ export function releaseEngine(worker,slot,clear=true){
  worker.onmessage=null;
  worker.onerror=worker.onmessageerror=drop;
  try{
-  if(clear)worker.postMessage({type:'clear'});
+  if(clear){seatJobs.delete(worker);worker.postMessage({type:'clear'});}
   // Keep short bursts warm, without pinning large WASM heaps between edits.
   idle.set(slot,{worker,timer:setTimeout(drop,slot===0?24000:9000)});
  }catch{drop();}
@@ -41,34 +52,73 @@ export function warmCoilLid(){
   releaseEngine(worker,0);
  }catch{worker?.terminate();}
 }
-// During display generation, queue the same preparation on all the existing
-// angle solvers, even when a range is just finishing. The worker handles it
-// after its own range. Keep slots 0 and 1 free for the seat and closed checks.
-// Never allocate an extra worker or cache a clearance verdict.
-const prepared=new WeakMap();
+// Split the two probes if two solvers are already free. Otherwise, let
+// a single solver prepare both during the display work. Slot 0
+// remains available for the lid. Never persist a clearance verdict.
+const prepared=new WeakMap(),seatJobs=new WeakMap();
+export function coilSeatJob(worker,pair){
+ const job=seatJobs.get(worker);
+ return job&&job.pair===pair?job.mode:null;
+}
 export function motionBreps(task){
  const hit=prepared.get(task.body);
  if(hit&&hit.other===task.lid)return hit.pair;
  return packCoilPair(task.body,task.lid,task.compactBrep);
 }
 export function primeCoilMotion(task,capacity){
- if(capacity<4)return;
+ if(capacity<2)return;
  const workers=[];
- for(let i=2;i<capacity;i++){
+ for(let i=1;i<capacity;i++){
   const worker=idle.get(i)?.worker||activeRanges.get(i);
-  if(worker)workers.push(worker);
+  if(worker)workers.push({worker,idle:idle.has(i)});
  }
- if(!workers.length)return;
  try{
   const pair=motionBreps(task);
   if(!pair||pair.size>2*1024*1024)return;
+  // A manual check has no lock jobs. Start its first solver in the same
+  // bounded pool now, and hand it back for the normal motion queue.
+  if(!workers.length&&task.q.verifyMotion&&typeof Worker!=='undefined'){
+   const worker=takeEngine(1);
+   releaseEngine(worker,1,false);
+   workers.push({worker,idle:true});
+  }
+  if(!workers.length)return;
   prepared.set(task.body,{other:task.lid,pair});
   const {body,lid}=pair;
-  for(const worker of workers)worker.postMessage({type:'warmGeometry',body,lid,q:task.q});
+  let started=false;
+  const free=workers.filter(entry=>entry.idle),probe=free[0]||workers[0];
+  const both=task.q.jointLatch&&task.q.rimSeat&&!task.q.autoFillet;
+  const tighten=both&&capacity>=4?free[1]:null;
+  for(const entry of workers){
+   const {worker}=entry;
+   const seat=entry===probe?(both&&!tighten?'both':'closed'):entry===tighten?'tightening':null;
+   worker.postMessage({type:'warmGeometry',body,lid,q:task.q,seat});
+   if(seat){seatJobs.set(worker,{pair,mode:seat});started=true;}
+   else seatJobs.delete(worker);
+  }
+  return started;
  }catch{/* Normal initialization will prepare all geometry on demand. */}
 }
 
-export async function parallelCoilParts(task,onProgress){
+// The same engine sends the exact receiver first and its display buffers
+// second. Transfer its lease to the second reply, including cancellation.
+function collectLidMesh(worker,signal){
+ return new Promise(resolve=>{
+  let done=false;
+  const finish=mesh=>{
+   if(done)return;
+   done=true;clearTimeout(timer);signal?.removeEventListener('abort',cancel);
+   if(mesh)releaseEngine(worker,0);else worker.terminate();
+   resolve(mesh);
+  };
+  const cancel=()=>finish(null),timer=setTimeout(cancel,30000);
+  worker.onerror=worker.onmessageerror=cancel;
+  worker.onmessage=({data})=>finish(data?.type==='lidMesh'?data.mesh:null);
+  if(signal?.aborted)cancel();else signal?.addEventListener('abort',cancel,{once:true});
+ });
+}
+
+export async function parallelCoilParts(task,onProgress,{signal}={}){
  const cores=globalThis.navigator?.hardwareConcurrency||1;
  if(cores<4||(globalThis.navigator?.deviceMemory??4)<4||typeof Worker==='undefined')return;
  let worker,timer,good=false;
@@ -80,7 +130,13 @@ export async function parallelCoilParts(task,onProgress){
    worker.onmessage=({data})=>{
     if(data?.type==='building'){started();return;}
     if(data?.progress){onProgress?.(data.progress);return;}
-    resolve(data?.type==='lid'&&data.brep?data:undefined);
+    if(data?.type!=='lid'||!data.brep){resolve();return;}
+    if(data.pendingMesh){
+     clearTimeout(timer);
+     data.pendingMesh=collectLidMesh(worker,signal);
+     worker=null;
+    }
+    resolve(data);
    };
    worker.onerror=worker.onmessageerror=()=>resolve();
    timer=setTimeout(resolve,Math.min(240000,30000+task.q.turns*12000));
@@ -89,10 +145,28 @@ export async function parallelCoilParts(task,onProgress){
   // A nested worker's module and WASM fetch may need its parent's event
   // loop. Let it start before entering a long synchronous native sweep.
   await Promise.race([ready,pending]);
+  if(task.q.jointLatch)await allowRangeStartup();
   onProgress?.({stage:'本体と蓋を並行して作成しています'});
-  task.makeBody();
+  const body=task.makeBody();
+  // Let the completed latch ranges claim their next work before a long
+  // synchronous mesh operation blocks this parent worker's event loop.
+  if(task.q.jointLatch&&activeRanges.size)await new Promise(resolve=>setTimeout(resolve,0));
+  let mesh,pendingBody;
+  if(body&&!task.q.autoFillet){
+   onProgress?.({stage:'完成した本体の表示データを作成しています',earlyCoilMesh:'body'});
+   // Borrow only an already idle solver. Never open another WASM heap
+   // or queue the mesh ahead of a pending release range.
+   const slot=task.q.jointLatch&&[...idle.keys()].find(i=>i>0);
+   if(slot){
+    const brep=body.serialize();
+    if(brep.length<=4*1024*1024)pendingBody=runCoilTask(slot,{type:'bodyMesh',brep},{signal,timeout:30000});
+   }
+   if(!pendingBody)mesh=earlyCoilMesh(body);
+  }
   const lid=await pending;
-  good=!!lid&&lid.brep.length<=4*1024*1024;
+  if(lid){lid.bodyMesh=mesh;lid.pendingBody=pendingBody;}
+  if(task.q.jointLatch&&activeRanges.size)await new Promise(resolve=>setTimeout(resolve,0));
+  good=!!worker&&!!lid&&lid.brep.length<=4*1024*1024;
   return lid;
  }finally{
   clearTimeout(timer);
@@ -107,10 +181,11 @@ export function runCoilTask(slot,payload,{signal,timeout=90000}={}){
  if(signal?.aborted||typeof Worker==='undefined')return Promise.resolve(null);
  return new Promise(resolve=>{
   const ticket=++sequence;
-  let worker,timer,done=false;
+  let worker,timer,started,done=false;
   const settle=value=>{
    if(done)return;
    done=true;clearTimeout(timer);signal?.removeEventListener('abort',cancel);
+   started?.();
    if(activeRanges.get(slot)===worker)activeRanges.delete(slot);
    if(worker){
     // Each range deletes all its own native tools before replying. Clearing
@@ -123,8 +198,15 @@ export function runCoilTask(slot,payload,{signal,timeout=90000}={}){
   const cancel=()=>settle(null);
   try{
    worker=takeEngine(slot);
-   if(payload.type==='lockRange')activeRanges.set(slot,worker);
-   worker.onmessage=({data})=>settle(data?.ticket===ticket?data.result:null);
+   if(payload.type==='lockRange'){
+    activeRanges.set(slot,worker);
+    const loading=new Promise(resolve=>{started=()=>{startingRanges.delete(loading);resolve();};});
+    startingRanges.add(loading);
+   }
+   worker.onmessage=({data})=>{
+    if(started&&data?.ticket===ticket&&data.type==='loading'){started();return;}
+    settle(data?.ticket===ticket?data.result:null);
+   };
    worker.onerror=worker.onmessageerror=cancel;
    timer=setTimeout(cancel,timeout);
    signal?.addEventListener('abort',cancel,{once:true});
@@ -134,6 +216,7 @@ export function runCoilTask(slot,payload,{signal,timeout=90000}={}){
 }
 
 export async function parallelCoilDisplay(task,{signal}={}){
+ if(task.pending){task.body?.();return task.pending;}
  if((globalThis.navigator?.hardwareConcurrency||1)<4||(globalThis.navigator?.deviceMemory??4)<4||!task.brep)return;
  const ready=runCoilTask(0,{type:'lidMesh',brep:task.brep},{signal,timeout:30000});
  task.body();

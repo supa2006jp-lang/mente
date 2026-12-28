@@ -119,7 +119,7 @@ import {makeTSlotFrame} from './t-slot-frame-cad.js';
 import {measureFrameBox,measureFrameGeometry} from './t-slot-frame.js';
 import {compactPlacementBrep,placedCadMesh,rememberPlacementMesh,rigidMove} from './placement-mesh.js';
 import {cadPlanarFaceIds} from './cad-topology.js';
-import {acceptCoilMesh} from './coil-display.js';
+import {acceptCoilMesh,placeCoilMesh,rememberCoilMesh} from './coil-display.js';
 import {printSupportExportMesh} from './print-support-export-mesh.js';
 import {createPrintSupportCache} from './print-support-cache.js';
 import {contactRoleSettings} from './print-support-contact-settings.js';
@@ -1248,24 +1248,45 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
   const result=yield* makeCoilJointSteps(base,p,onProgress,{preview:context.coilPreview===true,inspectOnly:context.coilInspect===true,preferredAxis:jointSourceAxis(features,p.target)});
   analysis=result.analysis;
   if(context.coilInspect===true)return {analysis};
+  if(context.coilPreview&&result.viewFrames)analysis.coilViewFrames=result.viewFrames;
   try{
    onProgress?.({stage:'表示データを作成しています'});
-   const [bodySlot,lidSlot]=result.displaySlots;
-   let emitted=false,prepared;
-   const body=()=>{if(!emitted){emit(p.target,result.parts[0],undefined,undefined,undefined,bodySlot);emitted=true;}};
-   if(!lidSlot.display&&typeof Worker!=='undefined'&&(globalThis.navigator?.hardwareConcurrency??1)>=4&&(globalThis.navigator?.deviceMemory??4)>=4){
-    const brep=serializeCadShape(result.parts[1]);
+   const {templates,matrices,displaySlots,parts}=result;
+   const placedTemplate=(shape,i)=>{
+    if(displaySlots[i].display||!templates.items[i])return;
+    const mesh=placeCoilMesh(shape,templates.items[i],matrices[i]);
+    if(!mesh){templates.items[i]=null;return;}
+    onProgress?.({stage:'表示位置を更新しました',transformedCoilMesh:i===0?'body':'lid',
+     ...(i===1&&templates.parallel?{parallelCoilMesh:true}:{})});
+    return {mesh};
+   };
+   if(templates.pendingBody){
+    templates.items[0]=yield {type:'coilDisplay',pending:templates.pendingBody};
+    templates.pendingBody=null;
+   }
+   const ready=parts.map(placedTemplate);
+   const emitSide=i=>{
+    const mesh=emit(i===0?p.target:p.id+'-lid',parts[i],undefined,undefined,undefined,displaySlots[i],ready[i]);
+    if(!templates.items[i]&&mesh)templates.items[i]=rememberCoilMesh(parts[i],mesh,matrices[i]);
+   };
+   let emitted=false;
+   const body=()=>{if(!emitted){emitSide(0);emitted=true;}};
+   if(templates.pending){
+    const mesh=yield {type:'coilDisplay',pending:templates.pending,body};
+    templates.pending=null;
+    if(mesh){templates.items[1]=mesh;templates.parallel=true;ready[1]=placedTemplate(parts[1],1);}
+   }else if(!ready[1]&&!displaySlots[1].display&&typeof Worker!=='undefined'&&(globalThis.navigator?.hardwareConcurrency??1)>=4&&(globalThis.navigator?.deviceMemory??4)>=4){
+    const brep=serializeCadShape(parts[1]);
     if(brep.length<=4*1024*1024){
      const remote=yield {type:'coilDisplay',brep,body};
-     const mesh=acceptCoilMesh(result.parts[1],remote);
+     const mesh=acceptCoilMesh(parts[1],remote);
      if(mesh){
-      prepared={brep,mesh};
+      ready[1]={brep,mesh};
       onProgress?.({stage:'本体と蓋の表示データを並行して作成しました',parallelCoilMesh:true});
      }
     }
    }
-   body();
-   emit(p.id+'-lid',result.parts[1],undefined,undefined,undefined,lidSlot,prepared);
+   body();emitSide(1);
    if(!context.coilPreview)yield* archiveCoilJoint(result.analysis,onProgress);
   }finally{result.parts.forEach(shape=>shape.delete());}
  }

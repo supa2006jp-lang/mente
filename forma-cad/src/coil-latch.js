@@ -1,4 +1,4 @@
-import {attachLock} from './coil-lock-machining.js';
+import {attachLock,shareLockTools} from './coil-lock-machining.js';
 // Hidden radial-release claw and mating lid pocket within the original profile.
 import * as R from 'replicad';
 import {finishCadSteps} from './cad-steps.js';
@@ -31,7 +31,8 @@ export function latchDimensions(q){
  if(!Number.isFinite(requiredPitch)||requiredPitch<=0)throw Error('Internal pockets cannot fit within one turn');
  return {requiredSplit:q.wall+length+.5,requiredLidHeight:height+c+.5,requiredPitch,c,e,requested,maxEngagement,net,toothOuter,inner,outer,t,backing,receiverBacking,phase:placement.phase,channel,h,length,beamWidth,rootAngle,endAngle,toothA,toothB,rampAngle,depth:length,slot,release,stopHeight:height,stopA,stopB,stopInner,stopOuter,stopAlpha,hand};
 }
-export function latchShapes(q){const d=latchDimensions(q),s=q.split;if(!Number.isFinite(d.requiredPitch)||q.pitch<d.requiredPitch-1e-7)throw Error('内蔵爪と回転止めの受けが重なります。ピッチを増やしてください');if(q.pitch<d.requiredPitch-1e-7)throw Error('Pitch too small for internal stop and claw pockets');let beam,tooth,stop,channel,stopPocket,pocket;const cuts=[];
+export function latchShapes(q){return shareLockTools('latch',q,latchDimensions(q),buildTools);}
+function buildTools(q,d){const s=q.split;if(!Number.isFinite(d.requiredPitch)||q.pitch<d.requiredPitch-1e-7)throw Error('内蔵爪と回転止めの受けが重なります。ピッチを増やしてください');if(q.pitch<d.requiredPitch-1e-7)throw Error('Pitch too small for internal stop and claw pockets');let beam,tooth,stop,channel,stopPocket,pocket;const cuts=[];
  try{
   beam=sector(d.inner,d.outer,d.rootAngle,d.endAngle,s-d.depth,d.depth);
   const footprint=()=>R.draw(polar(d.outer-.05,d.toothA)).lineTo(polar(d.toothOuter,d.toothA+d.rampAngle)).threePointsArcTo(polar(d.toothOuter,d.toothB-d.rampAngle),polar(d.toothOuter,(d.toothA+d.toothB)/2)).lineTo(polar(d.outer-.05,d.toothB)).threePointsArcTo(polar(d.outer-.05,d.toothA),polar(d.outer-.05,(d.toothA+d.toothB)/2)).close();
@@ -65,7 +66,7 @@ export function attachLatch(body,lid,q){return attachLock(body,lid,latchShapes(q
 // real arm remains rooted; elastic force and fatigue are not solved here.
 export function latchReleaseMotion(body,q){const shapes=latchShapes(q),d=shapes.d,a=d.hand*(d.phase+(d.toothA+d.toothB)/2);let fixed;
  try{fixed=body.cut(shapes.arm);}catch(error){for(const key of ['arm','stop','channel','pocket','stopPocket'])shapes[key].delete();shapes.cuts.forEach(s=>s.delete());throw error;}
- return {at(travel=d.release){const shifted=shapes.arm.clone().translate([-travel*Math.cos(a),-travel*Math.sin(a),0]);try{return R.makeCompound([fixed.clone(),shifted]);}catch(error){shifted.delete();throw error;}},delete(){fixed.delete();for(const key of ['arm','stop','channel','pocket','stopPocket'])shapes[key].delete();shapes.cuts.forEach(s=>s.delete());}};
+ return {fixed,at(travel=d.release){const shifted=shapes.arm.clone().translate([-travel*Math.cos(a),-travel*Math.sin(a),0]);try{return R.makeCompound([fixed.clone(),shifted]);}catch(error){shifted.delete();throw error;}},delete(){fixed.delete();for(const key of ['arm','stop','channel','pocket','stopPocket'])shapes[key].delete();shapes.cuts.forEach(s=>s.delete());}};
 }
 export function releasedLatchBody(body,q,travel){const motion=latchReleaseMotion(body,q);try{return motion.at(travel);}finally{motion.delete();}}
 export function* checkLatchSteps(q,onProgress,range){return yield* checkFixationSteps(q,latchShapes(q),onProgress,null,range);}

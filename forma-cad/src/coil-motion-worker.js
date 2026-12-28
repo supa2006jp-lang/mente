@@ -4,7 +4,7 @@ import {createCoilMotionChecker} from './coil-motion.js';
 import {checkDetentSteps} from './coil-detent.js';
 import {checkLatchSteps} from './coil-latch.js';
 import {finishCadSteps} from './cad-steps.js';
-import {meshCoilLid} from './coil-display.js';
+import {meshCoilLid,earlyCoilMesh} from './coil-display.js';
 import {buildCoilLid} from './coil-parts.js';
 let body,lid,checker,slot,seating,warm,initialized=false;
 let ready;
@@ -19,30 +19,38 @@ async function initialize(){
 function clear(){
  checker?.delete();body?.delete();lid?.delete();checker=body=lid=slot=seating=warm=undefined;
 }
-self.onmessage=async({data})=>{
+// A cold warm-up may be awaiting WASM when init or clear arrives. Process
+// requests in order so those messages can never race the native objects.
+let pending=Promise.resolve();
+self.onmessage=({data})=>{pending=pending.then(()=>handle(data));};
+async function handle(data){
  if(data.type==='prime'){prepare().catch(()=>{});return;}
  try{
   if(data.type==='clear'){clear();return;}
-  if(warm&&data.type!=='init')clear();
+  if(warm&&data.type!=='init'&&data.type!=='lockRange')clear();
   if(data.type==='warmGeometry'){
-   if(!initialized||checker)return;
+   if(checker)return;
    try{
+    if(!initialized)await prepare();
     body=R.deserializeShape(data.body).asShape3D();lid=R.deserializeShape(data.lid).asShape3D();
     checker=createCoilMotionChecker(body,lid,data.q);
-    checker.prime();
-    warm={body:data.body,lid:data.lid,key:JSON.stringify(data.q)};
+    const seat=data.seat&&checker.primeSeat(data.seat);
+    if(!data.seat)checker.prime();
+    warm={body:data.body,lid:data.lid,key:JSON.stringify(data.q),seat};
    }catch{clear();}
    return;
   }
   if(data.type==='lockRange'){
-   await prepare();
+   const loading=prepare();
+   self.postMessage({ticket:data.ticket,type:'loading'});
+   await loading;
    const solve=data.q.latchStyle==='ridge'?checkDetentSteps:checkLatchSteps;
    const result=finishCadSteps(solve(data.q,null,data.range));
    self.postMessage({ticket:data.ticket,result});return;
   }
-  if(data.type==='lidMesh'){
+  if(data.type==='lidMesh'||data.type==='bodyMesh'){
    await prepare();
-   const result=meshCoilLid(data.brep);
+   const result=data.type==='bodyMesh'?earlyCoilMesh(data.brep):meshCoilLid(data.brep);
    const buffers=result?[result.vertices,result.normals,result.triangles].filter(ArrayBuffer.isView).map(v=>v.buffer):[];
    self.postMessage({ticket:data.ticket,result},[...new Set(buffers)]);return;
   }
@@ -53,7 +61,14 @@ self.onmessage=async({data})=>{
    self.postMessage({type:'building'});
    await loading;
    const result=buildCoilLid(data.q,progress=>self.postMessage({progress}));
-   self.postMessage({type:'lid',...result});return;
+   // Deliver the exact solid first. The parent can validate and place it
+   // while this same engine continues tessellating the lid.
+   const pendingMesh=!data.q.autoFillet&&result.brep.length<=4*1024*1024;
+   self.postMessage({type:'lid',...result,pendingMesh});
+   if(!pendingMesh)return;
+   const mesh=earlyCoilMesh(result.brep);
+   const buffers=mesh?[mesh.vertices.buffer,mesh.normals.buffer,mesh.triangles.buffer]:[];
+   self.postMessage({type:'lidMesh',mesh},[...new Set(buffers)]);return;
   }
   if(data.type==='init'&&(!checker||warm)){
    await prepare();
@@ -65,8 +80,9 @@ self.onmessage=async({data})=>{
     body=R.deserializeShape(data.body).asShape3D();lid=R.deserializeShape(data.lid).asShape3D();
     checker=createCoilMotionChecker(body,lid,data.q);
    }
+   const primedSeat=primed&&warm.seat;
    slot=data.slot;seating=data.seating;warm=undefined;
-   self.postMessage({slot,ready:true,primed});
+   self.postMessage({slot,ready:true,primed,primedSeat});
   }else if(data.type==='sample'&&checker&&data.slot===slot&&Number.isInteger(data.index)){
    self.postMessage({slot,index:data.index,check:checker.check(data.sample,seating)});
   }else throw Error('開閉の検査要求が一致しません');
@@ -74,4 +90,4 @@ self.onmessage=async({data})=>{
   self.postMessage({slot:data.slot,error:typeof error==='number'?'開閉の形状計算に失敗しました':error.message||String(error),infrastructure:!initialized});
   clear();
  }
-};
+}

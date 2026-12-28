@@ -1,5 +1,5 @@
-import {coilThreadGuard} from './coil-thread-clearance.js';
-import {coilOverlapVolume,coilNearContact,coilMotionOverlap} from './coil-collision.js';
+import {coilThreadGuard,coilSeatRegion} from './coil-thread-clearance.js';
+import {coilBoundaryCache,coilOverlapVolume,coilNearContact,coilMotionOverlap} from './coil-collision.js';
 import {latchReleaseMotion} from './coil-latch.js';
 import {detentReleaseMotion} from './coil-detent.js';
 
@@ -23,27 +23,65 @@ export function validateCoilMotionCheck(check,sample,q){
 // A worker keeps the deserialized solids and the release geometry while it
 // takes more poses from the queue. Each pose still uses the same native query.
 export function createCoilMotionChecker(body,lid,q,initialSeating){
- let releaseMotion,guard;
- const prepareArm=()=>{releaseMotion??=q.latchStyle==='ridge'?detentReleaseMotion(body,q):latchReleaseMotion(body,q);};
+ let releaseMotion,guard,region,closed,unseated,overtravel;
+ const cache=coilBoundaryCache();
+ cache.remember(body);
+ const verify=()=>{if(guard===undefined)guard=coilThreadGuard(lid,q);};
+ const prepareArm=()=>{
+  if(!releaseMotion){
+   releaseMotion=q.latchStyle==='ridge'?detentReleaseMotion(body,q):latchReleaseMotion(body,q);
+   cache.remember(releaseMotion.fixed);
+  }
+ };
+ const seatOverlap=(turns,moved)=>{
+  const probe=.01/q.pitch;
+  if(turns===0&&closed!==undefined)return closed;
+  if(!q.rimSeat||turns!==0&&turns!==-probe)return coilOverlapVolume(body,moved);
+  if(turns!==0&&overtravel!==undefined)return overtravel;
+  verify();
+  if(region===undefined)region=coilSeatRegion(body,q,guard);
+  const overlap=coilOverlapVolume(region||body,moved);
+  if(turns===0)closed=overlap;else overtravel=overlap;
+  return overlap;
+ };
  return {
-  prime(){prepareArm();guard=coilThreadGuard(lid,q);},
+  prime(){if(q.jointLatch)prepareArm();verify();},
+  // Cache raw native volumes only for this exact pair. The real release
+  // travel and rim contact must still be checked before accepting any sample.
+  primeSeat(mode='both'){
+   if(!q.rimSeat){
+    const moved=screwLidPose(lid,q,0);
+    try{unseated=needsCoilDistance(q,0)?coilNearContact(body,moved,null,cache):
+     {overlap:coilMotionOverlap(body,moved,null,cache)};}
+    finally{moved.delete();}
+    return 'closed';
+   }
+   const extra=-.01/q.pitch;
+   for(const turns of mode==='both'?[0,extra]:[mode==='closed'?0:extra]){
+    const moved=screwLidPose(lid,q,turns);
+    try{seatOverlap(turns,moved);}finally{moved.delete();}
+    if(mode==='both'&&!region)return 'closed';
+   }
+   return mode;
+  },
   check(sample,seating=initialSeating){
    if(sample.deflection>0)prepareArm();
    const {turns,deflection}=sample,moved=screwLidPose(lid,q,turns);let openingBody;
    try{
     openingBody=deflection>0?releaseMotion.at(deflection):null;
-    if(guard===undefined&&turns>0&&turns<=q.turns)guard=coilThreadGuard(lid,q);
-    const contact=turns===0&&seating&&!openingBody?{overlap:coilOverlapVolume(body,moved),distance:seating.contactDistance}:
-     needsCoilDistance(q,turns)?coilNearContact(openingBody||body,moved,turns>0?guard:null):{overlap:coilMotionOverlap(openingBody||body,moved,turns>0?guard:null)};
+    if(turns>0&&turns<=q.turns)verify();
+    const contact=turns===0&&!openingBody&&!seating&&unseated?unseated:
+     turns===0&&seating&&!openingBody?{overlap:seatOverlap(turns,moved),distance:seating.contactDistance}:
+     needsCoilDistance(q,turns)?coilNearContact(openingBody||body,moved,turns>0?guard:null,cache):{overlap:coilMotionOverlap(openingBody||body,moved,turns>0?guard:null,cache)};
     const result={turns,overlap:contact.overlap,...(q.jointLatch?{deflection}:{}),...(needsCoilDistance(q,turns)?{distance:contact.distance}:{})};
     if(sample.probeSeat){
      const closing=screwLidPose(lid,q,-seating.probeTurns);
-     try{result.tighteningOverlap=coilOverlapVolume(body,closing);}finally{closing.delete();}
+     try{result.tighteningOverlap=seatOverlap(-seating.probeTurns,closing);}finally{closing.delete();}
     }
     return validateCoilMotionCheck(result,sample,q);
    }finally{openingBody?.delete();moved.delete();}
   },
-  delete(){releaseMotion?.delete();releaseMotion=undefined;}
+  delete(){cache.delete();region?.delete();region=undefined;releaseMotion?.delete();releaseMotion=undefined;}
  };
 }
 

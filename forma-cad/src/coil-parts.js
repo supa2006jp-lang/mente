@@ -5,7 +5,7 @@ import {machineCoilThread} from './coil-thread-tools.js';
 import {fuseThread} from './thread-fuse.js';
 import {fuseSolid} from './solid-fuse.js';
 import {solidMeshComplete} from './solid-mesh.js';
-import {cutCoilMouthRunout} from './coil-runout.js';
+import {cutCoilMouthRunout,makeCoilMouthRunout} from './coil-runout.js';
 import {polygonCylinder} from './coil-prism.js';
 import {attachCoilStop,cutCoilStopPocket} from './coil-stop.js';
 import {latchShapes,latchDimensions} from './coil-latch.js';
@@ -54,7 +54,8 @@ const threadParts=new Map();
 function sectionKey(side,q){
  if(q.stop||q.turns>8)return null;
  return JSON.stringify([q.radius,q.profile,q.wall,q.wire,q.pitch,q.turns,q.leftHand,q.lead,q.maleRadius,q.neckLength,
-  side==='body'?q.innerRadius:[q.seam,q.pilot,q.pilotRadius,q.boreRadius,q.extension,q.gap]]);
+  side==='body'?q.innerRadius:[q.seam,q.pilot,q.pilotRadius,q.boreRadius,q.extension,q.gap,
+   q.mouthRunout?.version]]);
 }
 function remount(side,q,ref,outer){
  const {split,wall,innerRadius,seam,height,neckLength,extension,pilotRadius,boreRadius}=q;
@@ -107,7 +108,9 @@ function sectionSource(signature,shape,q){
  }catch(e){if(e instanceof WebAssembly.RuntimeError)throw e;return null;}
 }
 function threadPart(side,dimensions,build,onProgress,q,outer,force){
- const key=JSON.stringify(dimensions),old=threadParts.get(side);
+ const ridge=side==='lid'&&q.jointLatch&&q.latchStyle==='ridge';
+ const key=JSON.stringify(side==='body'?dimensions:[dimensions,q.mouthRunout,ridge]);
+ const old=threadParts.get(side),state={merged:false};
  if(!force&&old?.key===key){
   onProgress?.({stage:side==='body'?'オスのコイルを再利用しています':'メスの受け溝を再利用しています'});
   return old.shape.clone();
@@ -115,14 +118,17 @@ function threadPart(side,dimensions,build,onProgress,q,outer,force){
 
  const signature=sectionKey(side,q);
  let ref=old?.ref,shape;
- if(!force&&signature&&ref?.signature===signature)shape=remount(side,q,ref,outer);
+ // The ridge relief strictly contains the ordinary mouth. It is safe to
+ // extend a plain mouth after remounting, never to reuse it in reverse.
+ if(!force&&signature&&ref?.signature===signature&&(!ref.ridge||ridge))shape=remount(side,q,ref,outer);
  const remounted=!!shape;
  if(shape)onProgress?.({stage:side==='body'?'ねじ山を移動し、本体の長さを更新しています':'受け溝を移動し、蓋の長さを更新しています',reusedSection:side});
  else{
-  shape=build();
+  shape=build(state);
   ref=sectionSource(signature,shape,q);
+  if(ref){ref.merged=state.merged;ref.ridge=ridge&&state.merged;}
  }
- threadParts.set(side,{key,shape,ref,remounted});
+ threadParts.set(side,{key,shape,ref,remounted,merged:remounted?ref.merged&&ref.ridge===ridge:state.merged});
  old?.shape.delete();
  return shape.clone();
 }
@@ -144,9 +150,9 @@ function threadedBody(q,outer,start,finish,step,onProgress,serial){
  }catch(e){body?.delete();throw e;}finally{neck?.delete();tool?.delete();}
 }
 
-function threadedLid(q,outer,finish,step,onProgress,serial){
+function threadedLid(q,outer,finish,step,onProgress,serial,state){
  const {split:s,wall:w,maleRadius:rm,boreRadius:rb}=q;
- let lid,tool,cut;
+ let lid,tool,cut,runout;
  try{
   // Orient only the exterior before cutting. The thread and stop remain in
   // their common closed phase, avoiding rotated periodic tool seams.
@@ -156,13 +162,14 @@ function threadedLid(q,outer,finish,step,onProgress,serial){
   // Extend the female path through the mouth. On opening, each male turn moves
   // downward along this same path in the lid's frame, including its end caps.
   const grooveStart=s+q.seam-q.extension,grooveEnd=finish+q.extension,pilotTop=s+q.seam+q.pilot+.01,axialReach=(q.wire/2+q.gap)/Math.sqrt(1+(q.pitch/(2*Math.PI*rm))**2);
-  const grooved=machineCoilThread(lid,{add:false,start:grooveStart,end:grooveEnd,step,onProgress,serial,validVolume,
+  if(!serial)runout={...makeCoilMouthRunout(q),combined(){state.merged=true;}};
+  const grooved=machineCoilThread(lid,{add:false,runout,start:grooveStart,end:grooveEnd,step,onProgress,serial,validVolume,
    create:(z,span)=>helixTube(q,q.wire/2+q.gap,z,span),
    // Sections wholly inside the pilot need not remove any material.
    required:(z,span)=>z+span+axialReach>pilotTop+1e-5,single:cutChecked});
   lid.delete();lid=grooved;
   return lid;
- }catch(e){lid?.delete();throw e;}finally{tool?.delete();}
+ }catch(e){lid?.delete();throw e;}finally{runout?.tool.delete();tool?.delete();}
 }
 
 
@@ -199,7 +206,7 @@ function existingSide(plan,onProgress){
 function buildSide(q,plan,onProgress,force=false){
  const {side,dimensions,start,finish,step}=plan,body=side==='body';
  const outer=(height,z=0)=>q.profile?polygonCylinder(q.profile,height,z):R.makeCylinder(q.radius,height,[0,0,z]);
- let part=threadPart(side,dimensions,()=>body?threadedBody(q,outer,start,finish,step,onProgress,force):threadedLid(q,outer,finish,step,onProgress,force),onProgress,q,outer,force);
+ let part=threadPart(side,dimensions,state=>body?threadedBody(q,outer,start,finish,step,onProgress,force):threadedLid(q,outer,finish,step,onProgress,force,state),onProgress,q,outer,force);
  const remounted=threadParts.get(side).remounted;
  const replace=next=>{part.delete();part=next;};
  try{
@@ -212,7 +219,7 @@ function buildSide(q,plan,onProgress,force=false){
    const tools=q.latchStyle==='ridge'?detentShapes(q):latchShapes(q);
    try{replace(lockSide(part,side,tools));}finally{disposeLockTools(tools);}
   }
-  if(!body)replace(cutCoilMouthRunout(part,q,cutChecked));
+  if(!body&&!threadParts.get(side).merged)replace(cutCoilMouthRunout(part,q,cutChecked));
   if(!valid(part))throw Error('接合部を正常なソリッドとして作れませんでした');
   if(remounted){
    const copy=R.deserializeShape(part.serialize()).asShape3D();
@@ -233,21 +240,18 @@ export function buildCoilLid(q,onProgress){
  try{return {brep:lid.serialize(),key:plan.key};}finally{lid.delete();}
 }
 export const coilPairSignature=q=>JSON.stringify([sidePlan(q,'body').key,sidePlan(q,'lid').key]);
-function restoredPair(data){
- if(!data)return null;
- const parts=[];
+function restoredSide(brep,plan){
+ if(typeof brep!=='string'||brep.length<32||brep.length>2*1024*1024)return null;
+ let part;
  try{
-  for(const brep of data){
-   const shape=R.deserializeShape(brep).asShape3D();
-   parts.push(shape);
-   if(!valid(shape))throw Error('保存形状を再作成します');
+  part=R.deserializeShape(brep).asShape3D();
+  if(valid(part)){
+   storeSide(plan,part);
+   return part;
   }
-  return parts;
- }catch(e){
-  parts.forEach(s=>s.delete());
-  if(e instanceof WebAssembly.RuntimeError)throw e;
-  return null;
- }
+ }catch(e){if(e instanceof WebAssembly.RuntimeError)throw e;}
+ part?.delete();
+ return null;
 }
 export function* localParts(q,onProgress,storage={}){
  const b=sidePlan(q,'body'),l=sidePlan(q,'lid');
@@ -255,21 +259,33 @@ export function* localParts(q,onProgress,storage={}){
  try{
   onProgress?.({stage:'本体と蓋の筒を作成しています'});
   body=existingSide(b,onProgress);lid=existingSide(l,onProgress);
-  if(!body&&!lid&&hasCoilArchive()){
-   const pair=restoredPair(yield {type:'coilArchiveRead',key:coilPairSignature(q)});
-   if(pair){
-    [body,lid]=pair;storeSide(b,body);storeSide(l,lid);
-    storage.archived=true;
-    onProgress?.({stage:'ブラウザーに保存した接合部の形状を再利用しています',coilArchive:'hit'});
+  if((!body||!lid)&&hasCoilArchive()){
+   const saved=yield {type:'coilArchiveRead',key:coilPairSignature(q),wanted:[!body,!lid]};
+   if(saved){
+    const first=!body&&restoredSide(saved[0],b);
+    if(first)body=first;
+    const second=!lid&&restoredSide(saved[1],l);
+    if(second)lid=second;
+    if(first||second){
+     const hit=first&&second?'both':first?'body':'lid';
+     storage.archived=hit==='both';
+     onProgress?.({stage:hit==='both'?'ブラウザーに保存した接合部の形状を再利用しています':
+      (first?'保存した本体':'保存した蓋')+'の形状を再利用しています',coilArchive:'hit',archivedSide:hit});
+    }
    }
   }
-  const makeBody=()=>{body??=buildSide(q,b,onProgress);};
+  const makeBody=()=>body??=buildSide(q,b,onProgress);
   if(!lid&&typeof Worker!=='undefined'){
    const response=yield {type:'coilParts',q,makeBody};
    if(response?.key===l.key&&response.brep){
     try{
      const candidate=R.deserializeShape(response.brep).asShape3D();
-     try{if(valid(candidate)){storeSide(l,candidate);lid=candidate;}}
+     try{
+      if(valid(candidate)){
+       storeSide(l,candidate);lid=candidate;
+       if(!q.autoFillet)storage.templates={items:[response.bodyMesh,response.mesh],pendingBody:response.pendingBody,pending:response.pendingMesh,parallel:!!response.mesh};
+      }
+     }
      finally{if(!lid)candidate.delete();}
     }catch{/* A malformed transfer is rebuilt from the original dimensions. */}
    }

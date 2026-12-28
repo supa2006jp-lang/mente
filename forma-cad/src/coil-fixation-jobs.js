@@ -23,13 +23,22 @@ export function rememberFixation(q,d,result){
  return checked;
 }
 
-// The first few steps and the release shoulder are more expensive than the
-// open end. Keep neighbours together for interpolation and preserve the final
-// sequence, including repeated angles. Reserve slot zero for the lid/mesh.
+// Keep neighbouring angles together for the release predictor. More ranges
+// than engines allow a fast engine to pick up work from the shared queue.
 export function fixationRanges(count,capacity){
- const dividers=capacity>=6?[4,7,12,15]:capacity>=5?[5,9,14]:capacity>=4?[5,12]:capacity>=3?[9]:[];
- const ends=[0,...dividers.filter(i=>i<count),count];
- return ends.slice(1).map((to,i)=>({from:ends[i],to}));
+ if(capacity<=2)return [{from:0,to:count}];
+ // Breaking up the flat stretch from .01 through .05 loses the previous
+ // solution as a seed. Preserve the plateaus and let the next free worker
+ // claim each shoulder and tail. More groups help on slower machines.
+ // Keep the inexpensive end positions in the same follow-up group.
+ // Other completed solvers are then free for the display and seat probes.
+ const ends=capacity>=5?[4,7,12,15,17]:[3,5,7,12,14,16,18,21];
+ const ranges=[];
+ let from=0;
+ for(const to of [...ends.filter(i=>i<count),count]){
+  ranges.push({from,to});from=to;
+ }
+ return ranges;
 }
 export function combineFixation(q,d,ranges,answers){
  const checks=[];
@@ -52,14 +61,26 @@ export function startFixation({q,dimensions:d},capacity,onProgress,run=runCoilTa
  const job={controller:new AbortController(),key};
  active=job;
  onProgress?.({stage:'本体・蓋と並行してロックのたわみを確認しています',fixationGroups:ranges.length});
- job.promise=Promise.all(ranges.map((range,i)=>run(i+1,{type:'lockRange',q,range},{signal:job.controller.signal})))
-  .then(results=>{
+ const results=new Array(ranges.length);
+ let next=0;
+ async function consume(slot){
+  while(!job.controller.signal.aborted&&next<ranges.length){
+   const i=next++,range=ranges[i];
+   const page=await run(slot,{type:'lockRange',q,range},{signal:job.controller.signal});
+   if(job.controller.signal.aborted)return;
+   if(!page||page.from!==range.from||page.to!==range.to)throw Error('ロックの分担検査に失敗しました');
+   results[i]=page;
+  }
+ }
+ const count=Math.min(ranges.length,capacity-1);
+ job.promise=Promise.all(Array.from({length:count},(_,i)=>consume(i+1)))
+  .then(()=>{
    if(job!==active||job.controller.signal.aborted)return null;
    return rememberFixation(q,d,combineFixation(q,d,ranges,results));
   })
   // A missing worker or incomplete report falls back to the validated local
   // solver. It will also rethrow native modelling errors with the feature id.
-  .catch(()=>null).finally(()=>{if(active===job)active=null;});
+  .catch(()=>{job.controller.abort();return null;}).finally(()=>{if(active===job)active=null;});
 }
 export async function pendingFixation({q,dimensions:d},signal,onProgress){
  const hit=readFixation(q,d);

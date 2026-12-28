@@ -9,19 +9,22 @@ function cutSurfaceSurvives(builder,tool){
  finally{faces.forEach(f=>f.delete());}
 }
 
-function tryBatch(base,segments,add,validVolume){
+function tryBatch(base,segments,add,validVolume,runout){
  const oc=R.getOC(),op=add?new oc.BRepAlgoAPI_Fuse():new oc.BRepAlgoAPI_Cut();
  const args=new oc.NCollection_List_TopoDS_Shape(),tools=new oc.NCollection_List_TopoDS_Shape();
  let candidate;
  try{
   args.Append(base.wrapped);
   for(const {shape} of segments)tools.Append(shape.wrapped);
+  if(runout)tools.Append(runout.tool.wrapped);
   op.SetArguments(args);op.SetTools(tools);op.SetNonDestructive(true);
   op.SetToFillHistory(true);op.Build();
   if(!op.IsDone()||op.HasErrors())return null;
   op.SimplifyResult(true,true);
   if(!op.HasHistory()||segments.some(s=>s.required&&!cutSurfaceSurvives(op,s.shape)))return null;
+  if(runout&&!cutSurfaceSurvives(op,runout.tool))return null;
   candidate=R.cast(op.Shape()).asShape3D();
+  if(runout)candidate=runout.discardTips(candidate);
   const before=R.measureVolume(base),after=validVolume(candidate);
   if(!Number.isFinite(before)||!(after>1e-7))return null;
   if(add){
@@ -43,7 +46,7 @@ function tryBatch(base,segments,add,validVolume){
 // A failed group never changes the input. Re-run its original operations in
 // order, including the full per-segment material/volume tests. Limit peak
 // native memory on long coils rather than collecting every turn.
-export function machineCoilThread(base,{add,start,end,step,create,required,validVolume,single,onProgress,serial=false}){
+export function machineCoilThread(base,{add,start,end,step,create,required,validVolume,single,onProgress,serial=false,runout}){
  let part=base.clone();
  const total=Math.ceil((end-start)/step-1e-9);
  try{
@@ -52,10 +55,21 @@ export function machineCoilThread(base,{add,start,end,step,create,required,valid
    try{
     for(;group.length<8&&z<end-1e-8;z+=step){
      const span=Math.min(step,end-z);
-     onProgress?.({stage:add?'オスのコイルを作成しています':'メスの受け溝を作成しています',current:++index,total});
+     index++;
+     onProgress?.({stage:add?'オスのコイルを作成しています':'メスの受け溝を作成しています',current:index,total});
      group.push({required:add||required(z,span),shape:create(z,span)});
     }
-    const batch=!serial&&group.length>1?tryBatch(part,group,add,validVolume):null;
+    // The relief meets only the first group. If the splitter drops any
+    // required surface, leave it to the original independent relief cut.
+    let batch=null;
+    if(!serial&&!add&&runout&&index===group.length){
+     batch=tryBatch(part,group,false,validVolume,runout);
+     if(batch){
+      runout.combined();
+      onProgress?.({stage:'受け溝と入口の逃げをまとめて加工しました',combinedCoilMouth:true});
+     }
+    }
+    if(!batch&&!serial&&group.length>1)batch=tryBatch(part,group,add,validVolume);
     if(batch){
      part.delete();part=batch;
      onProgress?.({stage:add?'ねじ山の結合と母材を確認しました':'受け溝をまとめて加工しました',coilBatch:add?'body':'lid',sections:group.length});

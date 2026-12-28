@@ -87,7 +87,20 @@ function hullSafe(net,env){
  const theta=Math.atan2(s,c),a=env.k*(theta+Math.atan(t0)),b=env.k*(theta+Math.atan(t1));
  return env.test(r0,Math.sqrt(r1),z0,z1,Math.min(a,b),Math.max(a,b));
 }
-function patchSafe(face,env){
+// For a screw opening, every groove surface retains its radius and moves
+// upwards. Bound the whole rational patch, including the region outside the
+// trims. Failure only disables this optional second-stage filter.
+function inCylinder(net,u,v,radius,depth=0){
+ let enclosed=true;
+ for(let i=0;i<net.length;i+=4){
+  if(!(Math.hypot(net[i],net[i+1])<radius*net[i+3])){enclosed=false;break;}
+ }
+ if(enclosed)return true;
+ if(depth>=11)return false;
+ const [a,b]=splitNet(net,u,v,depth%2===0);
+ return inCylinder(a,u,v,radius,depth+1)&&inCylinder(b,u,v,radius,depth+1);
+}
+function patchSafe(face,env,groove){
  const surface=new (R.getOC().BRepAdaptor_Surface)(face.wrapped,true);
  let bs;
  try{
@@ -101,6 +114,7 @@ function patchSafe(face,env){
    if(!(w>0))return false;
    net[index++]=w*x;net[index++]=w*y;net[index++]=w*z;net[index++]=w;
   }
+  if(groove?.bounded&&!inCylinder(net,u,v,groove.radius))groove.bounded=false;
   let budget=6000;
   function check(piece,level){
    if(hullSafe(piece,env))return true;
@@ -174,28 +188,60 @@ function boxBall(box){
  const center=box[0].map((x,i)=>(x+box[1][i])/2);
  return [center,Math.hypot(...center.map((x,i)=>x-box[0][i]))];
 }
+// Query all trimmed groove surfaces together. Neighbouring faces share
+// expensive spline edges. The compound minimum bounds every member and
+// avoids measuring a common edge again in a separate native distance call.
+function lidRadii(faces,env,axis){
+ const values=faces.map(f=>({face:f,box:bounds(f)}));
+ const group=values.filter(({box,face})=>box[0][2]<=Math.max(env.top,env.end+env.reach)&&
+  (face.geomType==='BSPLINE_SURFACE'||face.geomType==='PLANE'));
+ if(!group.length)return values;
+ const flags=group.map(x=>x.face.wrapped.Free());
+ let compound;
+ try{
+  compound=R.makeCompound(group.map(x=>x.face.clone()));
+  const radial=R.measureDistanceBetween(axis,compound);
+  if(!(radial>env.radius)||!Number.isFinite(radial))return null;
+  for(const entry of group){
+   const [lo,hi]=entry.box;
+   const min=Math.hypot(Math.max(lo[0],-hi[0],0),Math.max(lo[1],-hi[1],0));
+   entry.r=Math.max(min,radial);
+  }
+  return values;
+ }finally{
+  compound?.delete();
+  group.forEach((x,i)=>x.face.wrapped.Free(flags[i]));
+ }
+}
 // On an axial cylinder, follow a constant-phase helix down to the trim:
 // r and z-h stay constant while h decreases. On a horizontal shelf or a
 // radial side wall follow a radius inward. Since r > rm the distance to
 // the thread only decreases. Thus any crossing must also reach a trim
 // edge. Check EVERY wire, including holes and periodic seam edges.
-function lidClear(f,env,axis){
- const box=bounds(f);
+function lidClear({face:f,box,r:lower},env,axis,groove){
+ if(f.geomType==='BSPLINE_SURFACE'){
+  groove.floor=Math.min(groove.floor,box[0][2]);
+  if(box[0][2]>Math.max(env.top,env.end+env.reach))groove.bounded=false;
+ }
  if(box[0][2]>Math.max(env.top,env.end+env.reach))return true;
  const cylinder=f.geomType==='CYLINDRE'?axialRadius(f):undefined;
- const r=cylinder??R.measureDistanceBetween(axis,f);
+ const r=cylinder??lower??R.measureDistanceBetween(axis,f);
  if(!(r>env.radius))return false;
- if(r>env.rm+env.reach||box[0][2]>env.end+env.reach)return true;
- if(f.geomType==='BSPLINE_SURFACE')return patchSafe(f,env);
+ if(r>env.rm+env.reach||box[0][2]>env.end+env.reach){
+  if(f.geomType==='BSPLINE_SURFACE')groove.bounded=false;
+  return true;
+ }
+ if(f.geomType==='BSPLINE_SURFACE')return patchSafe(f,env,groove);
  if(cylinder!==undefined)return guardedEdges(f,env);
  if(f.geomType!=='PLANE')return false;
  if(env.ball(...boxBall(box)))return true;
  const normal=f.normalAt(),center=f.center;
  try{
   const [x,y,z]=normal.toTuple(),[cx,cy]=center.toTuple();
-  if(Math.hypot(x,y)<1e-10||Math.abs(z)<1e-10&&Math.abs(x*cx+y*cy)<1e-7)return guardedEdges(f,env);
+  if((Math.hypot(x,y)<1e-10||Math.abs(z)<1e-10&&Math.abs(x*cx+y*cy)<1e-7)&&guardedEdges(f,env))return true;
  }finally{normal.delete();center.delete();}
- return false;
+ // An exterior wall may have shared a group with a much closer surface.
+ return lower!==undefined&&R.measureDistanceBetween(axis,f)>env.rm+env.reach;
 }
 function bodyClear(f,env){
  if(f.geomType==='BSPLINE_SURFACE')return patchSafe(f,env);
@@ -229,8 +275,73 @@ export function coilThreadGuard(lid,q){
   const outer=envelope(q,true),inner=envelope(q,false),box=bounds(lid);
   axis=R.makeLine([0,0,box[0][2]-1],[0,0,box[1][2]+1]);
   faces=lid.faces;
-  if(!faces.length||faces.length>180||!faces.every(face=>lidClear(face,outer,axis)))return null;
-  return face=>bodyClear(face,inner);
+  const groove={floor:Infinity,radius:rm+wire/2+gap+.08,bounded:true};
+  if(!faces.length||faces.length>180)return null;
+  const detail=lidRadii(faces,outer,axis);
+  if(!detail?.every(entry=>lidClear(entry,outer,axis,groove)))return null;
+  const guard=face=>bodyClear(face,inner)||boreCap(face,inner);
+  if(groove.bounded&&Number.isFinite(groove.floor))guard.groove=groove;
+  return guard;
  }catch{return null;}
  finally{axis?.delete();faces?.forEach(face=>face.delete());}
+}
+
+// The two seat probes use the original solids. Split off only an upper
+// component whose complete boundary lies in the proven empty thread region.
+// A horizontal cap fits in the bore if every boundary circle fits in it.
+// The bore joins every thread section radially and opens to the exterior
+// below the lid. A solid confined by that boundary cannot contain lid material.
+function boreCap(face,env){
+ if(face.geomType!=='PLANE'||bounds(face)[1][2]>=env.top)return false;
+ const normal=face.normalAt(),edges=face.edges;
+ try{
+  if(Math.hypot(...normal.toTuple().slice(0,2))>=1e-10||!edges.length)return false;
+  return edges.every(edge=>{
+   if(edge.geomType!=='CIRCLE')return false;
+   const curve=new (R.getOC().BRepAdaptor_Curve)(edge.wrapped);
+   let circle;
+   try{
+    circle=curve.Circle();
+    const [x,y]=point(circle.Location());
+    return Math.hypot(x,y)+circle.Radius()<env.radius;
+   }finally{circle?.delete();curve.delete();}
+  });
+ }finally{normal.delete();edges.forEach(edge=>edge.delete());}
+}
+
+// A 0.01 mm tightening preserves r and phase and raises z and the finite
+// tip in lid coordinates by 0.01, below both the 0.06 mm top margin and
+// 0.4 * extension. This reduction is never used for arbitrary negative turns.
+export function coilSeatRegion(body,q,guard){
+ if(!guard||!q.rimSeat||!q.jointLatch||q.autoFillet)return null;
+ const oc=R.getOC(),env=envelope(q,false);
+ let tool,args,cuts,splitter,partition,solids,faces,kept;
+ try{
+  if(!clean(body))return null;
+  tool=R.makeCylinder(env.rm+env.reach+.05,q.neckLength+1,[0,0,q.split+.08]);
+  args=new oc.NCollection_List_TopoDS_Shape();cuts=new oc.NCollection_List_TopoDS_Shape();
+  args.Append(body.wrapped);cuts.Append(tool.wrapped);
+  splitter=new oc.BRepAlgoAPI_Splitter();
+  splitter.SetArguments(args);splitter.SetTools(cuts);
+  splitter.SetNonDestructive(true);splitter.SetToFillHistory(false);splitter.Build();
+  if(!splitter.IsDone()||splitter.HasErrors())return null;
+  partition=R.cast(splitter.Shape()).asShape3D();
+  solids=partition.solids;
+  if(solids.length!==2||!solids.every(s=>{
+   const check=new oc.BRepCheck_Analyzer(s.wrapped,true);
+   try{return check.IsValid()&&clean(s);}finally{check.delete();}
+  }))return null;
+  const upper=solids.filter(s=>bounds(s)[0][2]>q.split+.02);
+  if(upper.length!==1)return null;
+  faces=upper[0].faces;
+  if(!faces.length||!faces.every(face=>guard(face)))return null;
+  kept=solids.find(s=>s!==upper[0]);
+  return kept;
+ }catch(error){
+  if(error instanceof WebAssembly.RuntimeError)throw error;
+  return null;
+ }finally{
+  faces?.forEach(f=>f.delete());solids?.forEach(s=>{if(s!==kept)s.delete();});
+  partition?.delete();splitter?.delete();cuts?.delete();args?.delete();tool?.delete();
+ }
 }

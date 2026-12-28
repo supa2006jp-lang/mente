@@ -2,10 +2,18 @@ import * as R from 'replicad';
 import {withCadMesh} from './cad-mesh.js';
 import {cadSubshapes} from './cad-topology.js';
 import {solidMeshComplete} from './solid-mesh.js';
+import {transformMeshArrays} from './placement-mesh.js';
 
-// Transfer the lid's placed BREP to its existing engine while the parent
-// triangulates the body. OCCT hash codes are process-local: only transfer
-// face ordinals in the BREP's traversal order, never foreign picking IDs.
+// Tessellate independent local solids as soon as each side is ready. Face
+// hashes are engine-local, so transport only ordinals in native BREP order.
+export function earlyCoilMesh(source){
+ try{
+  const brep=typeof source==='string'?source:source.serialize();
+  if(brep.length>4*1024*1024)return null;
+  const mesh=meshCoilLid(brep);
+  return mesh&&mesh.vertices.length+mesh.triangles.length<750000?mesh:null;
+ }catch(e){if(e instanceof WebAssembly.RuntimeError)throw e;return null;}
+}
 export function meshCoilLid(brep){
  const shape=R.deserializeShape(brep).asShape3D();
  try{
@@ -18,6 +26,27 @@ export function meshCoilLid(brep){
    return {vertices,normals,triangles,faceGroups,types:faces.map(f=>f.geomType)};
   },true);
  }finally{shape.delete();}
+}
+
+// Keep an immutable local-space template even on the serial path and for
+// filleted parts. Always transform from the original, never the last pose.
+export function rememberCoilMesh(shape,mesh,matrix){
+ if(!mesh||mesh.vertices.length+mesh.triangles.length>=750000)return null;
+ const faces=cadSubshapes(shape,'face');
+ try{
+  const indexes=new Map(faces.map((f,i)=>[f.hashCode,i]));
+  if(indexes.size!==faces.length)return null;
+  const faceGroups=mesh.faceGroups.map(({start,count,faceId})=>({start,count,ordinal:indexes.get(faceId)}));
+  if(faceGroups.some(g=>g.ordinal===undefined))return null;
+  const local=transformMeshArrays(mesh,matrix.clone().invert());
+  return {vertices:new Float64Array(local.vertices),normals:new Float32Array(local.normals),
+   triangles:new Uint32Array(local.triangles),faceGroups,types:faces.map(f=>f.geomType)};
+ }finally{faces.forEach(f=>f.delete());}
+}
+export function placeCoilMesh(shape,source,matrix){
+ if(!source||!matrix?.elements.every(Number.isFinite)||Math.abs(matrix.determinant()-1)>1e-9)return null;
+ try{return acceptCoilMesh(shape,{...source,...transformMeshArrays(source,matrix)});}
+ catch(e){if(e instanceof WebAssembly.RuntimeError)throw e;return null;}
 }
 
 export function acceptCoilMesh(shape,remote){

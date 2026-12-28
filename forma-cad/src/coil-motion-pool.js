@@ -1,6 +1,6 @@
-import {loadCoilPair,saveCoilPair} from './coil-archive.js';
+import {loadCoilSides,saveCoilSides} from './coil-archive.js';
 import {startFixation,pendingFixation} from './coil-fixation-jobs.js';
-import {motionBreps,primeCoilMotion,parallelCoilDisplay,parallelCoilParts,takeEngine,releaseEngine} from './coil-engines.js';
+import {motionBreps,coilSeatJob,primeCoilMotion,parallelCoilDisplay,parallelCoilParts,takeEngine,releaseEngine} from './coil-engines.js';
 import {cancelledCadJob} from './cad-steps.js';
 import {assetUrl} from './asset-url.js';
 const infrastructureError=message=>Object.assign(Error(message),{coilWorkerUnavailable:true});
@@ -21,20 +21,21 @@ export async function finishCoilSteps(steps,onProgress,{advance=(method,value)=>
    const step=advance(method,value);if(step.done)return step.value;
    method='next';value=undefined;
    if(step.value?.type==='coilArchiveRead'){
-    value=await loadCoilPair(step.value.key);
+    value=await loadCoilSides(step.value.key,step.value.wanted);
    }else if(step.value?.type==='coilArchiveWrite'){
-    value=await saveCoilPair(step.value.key,step.value.parts);
+    value=await saveCoilSides(step.value.key,step.value.parts);
    }else if(step.value?.type==='coilBegin'){
     startFixation(step.value,coilMotionWorkerCount(step.value.q),onProgress);
    }else if(step.value?.type==='coilWarm'){
-    primeCoilMotion(step.value,coilMotionWorkerCount(step.value.q));
+    if(primeCoilMotion(step.value,coilMotionWorkerCount(step.value.q)))
+     onProgress?.({stage:'プレビューと並行して閉じた位置を検査しています',earlyCoilSeat:true});
    }else if(step.value?.type==='coilRelease'){
     value=await pendingFixation(step.value,signal,onProgress);
    }else if(step.value?.type==='coilDisplay'){
     try{value=await parallelCoilDisplay(step.value,{signal});}
     catch(error){method='throw';value=error;}
    }else if(step.value?.type==='coilMotion'||step.value?.type==='coilParts'){
-    try{value=step.value.type==='coilParts'?await parts(step.value,onProgress):await parallel(step.value,onProgress,{signal});}
+    try{value=step.value.type==='coilParts'?await parts(step.value,onProgress,{signal}):await parallel(step.value,onProgress,{signal});}
     // Resume through the generator's catch blocks so history errors retain
     // their feature IDs and diagnostics, exactly like serial native errors.
     catch(error){method='throw';value=error;}
@@ -62,7 +63,19 @@ export async function parallelCoilMotion(task,onProgress,{count=coilMotionWorker
    cancel=()=>fail(cancelledCadJob());
    if(signal?.aborted){cancel();return;}
    signal?.addEventListener('abort',cancel,{once:true});
-   const dispatch=()=>{while(!settled&&idle.length&&queue.length)idle.shift()(queue.shift());};
+   // Each prepared volume belongs to one solver. All other samples
+   // stay available to the first free engine.
+   const reserved=new Map();
+   const dispatch=()=>{
+    for(let i=0;!settled&&i<idle.length&&queue.length;){
+     const {slot,run}=idle[i];
+     const hasProbe=reserved.size&&[...reserved.values()].includes(slot);
+     const pos=reserved.size?queue.findIndex(index=>hasProbe?reserved.get(index)===slot:!reserved.has(index)):0;
+     if(pos<0){i++;continue;}
+     const [index]=queue.splice(pos,1);
+     idle.splice(i,1);reserved.delete(index);run(index);
+    }
+   };
    // The same parent kernel that built the solids probes one latch position
    // at a time. Yield between native calls so completed workers can refill.
    // Never clone native wrappers or send a default deflection for an unready pose.
@@ -85,11 +98,15 @@ export async function parallelCoilMotion(task,onProgress,{count=coilMotionWorker
    for(let slot=0;slot<capacity&&!settled;slot++){
     let worker,pending=-1,ready=false;
     try{worker=factory?factory(url,slot):takeEngine(slot);workers.push(worker);}catch(error){fail(infrastructureError(error.message));break;}
+    const seat=coilSeatJob(worker,pair);
+    if(seat)task.samples.forEach((sample,i)=>{
+     if((sample.turns===0&&seat!=='tightening')||(sample.probeSeat&&seat!=='closed'))reserved.set(i,slot);
+    });
     const send=data=>{try{worker.postMessage(data);}catch(error){fail(infrastructureError(error.message));}};
     // Faster engines take the next pose instead of waiting for a fixed batch.
     // Shapes and release geometry are reused for this job only.
     const takeNext=()=>{
-     idle.push(index=>{pending=index;send({type:'sample',slot,index,sample:task.samples[index]});});
+     idle.push({slot,run(index){pending=index;send({type:'sample',slot,index,sample:task.samples[index]});}});
      dispatch();
      if(preparing&&!started){started=true;prepareTimer=setTimeout(prepareNext,0);}
     };
@@ -101,6 +118,12 @@ export async function parallelCoilMotion(task,onProgress,{count=coilMotionWorker
      if(data.error){fail(data.infrastructure?infrastructureError(data.error):Error(data.error));return;}
      if(data.ready===true&&!ready){
       if(data.primed)onProgress?.({stage:'開閉検査の準備を再利用しています',primedCoilMotion:true});
+      if(seat){
+       // A cold or mismatching worker must release its reservations.
+       for(const [i,owner] of reserved)if(owner===slot&&(!data.primedSeat||
+        (data.primedSeat==='closed'&&task.samples[i].turns!==0)))reserved.delete(i);
+       if(data.primedSeat)onProgress?.({stage:data.primedSeat==='tightening'?'締め止めの検査結果を再利用しています':'閉じた位置の干渉量を再利用しています',primedSeat:true});
+      }
       ready=true;takeNext();return;
      }
      if(!ready||pending<0||data.index!==pending||!data.check){fail(Error('開閉の検査結果が不足、または一致していません'));return;}

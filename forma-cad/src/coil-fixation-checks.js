@@ -75,20 +75,34 @@ export function completeFixation(q,d,checks,tighteningOverlap,ridge){
  return {dimensions:d,checks,tighteningOverlap,openingOverlap,releaseTravel:d.release,status:'clear',sampled:true,rigidGeometryOnly:true};
 }
 
+// Several small angle ranges run on the same engine. Their reference
+// receiver has identical cutter geometry. Keep one native master, separate
+// from the real lid whose retaining faces are always checked after machining.
+let reference;
+function referenceReceiver(q,shapes,ridge){
+ const {d}=shapes,s=q.split;
+ const key=JSON.stringify([ridge,s,q.radius,q.boreRadius,q.pitch,q.leftHand,d]);
+ if(reference?.key===key&&reference.oc===R.getOC())return reference.part.clone();
+ const blank=R.makeCylinder(q.radius,d.stopHeight+d.c+.1,[0,0,s]);
+ let bore,shell;
+ try{
+  bore=R.makeCylinder(q.boreRadius,d.stopHeight+d.c+.3,[0,0,s-.1]);
+  shell=blank.cut(bore);
+  const part=cutCoilTools(shell,[shapes.channel,shapes.pocket,shapes.stopPocket]);
+  reference?.part.delete();reference={key,oc:R.getOC(),part};
+  return part.clone();
+ }finally{blank.delete();bore?.delete();shell?.delete();}
+}
+
 // Each angle becomes available to the full-body check as soon as its actual
 // release travel is known. The receiver, arm and all native probes stay local.
 export function* checkFixationSteps(q,shapes,onProgress,stopProbeDegrees,range){
- const d=shapes.d,s=q.split,angle=d.hand*(d.phase+(d.toothA+d.toothB)/2);
+ const d=shapes.d,angle=d.hand*(d.phase+(d.toothA+d.toothB)/2);
  const poses=fixationTurns(q,d),checks=[],seen=new Map(),ridge=!!stopProbeDegrees;
  const stage=ridge?'山の掛かりと解除を確認しています':'爪の掛かりと解除を確認しています';
  let receiver,previous,older,oldest;
  try{
-  receiver=R.makeCylinder(q.radius,d.stopHeight+d.c+.1,[0,0,s]);
-  const bore=R.makeCylinder(q.boreRadius,d.stopHeight+d.c+.3,[0,0,s-.1]);let next;
-  try{next=receiver.cut(bore);}finally{bore.delete();}
-  receiver.delete();receiver=next;
-  next=cutCoilTools(receiver,[shapes.channel,shapes.pocket,shapes.stopPocket]);
-  receiver.delete();receiver=next;
+  receiver=referenceReceiver(q,shapes,ridge);
   for(const [index,turns] of poses.entries()){
    if(range&&(index<range.from||index>=range.to))continue;
    onProgress?.({stage,current:index+1,total:poses.length});

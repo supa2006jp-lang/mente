@@ -70,6 +70,11 @@ try{
  const workerMode=await page.evaluate(()=>navigator.hardwareConcurrency>=4&&(navigator.deviceMemory??4)>=4);
  const batch=await page.evaluate(()=>window.stages.filter(p=>p.coilBatch).map(p=>p.coilBatch).sort());
  assert.deepEqual(batch,['body','lid']);
+ assert.ok(await page.evaluate(()=>window.stages.some(p=>p.combinedCoilMouth)),'mouth relief machined with groove');
+ if(workerMode){
+  assert.ok(await page.evaluate(()=>window.stages.some(p=>p.earlyCoilMesh==='body')));
+  assert.deepEqual(await page.evaluate(()=>window.stages.filter(p=>p.transformedCoilMesh).map(p=>p.transformedCoilMesh)),['body','lid']);
+ }
  if(workerMode)assert.equal(await page.evaluate(()=>window.stages.some(p=>p.parallelCoilMesh)),true);
  phase='change split';
  const moved=performance.now();
@@ -87,6 +92,7 @@ try{
  assert.equal(await inspections(),0);
  assert.equal(await page.evaluate(()=>window.stages.some(p=>/開閉の干渉|掛かりと解除|縁の締め止め/.test(p.stage))),false);
  assert.equal(await page.evaluate(()=>window.stages.filter(p=>p.reusedDisplay).length),2);
+ assert.ok(await page.evaluate(()=>window.stages.some(p=>p.reusedCoilPlacement)));
  console.log('PASS draft, default unlocked and skipped, no motion job, both displays reused');
  phase='manual check';
  await edit();await detail();
@@ -145,18 +151,27 @@ try{
  // A full reload drops the worker, geometry and UI caches. A hit here
  // must come from persistent storage. Never store or trust a clearance verdict.
  phase='browser cache';
- const openFromStorage=async()=>{
+ const openFromStorage=async(change=null)=>{
   await page.reload();
   await page.waitForFunction(()=>document.querySelector('#file')?.onchange&&document.querySelector('#canvas-host canvas'));
   await load(source);
-  await page.evaluate(()=>{
+  await page.evaluate(change=>{
    document.getElementById('direct-coil-joint').click();
+   if(change)document.getElementById('cad-'+change[0]).value=change[1];
    const split=document.getElementById('cad-jointSplit');
    split.value='40';split.dispatchEvent(new Event('input',{bubbles:true}));
-  });
+  },change);
   await ready();
   return page.evaluate(()=>window.stages.some(p=>p.coilArchive==='hit'));
  };
+ for(const [key,value,unchanged] of [['bodyBoreWall','2.1','lid'],['closeAngle','0.5','body']]){
+  assert.equal(await openFromStorage([key,value]),true);
+  const hits=await page.evaluate(()=>window.stages.filter(p=>p.archivedSide).map(p=>p.archivedSide));
+  assert.deepEqual(hits,[unchanged],key+' reuses only the other solid');
+  assert.deepEqual(await page.evaluate(()=>window.stages.filter(p=>p.coilBatch).map(p=>p.coilBatch)),[unchanged==='lid'?'body':'lid']);
+  await page.locator('#cad-cancel').click();
+ }
+ console.log('PASS a browser restart and a one-sided edit reuse the correct individual side');
  assert.equal(await openFromStorage(),true);
  const recalled=await done();
  for(const [i,o] of recalled.outputs.entries())assert.ok(Math.abs(o.shapeMetrics.volume-initial.outputs[i].shapeMetrics.volume)<1e-5);

@@ -347,7 +347,7 @@ import {createProjectLibrary} from './project-library.js';
 import {installCoilPresets,coilPresetFields} from './coil-presets.js';
 import {createCoilSection} from './coil-section.js';
 import {createCoilPrintTools} from './coil-print-tools.js';
-import {coilOpeningLimit,coilOpeningTransform} from './coil-opening.js';
+import {coilOpeningLimit,coilOpeningTransform,coilViewTransforms} from './coil-opening.js';
 import {accelerateMeshPicking} from './mesh-picking.js';
 import {pickBodies,indexBodyCollection,invalidateBodyIndex} from './body-picking.js';
 import {nearbyPoints} from './screen-locality.js';
@@ -4501,9 +4501,11 @@ async function applyMachiningEdit(spec,editingId=editingShellId,message='シェ�
  const original=features,index=features.findIndex(f=>f.id===editingId);if(index<0)throw Error('編集する工程が見つかりません');
  spec.id=original[index].spec.id||editingId;const cached=machiningResultCache.get(original,spec,editingId),next=copyHistoryForEdit(original);
  next[index]={...next[index],spec,...(cached||{})};
- if(spec.type==='shell'){delete next[index].dimensionLinks;const links=machiningDimensionLinks(spec);if(links)next[index].dimensionLinks=links;}cancelMachiningPreview(true);$('cad-apply').disabled=true;pendingKernelCancel=()=>kernelClient.reset();
+ if(spec.type==='shell'){delete next[index].dimensionLinks;const links=machiningDimensionLinks(spec);if(links)next[index].dimensionLinks=links;}
+ const commit=spec.type==='coilJoint'?machiningPreviewClient:kernelClient;
+ cancelMachiningPreview(spec.type!=='coilJoint');$('cad-apply').disabled=true;pendingKernelCancel=()=>commit.reset();
  $('cad-error').textContent=cached?'確認済みの形状を適用しています…':'形状と後続工程を再計算しています…';
- const start=index+(cached?1:0),result=start>=next.length?{features:next}:await kernelClient.run(next,{type:'replay',before:original,start});
+ const start=index+(cached?1:0),result=start>=next.length?{features:next}:await commit.run(next,{type:'replay',before:original,start});
  if(features!==original||spec.type==='revolve'&&(editingRevolve?.id!==editingId||!$('tools-dialog').open))throw Error('モデルまたは編集中の工程が変わりました。もう一度編集してください');
  pendingKernelCancel=null;host.dataset.machiningCacheApplied=String(!!cached);setProject(result.features);selected=null;stage='model';syncFields();$('tools-dialog').close();notify(message);
 }
@@ -4577,7 +4579,7 @@ function organizeCoilJointSettings(){
  const result=$('coil-joint-result'),calculation=document.createElement('details');calculation.id='coil-calculation-details';calculation.className='coil-settings-fold';calculation.innerHTML='<summary>計算結果の詳細</summary><label class="coil-joint-check"><input type="checkbox" id="cad-verifyMotion"> ロックなしでも開閉の干渉を検査する</label><p id="coil-calculation-text"></p>';parent.append(result,calculation,help);
  if(hasCoilArchive()){
   const note=document.createElement('p'),clear=document.createElement('button');
-  note.textContent='同じ寸法のときに使えるよう、確定した接合部の形状をこのブラウザーに最大6組保存します。図面や検査結果は含みません。';
+  note.textContent='確定した本体と蓋をこのブラウザーにそれぞれ最大6件保存し、寸法が同じ側だけでも再利用します。図面や検査結果は含みません。';
   clear.type='button';clear.id='coil-cache-clear';clear.textContent='保存した接合部のキャッシュを消去';
   clear.onclick=async()=>{
    clear.disabled=true;
@@ -4654,9 +4656,36 @@ function syncCoilOpeningUI(analysis){
  for(const id of ['cad-opening-range','cad-jointOpenTurns']){const el=$(id);el.disabled=!q||!active||$('cad-apply').disabled;if(q)el.max=coilOpeningLimit(q);}
  $('coil-opening-controls').querySelector('p:last-child').textContent=$('cad-jointLatch')?.checked?'開く方向に回して固定部が外れた後の回転・上昇を表示します。固定部のたわみは表示しません。':'右へ動かすと蓋が回転して上がります。右端で取り外した状態になります。この姿勢で実行・保存できます。';if(q){const value=Math.min(coilOpeningLimit(q),Math.max(0,Number($('cad-jointOpenTurns').value)||0));$('cad-jointOpenTurns').value=value;$('cad-opening-range').value=value;}
 }
+function applyCoilViewTransforms(spec){
+ if(!machiningPreview||!coilSectionSource||coilSectionSource.original!==features)return false;
+ const matrices=coilViewTransforms(coilSectionSource.result.analysis,spec);
+ if(!matrices)return false;
+ const meshes=machiningPreview.children.filter(m=>typeof m.userData.coilJointLid==='boolean');
+ if(meshes.length!==2)return false;
+ for(const mesh of meshes){
+  matrices[mesh.userData.coilJointLid?1:0].decompose(mesh.position,mesh.quaternion,mesh.scale);
+  mesh.updateMatrixWorld(true);
+ }
+ return true;
+}
+function switchCoilPose(event){
+ if(!editingCoilJointId||!['cad-jointPose','cad-flipLidToGrid'].includes(event?.target?.id)||
+    !coilSectionSource||!machiningPreview||machiningBusy||$('cad-apply').disabled||$('cad-command').value!=='coilJoint')return false;
+ try{
+  const key=({jointPose,flipLidToGrid,jointOpenTurns,...geometry})=>JSON.stringify(geometry);
+  const spec=machiningSpec();
+  if(key(spec)!==key(coilSectionSource.spec)||!applyCoilViewTransforms(spec))return false;
+  const q=coilSectionSource.result.analysis;
+  if(spec.jointPose==='開閉スライダー')updateCoilOpeningPreview();
+  else{delete host.dataset.coilOpening;coilPrintTools?.poseChanged();}
+  setCoilFilletAnchor();setCoilSplitPreview(q);setCoilStopFacePreview(q);
+  return true;
+ }catch{return false;}
+}
 function updateCoilOpeningPreview(){
  if(!coilPreviewAnalysis||!machiningPreview||$('cad-jointPose').value!=='開閉スライダー'||$('cad-apply').disabled)return;
- const pose=coilOpeningTransform(coilPreviewAnalysis,$('cad-jointOpenTurns').value);for(const mesh of machiningPreview.children)if(mesh.userData.coilJointLid){mesh.position.copy(pose.position);mesh.quaternion.copy(pose.quaternion);mesh.updateMatrixWorld(true);}
+ const pose=coilOpeningTransform(coilPreviewAnalysis,$('cad-jointOpenTurns').value);
+ if(!applyCoilViewTransforms({jointPose:'開閉スライダー',jointOpenTurns:pose.turns}))for(const mesh of machiningPreview.children)if(mesh.userData.coilJointLid){mesh.position.copy(pose.position);mesh.quaternion.copy(pose.quaternion);mesh.updateMatrixWorld(true);}
  coilPrintTools?.poseChanged();
  $('coil-opening-value').textContent=fmt(pose.turns)+' 回転 / '+fmt(pose.turns*360)+'° / 上昇 '+fmt(pose.travel)+' mm';host.dataset.coilOpening=JSON.stringify({turns:pose.turns,angle:pose.angle,travel:pose.travel,max:pose.max,position:pose.position.toArray(),quaternion:pose.quaternion.toArray()});setCoilFilletAnchor();
 }
@@ -6203,7 +6232,7 @@ fitCommandToolbar(document.querySelector('.command-toolbar'));
 
 // Preload after the initial screen has rendered, without blocking interaction.
 // Start the separate exact extrusion worker only when its first preview is requested.
-warmKernelOnInteraction(kernelClient);
+warmKernelOnInteraction(kernelClient,window,()=>$('cad-command')?.value==='coilJoint'?$('tools-dialog'):null);
 
 const chooseExtrusionOperation=value=>{$('viewport-operation').value=value;$('viewport-operation').dispatchEvent(new Event('change',{bubbles:true}));};
 const extrusionWheel=createExtrusionWheel(host.parentElement,chooseExtrusionOperation),extrusionTipWheel=createExtrusionWheel(host.parentElement,chooseExtrusionOperation,{compact:true});
@@ -7352,7 +7381,7 @@ function machiningSpec(){
   return spec;
  }
  if(type==='circular'){if(editingCircularId)spec.id=features.find(f=>f.id===editingCircularId).spec.id||editingCircularId;return Object.assign(spec,patternSpec());}
- if(type==='coilJoint'){Object.assign(spec,coilJointExtraSpec());if(editingCoilJointId)spec.id=features.find(f=>f.id===editingCoilJointId).spec.id||editingCoilJointId;return spec;}
+ if(type==='coilJoint'){Object.assign(spec,coilJointExtraSpec());if(editingCoilJointId){spec.id=features.find(f=>f.id===editingCoilJointId).spec.id||editingCoilJointId;spec.previewPlacement=true;}return spec;}
  if(type==='enclose'){Object.assign(spec,encloseExtraSpec());spec.faces=clone(enclosureFaces);if(editingEncloseId)spec.id=features.find(f=>f.id===editingEncloseId).spec.id||editingEncloseId;return spec;}
  if(type==='pipe'){const path=pipeSketchSources().find(f=>f.id===spec.path);if(!path)throw Error('経路を選択してください');spec.pathFeature=clone(path);if(editingPipeId)spec.id=features.find(f=>f.id===editingPipeId).spec.id||editingPipeId;}else if(type==='trimSurface'){if(!trimWall)throw Error('基準面をクリックするとプレビューします');spec.faces=[clone(trimWall)];}
  else if(type==='shell'){
@@ -7365,6 +7394,7 @@ function machiningSpec(){
  return spec;
 }
 function scheduleMachiningPreview(event){
+ if(switchCoilPose(event))return;
  if(['cad-target','cad-selection-all'].includes(event?.target?.id))filletRadiusTool?.resetSelection();
  if(event?.target)filletRadiusTool?.cancel();
  if($('cad-command').value==='mirror'){previewSketchMirror();return;}
@@ -7429,7 +7459,7 @@ function displayMachiningPreview(result,spec,original,editingId=null){
   for(const group of [spec.type==='enclose'?null:regionGroup,sketchGroup,bodySelectionHighlight].filter(Boolean)){machiningSaved.push([group,group.visible]);group.visible=false;}
   scene.add(machiningPreview);host.dataset.machiningPreviewPhase='precise';machiningPhase.textContent='精密プレビュー';host.dataset.machiningPreview=spec.type;joinPreviewView?.show(result,spec);
   if(result.analysis?.patternHybrid){const info=result.analysis.patternHybrid;host.dataset.patternHybridPreview=JSON.stringify(info);if($('pattern-preview-status'))$('pattern-preview-status').textContent=info.cutOnly?'赤：切り取り ／ 通常色：既存 '+info.cutBodies.length+' ボディ。新規ボディは作りません。':'水色：新規 '+info.newBodies.length+' ボディ ／ 赤：切り取り ／ 通常色：既存ボディ '+info.cutBodies.length+' 個。';}
-  if(spec.type==='coilJoint'){const input=editingId?original.slice(0,original.findIndex(f=>f.id===editingId)):original;coilSectionSource={result,spec,input};coilJointStatus(result.analysis);setCoilFilletAnchor();setCoilSplitPreview(result.analysis);setCoilStopFacePreview(result.analysis);if(coilSection.active)updateCoilSection();coilPrintTools?.setSource(coilSectionSource);}
+  if(spec.type==='coilJoint'){const input=editingId?original.slice(0,original.findIndex(f=>f.id===editingId)):original;coilSectionSource={result,spec,input,original};coilJointStatus(result.analysis);setCoilFilletAnchor();setCoilSplitPreview(result.analysis);setCoilStopFacePreview(result.analysis);if(coilSection.active)updateCoilSection();coilPrintTools?.setSource(coilSectionSource);}
   if(spec.type==='enclose'){enclosureAnglePreview?.setSource(machiningPreview,result.analysis?.hingeFrame,spec.hingeAngle??0);}
   if(spec.type==='enclose'&&$('enclose-motion-result')){
    const notes=[],analysis=result.analysis||{},latch=analysis.latchMotion;

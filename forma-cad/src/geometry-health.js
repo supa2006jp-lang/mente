@@ -34,9 +34,14 @@ export function inspectShapeHealth(shape,{id,before=null,bodies=new Map(),spec={
   if(parts.length>1&&(detailed||spec.type==='join'||parts.length>(before?beforeParts.length:1)))add('disconnected',{count:parts.length,bounds:box});
   if(before&&spec.type==='move'&&Math.abs(volume-beforeVolume)>volumeAllowance(beforeVolume))add('unexpected-volume',{before:beforeVolume,after:volume,severity:'error',bounds:box});
   const preserved=before&&['move','mirror'].includes(spec.type)&&Math.abs(volume-beforeVolume)<=volumeAllowance(beforeVolume)&&parts.length===beforeParts.length;
+  let singleBounds;
   const sampled=parts.slice(0,200);if(sampled.length<parts.length)budget.partial=true;
   for(const [i,part]of sampled.entries()){
-   const b=bounds(part),sizes=b[0].map((v,k)=>b[1][k]-v),smallest=Math.min(...sizes),v=slot&&parts.length===1?volume:Math.abs(R.measureVolume(part));
+   // The pose slot belongs to a single validated placement. Reuse only its
+   // part bounds. Contextual checks against other bodies still run each time.
+   const b=slot&&parts.length===1?
+    (singleBounds=metrics?.singleBounds||(part.wrapped.IsSame(shape.wrapped)?box:bounds(part))):bounds(part);
+   const sizes=b[0].map((v,k)=>b[1][k]-v),smallest=Math.min(...sizes),v=slot&&parts.length===1?volume:Math.abs(R.measureVolume(part));
    if((!preserved||detailed)&&smallest>P.topology&&(smallest<limit||v<limit**3))add('small-component',{component:i,size:smallest,volume:v,bounds:b});
   }
   // Repeated warnings on an unchanged translated/mirrored part are suppressed.
@@ -79,7 +84,7 @@ export function inspectShapeHealth(shape,{id,before=null,bodies=new Map(),spec={
   partPairs: for(let i=0;i<sampled.length;i++)for(let j=i+1;j<sampled.length;j++){
    if(gapBounds(bounds(parts[i]),bounds(parts[j]))>limit)continue;if(!available(budget,'queries'))break partPairs;const distance=R.measureDistanceBetween(parts[i],parts[j]);if(distance>P.contact&&distance<=limit)add('micro-gap',{components:[i,j],size:distance,bounds:box});
   }
-  if(slot&&!metrics&&valid&&parts.length===1&&volume>0)coilMetrics.set(slot,{valid,bounds:box.map(p=>[...p]),volume,solids:parts.length});
+  if(slot&&!metrics&&valid&&parts.length===1&&volume>0)coilMetrics.set(slot,{valid,bounds:box.map(p=>[...p]),singleBounds:singleBounds.map(p=>[...p]),volume,solids:parts.length});
   return {id,threshold:limit,valid,before:before?{volume:beforeVolume,solids:beforeParts.length}:null,after:{volume,solids:parts.length,faces:faces.length,edges:edges.length},bounds:box,findings,partial:budget.partial};
  }finally{[...parts,...beforeParts,...faces,...edges].forEach(s=>s.delete());}
 }

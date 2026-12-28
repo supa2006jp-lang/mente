@@ -6,7 +6,7 @@ export function coilMouthRunout(q){
  const rm=q.maleRadius,rb=q.boreRadius,rc=q.wire/2+q.gap,k=q.pitch/(2*Math.PI*rm),L=Math.sqrt(1+k*k),a=-rm*L*L+Math.sqrt(rm*rm*k*k*L*L+rb*rb*L*L-k*k*rc*rc),b=Math.sqrt(Math.max(0,rc*rc-a*a)),reach=b/L+k*rm*Math.atan(k*b/(L*(rm+a))),thickness=Math.min(.8,reach-.06,q.pitch-2*reach-.04),shoulder=q.split+q.seam+q.pilot+.01;
  return {version:1,reach,thickness,shoulder,radialRelief:Math.min(.1,q.wall*.1),start:shoulder+reach-.015,end:shoulder+reach+thickness+.015,top:shoulder+reach+thickness+.03};
 }
-export function cutCoilMouthRunout(lid,q,cut){
+export function makeCoilMouthRunout(q){
  // On the inverted lid, the female groove begins as a thin isolated tail.
  // Extend only the rounded-detent mouth relief to that tail, but stop before the next helical land.
  const d=q.mouthRunout||coilMouthRunout(q),sign=q.leftHand?-1:1,tail=q.jointLatch&&q.latchStyle==='ridge'?Math.min(q.pitch/8,Math.max(0,d.reach-d.thickness-.06)):0,a=sign*2*Math.PI*(d.start-tail)/q.pitch,b=sign*2*Math.PI*d.end/q.pitch,lo=Math.min(a,b),hi=Math.max(a,b),inner=Math.max(.01,q.boreRadius-.05),outer=q.pilotRadius+d.radialRelief,foot=q.jointLatch&&q.latchStyle==='ridge'?q.split+q.seam-.02:d.shoulder-.02,tool=R.draw(polar(inner,lo)).lineTo(polar(outer,lo)).threePointsArcTo(polar(outer,hi),polar(outer,(lo+hi)/2)).lineTo(polar(inner,hi)).threePointsArcTo(polar(inner,lo),polar(inner,(lo+hi)/2)).close().sketchOnPlane('XY',foot).extrude(d.top-foot);
@@ -28,5 +28,10 @@ export function cutCoilMouthRunout(lid,q,cut){
    const main=measured[0].shape.clone();result.delete();return main;
   }finally{solids.forEach(shape=>shape.delete());}
  };
+ return {tool,discardTips};
+}
+
+export function cutCoilMouthRunout(lid,q,cut){
+ const {tool,discardTips}=makeCoilMouthRunout(q);
  try{return cut(lid,tool,true,discardTips);}finally{tool.delete();}
 }

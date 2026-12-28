@@ -68,19 +68,75 @@ function faceBounds(face){
  }finally{box.delete();}
 }
 
+// One checker owns these records. Native equality includes location and
+// orientation. No moving arm, moved lid or previous job can alias a fixed
+// surface through a hash, bounding box or nominal dimension.
+export function coilBoundaryCache(){
+ const fixed=[];
+ function remember(shape){
+  for(const solid of shape.solids)fixed.push({solid});
+ }
+ function record(solid,temporary){
+  const entry=fixed.find(x=>x.solid.wrapped.IsEqual(solid.wrapped));
+  if(!entry)return temporary(solid);
+  if(!entry.record)entry.record={...boundaryRecord(solid,false),solid:entry.solid,entry};
+  return entry.record;
+ }
+ function dispose(){
+  for(const item of fixed){
+   item.record?.shape.delete();
+   item.faces?.forEach(f=>f.delete());
+   item.solid.delete();
+  }
+  fixed.length=0;
+ }
+ return {remember,record,delete:dispose};
+}
+function boundaryPairs(left,right,records,cache){
+ const wrap=solid=>{
+  const r=boundaryRecord(solid,false);records.push(r);
+  return {...r,solid};
+ };
+ return [left.map(s=>cache?cache.record(s,wrap):wrap(s)),right.map(wrap)];
+}
+
+// All computed margins are only used with this guard, for exact rigid
+// openings of the same lid. Above the groove floor a possible contact
+// requires the face to reach the enclosing cylinder. Measure the radial
+// bound only once for a fixed face. An unknown bound keeps the face.
+function beyondGroove(record,groove,range){
+ if(record.bounds[1][2]+range+.003<groove.floor)return true;
+ if(record.radial===undefined){
+  const [lo,hi]=record.bounds;
+  const axis=R.makeLine([0,0,lo[2]-1],[0,0,hi[2]+1]);
+  try{record.radial=R.measureDistanceBetween(axis,record.face);}
+  finally{axis.delete();}
+ }
+ return record.radial>groove.radius+range+.003;
+}
 // For poses where no minimum gap is reported we only need to exclude
 // crossing. Keep both sides of every possible surface contact. A positive
 // result requires an exterior witness on EACH solid as well.
 function nearFaceDistance(left,right,pad,insideThread,range=pad){
- const a=left.faces,b=right.faces;
+ const fixed=left.entry;
+ const a=fixed?(fixed.faces??=left.solid.faces):left.solid.faces,b=right.solid.faces;
  let first,second,groupA,groupB;
  try{
   if(!a.length||!b.length||a.length*b.length>24000)return NaN;
-  first=a.map(faceBounds);second=b.map(faceBounds);
+  first=fixed?(fixed.bounds??=a.map(faceBounds)):a.map(faceBounds);second=b.map(faceBounds);
+  if(fixed)for(const item of first)item.free=item.face.wrapped.Free();
   const near=(faces,other)=>faces.filter(x=>other.some(y=>!apart(x.bounds,y.bounds,range)));
   const candidates=near(first,second);
-  const sa=insideThread&&pad<.002?candidates.filter(({face})=>!insideThread(face)):candidates;
-  const sb=near(second,sa);
+  const sa=insideThread&&pad<.002?candidates.filter(item=>{
+   if(item.guard!==insideThread){
+    item.inside=insideThread(item.face);
+    item.guard=insideThread;
+   }
+   return !item.inside;
+  }):candidates;
+  const groove=insideThread?.groove;
+  const omit=groove&&pad<.002&&sa.every(x=>beyondGroove(x,groove,range));
+  const sb=near(omit?second.filter(x=>x.face.geomType!=='BSPLINE_SURFACE'):second,sa);
   if(!sa.length||!sb.length)return Infinity;
   groupA=R.makeCompound(sa.map(x=>x.face.clone()));
   groupB=R.makeCompound(sb.map(x=>x.face.clone()));
@@ -89,23 +145,19 @@ function nearFaceDistance(left,right,pad,insideThread,range=pad){
  }finally{
   groupA?.delete();groupB?.delete();
   for(const list of [first,second])if(list)for(const x of list)x.face.wrapped.Free(x.free);
-  a.forEach(face=>face.delete());b.forEach(face=>face.delete());
+  if(!fixed)a.forEach(face=>face.delete());
+  b.forEach(face=>face.delete());
  }
 }
 
-export function coilMotionOverlap(a,b,insideThread){
+export function coilMotionOverlap(a,b,insideThread,cache){
  const left=a.solids,right=b.solids,records=[];
  try{
-  const wrap=solid=>{
-   const item=boundaryRecord(solid,false);
-   records.push(item);
-   return {...item,solid};
-  };
-  const x=left.map(wrap),y=right.map(wrap);
+  const [x,y]=boundaryPairs(left,right,records,cache);
   if(x.length&&y.length&&x.every(first=>y.every(second=>{
    const pad=MODEL_PRECISION.contact+first.tolerance+second.tolerance;
    return apart(first.bounds,second.bounds,pad)||
-    hasExteriorVertex(first,second)&&hasExteriorVertex(second,first)&&nearFaceDistance(first.solid,second.solid,pad,insideThread)>pad;
+    hasExteriorVertex(first,second)&&hasExteriorVertex(second,first)&&nearFaceDistance(first,second,pad,insideThread)>pad;
   })))return 0;
  }catch{/* Uncertain bounds or a failed surface query require a full solid test. */}
  finally{
@@ -120,18 +172,17 @@ export function coilMotionOverlap(a,b,insideThread){
 // phase by at most 1.60*asin(.026/3.7) < .012 mm, leaving room for both
 // native tolerances. Uncertified, contacting or more distant pairs always
 // use the full-solid query, including containment.
-export function coilNearContact(a,b,insideThread){
+export function coilNearContact(a,b,insideThread,cache){
  if(insideThread){
   const left=a.solids,right=b.solids,records=[];
   try{
-   const wrap=solid=>{const r=boundaryRecord(solid,false);records.push(r);return {...r,solid};};
-   const x=left.map(wrap),y=right.map(wrap);
+   const [x,y]=boundaryPairs(left,right,records,cache);
    let best=Infinity,verified=x.length>0&&y.length>0;
    for(const first of x)for(const second of y){
     const pad=MODEL_PRECISION.contact+first.tolerance+second.tolerance;
     if(apart(first.bounds,second.bounds,.026+pad))continue;
     if(!(pad<.002&&hasExteriorVertex(first,second)&&hasExteriorVertex(second,first))){verified=false;break;}
-    const distance=nearFaceDistance(first.solid,second.solid,pad,insideThread,.026+pad);
+    const distance=nearFaceDistance(first,second,pad,insideThread,.026+pad);
     if(!(distance>pad)){verified=false;break;}
     best=Math.min(best,distance);
    }

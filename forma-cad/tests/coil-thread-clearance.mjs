@@ -3,8 +3,8 @@ import fs from 'node:fs/promises';
 import * as R from 'replicad';
 import init from '../node_modules/replicad-opencascadejs/dist/replicad_single.js';
 import {makeCoilJoint,screwLidPose} from '../src/coil-joint.js';
-import {coilThreadGuard} from '../src/coil-thread-clearance.js';
-import {coilMotionContact,coilNearContact,coilOverlapVolume,coilMotionOverlap} from '../src/coil-collision.js';
+import {coilThreadGuard,coilSeatRegion} from '../src/coil-thread-clearance.js';
+import {coilBoundaryCache,coilMotionContact,coilNearContact,coilOverlapVolume,coilMotionOverlap} from '../src/coil-collision.js';
 import {detentReleaseMotion} from '../src/coil-detent.js';
 
 R.setOC(await init({wasmBinary:await fs.readFile('node_modules/replicad-opencascadejs/dist/replicad_single.wasm')}));
@@ -15,11 +15,27 @@ const settings={wire:2,pitch:4.1,turns:2,wall:4.2,bodyBoreWall:1.5,jointGap:.4,j
 try{
  for(const hand of ['右ねじ','左ねじ']){
   const {parts:[body,lid],analysis:q}=makeCoilJoint(base,{...settings,hand},null,{preview:true});
-  const release=detentReleaseMotion(body,q);
+  const release=detentReleaseMotion(body,q),cache=coilBoundaryCache();
+  cache.remember(body);cache.remember(release.fixed);
   try{
    assert.equal(q.motion.status,'pending');assert.equal(q.verifyMotion,true);
    const inside=coilThreadGuard(lid,q);
    assert.equal(typeof inside,'function',hand+' should support the optimized path');
+   assert.ok(inside.groove?.bounded,'the native groove has a bounded radius');
+   const reduced=coilSeatRegion(body,q,inside);
+   assert.ok(reduced,'the proven thread section should be omitted');
+   try{
+    for(const t of [0,-.01/q.pitch]){
+     const probe=screwLidPose(lid,q,t);
+     try{
+      const fast=coilOverlapVolume(reduced,probe),reference=coilOverlapVolume(body,probe);
+      assert.ok(Math.abs(fast-reference)<1e-7,hand+' seat '+t);
+      assert.equal(fast>.001,t<0);
+     }finally{probe.delete();}
+    }
+   }finally{reduced.delete();}
+   assert.equal(coilSeatRegion(body,q,null),null);
+   assert.equal(coilSeatRegion(body,{...q,autoFillet:true},inside),null);
    const faces=body.faces;
    try{
     const guarded=faces.filter(inside);
@@ -37,20 +53,20 @@ try{
    for(const [turns,deflection] of [[.001,.18907958984374998],[.01,1.6231250000000002],[.125,.46077148437500004],[.002,0],[.5,0]]){
     const a=deflection?release.at(deflection):body.clone(),b=screwLidPose(lid,q,turns);
     try{
-     const fast=coilNearContact(a,b,inside),full=coilMotionContact(a,b);
+     const fast=coilNearContact(a,b,inside,cache),full=coilMotionContact(a,b);
      for(const k of ['distance','overlap'])assert.ok(Math.abs(fast[k]-full[k])<1e-7,hand+' '+k+' at '+turns);
     }finally{a.delete();b.delete();}
    }
    for(const [turns,deflection,blocked] of [[.002,0,true],[.02,0,true],[.02,q.latchEngagement+.2,false],[.3,0,false],[.5,0,false]]){
     const a=deflection?release.at(deflection):body.clone(),b=screwLidPose(lid,q,turns);
     try{
-     const value=coilMotionOverlap(a,b,inside),reference=coilOverlapVolume(a,b);
+     const value=coilMotionOverlap(a,b,inside,cache),reference=coilOverlapVolume(a,b);
      assert.equal(reference>.001,blocked,hand+' expected overlap at '+turns);
      assert.ok(Math.abs(value-reference)<1e-7,hand+' native volume at '+turns+' and deflection '+deflection);
      console.log(hand,turns,deflection,reference);
     }finally{a.delete();b.delete();}
    }
-  }finally{release.delete();body.delete();lid.delete();}
+  }finally{cache.delete();release.delete();body.delete();lid.delete();}
  }
 }finally{base.delete();}
 console.log('PASS both thread directions, invalid envelopes, collision and separation with exact solid intersections');
