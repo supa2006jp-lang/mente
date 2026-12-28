@@ -44217,7 +44217,20 @@ test('photo assist: tracking moves the lens source with a shape but leaves the m
     await awaitActive('lens-marks-apply');assert.equal((await marks())[0].lensFollow,undefined);await done('lens-marks-apply');
     const verify=async()=>{
         const [a,b]=await marks();assert.equal(JSON.parse(a.lensFollow)[0],b.editId);
-        near(a.x,b.x,'x',.002);near(a.y,b.y,'y',.002);near(a.lensX,76);near(a.lensY,36);
+        // Saved positions are percentages. On a short photo even one 1/64 px
+        // layout increment can exceed .002%. Check both saved and visible centres.
+        const size=await run(()=>{
+            const layer=drawing.layer(),r=layer.getBoundingClientRect();
+            const [crop,source]=Array.from(layer.querySelectorAll('.shift-photo-compare-mark'),m=>m.getBoundingClientRect());
+            return {width:r.width,height:r.height,dx:(crop.left+crop.right-source.left-source.right)/2,
+                dy:(crop.top+crop.bottom-source.top-source.bottom)/2};
+        });
+        assert.ok(size.width>0&&size.height>0);
+        const tolerance=1/16; // CSS pixels
+        near((a.x-b.x)*size.width/100,0,'saved centre x (px)',tolerance);
+        near((a.y-b.y)*size.height/100,0,'saved centre y (px)',tolerance);
+        near(size.dx,0,'display centre x (px)',tolerance);near(size.dy,0,'display centre y (px)',tolerance);
+        near(a.lensX,76,'window x',.001);near(a.lensY,36,'window y',.001);
     };
     await verify();await choose(1);await key('ArrowRight',8);await settle();assert.ok((await marks())[1].x>43);await verify();
     await again();await verify();await choose(1);await key('ArrowDown',8);await settle();await verify();await undo();await verify();
