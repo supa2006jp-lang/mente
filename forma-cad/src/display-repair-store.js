@@ -191,7 +191,7 @@ export async function matchDisplayParts(entries,ticket,store=displayStore){
   if(hits)return {keys,hits,shapes,entries:entries.map(({featureIndex,outputIndex})=>[featureIndex,outputIndex])};
  },3000);
 }
-async function writeParts(plan,ticket,packed,store){
+async function writeParts(plan,ticket,packed,store,current){
  const {key,revision}=ticket,{keys,hits,shapes}=plan;
  const indices=new Map(packed.slots.map(([f,o,i])=>[f+':'+o,packed.meshes[i]]));
  const byKey=new Map();
@@ -205,6 +205,7 @@ async function writeParts(plan,ticket,packed,store){
  // second native repair of every body. Only the original needs a mesh row.
  const rows=[],clean=[],items=[...byKey];
  for(let i=0;i<items.length;i+=6){
+  if(!current())return false;
   await Promise.all(items.slice(i,i+6).map(async([key,mesh])=>{
    let saved=key;
    if(mesh){
@@ -213,17 +214,19 @@ async function writeParts(plan,ticket,packed,store){
      2*JSON.stringify([mesh.faceGroups,mesh.planarFaces]).length;
     const check=cached?.check||await partCheck(key,mesh);
     rows.push({key,bytes,data:{mesh,check},reused:!!cached});
+    if(!current())return;
     saved=await meshKey(shapes.get(key),savedPositions(mesh.vertices),mesh.triangles);
    }
    clean.push([saved,await partCheck(saved,null)]);
   }));
  }
- if(rows.some(row=>!row.data.check))return false;
+ if(!current()||rows.some(row=>!row.data.check))return false;
  const info=JSON.stringify([key,parts]);
  const data=rows.length?{parts,check:await fingerprint(info)}:{verified:key};
  rows.push({key,bytes:2*(info.length+JSON.stringify(clean).length)+512,data,clean});
- const saved=await store.writeMany(rows,revision);
- if(saved&&packed.meshes.length){
+ if(!current())return false;
+ const saved=await store.writeMany(rows,revision,current);
+ if(saved&&current()&&packed.meshes.length){
   const source=new Map(rows.filter(r=>r.data?.mesh).map(r=>[r.data.mesh,r]));
   packed.checks=packed.meshes.map(m=>source.get(m)?.data.check);
   packed.partKeys=packed.meshes.map(m=>source.get(m)?.key);
@@ -258,11 +261,11 @@ export async function prepareRepairTransfer(result,ticket,store=displayStore,pla
  packed.checked=result.checked;
  if(ticket&&result.warnings?.length===0){
   const {key,revision}=ticket;
-  await optionalStore(async()=>{
-   if(plan&&store.writeMany&&await writeParts(plan,ticket,packed,store))return;
-   if(!packed.slots.length)return;
+  await optionalStore(async current=>{
+   if(plan&&store.writeMany&&await writeParts(plan,ticket,packed,store,current))return;
+   if(!current()||!packed.slots.length)return;
    const {check,bytes}=await signature(key,packed);
-   if(check)await store.write(key,revision,{packed,check},bytes);
+   if(check&&current())await store.write(key,revision,{packed,check},bytes,current);
   },2500);
  }
  if(!packed.slots.length)return {...result,partCheck:!!plan};

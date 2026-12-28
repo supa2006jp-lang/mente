@@ -153,9 +153,9 @@ export async function cachedViewport(request,version,analyze,store=displayStore)
  if(state?.value)return {...state.value,reused:true};
  const value=await compute();
  if(state&&compatible(value,payload.warmOnly,payload.drawOnly)){
-  await optionalStore(async()=>{
+  await optionalStore(async current=>{
    const {key,bytes}=await digest([state.key,value]);
-   if(bytes<DISPLAY_BYTES/4)await store.write(state.key,state.revision,{check:key,value},bytes);
+   if(current()&&bytes<DISPLAY_BYTES/4)await store.write(state.key,state.revision,{check:key,value},bytes,current);
   });
  }
  return value;

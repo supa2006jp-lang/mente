@@ -25,7 +25,7 @@ self.onmessage=async({data:{id,spec}})=>{
   const {current,queue}=prepareDisplayJob(spec,restored);
   // Only the visible bodies go to disk. Prefixes never block presentation
   // or consume the browser's persistent budget.
-  const reuse=restored?'reused':disk&&await optionalStore(()=>disk.save(current))?'stored':null;
+  const reuse=restored?'reused':disk&&await optionalStore(active=>disk.save(current,active))?'stored':null;
   self.postMessage({id,result:{records:current,reuse}},legacyTransfers(current));
   sendCheckpoints(id,queue);
  }catch(error){self.postMessage({id,error:error.message||String(error)});}

@@ -40,7 +40,7 @@ export async function persistedJob(features,version,store=displayStore){
   });
   if(!missing.size){read.reused?.();return records;}
  }
- async function save(records){
+ async function save(records,active){
   const items=[];
   let bytes=0;
   const current=new Set(states.map(([,s])=>s.key));
@@ -57,7 +57,7 @@ export async function persistedJob(features,version,store=displayStore){
   }
   if(current.size||!items.length)return;
   const check=await signature(items);
-  return store.write(key,read.revision,{items,check},bytes);
+  if(!active||active())return store.write(key,read.revision,{items,check},bytes,active);
  }
  return {restore,save};
 }

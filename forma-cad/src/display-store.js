@@ -108,14 +108,17 @@ function readMany(keys,revision){
 
 // Reserve a complete file lookup and its constituent meshes as a unit. If
 // there isn't room, the caller can still save the ordinary packed file.
-async function writeMany(items,revision){
+async function writeMany(items,revision,current){
  const limits=await currentBudget(),batch=new Map(items.map(row=>[row.key,row]));
  const bytes=[...batch.values()].reduce((n,row)=>n+row.bytes,0);
  if(!(bytes>0&&bytes<=limits.bytes/2)||batch.size>limits.entries)return false;
  return transact('readwrite',({rows,usage,settings,done})=>{
-  if(!settings.enabled||settings.revision!==revision)return;
+  if(!settings.enabled||settings.revision!==revision||(current&&!current()))return;
   const all=usage.getAll();
   all.onsuccess=()=>{
+   // After the worker replies, its typed arrays may already be detached.
+   // Check before *any* eviction, usage update or synchronous structured clone.
+   if(current&&!current())return;
    const now=Date.now(),old=new Map(all.result.map(row=>[row.id,row]));
    const others=all.result.filter(row=>!batch.has(row.id));
    const keep=retainedDisplayRows(others,null,bytes,now,{...limits,entries:limits.entries-batch.size+1});
@@ -213,13 +216,14 @@ export const displayStore={
   const get=rows.get(key);
   get.onsuccess=()=>done({revision:settings.revision,data:get.result,reused:()=>reused(key,settings.revision)});
  }),
- write:async(key,revision,data,bytes)=>{
+ write:async(key,revision,data,bytes,current)=>{
   const limits=await currentBudget();
   if(!(bytes>0&&bytes<=limits.bytes/2))return;
   return transact('readwrite',({rows,usage,settings,done})=>{
-   if(!settings.enabled||settings.revision!==revision)return;
+   if(!settings.enabled||settings.revision!==revision||(current&&!current()))return;
    const all=usage.getAll();
    all.onsuccess=()=>{
+    if(current&&!current())return;
     const time=Date.now(),keep=retainedDisplayRows(all.result,key,bytes,time,limits);
     for(const old of all.result){
      if(old.id!==key&&!keep.has(old.id)){usage.delete(old.id);rows.delete(old.id);}
@@ -231,10 +235,12 @@ export const displayStore={
  }
 };
 export async function optionalStore(work,ms=300){
- let timer;
- try{return await Promise.race([work(),new Promise(resolve=>{timer=setTimeout(resolve,ms);})]);}
+ // A timeout does not cancel an in-flight IndexedDB request. Let writers
+ // check ownership again from inside the transaction, without copying buffers.
+ let timer,active=true;
+ try{return await Promise.race([work(()=>active),new Promise(resolve=>{timer=setTimeout(resolve,ms);})]);}
  catch{return undefined;}
- finally{clearTimeout(timer);}
+ finally{active=false;clearTimeout(timer);}
 }
 export async function fingerprint(value){
  const input=typeof value==='string'?new TextEncoder().encode(value):value;
