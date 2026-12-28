@@ -119,7 +119,7 @@ import {makeTSlotFrame} from './t-slot-frame-cad.js';
 import {measureFrameBox,measureFrameGeometry} from './t-slot-frame.js';
 import {compactPlacementBrep,placedCadMesh,rememberPlacementMesh,rigidMove} from './placement-mesh.js';
 import {cadPlanarFaceIds} from './cad-topology.js';
-import {acceptCoilMesh,placeCoilMesh,rememberCoilMesh} from './coil-display.js';
+import {acceptCoilMesh,placeCoilMesh,rememberCoilMesh,checkedCoilMesh} from './coil-display.js';
 import {printSupportExportMesh} from './print-support-export-mesh.js';
 import {createPrintSupportCache} from './print-support-cache.js';
 import {contactRoleSettings} from './print-support-contact-settings.js';
@@ -919,7 +919,7 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
  // Reuse only a detached display snapshot of this closed pair and pose.
  // Refresh findings, source colour and operation metadata in this job.
  const previous=coilSlot?.display;
- const mesh=previous?structuredClone(previous.mesh):prepared?.mesh||placed||measurePhase('display',()=>displayMesh?meshBrep(displayBrep=serializeCadShape(shape),displayMesh):(['reinforcementRibSupport','reinforcementRibCoupon'].includes(spec.type)?reinforcementRibMesh:['extrusion','mirror'].includes(spec.type)?verifiedCadMesh:cadMesh)(shape,{tolerance:imageRelief?({draft:.08,standard:.05,fine:.025}[rasterSpec.rasterSettings?.quality||'standard']):.08,angularTolerance:imageRelief?1.2:.15}));if(imageRelief){mesh.vertices=mesh.vertices.map(v=>Math.round(v*1e5)/1e5);mesh.normals=mesh.normals.map(v=>Math.round(v*1e5)/1e5);}if(!mesh.triangles.length)throw Error('立体が空です');if(imageRelief)R.getOC().BRepTools.Clean(shape.wrapped,true);if(spec.type==='printSupport')onProgress?.({stage:'サポートのソリッドを検査しています'});const report=measurePhase('inspection',()=>inspectOperationHealth(shape,{id,before:bodies.get(sourceId||id),bodies,spec,coilSlot,budget:inspectionBudget||(inspectionBudget=healthBudget())}));if(!report.valid||report.findings.some(f=>f.code==='unexpected-volume'))throw invalidResultError(report);analysis={...analysis,geometryHealth:{version:MODEL_PRECISION.version,rows:[...(analysis?.geometryHealth?.rows||[]),report]}};if(spec.type==='printSupport')onProgress?.({stage:'サポートの保存データを作成しています'});const brep=previous?.brep||prepared?.brep||displayBrep||measurePhase('save',()=>placed?compactPlacementBrep(shape.serialize()):serializeCadShape(shape));const token=rememberBody(brep,shape);
+ const mesh=previous?structuredClone(previous.mesh):prepared?.mesh||placed||measurePhase('display',()=>displayMesh?meshBrep(displayBrep=serializeCadShape(shape),displayMesh):coilSlot?checkedCoilMesh(shape,id!==spec.target):(['reinforcementRibSupport','reinforcementRibCoupon'].includes(spec.type)?reinforcementRibMesh:['extrusion','mirror'].includes(spec.type)?verifiedCadMesh:cadMesh)(shape,{tolerance:imageRelief?({draft:.08,standard:.05,fine:.025}[rasterSpec.rasterSettings?.quality||'standard']):.08,angularTolerance:imageRelief?1.2:.15}));if(imageRelief){mesh.vertices=mesh.vertices.map(v=>Math.round(v*1e5)/1e5);mesh.normals=mesh.normals.map(v=>Math.round(v*1e5)/1e5);}if(!mesh.triangles.length)throw Error('立体が空です');if(imageRelief)R.getOC().BRepTools.Clean(shape.wrapped,true);if(spec.type==='printSupport')onProgress?.({stage:'サポートのソリッドを検査しています'});const report=measurePhase('inspection',()=>inspectOperationHealth(shape,{id,before:bodies.get(sourceId||id),bodies,spec,coilSlot,budget:inspectionBudget||(inspectionBudget=healthBudget())}));if(!report.valid||report.findings.some(f=>f.code==='unexpected-volume'))throw invalidResultError(report);analysis={...analysis,geometryHealth:{version:MODEL_PRECISION.version,rows:[...(analysis?.geometryHealth?.rows||[]),report]}};if(spec.type==='printSupport')onProgress?.({stage:'サポートの保存データを作成しています'});const brep=previous?.brep||prepared?.brep||displayBrep||measurePhase('save',()=>placed?compactPlacementBrep(shape.serialize()):serializeCadShape(shape));const token=rememberBody(brep,shape);
  if(!displayMesh&&!imageRelief&&spec.type==='extrusion')rememberPlacementMesh(token,shape,mesh);
  if(coilSlot&&!displayMesh&&!imageRelief){
   if(previous)onProgress?.({stage:'プレビューの表示データを再利用しています',reusedDisplay:id});
@@ -1255,8 +1255,15 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
    const placedTemplate=(shape,i)=>{
     if(displaySlots[i].display||!templates.items[i])return;
     const mesh=placeCoilMesh(shape,templates.items[i],matrices[i]);
-    if(!mesh){templates.items[i]=null;return;}
-    onProgress?.({stage:'表示位置を更新しました',transformedCoilMesh:i===0?'body':'lid',
+    if(!mesh){
+     if(templates.from?.[i]==='archive')templates.repair=true;
+     templates.items[i]=null;
+     if(templates.from)templates.from[i]=null;
+     return;
+    }
+    const from=templates.from?.[i];
+    onProgress?.({stage:from?(i?'蓋':'本体')+'の表示データを再利用しています':'表示位置を更新しました',transformedCoilMesh:i===0?'body':'lid',
+     ...(from?{reusedCoilMesh:i?'lid':'body',coilMeshSource:from}:{}),
      ...(i===1&&templates.parallel?{parallelCoilMesh:true}:{})});
     return {mesh};
    };
@@ -1267,7 +1274,13 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
    const ready=parts.map(placedTemplate);
    const emitSide=i=>{
     const mesh=emit(i===0?p.target:p.id+'-lid',parts[i],undefined,undefined,undefined,displaySlots[i],ready[i]);
-    if(!templates.items[i]&&mesh)templates.items[i]=rememberCoilMesh(parts[i],mesh,matrices[i]);
+    const target=templates.targets?.[i];
+    if(!templates.items[i]&&mesh){
+     templates.items[i]=rememberCoilMesh(parts[i],mesh,matrices[i]);
+     if(target?.part)target.dirty=true;
+     else templates.repair=true;
+    }
+    if(target)target.mesh=templates.items[i];
    };
    let emitted=false;
    const body=()=>{if(!emitted){emitSide(0);emitted=true;}};

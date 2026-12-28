@@ -1,3 +1,4 @@
+import {exchangeMotionInputs} from './coil-motion-inputs.js';
 import init from '../node_modules/replicad-opencascadejs/dist/replicad_single.js';
 import * as R from 'replicad';
 import {createCoilMotionChecker} from './coil-motion.js';
@@ -6,7 +7,7 @@ import {checkLatchSteps} from './coil-latch.js';
 import {finishCadSteps} from './cad-steps.js';
 import {meshCoilLid,earlyCoilMesh} from './coil-display.js';
 import {buildCoilLid} from './coil-parts.js';
-let body,lid,checker,slot,seating,warm,initialized=false;
+let body,lid,checker,slot,seating,warm,angles,initialized=false;
 let ready;
 function prepare(){
  return ready??=initialize().catch(e=>{ready=null;throw e;});
@@ -17,7 +18,7 @@ async function initialize(){
  R.setOC(await init({wasmBinary:await response.arrayBuffer()}));initialized=true;
 }
 function clear(){
- checker?.delete();body?.delete();lid?.delete();checker=body=lid=slot=seating=warm=undefined;
+ checker?.delete();body?.delete();lid?.delete();checker=body=lid=slot=seating=warm=angles=undefined;
 }
 // A cold warm-up may be awaiting WASM when init or clear arrives. Process
 // requests in order so those messages can never race the native objects.
@@ -27,6 +28,18 @@ async function handle(data){
  if(data.type==='prime'){prepare().catch(()=>{});return;}
  try{
   if(data.type==='clear'){clear();return;}
+  if(data.type==='warmAngle'){
+   if(!warm||warm.sequence!==data.key||!checker||!data.sample||angles.size>=3)return;
+   try{
+    const check=checker.check(data.sample);
+    angles.set(data.sample.turns,check);
+   }catch(error){
+    // A speculative calculation can never approve or reject an edit.
+    // Retry the normal check with the final validated table.
+    if(error instanceof WebAssembly.RuntimeError)throw error;
+   }
+   return;
+  }
   if(warm&&data.type!=='init'&&data.type!=='lockRange')clear();
   if(data.type==='warmGeometry'){
    if(checker)return;
@@ -34,9 +47,15 @@ async function handle(data){
     if(!initialized)await prepare();
     body=R.deserializeShape(data.body).asShape3D();lid=R.deserializeShape(data.lid).asShape3D();
     checker=createCoilMotionChecker(body,lid,data.q);
-    const seat=data.seat&&checker.primeSeat(data.seat);
+    const exchange=exchangeMotionInputs(checker,data.inputs);
+    // The producer already owns the envelope. It can check the rim while
+    // another solver removes the moving arm from the fixed body.
+    let seat;
+    try{if(data.seat&&data.inputs?.out.clearance)seat=checker.primeSeat(data.seat);}
+    finally{await exchange;}
+    if(data.seat&&!seat)seat=checker.primeSeat(data.seat);
     if(!data.seat)checker.prime();
-    warm={body:data.body,lid:data.lid,key:JSON.stringify(data.q),seat};
+    angles=new Map();warm={sequence:data.key,body:data.body,lid:data.lid,key:JSON.stringify(data.q),seat};
    }catch{clear();}
    return;
   }
@@ -66,7 +85,7 @@ async function handle(data){
    const pendingMesh=!data.q.autoFillet&&result.brep.length<=4*1024*1024;
    self.postMessage({type:'lid',...result,pendingMesh});
    if(!pendingMesh)return;
-   const mesh=earlyCoilMesh(result.brep);
+   const mesh=earlyCoilMesh(result.brep,true);
    const buffers=mesh?[mesh.vertices.buffer,mesh.normals.buffer,mesh.triangles.buffer]:[];
    self.postMessage({type:'lidMesh',mesh},[...new Set(buffers)]);return;
   }
@@ -80,11 +99,14 @@ async function handle(data){
     body=R.deserializeShape(data.body).asShape3D();lid=R.deserializeShape(data.lid).asShape3D();
     checker=createCoilMotionChecker(body,lid,data.q);
    }
+   await exchangeMotionInputs(checker,data.inputs);
    const primedSeat=primed&&warm.seat;
    slot=data.slot;seating=data.seating;warm=undefined;
-   self.postMessage({slot,ready:true,primed,primedSeat});
+   self.postMessage({slot,ready:true,primed,primedSeat,primedAngles:angles?[...angles.keys()]:[],reused:checker.reused});
   }else if(data.type==='sample'&&checker&&data.slot===slot&&Number.isInteger(data.index)){
-   self.postMessage({slot,index:data.index,check:checker.check(data.sample,seating)});
+   const old=angles?.get(data.sample.turns);
+   const early=!!old&&!data.sample.probeSeat&&old.deflection===data.sample.deflection;
+   self.postMessage({slot,index:data.index,early,check:early?old:checker.check(data.sample,seating)});
   }else throw Error('開閉の検査要求が一致しません');
  }catch(error){
   self.postMessage({slot:data.slot,error:typeof error==='number'?'開閉の形状計算に失敗しました':error.message||String(error),infrastructure:!initialized});

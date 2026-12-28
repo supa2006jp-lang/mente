@@ -1,4 +1,4 @@
-// Only closed, local, unfilleted solids. No model, file name, colours,
+// Closed local solids, optional fillet variants and display arrays. No model, file name, colours,
 // placement, inspection results, or user history are stored here.
 const limit=6,maxChars=2*1024*1024,storeName='pairs';
 export const coilArchiveName='forma-cad-coil-pairs-v1';
@@ -21,7 +21,7 @@ export function hasCoilArchive(){
  try{return !!(globalThis.indexedDB&&globalThis.crypto?.subtle);}catch{return false;}
 }
 async function fingerprint(text){
- const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));
+ const bytes=await crypto.subtle.digest('SHA-256',typeof text==='string'?new TextEncoder().encode(text):text);
  return Array.from(new Uint8Array(bytes),b=>b.toString(16).padStart(2,'0')).join('');
 }
 function access(mode,run){
@@ -83,17 +83,50 @@ function putRecords(store,set,rows){
   cursor.continue();
  };
 }
-export async function saveCoilSides(signature,parts){
+// This checksum binds immutable display data to the exact side BREP from
+// the same row. Failure or a future mesh revision invalidates only the mesh.
+// Face ordinals are remapped and checked against native topology on placement.
+const meshVersion='coil-display:2:paired-edges';
+async function displaySum(sum,mesh){
+ if(!mesh)return null;
+ const {vertices:v,normals:n,triangles:t,types,faceGroups}=mesh;
+ if(!(v instanceof Float64Array&&n instanceof Float32Array&&t instanceof Uint32Array&&
+  v.length&&t.length&&v.length%3===0&&n.length===v.length&&t.length%3===0&&
+  v.length+t.length<750000&&[v,n,t].every(a=>a.byteOffset===0&&a.byteLength===a.buffer.byteLength)&&
+  Array.isArray(types)&&types.length>0&&types.length<4096&&Array.isArray(faceGroups)&&
+  faceGroups.length>0&&faceGroups.length<=8192))return null;
+ const hashes=await Promise.all([v,n,t].map(fingerprint));
+ return fingerprint(JSON.stringify([meshVersion,sum,types,faceGroups,...hashes]));
+}
+// One optional rounded variant per side. Tie the applied radii, native
+// shape and edge counts to the base solid, and validate the mesh separately.
+async function roundedRecord(sum,finish,read=false){
+ if(!finish)return null;
+ const {key,part,verticalEdges,capEdges,mesh}=finish;
+ if(typeof key!=='string'||key.length>160||typeof part!=='string'||part.length<=32||part.length>maxChars||
+   ![verticalEdges,capEdges].every(n=>Number.isInteger(n)&&n>=0&&n<=4096))return null;
+ const digest=await fingerprint(JSON.stringify(['coil-rounded:1',sum,key,part,verticalEdges,capEdges]));
+ if(read&&finish.digest!==digest)return null;
+ const meshSum=await displaySum(digest,mesh).catch(()=>null);
+ return {key,part,verticalEdges,capEdges,digest,...(meshSum&&(!read||meshSum===finish.meshSum)?{mesh,meshSum}:{})};
+}
+export async function saveCoilSides(signature,parts,meshes,finishes){
  if(!hasCoilArchive()||!acceptable(parts))return false;
  try{
   const keys=await sideKeys(signature);
-  const rows=await Promise.all(keys.map(async(key,i)=>({
-   key,part:parts[i],sum:await fingerprint(JSON.stringify([key,parts[i]]))
-  })));
-  return !!await access('readwrite',(store,set)=>putRecords(store,set,rows));
+  const rows=await Promise.all(keys.map(async(key,i)=>{
+   const part=parts[i],sum=await fingerprint(JSON.stringify([key,part]));
+   const mesh=meshes?.[i],meshSum=await displaySum(sum,mesh).catch(()=>null);
+   const finish=await roundedRecord(sum,finishes?.[i]).catch(()=>null);
+   return {key,part,sum,...(meshSum?{mesh,meshSum}:{}),...(finish?{finish}:{})};
+  }));
+  if(await access('readwrite',(store,set)=>putRecords(store,set,rows)))return true;
+  if(!rows.some(r=>r.mesh||r.finish))return false;
+  // Even when quota cannot accommodate tessellations keep the native pair.
+  return !!await access('readwrite',(store,set)=>putRecords(store,set,rows.map(({key,part,sum})=>({key,part,sum}))));
  }catch{return false;}
 }
-export async function loadCoilSides(signature,wanted=[true,true]){
+export async function loadCoilSides(signature,wanted=[true,true],withMeshes=false){
  if(!hasCoilArchive()||!wanted.some(Boolean))return null;
  try{
   const [keys,legacy]=await Promise.all([sideKeys(signature),pairKey(signature)]);
@@ -111,10 +144,22 @@ export async function loadCoilSides(signature,wanted=[true,true]){
    if(!wanted[i]||entry?.key!==key||typeof part!=='string'||part.length<=32||part.length>maxChars)return null;
    return entry.sum===await fingerprint(JSON.stringify([key,part]))?part:null;
   }));
+  // A legacy solid may recover a damaged row, but never its display.
+  const trusted=parts.map(Boolean);
   const old=found[2];
   if(old?.key===legacy&&acceptable(old.parts)&&old.sum===await fingerprint(JSON.stringify([legacy,...old.parts])))
    for(let i=0;i<2;i++)if(wanted[i]&&!parts[i])parts[i]=old.parts[i];
-  return parts.some(Boolean)?parts:null;
+  if(!parts.some(Boolean))return null;
+  if(!withMeshes)return parts;
+  const meshes=await Promise.all(parts.map(async(part,i)=>{
+   const entry=found[i];
+   if(!trusted[i]||!part||entry?.part!==part||!entry.meshSum||!entry.mesh||entry.key!==keys[i])return null;
+   const check=await displaySum(entry.sum,entry.mesh).catch(()=>null);
+   return check&&check===entry.meshSum?entry.mesh:null;
+  }));
+  const finishes=await Promise.all(parts.map((_,i)=>trusted[i]?
+   roundedRecord(found[i].sum,found[i].finish,true).catch(()=>null):null));
+  return {parts,meshes,finishes};
  }catch{return null;}
 }
 

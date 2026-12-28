@@ -1,6 +1,6 @@
 import * as R from 'replicad';
 import {coilOverlapVolume} from './coil-collision.js';
-import {cutCoilTools} from './coil-lock-machining.js';
+import {cutCoilTools,disposeLockTools} from './coil-lock-machining.js';
 
 // Preserve the original 14-step dyadic grid and native volume tolerance.
 // Nearby poses often lie on the same plateau, or on a smooth ramp. Accept
@@ -137,7 +137,6 @@ export function* checkFixationSteps(q,shapes,onProgress,stopProbeDegrees,range){
   return completeFixation(q,d,checks,tighteningOverlap,ridge);
  }finally{
   receiver?.delete();
-  for(const k of ['arm','stop','channel','pocket','stopPocket'])shapes[k].delete();
-  shapes.cuts.forEach(shape=>shape.delete());
+  disposeLockTools(shapes);
  }
 }

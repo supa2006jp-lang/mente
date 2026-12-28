@@ -4579,7 +4579,7 @@ function organizeCoilJointSettings(){
  const result=$('coil-joint-result'),calculation=document.createElement('details');calculation.id='coil-calculation-details';calculation.className='coil-settings-fold';calculation.innerHTML='<summary>計算結果の詳細</summary><label class="coil-joint-check"><input type="checkbox" id="cad-verifyMotion"> ロックなしでも開閉の干渉を検査する</label><p id="coil-calculation-text"></p>';parent.append(result,calculation,help);
  if(hasCoilArchive()){
   const note=document.createElement('p'),clear=document.createElement('button');
-  note.textContent='確定した本体と蓋をこのブラウザーにそれぞれ最大6件保存し、寸法が同じ側だけでも再利用します。図面や検査結果は含みません。';
+  note.textContent='確定した本体と蓋の形状・表示データを、このブラウザーに各6件まで保存します。寸法が同じ側だけでも再利用できます。図面や検査結果は保存しません。';
   clear.type='button';clear.id='coil-cache-clear';clear.textContent='保存した接合部のキャッシュを消去';
   clear.onclick=async()=>{
    clear.disabled=true;

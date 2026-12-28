@@ -6,7 +6,7 @@ import {resolveCoilJoint} from '../src/coil-joint.js';
 import {coilPairSignature} from '../src/coil-parts.js';
 import {detentDimensions} from '../src/coil-detent.js';
 import {fixationTurns} from '../src/coil-fixation-checks.js';
-import {fixationSignature,fixationRanges,combineFixation,startFixation,pendingFixation,readFixation,cancelFixation} from '../src/coil-fixation-jobs.js';
+import {fixationSignature,fixationRanges,combineFixation,startFixation,pendingFixation,readFixation,cancelFixation,observeFixation} from '../src/coil-fixation-jobs.js';
 import {parallelCoilMotion} from '../src/coil-motion-pool.js';
 import {primeCoilMotion,runCoilTask,takeEngine,releaseEngine,motionBreps,parallelCoilParts,parallelCoilDisplay} from '../src/coil-engines.js';
 import {packCoilPair,hasCoilArchive,saveCoilPair,loadCoilPair,clearCoilArchive} from '../src/coil-archive.js';
@@ -86,6 +86,26 @@ test('cancelled jobs and invalid worker reports do not produce reusable clearanc
  startFixation(input,4,null,async()=>null);
  assert.equal(await pendingFixation(input),null);
  assert.equal(readFixation(input.q,input.dimensions),null);
+});
+test('solved angles stream early but a bad last range cannot approve an incomplete lock',async()=>{
+ const dims={...d,e:d.e+.017},request={q,dimensions:dims},pages=[],resolvers=[];
+ const run=(_, {range})=>new Promise(resolve=>{
+  resolvers.push(bad=>{
+   const page=answers(range);
+   if(bad)page.checks.at(-1).releasedOverlap=.01;
+   resolve(page);
+  });
+ });
+ startFixation(request,6,null,run);
+ const result=pendingFixation(request);
+ resolvers.shift()(false);await Promise.resolve();
+ observeFixation(q,dims,(checks,partial)=>pages.push([checks[0].turns,partial]));
+ assert.deepEqual(pages,[[0,true]]);
+ assert.equal(readFixation(q,dims),null);
+ while(resolvers.length){resolvers.shift()(resolvers.length===0);await Promise.resolve();}
+ assert.equal(await result,null);
+ assert.equal(readFixation(q,dims),null);
+ assert.ok(pages.length>1&&pages.every(([,partial])=>partial));
 });
 test('closed geometry key excludes placement but includes shape changes and lock dimensions',()=>{
  const key=coilPairSignature(q);
@@ -212,6 +232,32 @@ test('motion priming queues behind an unfinished angle job and survives its repl
   assert.equal(motionBreps({...task,lid:{serialize:()=>'another-lid'}}).lid,'another-lid');
   reused.terminate();
  }finally{
+  if(previous===undefined)delete globalThis.Worker;
+  else globalThis.Worker=previous;
+ }
+});
+
+test('two seat probes and early angles queue separately while lock ranges are still running',async()=>{
+ const previous=globalThis.Worker,workers=[],slots=[1,2,3],jobs=[];
+ try{
+  globalThis.Worker=class extends EventTarget{
+   constructor(){super();this.sent=[];workers.push(this);}
+   postMessage(message){this.sent.push(message);}
+   terminate(){this.stopped=true;}
+  };
+  const task={body:{serialize:()=>'same-body'},lid:{serialize:()=>'same-lid'},q:{...q,rimSeat:true}};
+  for(const slot of slots)jobs.push(runCoilTask(slot,{type:'lockRange',q,range:{from:0,to:4}}));
+  let next;
+  assert.equal(primeCoilMotion(task,4,callback=>{next=callback;}),true);
+  assert.deepEqual(workers.map(w=>w.sent[1].seat),['closed','tightening',null]);
+  assert.equal(next([{turns:0,deflection:0},{turns:.01,deflection:.1}],true),1);
+  assert.equal(next([{turns:.01,deflection:.1}],true),0);
+  assert.deepEqual(workers.map(w=>w.sent.length),[2,2,3]);
+  assert.equal(workers[2].sent[2].type,'warmAngle');
+ }finally{
+  for(const worker of workers)worker.onmessage?.({data:{ticket:worker.sent[0].ticket,result:answers({from:0,to:4})}});
+  await Promise.all(jobs);
+  for(const slot of slots)takeEngine(slot).terminate();
   if(previous===undefined)delete globalThis.Worker;
   else globalThis.Worker=previous;
  }

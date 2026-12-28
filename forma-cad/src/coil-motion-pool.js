@@ -1,6 +1,7 @@
+import {previousInputs,inputTransfers,prepareMotionInputs} from './coil-motion-inputs.js';
 import {loadCoilSides,saveCoilSides} from './coil-archive.js';
-import {startFixation,pendingFixation} from './coil-fixation-jobs.js';
-import {motionBreps,coilSeatJob,primeCoilMotion,parallelCoilDisplay,parallelCoilParts,takeEngine,releaseEngine} from './coil-engines.js';
+import {startFixation,pendingFixation,observeFixation} from './coil-fixation-jobs.js';
+import {coilCheckpoint,motionBreps,coilSeatJob,coilAngleJobs,primeCoilMotion,parallelCoilDisplay,parallelCoilParts,takeEngine,releaseEngine} from './coil-engines.js';
 import {cancelledCadJob} from './cad-steps.js';
 import {assetUrl} from './asset-url.js';
 const infrastructureError=message=>Object.assign(Error(message),{coilWorkerUnavailable:true});
@@ -13,6 +14,20 @@ export function coilMotionWorkerCount(q,{cores=globalThis.navigator?.hardwareCon
  return cores>=8&&memory>=8?4:2;
 }
 
+// Initial WASM loading belongs to the worker, not to the first set of
+// dimensions. A superseding request should inherit the same startup.
+export async function waitForCoilEngine(startup,signal){
+ if(!signal)return startup;
+ if(signal.aborted)throw cancelledCadJob();
+ let cancel;
+ const interrupted=new Promise((_,reject)=>{
+  cancel=()=>reject(cancelledCadJob());
+  signal.addEventListener('abort',cancel,{once:true});
+ });
+ try{return await Promise.race([startup,interrupted]);}
+ finally{signal.removeEventListener('abort',cancel);}
+}
+
 export async function finishCoilSteps(steps,onProgress,{advance=(method,value)=>steps[method](value),parallel=parallelCoilMotion,parts=parallelCoilParts,signal}={}){
  let method='next',value;
  try{
@@ -20,14 +35,21 @@ export async function finishCoilSteps(steps,onProgress,{advance=(method,value)=>
    if(signal?.aborted)throw cancelledCadJob();
    const step=advance(method,value);if(step.done)return step.value;
    method='next';value=undefined;
-   if(step.value?.type==='coilArchiveRead'){
-    value=await loadCoilSides(step.value.key,step.value.wanted);
+   if(step.value?.type==='coilCheckpoint'){
+    await coilCheckpoint(signal);
+   }else if(step.value?.type==='coilArchiveRead'){
+    value=await loadCoilSides(step.value.key,step.value.wanted,true);
    }else if(step.value?.type==='coilArchiveWrite'){
-    value=await saveCoilSides(step.value.key,step.value.parts);
+    value=await saveCoilSides(step.value.key,step.value.parts,step.value.meshes,step.value.finishes);
    }else if(step.value?.type==='coilBegin'){
     startFixation(step.value,coilMotionWorkerCount(step.value.q),onProgress);
    }else if(step.value?.type==='coilWarm'){
-    if(primeCoilMotion(step.value,coilMotionWorkerCount(step.value.q)))
+    const {q,dimensions}=step.value;
+    const subscribe=send=>observeFixation(q,dimensions,(checks,partial)=>{
+     const count=send(checks,partial);
+     if(count)onProgress?.({stage:'たわみが分かった位置から開閉を確認しています',earlyCoilAngles:count,partialRelease:partial});
+    });
+    if(primeCoilMotion(step.value,coilMotionWorkerCount(q),subscribe))
      onProgress?.({stage:'プレビューと並行して閉じた位置を検査しています',earlyCoilSeat:true});
    }else if(step.value?.type==='coilRelease'){
     value=await pendingFixation(step.value,signal,onProgress);
@@ -54,6 +76,10 @@ export async function parallelCoilMotion(task,onProgress,{count=coilMotionWorker
   const extended=task.q.jointLatch&&task.samples.length>=24&&size<=2*1024*1024;
   const capacity=Math.min(size>4*1024*1024?2:extended?6:4,Math.floor(count),task.samples.length);
   const url=assetUrl('coil-motion-worker.js');
+  const canShare=!factory&&typeof WorkerGlobalScope!=='undefined'&&extended;
+  if(signal?.aborted)throw cancelledCadJob();
+  const join=canShare?previousInputs(pair,task.q):null;
+  const group=canShare&&!join?prepareMotionInputs(pair,task.q,capacity):[];
   return await new Promise((resolve,reject)=>{
    const checks=new Array(task.samples.length),idle=[],prepared=new Set();
    const queue=task.preparation?[]:task.samples.map((_,i)=>i);
@@ -98,11 +124,14 @@ export async function parallelCoilMotion(task,onProgress,{count=coilMotionWorker
    for(let slot=0;slot<capacity&&!settled;slot++){
     let worker,pending=-1,ready=false;
     try{worker=factory?factory(url,slot):takeEngine(slot);workers.push(worker);}catch(error){fail(infrastructureError(error.message));break;}
-    const seat=coilSeatJob(worker,pair);
+    const seat=coilSeatJob(worker,pair),angles=coilAngleJobs(worker,pair);
+    if(angles)task.samples.forEach((sample,i)=>{
+     if(angles.has(sample.turns))reserved.set(i,slot);
+    });
     if(seat)task.samples.forEach((sample,i)=>{
      if((sample.turns===0&&seat!=='tightening')||(sample.probeSeat&&seat!=='closed'))reserved.set(i,slot);
     });
-    const send=data=>{try{worker.postMessage(data);}catch(error){fail(infrastructureError(error.message));}};
+    const send=data=>{try{worker.postMessage(data,inputTransfers(data.inputs));}catch(error){fail(infrastructureError(error.message));}};
     // Faster engines take the next pose instead of waiting for a fixed batch.
     // Shapes and release geometry are reused for this job only.
     const takeNext=()=>{
@@ -117,10 +146,15 @@ export async function parallelCoilMotion(task,onProgress,{count=coilMotionWorker
      if(data?.slot!==slot){fail(Error('開閉の検査結果が一致しません'));return;}
      if(data.error){fail(data.infrastructure?infrastructureError(data.error):Error(data.error));return;}
      if(data.ready===true&&!ready){
+      if(data.reused?.clearance||data.reused?.fixed)onProgress?.({stage:'同じ接合部の検査用形状を再利用しています',sharedCoilInputs:data.reused});
       if(data.primed)onProgress?.({stage:'開閉検査の準備を再利用しています',primedCoilMotion:true});
+      if(angles)for(const [i,owner] of reserved){
+       const turns=task.samples[i].turns;
+       if(owner===slot&&angles.has(turns)&&!data.primedAngles?.includes(turns))reserved.delete(i);
+      }
       if(seat){
        // A cold or mismatching worker must release its reservations.
-       for(const [i,owner] of reserved)if(owner===slot&&(!data.primedSeat||
+       for(const [i,owner] of reserved)if(owner===slot&&!angles?.has(task.samples[i].turns)&&(!data.primedSeat||
         (data.primedSeat==='closed'&&task.samples[i].turns!==0)))reserved.delete(i);
        if(data.primedSeat)onProgress?.({stage:data.primedSeat==='tightening'?'締め止めの検査結果を再利用しています':'閉じた位置の干渉量を再利用しています',primedSeat:true});
       }
@@ -128,10 +162,17 @@ export async function parallelCoilMotion(task,onProgress,{count=coilMotionWorker
      }
      if(!ready||pending<0||data.index!==pending||!data.check){fail(Error('開閉の検査結果が不足、または一致していません'));return;}
      checks[pending]=data.check;pending=-1;done++;
+     if(data.early)onProgress?.({stage:'先に検査した開閉位置を確認しました',reusedCoilAngle:data.check.turns});
      onProgress?.({stage:'開閉の干渉を確認しています',current:done,total:task.samples.length});
      if(done===task.samples.length)finish();else takeNext();
     };
-    send({type:'init',slot,body,lid,q:task.q,seating:task.seating});
+    const inputs=join&&!angles?join():group[slot];
+    send({type:'init',slot,body,lid,q:task.q,seating:task.seating,inputs});
+   }
+   // Queue solved deflections, then check the actual receiver in parallel
+   // with solver initialization. Unsolved positions still use prepareNext.
+   if(preparing&&task.readyRelease&&!started&&!settled){
+    started=true;prepareTimer=setTimeout(prepareNext,0);
    }
   });
  }catch(error){if(error.coilWorkerUnavailable)return undefined;throw error;}

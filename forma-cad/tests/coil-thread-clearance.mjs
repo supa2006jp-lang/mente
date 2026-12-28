@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import * as R from 'replicad';
 import init from '../node_modules/replicad-opencascadejs/dist/replicad_single.js';
 import {makeCoilJoint,screwLidPose} from '../src/coil-joint.js';
-import {coilThreadGuard,coilSeatRegion} from '../src/coil-thread-clearance.js';
+import {coilThreadGuard,coilSeatRegion,restoreThreadGuard} from '../src/coil-thread-clearance.js';
 import {coilBoundaryCache,coilMotionContact,coilNearContact,coilOverlapVolume,coilMotionOverlap} from '../src/coil-collision.js';
 import {detentReleaseMotion} from '../src/coil-detent.js';
 
@@ -22,6 +22,15 @@ try{
    const inside=coilThreadGuard(lid,q);
    assert.equal(typeof inside,'function',hand+' should support the optimized path');
    assert.ok(inside.groove?.bounded,'the native groove has a bounded radius');
+   const wire=structuredClone(inside.envelope);
+   const shared=restoreThreadGuard(lid,q,wire);
+   assert.equal(typeof shared,'function');
+   const walls=body.faces;
+   try{assert.deepEqual(walls.map(shared),walls.map(inside));}
+   finally{walls.forEach(f=>f.delete());}
+   assert.equal(restoreThreadGuard(lid,{...q,leftHand:!q.leftHand},wire),null);
+   assert.equal(restoreThreadGuard(lid,q,{...wire,types:wire.types.slice(1)}),null);
+   assert.equal(restoreThreadGuard(lid,q,{...wire,groove:{...wire.groove,radius:0}}),null);
    const reduced=coilSeatRegion(body,q,inside);
    assert.ok(reduced,'the proven thread section should be omitted');
    try{

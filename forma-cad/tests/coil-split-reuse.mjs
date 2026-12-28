@@ -20,7 +20,9 @@ try{
    const result=makeCoilJoint(square,p,e=>progress.push(e),{preview:true});
    const ms=Math.round(performance.now()-start);
    const cold=await import('../src/coil-parts.js?fresh='+hand+jointSplit);
-   const ref=cold.localParts(q).next().value;
+   const coldStages=[];
+   const ref=cold.localParts(q,e=>coldStages.push(e)).next().value;
+   assert.ok(!coldStages.some(e=>e.reusedSection||e.reusedSide),'the reference must be a fresh build');
    try{
     assert.deepEqual(progress.filter(e=>e.reusedSection).map(e=>e.reusedSection),['body','lid']);
     assert.equal(progress.some(e=>/コイルを作成|受け溝を作成/.test(e.stage)),false,'remounted without falling back');

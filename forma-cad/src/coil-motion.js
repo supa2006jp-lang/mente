@@ -1,4 +1,5 @@
-import {coilThreadGuard,coilSeatRegion} from './coil-thread-clearance.js';
+import * as R from 'replicad';
+import {coilThreadGuard,coilSeatRegion,restoreThreadGuard} from './coil-thread-clearance.js';
 import {coilBoundaryCache,coilOverlapVolume,coilNearContact,coilMotionOverlap} from './coil-collision.js';
 import {latchReleaseMotion} from './coil-latch.js';
 import {detentReleaseMotion} from './coil-detent.js';
@@ -27,9 +28,10 @@ export function createCoilMotionChecker(body,lid,q,initialSeating){
  const cache=coilBoundaryCache();
  cache.remember(body);
  const verify=()=>{if(guard===undefined)guard=coilThreadGuard(lid,q);};
- const prepareArm=()=>{
+ const reused={};
+ const prepareArm=fixed=>{
   if(!releaseMotion){
-   releaseMotion=q.latchStyle==='ridge'?detentReleaseMotion(body,q):latchReleaseMotion(body,q);
+   releaseMotion=q.latchStyle==='ridge'?detentReleaseMotion(body,q,fixed):latchReleaseMotion(body,q,fixed);
    cache.remember(releaseMotion.fixed);
   }
  };
@@ -46,6 +48,32 @@ export function createCoilMotionChecker(body,lid,q,initialSeating){
  };
  return {
   prime(){if(q.jointLatch)prepareArm();verify();},
+  reused,
+  prepareInput(kind){
+   if(kind==='clearance'){verify();return guard?.envelope??null;}
+   if(kind!=='fixed'||!q.jointLatch)return null;
+   prepareArm();
+   const brep=releaseMotion.fixed.serialize();
+   if(brep.length>2*1024*1024)return null;
+   return {brep,volume:R.measureVolume(releaseMotion.fixed)};
+  },
+  useInputs(inputs){
+   if(!inputs)return;
+   if(guard===undefined&&inputs.clearance){
+    const shared=restoreThreadGuard(lid,q,inputs.clearance);
+    if(shared){guard=shared;reused.clearance=true;}
+   }
+   if(!q.jointLatch||releaseMotion||!inputs.fixed)return;
+   const {brep,volume}=inputs.fixed;
+   if(typeof brep!=='string'||brep.length>2*1024*1024||!(volume>0))return;
+   let shape;
+   try{
+    shape=R.deserializeShape(brep).asShape3D();
+    if(!(Math.abs(R.measureVolume(shape)-volume)<=Math.max(.00001,volume*1e-9)))return;
+    prepareArm(shape);shape=null;reused.fixed=true;
+   }catch(error){if(error instanceof WebAssembly.RuntimeError)throw error;}
+   finally{shape?.delete();}
+  },
   // Cache raw native volumes only for this exact pair. The real release
   // travel and rim contact must still be checked before accepting any sample.
   primeSeat(mode='both'){

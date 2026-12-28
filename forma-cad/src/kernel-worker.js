@@ -22,10 +22,11 @@ import {cancelledCadJob} from './cad-steps.js';
 import {sketchCoilInfo} from './coil-prism.js';
 import {resolveCoilJoint} from './coil-joint.js';
 import {warmCoilLid} from './coil-engines.js';
-import {finishCoilSteps} from './coil-motion-pool.js';
+import {cancelFixation} from './coil-fixation-jobs.js';
+import {finishCoilSteps,waitForCoilEngine} from './coil-motion-pool.js';
 let ready=null,initialized=false,queue=Promise.resolve(),stlSession=null,activeSupport=null;
 function initialize(){return ready||(ready=fetch(new URL('replicad_single.wasm',self.location.href)).then(response=>{if(!response.ok)throw Error('CADエンジンを取得できませんでした');return response.arrayBuffer();}).then(wasmBinary=>init({wasmBinary})).then(oc=>{setOC(oc);initialized=true;}).catch(e=>{ready=null;throw e;}));}
-let coilInspection;
+let coilInspection,coilPreview;
 async function coilOperation(steps,phases,progress,signal){
  return finishCoilSteps(steps,progress,{signal,advance:(method,value)=>withPhaseTimings(phases,()=>steps[method](value))});
 }
@@ -64,6 +65,10 @@ self.onmessage=({data})=>{
   if(activeDisplay?.id===data.id)activeDisplay.view=data.view;
   return;
  }
+ if(data.type==='supersedeCoilPreview'){
+  if(coilPreview?.id===data.id){coilPreview.controller.abort();cancelFixation();}
+  return;
+ }
  if(data.type==='supersedeCoilInspection'){
   if(coilInspection?.id===data.id)coilInspection.controller.abort();
   return;
@@ -73,6 +78,8 @@ self.onmessage=({data})=>{
   return;
  }
  queue=queue.then(async()=>{
+ if(data.spec?.type==='preview'&&data.spec.operation?.type==='coilJoint')
+  coilPreview={id:data.id,controller:new AbortController()};
  if(data.spec?.type==='coilInspection')coilInspection={id:data.id,controller:new AbortController()};
  const job=data.spec?.type==='printSupport'&&data.spec.preview===true?{id:data.id,superseded:false}:null;
  activeSupport=job;
@@ -117,7 +124,8 @@ self.onmessage=({data})=>{
      if(info)progress({stage:'外形と巻き方を表示しています',coilDraft:resolveCoilJoint(info,data.spec.operation),starting:true});
     }catch{/* The native feature resolver supplies user-facing errors. */}
    }
-   await startup;
+   if(coilPreview&&!initialized)await waitForCoilEngine(startup,coilPreview.controller.signal);
+   else await startup;
   }
   if(data.type==='displayShard'||data.spec?.type==='repairProjectDisplay'){
    const job=activeDisplay={id:data.id,view:data.spec?.view,pressure:data.spec?.displayPressure};
@@ -138,7 +146,7 @@ self.onmessage=({data})=>{
   }
   if(data.layoutCache)restoreLayoutGroupCache(data.layoutCache);
   if(data.spec?.type==='stlImport'){self.postMessage({id:data.id,result:convertStlImport(stlSession,data.spec,progress)});return;}
-  progress({stage:'モデルの形状を準備しています'});
+  progress({stage:'モデルの形状を準備しています',...(coilPreview?{coilReady:true}:{})});
   if(data.spec?.type==='orthographic'){
    let session;
    const steps=runOperationSteps(data.features,data.spec,progress,{
@@ -164,12 +172,12 @@ self.onmessage=({data})=>{
   }
   const result=job?await supportPreview(runOperationSteps(data.features,data.spec,progress),job,phases):
    (data.spec?.type==='coilJoint'||data.spec?.type==='coilTestPiece'||data.spec?.type==='preview'&&['coilTestPiece','coilJoint'].includes(data.spec.operation?.type)||
-    data.spec?.type==='replay'&&data.features.slice(data.spec.start||0).some(f=>f.spec?.type==='coilJoint'))?await coilOperation(runOperationSteps(data.features,data.spec,progress),phases,progress):
+    data.spec?.type==='replay'&&data.features.slice(data.spec.start||0).some(f=>f.spec?.type==='coilJoint'))?await coilOperation(runOperationSteps(data.features,data.spec,progress),phases,progress,coilPreview?.controller.signal):
    data.spec?.type==='stepImport'?await importStepBodies(data.spec):withPhaseTimings(phases,compute);
   const transfer=data.spec?.type==='stlMeshes'&&data.spec.binaryStl===true?transferStlMeshes(result):[];
   self.postMessage({id:data.id,result,...(data.previewTransfer?{acceptedPreviewId:data.id}:{}),...(timing?{timings:timing.report()}:{})},transfer);
  }catch(e){
   const details={};for(const key of ['code','diagnostics','featureId','featureIndex','failedOperation','supportClearanceRegions','supportCoverage','supportAdjustmentHints','referenceRepair','layoutRepair'])if(e?.[key]!==undefined)details[key]=e[key];
   self.postMessage({id:data.id,error:typeof e==='number'?'形状計算に失敗しました。寸法や選択を変更してください。':e.message||String(e),details,...(timing?{timings:timing.report()}:{})});
- }finally{activeSupport=null;coilInspection=null;}
+ }finally{activeSupport=null;coilInspection=null;coilPreview=null;}
 });};

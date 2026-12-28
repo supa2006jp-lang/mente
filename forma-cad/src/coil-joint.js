@@ -277,15 +277,22 @@ function* closedCoilJointSteps(q,onProgress,preview){
   if(!core){core={};core.parts=yield* localParts(q,onProgress,core);cacheJoint(coreJointCache,coreKey,core,2);}else onProgress?.({stage:'コイルと爪の形状を再利用しています'});
   // Fillet diagnostics extend the analysis, but are not input to the next motion request.
   const motionInput=q.autoFillet&&preview?{...q,notes:[...q.notes]}:q;
-  let parts;
-  if(q.autoFillet){onProgress?.({stage:'本体と蓋の外側の角を丸めています'});const rounded=filletCoilExteriors(core.parts[0],core.parts[1],q);parts=rounded.parts;q.fillet=rounded.analysis;if(q.filletBodyBottom||q.filletLidTop){if(rounded.analysis.capRadius<.05)q.notes.push('端面は丸められませんでした');else if(rounded.analysis.capRadius<q.filletRadius-1e-8)q.notes.push('端面のフィレット半径 '+q.filletRadius.toFixed(2)+' → '+rounded.analysis.capRadius.toFixed(2)+' mm');}if(q.profile&&q.filletVertical){if(rounded.analysis.verticalRadius>=.05){if(rounded.analysis.verticalRadius<q.requestedVerticalFilletRadius-1e-8)q.notes.push('縦角のフィレット半径 '+q.requestedVerticalFilletRadius.toFixed(2)+' → '+rounded.analysis.verticalRadius.toFixed(2)+' mm');}else q.notes.push('縦の角は丸められませんでした');}}
+  let parts,templates;
+  if(q.autoFillet){onProgress?.({stage:'本体と蓋の外側の角を丸めています'});const rounded=filletCoilExteriors(core.parts[0],core.parts[1],q,core.templates,onProgress);parts=rounded.parts;templates=rounded.templates;q.fillet=rounded.analysis;if(q.filletBodyBottom||q.filletLidTop){if(rounded.analysis.capRadius<.05)q.notes.push('端面は丸められませんでした');else if(rounded.analysis.capRadius<q.filletRadius-1e-8)q.notes.push('端面のフィレット半径 '+q.filletRadius.toFixed(2)+' → '+rounded.analysis.capRadius.toFixed(2)+' mm');}if(q.profile&&q.filletVertical){if(rounded.analysis.verticalRadius>=.05){if(rounded.analysis.verticalRadius<q.requestedVerticalFilletRadius-1e-8)q.notes.push('縦角のフィレット半径 '+q.requestedVerticalFilletRadius.toFixed(2)+' → '+rounded.analysis.verticalRadius.toFixed(2)+' mm');}else q.notes.push('縦の角は丸められませんでした');}}
   else parts=core.parts.map(shape=>shape.clone());
   const motion=q.verifyMotion?{status:'pending',checks:[],checkedTurns:0}:
    {status:'skipped',reason:'no-lock',checks:[],checkedTurns:0,sampled:false};
-  const templates=q.autoFillet?{items:[]}:(core.templates??={items:[]});
+  templates??=(core.templates??={items:[]});
   cached={parts,templates,analysis:{...q,motion}};cacheJoint(jointCache,key,cached,4);
-  if(preview&&q.verifyMotion&&typeof Worker!=='undefined')
-   yield {type:'coilWarm',q:motionInput,body:parts[0],lid:parts[1],compactBrep};
+  if((preview||q.jointLatch)&&q.verifyMotion&&typeof Worker!=='undefined'){
+   const dimensions=q.jointLatch?(q.latchStyle==='ridge'?detentDimensions(q):latchDimensions(q)):null;
+   yield {type:'coilWarm',q:motionInput,dimensions,body:parts[0],lid:parts[1],compactBrep};
+  }
+ }else if(preview&&q.jointLatch&&cached.analysis.motion.status==='pending'&&typeof Worker!=='undefined'){
+  // Editing a cancelled preview can recover both solids while the earlier
+  // workers are already gone. Reattach to the current deflection pages.
+  const dimensions=q.latchStyle==='ridge'?detentDimensions(q):latchDimensions(q);
+  yield {type:'coilWarm',q,dimensions,body:cached.parts[0],lid:cached.parts[1],compactBrep};
  }
  if(!preview&&q.verifyMotion&&cached.analysis.motion.status!=='clear')cached.analysis.motion=yield* checkMotionSteps(cached.parts[0],cached.parts[1],q,onProgress);
  return cached;
@@ -297,7 +304,9 @@ export function* archiveCoilJoint(analysis,onProgress){
  const {motion,...q}=analysis;
  if(motion?.status!=='clear'&&!(motion?.status==='skipped'&&!q.verifyMotion))return;
  const core=coreJointCache.get(coilCoreKey(q));
- if(!core||core.archived)return;
+ if(!core)return;
+ const finishes=core.templates?.targets?.map(t=>t?.finish);
+ if(core.archived&&!core.templates?.repair&&!finishes?.some(f=>f?.dirty))return;
  let parts;
  try{
   const pair=packCoilPair(core.parts[0],core.parts[1],compactBrep);
@@ -305,7 +314,11 @@ export function* archiveCoilJoint(analysis,onProgress){
   parts=[pair.body,pair.lid];
  }
  catch(e){if(e instanceof WebAssembly.RuntimeError)throw e;return;}
- core.archived=yield {type:'coilArchiveWrite',key:coilPairSignature(q),parts};
+ core.archived=yield {type:'coilArchiveWrite',key:coilPairSignature(q),parts,meshes:core.templates?.items,finishes};
+ if(core.archived&&core.templates){
+  core.templates.repair=false;
+  finishes?.forEach(f=>{if(f)f.dirty=false;});
+ }
  if(core.archived)onProgress?.({stage:'接合部の形状をブラウザーに保存しました',coilArchive:'stored'});
 }
 

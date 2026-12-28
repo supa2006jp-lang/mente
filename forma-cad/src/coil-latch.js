@@ -1,4 +1,4 @@
-import {attachLock,shareLockTools} from './coil-lock-machining.js';
+import {attachLock,shareLockTools,placeLockTools,disposeLockTools,releaseMotion} from './coil-lock-machining.js';
 // Hidden radial-release claw and mating lid pocket within the original profile.
 import * as R from 'replicad';
 import {finishCadSteps} from './cad-steps.js';
@@ -8,7 +8,6 @@ import {choosePocketPhase,arcBacking} from './latch-pocket-phase.js';
 import {coilOverlapVolume} from './coil-collision.js';
 const polar=(r,a)=>[r*Math.cos(a),r*Math.sin(a)];
 function sector(inner,outer,a,b,z,height){return R.draw(polar(inner,a)).lineTo(polar(outer,a)).threePointsArcTo(polar(outer,b),polar(outer,(a+b)/2)).lineTo(polar(inner,b)).threePointsArcTo(polar(inner,a),polar(inner,(a+b)/2)).close().sketchOnPlane('XY',z).extrude(height);}
-const signed=(shape,q)=>q.leftHand?shape.mirror('XZ'):shape;
 const add=(a,b)=>fuseSolid(a,b);
 export function latchDimensions(q){
  const c=q.latchGap??.3,requested=q.requestedLatchEngagement??q.latchEngagement??.8,t=q.latchExtraFirm?1.3:1.2,firm=q.latchFirm===true,backing=firm?1.2:.6,hand=q.leftHand?-1:1;
@@ -31,50 +30,51 @@ export function latchDimensions(q){
  if(!Number.isFinite(requiredPitch)||requiredPitch<=0)throw Error('Internal pockets cannot fit within one turn');
  return {requiredSplit:q.wall+length+.5,requiredLidHeight:height+c+.5,requiredPitch,c,e,requested,maxEngagement,net,toothOuter,inner,outer,t,backing,receiverBacking,phase:placement.phase,channel,h,length,beamWidth,rootAngle,endAngle,toothA,toothB,rampAngle,depth:length,slot,release,stopHeight:height,stopA,stopB,stopInner,stopOuter,stopAlpha,hand};
 }
-export function latchShapes(q){return shareLockTools('latch',q,latchDimensions(q),buildTools);}
-function buildTools(q,d){const s=q.split;if(!Number.isFinite(d.requiredPitch)||q.pitch<d.requiredPitch-1e-7)throw Error('内蔵爪と回転止めの受けが重なります。ピッチを増やしてください');if(q.pitch<d.requiredPitch-1e-7)throw Error('Pitch too small for internal stop and claw pockets');let beam,tooth,stop,channel,stopPocket,pocket;const cuts=[];
+export function latchShapes(q,scope){return shareLockTools('latch',q,latchDimensions(q),buildTools,scope);}
+function buildTools(q,d,need){const s=q.split;if(!Number.isFinite(d.requiredPitch)||q.pitch<d.requiredPitch-1e-7)throw Error('内蔵爪と回転止めの受けが重なります。ピッチを増やしてください');let beam,tooth,arm,stop,channel,stopPocket,pocket;const cuts=[];
  try{
-  beam=sector(d.inner,d.outer,d.rootAngle,d.endAngle,s-d.depth,d.depth);
-  const footprint=()=>R.draw(polar(d.outer-.05,d.toothA)).lineTo(polar(d.toothOuter,d.toothA+d.rampAngle)).threePointsArcTo(polar(d.toothOuter,d.toothB-d.rampAngle),polar(d.toothOuter,(d.toothA+d.toothB)/2)).lineTo(polar(d.outer-.05,d.toothB)).threePointsArcTo(polar(d.outer-.05,d.toothA),polar(d.outer-.05,(d.toothA+d.toothB)/2)).close();
-  tooth=footprint().sketchOnPlane('XY',s-.05).extrude(d.h+.05);
-  const lower=R.makeCylinder(d.toothOuter+.1,.7,[0,0,s-.1]),taper=R.drawCircle(d.toothOuter).sketchOnPlane('XY',s+.6).loftWith(R.drawCircle(d.channel-.02).sketchOnPlane('XY',s+d.h),{ruled:true});let allowance,trimmed;
-  try{allowance=add(lower,taper);trimmed=tooth.intersect(allowance);tooth.delete();tooth=trimmed;}finally{lower.delete();taper.delete();allowance?.delete();}
-
-  stop=sector(d.stopInner,d.stopOuter,d.stopA,d.stopB,s-.1,d.stopHeight+.1);
-  channel=R.makeCylinder(d.channel,d.h+d.c+.02,[0,0,s-.01]);
-  pocket=sector(d.inner-d.c,d.toothOuter+d.c,d.toothA-d.c/d.inner,d.toothB+d.c/d.inner,s-.01,d.h+d.c+.02);
-  stopPocket=sector(d.stopInner-d.c,d.stopOuter+d.c,d.stopA-d.stopAlpha,d.stopB,s-.01,d.stopHeight+d.c+.02);
-  // Vertical annular cantilever: radial and endpoint slots free the upper
-  // arm, while its lower end stays rooted in the body and prints upward.
-  cuts.push(sector(d.inner-d.release-.02,d.inner,d.rootAngle-.04,d.endAngle+.04,s-d.depth,d.depth+.01));
-  cuts.push(sector(d.outer,d.outer+d.slot,d.rootAngle-.04,d.endAngle+.04,s-d.depth,d.depth+.01));
-  cuts.push(sector(d.inner-d.release-.02,d.outer+d.slot,d.rootAngle-.04,d.rootAngle,s-d.depth,d.depth+.01));
-  cuts.push(sector(d.inner-d.release-.02,d.outer+d.slot,d.endAngle,d.endAngle+.04,s-d.depth,d.depth+.01));
-  cuts.push(sector(d.outer,d.toothOuter+d.slot,d.rootAngle-.04,d.endAngle+.04,s-(d.c+d.e)-.1,d.c+d.e+.11));
-  const toothFoot=footprint().sketchOnPlane('XY',s-(d.c+d.e)).extrude(d.c+d.e+.05);
-  const ca=(d.toothA+d.toothB)/2,co=Math.cos(ca),si=Math.sin(ca),wedge=R.draw([d.outer-.2,s-(d.c+d.e)]).lineTo([d.toothOuter+.1,s+.05]).lineTo([d.outer-.2,s+.05]).close().sketchOnPlane(new R.Plane([-si*2,co*2,0],[co,si,0],[si,-co,0])).extrude(4);let support,upper,arm;
-  try{support=toothFoot.intersect(wedge);upper=add(tooth,support);arm=add(beam,upper);}finally{wedge.delete();toothFoot.delete();support?.delete();upper?.delete();}
-  beam.delete();beam=null;tooth.delete();tooth=null;
-  const raw={d,arm,stop,channel,pocket,stopPocket,cuts};
-  if(d.phase){for(const k of ['arm','stop','channel','pocket','stopPocket']){const old=raw[k];raw[k]=old.rotate(d.phase*180/Math.PI,[0,0,0],[0,0,1]);old.delete();}raw.cuts=cuts.map(shape=>{const rotated=shape.rotate(d.phase*180/Math.PI,[0,0,0],[0,0,1]);shape.delete();return rotated;});}
-  if(q.leftHand){for(const k of ['arm','stop','channel','pocket','stopPocket']){const old=raw[k];raw[k]=signed(old,q);old.delete();}raw.cuts=raw.cuts.map(shape=>{const result=signed(shape,q);shape.delete();return result;});}
-  return raw;
- }catch(e){beam?.delete();tooth?.delete();stop?.delete();channel?.delete();pocket?.delete();stopPocket?.delete();cuts.forEach(s=>s.delete());throw e;}
+  if(need('arm')){
+   beam=sector(d.inner,d.outer,d.rootAngle,d.endAngle,s-d.depth,d.depth);
+   const footprint=()=>R.draw(polar(d.outer-.05,d.toothA)).lineTo(polar(d.toothOuter,d.toothA+d.rampAngle)).threePointsArcTo(polar(d.toothOuter,d.toothB-d.rampAngle),polar(d.toothOuter,(d.toothA+d.toothB)/2)).lineTo(polar(d.outer-.05,d.toothB)).threePointsArcTo(polar(d.outer-.05,d.toothA),polar(d.outer-.05,(d.toothA+d.toothB)/2)).close();
+   tooth=footprint().sketchOnPlane('XY',s-.05).extrude(d.h+.05);
+   const lower=R.makeCylinder(d.toothOuter+.1,.7,[0,0,s-.1]),taper=R.drawCircle(d.toothOuter).sketchOnPlane('XY',s+.6).loftWith(R.drawCircle(d.channel-.02).sketchOnPlane('XY',s+d.h),{ruled:true});let allowance,trimmed;
+   try{allowance=add(lower,taper);trimmed=tooth.intersect(allowance);tooth.delete();tooth=trimmed;}finally{lower.delete();taper.delete();allowance?.delete();}
+   const toothFoot=footprint().sketchOnPlane('XY',s-(d.c+d.e)).extrude(d.c+d.e+.05);
+   const ca=(d.toothA+d.toothB)/2,co=Math.cos(ca),si=Math.sin(ca),wedge=R.draw([d.outer-.2,s-(d.c+d.e)]).lineTo([d.toothOuter+.1,s+.05]).lineTo([d.outer-.2,s+.05]).close().sketchOnPlane(new R.Plane([-si*2,co*2,0],[co,si,0],[si,-co,0])).extrude(4);let support,upper;
+   try{support=toothFoot.intersect(wedge);upper=add(tooth,support);arm=add(beam,upper);}finally{wedge.delete();toothFoot.delete();support?.delete();upper?.delete();}
+   beam.delete();beam=null;tooth.delete();tooth=null;
+  }
+  if(need('stop')){
+   stop=sector(d.stopInner,d.stopOuter,d.stopA,d.stopB,s-.1,d.stopHeight+.1);
+  }
+  if(need('channel')){
+   channel=R.makeCylinder(d.channel,d.h+d.c+.02,[0,0,s-.01]);
+   pocket=sector(d.inner-d.c,d.toothOuter+d.c,d.toothA-d.c/d.inner,d.toothB+d.c/d.inner,s-.01,d.h+d.c+.02);
+   stopPocket=sector(d.stopInner-d.c,d.stopOuter+d.c,d.stopA-d.stopAlpha,d.stopB,s-.01,d.stopHeight+d.c+.02);
+  }
+  if(need('cuts')){
+   // Vertical annular cantilever: radial and endpoint slots free the upper
+   // arm, while its lower end stays rooted in the body and prints upward.
+   cuts.push(sector(d.inner-d.release-.02,d.inner,d.rootAngle-.04,d.endAngle+.04,s-d.depth,d.depth+.01));
+   cuts.push(sector(d.outer,d.outer+d.slot,d.rootAngle-.04,d.endAngle+.04,s-d.depth,d.depth+.01));
+   cuts.push(sector(d.inner-d.release-.02,d.outer+d.slot,d.rootAngle-.04,d.rootAngle,s-d.depth,d.depth+.01));
+   cuts.push(sector(d.inner-d.release-.02,d.outer+d.slot,d.endAngle,d.endAngle+.04,s-d.depth,d.depth+.01));
+   cuts.push(sector(d.outer,d.toothOuter+d.slot,d.rootAngle-.04,d.endAngle+.04,s-(d.c+d.e)-.1,d.c+d.e+.11));
+  }
+  return placeLockTools({d,arm,stop,channel,pocket,stopPocket,cuts},q);
+ }catch(e){beam?.delete();tooth?.delete();arm?.delete();stop?.delete();channel?.delete();pocket?.delete();stopPocket?.delete();cuts.forEach(s=>s.delete());throw e;}
 }
 export function attachLatch(body,lid,q){return attachLock(body,lid,latchShapes(q));}
 // Retraction is a rigid geometric approximation of the flexible arm. The
 // real arm remains rooted; elastic force and fatigue are not solved here.
-export function latchReleaseMotion(body,q){const shapes=latchShapes(q),d=shapes.d,a=d.hand*(d.phase+(d.toothA+d.toothB)/2);let fixed;
- try{fixed=body.cut(shapes.arm);}catch(error){for(const key of ['arm','stop','channel','pocket','stopPocket'])shapes[key].delete();shapes.cuts.forEach(s=>s.delete());throw error;}
- return {fixed,at(travel=d.release){const shifted=shapes.arm.clone().translate([-travel*Math.cos(a),-travel*Math.sin(a),0]);try{return R.makeCompound([fixed.clone(),shifted]);}catch(error){shifted.delete();throw error;}},delete(){fixed.delete();for(const key of ['arm','stop','channel','pocket','stopPocket'])shapes[key].delete();shapes.cuts.forEach(s=>s.delete());}};
-}
+export function latchReleaseMotion(body,q,fixed){return releaseMotion(body,latchShapes(q,'arm'),fixed);}
 export function releasedLatchBody(body,q,travel){const motion=latchReleaseMotion(body,q);try{return motion.at(travel);}finally{motion.delete();}}
-export function* checkLatchSteps(q,onProgress,range){return yield* checkFixationSteps(q,latchShapes(q),onProgress,null,range);}
+export function* checkLatchSteps(q,onProgress,range){return yield* checkFixationSteps(q,latchShapes(q,range?.from>0?'range':'check'),onProgress,null,range);}
 export function checkLatch(q,onProgress){return finishCadSteps(checkLatchSteps(q,onProgress));}
 
 // Verify the real receiver after the mouth runout and exterior finishing cuts.
 export function checkLatchStopReceiver(lid,q,reference){
- const shapes=latchShapes(q),rotated=shapes.stop.clone().rotate(shapes.d.hand*2,[0,0,0],[0,0,1]);
+ const shapes=latchShapes(q,'stop'),rotated=shapes.stop.clone().rotate(shapes.d.hand*2,[0,0,0],[0,0,1]);
  try{const overlap=coilOverlapVolume(rotated,lid),retention=overlap/reference.tighteningOverlap;if(!Number.isFinite(retention)||overlap<1e-6||retention<.8)throw Error('受け止めの保持面が不足しています。分割位置またはピッチを調整してください');return {status:'clear',tighteningOverlap:overlap,retention};}
- finally{rotated.delete();for(const k of ['arm','stop','channel','pocket','stopPocket'])shapes[k].delete();shapes.cuts.forEach(s=>s.delete());}
+ finally{rotated.delete();disposeLockTools(shapes);}
 }

@@ -263,6 +263,32 @@ function bodyClear(f,env){
  return false;
 }
 
+function envelopeKey(q){
+ return JSON.stringify([q.jointLatch,q.autoFillet,q.wire,q.pitch,q.gap,q.leftHand,q.maleRadius,
+  q.height,q.split,q.lead,q.threadLength,q.neckLength,q.extension]);
+}
+function makeGuard(q,info){
+ const inner=envelope(q,false);
+ const guard=face=>bodyClear(face,inner)||boreCap(face,inner);
+ if(info.groove)guard.groove=info.groove;
+ guard.envelope=info;
+ return guard;
+}
+// Only the private ports for this exact serialized pair can supply info.
+// Check tolerances, topology order and all envelope dimensions again. Never
+// import a clearance bound from a model, browser storage or another job.
+export function restoreThreadGuard(lid,q,info){
+ let faces;
+ try{
+  if(!info||info.key!==envelopeKey(q)||!clean(lid))return null;
+  faces=lid.faces;
+  if(!faces.length||faces.length!==info.types?.length||faces.some((f,i)=>f.geomType!==info.types[i]))return null;
+  if(info.groove&&(!info.groove.bounded||!Number.isFinite(info.groove.floor)||
+   info.groove.radius!==q.maleRadius+q.wire/2+q.gap+.08))return null;
+  return makeGuard(q,info);
+ }catch{return null;}finally{faces?.forEach(f=>f.delete());}
+}
+
 // Only short-lived, local closed solids are accepted. This value is never
 // read from a project or persisted as evidence of a successful motion check.
 export function coilThreadGuard(lid,q){
@@ -272,16 +298,15 @@ export function coilThreadGuard(lid,q){
  let axis,faces;
  try{
   if(!clean(lid))return null;
-  const outer=envelope(q,true),inner=envelope(q,false),box=bounds(lid);
+  const outer=envelope(q,true),box=bounds(lid);
   axis=R.makeLine([0,0,box[0][2]-1],[0,0,box[1][2]+1]);
   faces=lid.faces;
   const groove={floor:Infinity,radius:rm+wire/2+gap+.08,bounded:true};
   if(!faces.length||faces.length>180)return null;
   const detail=lidRadii(faces,outer,axis);
   if(!detail?.every(entry=>lidClear(entry,outer,axis,groove)))return null;
-  const guard=face=>bodyClear(face,inner)||boreCap(face,inner);
-  if(groove.bounded&&Number.isFinite(groove.floor))guard.groove=groove;
-  return guard;
+  return makeGuard(q,{key:envelopeKey(q),types:faces.map(f=>f.geomType),
+   groove:groove.bounded&&Number.isFinite(groove.floor)?groove:null});
  }catch{return null;}
  finally{axis?.delete();faces?.forEach(face=>face.delete());}
 }

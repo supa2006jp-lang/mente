@@ -106,7 +106,22 @@ export class KernelClient {
   const p=this.pending.get(this.active);if(p?.payload.spec?.type!=='filletRadiusSearch'||!p.filletGuard?.hasResult())return false;
   this.finishFilletInspection(this.active,this.worker,'user');return true;
  }
- cancelPreviews(){for(const [id,p] of [...this.pending])if(p.payload.spec?.type==='preview')this.cancel(id);}
+ cancelPreviews(){
+  for(const [id,p] of [...this.pending]){
+   if(p.payload.spec?.type!=='preview')continue;
+   if(this.active!==id||p.payload.spec.operation?.type!=='coilJoint'){this.cancel(id);continue;}
+   // Preserve completed sides and the warm kernel when the old preview
+   // can yield. A long, non-interruptible native call gets a hard stop.
+   if(p.previewSuperseded)continue;
+   p.previewSuperseded=true;
+   clearTimeout(p.timer);
+   // At startup the worker may still be loading its module. It cancels
+   // the request without discarding the WASM fetch once messages arrive.
+   p.timer=setTimeout(()=>{if(this.active===id&&this.pending.get(id)===p)this.cancel(id);},p.coilReady?350:1800);
+   try{this.worker.postMessage({type:'supersedeCoilPreview',id});}
+   catch{this.cancel(id);}
+  }
+ }
  cancelExtrusionPreviews(){for(const [id,p] of [...this.pending])if(p.payload.spec?.type==='exactExtrusionPreview'||p.payload.spec?.type==='extrusionToolPreview'||p.payload.spec?.type==='extrusionJoinInspect'||p.payload.spec?.type==='barrierPreparedPreview'||p.payload.spec?.type==='preview'&&p.payload.spec.operation?.type==='extrusion')this.cancel(id);}
  cancelQueuedExtrusions(){for(const [id,p] of [...this.pending])if(id!==this.active&&(p.payload.spec?.type==='exactExtrusionPreview'||p.payload.spec?.type==='extrusionToolPreview'||p.payload.spec?.type==='extrusionJoinInspect'||p.payload.spec?.type==='barrierPreparedPreview'||p.payload.spec?.type==='preview'&&p.payload.spec.operation?.type==='extrusion'))this.cancel(id);}
  updateDisplayView(view){
@@ -209,7 +224,8 @@ export class KernelClient {
   if(!pending)return;
   if(data.layoutCheckpoint){this.layoutCheckpoints.add(data.layoutCheckpoint);return;}
   if(data.progress){
-   if(pending.supportSuperseded)return;
+   if(pending.supportSuperseded||pending.previewSuperseded)return;
+   if(data.progress.coilReady)pending.coilReady=true;
    if(pending.postedDisplay&&performance.now()-pending.lastPressure>=100){
     pending.lastPressure=performance.now();
     const next=displayBudget.pressure();
@@ -263,7 +279,7 @@ export class KernelClient {
    this.reset(Error('表示結果が不足しています'));return;
   }
   if(pending.payload.spec?.type==='repairProjectDisplay')displayMemory.remember(data.result?.packed);
-  if(data.details?.code==='missing-preview-inputs'&&!pending.resent&&!pending.supportSuperseded){
+  if(data.details?.code==='missing-preview-inputs'&&!pending.resent&&!(pending.supportSuperseded||pending.previewSuperseded)){
    // The worker rejected the reference before the kernel ran. Retry exactly
    // once with the original full request, without discarding queued work.
    forgetPreview(worker);pending.resent=true;this.active=null;this.dispatch();return;
@@ -277,7 +293,7 @@ export class KernelClient {
     this.finishFilletInspection(data.id,worker,'kernel-error');return;
    }
    worker.terminate();this.worker=null;this.active=null;
-   if(!pending.retry&&!pending.supportSuperseded){
+   if(!pending.retry&&!(pending.supportSuperseded||pending.previewSuperseded)){
     if(pending.payload.spec?.type==='sketchRegionAnalysis'&&pending.payload.spec.ownedBuffers){
      // The first transfer detached these snapshots. Ask the caller for
      // fresh copies instead of retrying byte arrays owned by the old worker.
@@ -290,7 +306,7 @@ export class KernelClient {
    }
   }
   this.pending.delete(data.id);this.active=null;
-  if(pending.supportSuperseded){
+  if(pending.supportSuperseded||pending.previewSuperseded){
    const error=cancelledCadJob();
    activity(this,data.id,pending,'cancelled',{error});pending.reject(error);this.dispatch();return;
   }

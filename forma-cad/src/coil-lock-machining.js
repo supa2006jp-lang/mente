@@ -30,44 +30,81 @@ export function cutCoilTools(base,tools){
  }catch(error){part.delete();throw error;}
 }
 
-// Keep a bounded set of native templates per CAD engine. Each consumer
-// receives its own handles, including the cut list. The template never
-// leaves this OCC instance, nor is it used to cache an interference result.
+// Each kernel builds a tool only if its current operation uses it. A later
+// job can extend the same entry (e.g. cap -> motion) without rebuilding the
+// receiver or lending mutable native handles to another caller.
 const templates=new Map();
-export function shareLockTools(kind,q,d,build){
- const key=JSON.stringify([kind,q.split,q.leftHand,q.pitch,d]);
+const all=['arm','stop','channel','pocket','stopPocket','cuts'];
+const scopes={
+ all,body:['arm','stop','cuts'],lid:['channel','pocket','stopPocket'],
+ arm:['arm'],stop:['stop'],retention:['arm','stop'],
+ check:all.slice(0,-1),range:['arm','channel','pocket','stopPocket']
+};
+export function shareLockTools(kind,q,d,build,scope='all'){
+ const key=JSON.stringify([kind,q.split,q.leftHand,q.pitch,d]),oc=R.getOC();
+ const names=scopes[scope];
  let entry=templates.get(key);
- if(!entry){
-  const tools=build(q,d);
-  entry={tools,oc:R.getOC()};
-  templates.set(key,entry);
-  if(templates.size>2){
-   const oldest=templates.keys().next().value;
-   disposeLockTools(templates.get(oldest).tools);templates.delete(oldest);
-  }
+ if(entry&&entry.oc!==oc){
+  templates.delete(key);disposeLockTools(entry.tools);entry=null;
  }
- if(entry.oc!==R.getOC()){
-  templates.delete(key);disposeLockTools(entry.tools);
-  return shareLockTools(kind,q,d,build);
+ const tools=entry?.tools||{};
+ const missing=new Set(names.filter(name=>!tools[name]));
+ if(missing.size){
+  const extra=build(q,d,name=>missing.has(name));
+  for(const name of missing)tools[name]=extra[name];
+  if(!entry){
+   templates.set(key,{tools,oc});
+   if(templates.size>2){
+    const oldest=templates.keys().next().value;
+    disposeLockTools(templates.get(oldest).tools);templates.delete(oldest);
+   }
+  }
  }
  const copy={d,cuts:[]};
  try{
-  for(const name of ['arm','stop','channel','pocket','stopPocket'])copy[name]=entry.tools[name].clone();
-  for(const shape of entry.tools.cuts)copy.cuts.push(shape.clone());
+  for(const name of names){
+   if(name==='cuts')for(const shape of tools.cuts)copy.cuts.push(shape.clone());
+   else copy[name]=tools[name].clone();
+  }
   return copy;
  }catch(error){disposeLockTools(copy);throw error;}
 }
 
 export function disposeLockTools(shapes){
- for(const key of ['arm','stop','channel','pocket','stopPocket'])shapes[key]?.delete();
- shapes.cuts.forEach(s=>s.delete());
+ for(const key of all)if(key!=='cuts')shapes[key]?.delete();
+ shapes.cuts?.forEach(s=>s.delete());
 }
 
-export function lockSide(part,side,shapes){
+export function placeLockTools(raw,q){
+ const {d}=raw;
+ function place(shape){
+  if(d.phase)shape=shape.rotate(d.phase*180/Math.PI,[0,0,0],[0,0,1]);
+  if(q.leftHand)shape=shape.mirror('XZ');
+  return shape;
+ }
+ for(const name of all)if(name!=='cuts'&&raw[name])raw[name]=place(raw[name]);
+ raw.cuts=raw.cuts.map(place);
+ return raw;
+}
+
+// The fixed portion is produced from the finished body (including fillets).
+// A supplied copy belongs to this call. The arm remains an independent tool.
+export function releaseMotion(body,shapes,fixed){
+ const {arm,d}=shapes,a=d.hand*(d.phase+(d.toothA+d.toothB)/2);
+ try{fixed??=body.cut(arm);}
+ catch(error){disposeLockTools(shapes);throw error;}
+ return {fixed,at(travel=d.release){
+  const shifted=arm.clone().translate([-travel*Math.cos(a),-travel*Math.sin(a),0]);
+  try{return R.makeCompound([fixed.clone(),shifted]);}
+  catch(error){shifted.delete();throw error;}
+ },delete(){fixed.delete();disposeLockTools(shapes);}};
+}
+
+export function lockSide(part,side,shapes,deferStop=false){
  if(side==='lid')return cutCoilTools(part,[shapes.channel,shapes.pocket,shapes.stopPocket]);
  const slotted=cutCoilTools(part,shapes.cuts);
  try{
-  const joined=fuseSolids([slotted,shapes.arm,shapes.stop]);
+  const joined=fuseSolids(deferStop?[slotted,shapes.arm]:[slotted,shapes.arm,shapes.stop]);
   const solids=joined.solids;
   try{
    if(solids.length!==1){joined.delete();throw Error('固定部を本体に接合できませんでした');}

@@ -28,7 +28,46 @@ function filletGroup(shape,q,lid,verticalRadius,capRadius){
   return {shape:current,verticalEdges,capEdges};
  }catch(error){current.delete();throw error;}
 }
-export function filletCoilExteriors(body,lid,q){
+// A radius can be reduced to suit either side of the joint. Cache only
+// completed, validated pairs. Look up the actual candidate in the search,
+// so a previous smaller radius can never skip a newly possible larger one.
+function reuseRounded(record,key,before){
+ if(!record||record.key!==key)return null;
+ let shape;
+ try{
+  shape=R.deserializeShape(record.part).asShape3D();
+  if(valid(shape,before)){
+   const result={shape,verticalEdges:record.verticalEdges,capEdges:record.capEdges,record};
+   shape=null;return result;
+  }
+ }catch(error){if(error instanceof WebAssembly.RuntimeError)throw error;}
+ finally{shape?.delete();}
+ return null;
+}
+function roundedTemplates(results,raw,onProgress){
+ const items=[],targets=[],from=[];
+ for(const [i,result] of results.entries()){
+  const target=raw?.targets?.[i];
+  if(!target)continue;
+  let {record}=result;
+  if(record){
+   items[i]=record.mesh;
+   if(items[i])from[i]=record.source||'memory';
+   record.source='memory';
+   onProgress?.({stage:(i?'蓋':'本体')+'の丸めた形状を再利用しています',reusedCoilFillet:i?'lid':'body'});
+  }else{
+   const {key,verticalEdges,capEdges}=result;
+   try{
+    const part=result.shape.serialize();
+    if(part.length>2*1024*1024)continue;
+    record=target.finish={key,part,verticalEdges,capEdges,dirty:true};
+   }catch(error){if(error instanceof WebAssembly.RuntimeError)throw error;continue;}
+  }
+  targets[i]=record;
+ }
+ return {items,targets,from};
+}
+export function filletCoilExteriors(body,lid,q,raw,onProgress){
  const d=q.jointLatch?(q.latchStyle==='ridge'?detentDimensions(q):latchDimensions(q)):null,loss=cornerLoss(q.profile);
  const requestedVerticalRadius=q.requestedVerticalFilletRadius??q.requestedFilletRadius??q.filletRadius;
  const requestedCapRadius=q.requestedCapFilletRadius??q.requestedFilletRadius??q.filletRadius;
@@ -46,15 +85,18 @@ export function filletCoilExteriors(body,lid,q){
   try{
    const results=[];
    for(const [i,shape] of [body,lid].entries()){
-    const result=filletGroup(shape,q,!!i,verticalRadius,(i?q.filletLidTop:q.filletBodyBottom)!==false?capRadius:0);
+    const cap=(i?q.filletLidTop:q.filletBodyBottom)!==false?capRadius:0;
+    const key=JSON.stringify([i,verticalRadius,cap]);
+    const result=reuseRounded(raw?.targets?.[i]?.finish,key,before[i])||filletGroup(shape,q,!!i,verticalRadius,cap);
+    result.key=key;
     results.push(result);parts.push(result.shape);
     if(verticalEnabled&&!result.verticalEdges)throw Error('vertical edges missing');
     if((i?q.filletLidTop:q.filletBodyBottom)!==false&&!result.capEdges)throw Error('cap edges missing');
    }
    if(results.every(result=>!result.verticalEdges&&!result.capEdges))throw Error('外側のフィレット対象の辺を特定できませんでした');
-   if(parts.some((shape,i)=>!valid(shape,before[i])))throw Error('正常なフィレットを作成できませんでした');
+   if(parts.some((shape,i)=>!results[i].record&&!valid(shape,before[i])))throw Error('正常なフィレットを作成できませんでした');
    const appliedVertical=results.some(result=>result.verticalEdges)?verticalRadius:0,appliedCap=results.some(result=>result.capEdges)?capRadius:0;
-   return {parts,analysis:{status:'clear',requestedRadius:requestedCapRadius,requestedVerticalRadius,requestedCapRadius,radius:appliedCap||appliedVertical,verticalRadius:appliedVertical,capRadius:appliedCap,
+   return {parts,templates:roundedTemplates(results,raw,onProgress),analysis:{status:'clear',requestedRadius:requestedCapRadius,requestedVerticalRadius,requestedCapRadius,radius:appliedCap||appliedVertical,verticalRadius:appliedVertical,capRadius:appliedCap,
     verticalReason:verticalEnabled?reductionReason(requestedVerticalRadius,maxVertical,appliedVertical,verticalBoundReason):null,
     capReason:capEnabled?reductionReason(requestedCapRadius,maxCap,appliedCap,q.capFilletReason):null,
     verticalCorners:appliedVertical>=.05,locations:{bodyBottom:q.filletBodyBottom!==false,lidTop:q.filletLidTop!==false,vertical:appliedVertical>=.05},edges:results.map(result=>result.verticalEdges+result.capEdges)}};
