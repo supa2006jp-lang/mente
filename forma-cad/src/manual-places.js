@@ -51,7 +51,7 @@ const places={
  cylinderHinge:'cylinder-hinge-target cylinder-hinge-wall cylinder-hinge-azimuth cylinder-hinge-apply',
  snapLid:'snap-lid-target snap-lid-section|snap-lid-ridge snap-lid-ridgeWidth|snap-lid-openingGroove snap-lid-pose|snap-lid-apply',
  slideLid:'slide-lid-direction slide-lid-wall slide-lid-clickFit slide-lid-apply',
- coilJoint:'cad-autoAdjust cad-pitch coil-section-show cad-jointPose|cad-apply',
+ coilJoint:'cad-autoAdjust cad-pitch coil-section-show cad-verifyMotion|coil-calculation-details cad-jointLatch cad-apply|coil-joint-result',
  storageTray:'@columns @depth @floor :preview',
  hingeCheck:'enclosure-hinge-toggle scene section-toggle enclosure-hinge-toggle',
  drawing:'drawing-target drawing-production|drawing-fit preview drawing-dimension-add drawing-pdf-preview-open',

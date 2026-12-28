@@ -1,3 +1,4 @@
+import {decodeProjectDocument} from '../src/project-codec.js';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import fs from 'node:fs/promises';
@@ -14,11 +15,14 @@ try{
  await page.addInitScript(()=>window.showSaveFilePicker=undefined);
  await page.goto('http://127.0.0.1:'+server.address().port);
  const original={format:'forma-cad',version:1,features:[{...defaults,id:'body',name:'40 mm角',kind:'extrusion',profile:'rect',width:40,height:40,depth:60}]};
- const load=async(data)=>{await page.locator('#file').setInputFiles({name:'details.forma.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))});await page.locator('#project-preview-open').click();await page.waitForFunction(()=>!document.getElementById('project-preview-dialog')?.open&&Number(document.getElementById('body-count').textContent)>0);};
- const save=async()=>{const download=page.waitForEvent('download');await page.locator('#save').click();const data=JSON.parse(await fs.readFile(await(await download).path(),'utf8'));validateProject(data);return data;};
+ const load=async(data)=>{await page.locator('#file').setInputFiles({name:'details.forma.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))});await page.locator('#project-preview-open').click();await page.waitForFunction(()=>!document.getElementById('project-load-preview')?.open&&Number(document.getElementById('body-count').textContent)>0);};
+ const save=async()=>{const download=page.waitForEvent('download');await page.locator('#save').click();const data=(await decodeProjectDocument(await fs.readFile(await(await download).path(),'utf8'))).document;validateProject(data);return data;};
  const ready=()=>page.waitForFunction(()=>document.getElementById('canvas-host').dataset.machiningPreview==='coilJoint'&&document.getElementById('cad-error').textContent.includes('確定します'));
  const apply=async()=>{await page.locator('#cad-apply').click();await page.waitForFunction(()=>!document.getElementById('tools-dialog').open);};
  console.log("Loading square");await load(original);await page.locator('#direct-coil-joint').evaluate(element=>element.click());
+ assert.equal(await page.locator('#cad-jointLatch').isChecked(),false);
+ await page.locator('#tools-dialog [data-guide-view=detail]').click();
+ await page.locator('#cad-jointLatch').check();
  assert.equal(await page.locator('#cad-bodyBoreWall').inputValue(),'1.5');
  assert.equal(await page.locator('#cad-wire').inputValue(),'2');
  assert.equal(await page.locator('#coil-ridge-strength-apply').count(),0);

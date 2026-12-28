@@ -1,5 +1,61 @@
 import * as R from 'replicad';
 import {coilOverlapVolume} from './coil-collision.js';
+import {cutCoilTools} from './coil-lock-machining.js';
+
+// Preserve the original 14-step dyadic grid and native volume tolerance.
+// Nearby poses often lie on the same plateau, or on a smooth ramp. Accept
+// a prediction only after testing both adjacent grid points at THIS pose.
+const bins=1<<14;
+function gridValue(index,release){
+ let a=0,b=bins,low=0,high=release;
+ while(b-a>1){
+  const mid=(a+b)/2,value=(low+high)/2;
+  if(index===mid)return value;
+  if(index<mid){b=mid;high=value;}else{a=mid;low=value;}
+ }
+ return index===a?low:high;
+}
+export function releaseBracket(measure,travel,turns,previous,older,oldest){
+ const tested=new Map();
+ function blocked(i){
+  if(i===0)return true;
+  if(i===bins)return false;
+  if(!tested.has(i))tested.set(i,measure(gridValue(i,travel))>1e-7);
+  return tested.get(i);
+ }
+ let a=0,b=bins;
+ if(previous&&turns>previous.turns){
+  let guess=previous.index,step=0;
+  if(older&&previous.turns>older.turns&&previous.index!==older.index){
+   const slope=(previous.index-older.index)/(previous.turns-older.turns);
+   const dt=turns-previous.turns;
+   guess+=slope*dt;
+   if(oldest&&older.turns>oldest.turns){
+    const prior=(older.index-oldest.index)/(older.turns-oldest.turns);
+    // A gradual slope change is useful on rounded shoulders, but do not
+    // extrapolate curvature across a change of direction or a flat.
+    if(Math.abs(slope-prior)<.2*Math.abs(slope)){
+     guess+=(slope-prior)*dt*(turns-older.turns)/(previous.turns-oldest.turns);
+     step=16;
+    }else if(Math.abs(slope)<.3*Math.abs(prior)&&guess>bins)guess=previous.index;
+   }else step=64;
+  }
+  guess=Math.round(guess);
+  if(guess>0&&guess<=bins){
+   const direction=blocked(guess)?1:-1;
+   if(direction>0)a=guess;else b=guess;
+   for(const delta of (step?[1,step,step*8]:[1])){
+    const i=guess+direction*delta;
+    if(i<=a||i>=b)break;
+    const hit=blocked(i);
+    if(hit)a=i;else b=i;
+    if(hit!==(direction>0))break;
+   }
+  }
+ }
+ while(b-a>1){const mid=(a+b)>>1;if(blocked(mid))a=mid;else b=mid;}
+ return {index:b,turns,high:gridValue(b,travel)};
+}
 
 export const fixationTurns=(q,d)=>[0,.0005,.001,.002,.003,.005,.0075,.01,.015,.02,.03,.05,.125,.15,.175,.2,.225,.25,.275,.3,.325,.35,Math.max(.125,d.h/q.pitch-.001),d.h/q.pitch,.3];
 
@@ -9,15 +65,14 @@ export function* checkFixationSteps(q,shapes,onProgress,stopProbeDegrees){
  const d=shapes.d,s=q.split,angle=d.hand*(d.phase+(d.toothA+d.toothB)/2);
  const poses=fixationTurns(q,d),checks=[],seen=new Map(),ridge=!!stopProbeDegrees;
  const stage=ridge?'山の掛かりと解除を確認しています':'爪の掛かりと解除を確認しています';
- let receiver;
+ let receiver,previous,older,oldest;
  try{
   receiver=R.makeCylinder(q.radius,d.stopHeight+d.c+.1,[0,0,s]);
   const bore=R.makeCylinder(q.boreRadius,d.stopHeight+d.c+.3,[0,0,s-.1]);let next;
   try{next=receiver.cut(bore);}finally{bore.delete();}
   receiver.delete();receiver=next;
-  for(const tool of [shapes.channel,shapes.pocket,shapes.stopPocket]){
-   next=receiver.cut(tool);receiver.delete();receiver=next;
-  }
+  next=cutCoilTools(receiver,[shapes.channel,shapes.pocket,shapes.stopPocket]);
+  receiver.delete();receiver=next;
   for(const [index,turns] of poses.entries()){
    onProgress?.({stage,current:index+1,total:poses.length});
    // The report keeps the full original sequence, including its repeat at .3.
@@ -34,11 +89,12 @@ export function* checkFixationSteps(q,shapes,onProgress,stopProbeDegrees){
     if(rigidOverlap>1e-7){
      const fullyReleased=measure(d.release);
      if(fullyReleased>1e-7)throw Error(ridge?'山の腕を内側へたわませても解除できません。山と溝のすき間・掛かり量を調整してください':'爪を内側へたわませても解除できません。爪のすき間・掛かり量を調整してください');
-     let low=0,high=d.release;
-     for(let i=0;i<14;i++){const mid=(low+high)/2;if(measure(mid)>1e-7)low=mid;else high=mid;}
-     deflection=Math.min(d.release,high+.02);
+     const bracket=releaseBracket(measure,d.release,turns,previous,older,oldest);
+     oldest=older;older=previous;previous=bracket;
+     deflection=Math.min(d.release,bracket.high+.02);
      releasedOverlap=deflection===d.release?fullyReleased:measure(deflection);
     }
+    if(!deflection)previous=older=oldest=undefined;
     check={turns,rigidOverlap,deflection,releasedOverlap};
    }finally{moved.delete();}
    checks.push(check);seen.set(turns,check);yield check;

@@ -26,6 +26,9 @@ try{
  await page.locator('#project-preview-open').click();
  await page.waitForFunction(()=>document.getElementById('body-count').textContent==='1');
  await page.locator('#direct-coil-joint').evaluate(element=>element.click());
+ assert.equal(await page.locator('#cad-jointLatch').isChecked(),false);
+ await page.locator('#tools-dialog [data-guide-view=detail]').click();
+ await page.locator('#cad-jointLatch').check();
  const ready=()=>page.waitForFunction(()=>document.getElementById('canvas-host').dataset.machiningPreview==='coilJoint'&&!document.getElementById('coil-stop-face-handle').hidden&&document.getElementById('cad-error').textContent.includes('確定します'));
  await ready();
  await page.screenshot({path:'.sites-runtime/coil-stop-face-preview.png'});
@@ -42,7 +45,9 @@ try{
  await page.mouse.move(rect.x+rect.width/2+Math.cos(angle)*20,rect.y+rect.height/2+Math.sin(angle)*20,{steps:5});
  assert.equal(JSON.parse(await page.locator('#canvas-host').getAttribute('data-coil-stop-face')).dragging,true);
  assert.notEqual(Number(await page.locator('#cad-stopFaceSetback').inputValue()),.65);
- assert.equal(await page.locator('#canvas-host').getAttribute('data-camera-state'),camera);
+ // Normalizing the camera quaternion can affect the last floating-point bit.
+ const before=JSON.parse(camera),after=JSON.parse(await page.locator('#canvas-host').getAttribute('data-camera-state'));
+ assert.ok(before.length>0&&after.length===before.length&&after.every((v,i)=>Math.abs(v-before[i])<1e-9),'drag must preserve the camera');
  await page.mouse.up();await ready();
  await page.locator('#cad-latchStyle').selectOption('claw');
  await page.waitForFunction(()=>document.getElementById('coil-stop-face-handle').hidden);

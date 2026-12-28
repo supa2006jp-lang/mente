@@ -22,8 +22,9 @@ import {cancelledCadJob} from './cad-steps.js';
 import {finishCoilSteps} from './coil-motion-pool.js';
 let ready=null,initialized=false,queue=Promise.resolve(),stlSession=null,activeSupport=null;
 function initialize(){return ready||(ready=fetch(new URL('replicad_single.wasm',self.location.href)).then(response=>{if(!response.ok)throw Error('CADエンジンを取得できませんでした');return response.arrayBuffer();}).then(wasmBinary=>init({wasmBinary})).then(oc=>{setOC(oc);initialized=true;}).catch(e=>{ready=null;throw e;}));}
-async function coilOperation(steps,phases,progress){
- return finishCoilSteps(steps,progress,{advance:(method,value)=>withPhaseTimings(phases,()=>steps[method](value))});
+let coilInspection;
+async function coilOperation(steps,phases,progress,signal){
+ return finishCoilSteps(steps,progress,{signal,advance:(method,value)=>withPhaseTimings(phases,()=>steps[method](value))});
 }
 async function supportPreview(steps,job,phases){
  let lastTurn=performance.now();
@@ -55,11 +56,16 @@ self.onmessage=({data})=>{
   if(activeDisplay?.id===data.id)activeDisplay.view=data.view;
   return;
  }
+ if(data.type==='supersedeCoilInspection'){
+  if(coilInspection?.id===data.id)coilInspection.controller.abort();
+  return;
+ }
  if(data.type==='supersedeSupportPreview'){
   if(activeSupport?.id===data.id)activeSupport.superseded=true;
   return;
  }
  queue=queue.then(async()=>{
+ if(data.spec?.type==='coilInspection')coilInspection={id:data.id,controller:new AbortController()};
  const job=data.spec?.type==='printSupport'&&data.spec.preview===true?{id:data.id,superseded:false}:null;
  activeSupport=job;
  let timing;
@@ -132,8 +138,15 @@ self.onmessage=({data})=>{
   const reportTimings=barrierTimingRequest(data.features||[],data.spec);
   const phases=new PhaseTimings(undefined,stage=>progress({stage:stage+'中…'}));
   if(reportTimings)timing=phases;
+  if(coilInspection){
+   const operation=data.spec.operation;
+   if(operation?.type!=='coilJoint')throw Error('コイル接合の検査対象が不正です');
+   const steps=runOperationSteps(data.features,operation,progress,{coilInspect:true});
+   const result=await coilOperation(steps,phases,progress,coilInspection.controller.signal);
+   self.postMessage({id:data.id,result});return;
+  }
   const result=job?await supportPreview(runOperationSteps(data.features,data.spec,progress),job,phases):
-   (data.spec?.type==='coilJoint'||data.spec?.type==='coilTestPiece'||data.spec?.type==='preview'&&data.spec.operation?.type==='coilTestPiece'||
+   (data.spec?.type==='coilJoint'||data.spec?.type==='coilTestPiece'||data.spec?.type==='preview'&&['coilTestPiece','coilJoint'].includes(data.spec.operation?.type)||
     data.spec?.type==='replay'&&data.features.slice(data.spec.start||0).some(f=>f.spec?.type==='coilJoint'))?await coilOperation(runOperationSteps(data.features,data.spec,progress),phases,progress):
    data.spec?.type==='stepImport'?await importStepBodies(data.spec):withPhaseTimings(phases,compute);
   const transfer=data.spec?.type==='stlMeshes'&&data.spec.binaryStl===true?transferStlMeshes(result):[];
@@ -141,5 +154,5 @@ self.onmessage=({data})=>{
  }catch(e){
   const details={};for(const key of ['code','diagnostics','featureId','featureIndex','failedOperation','supportClearanceRegions','supportCoverage','supportAdjustmentHints','referenceRepair','layoutRepair'])if(e?.[key]!==undefined)details[key]=e[key];
   self.postMessage({id:data.id,error:typeof e==='number'?'形状計算に失敗しました。寸法や選択を変更してください。':e.message||String(e),details,...(timing?{timings:timing.report()}:{})});
- }finally{activeSupport=null;}
+ }finally{activeSupport=null;coilInspection=null;}
 });};

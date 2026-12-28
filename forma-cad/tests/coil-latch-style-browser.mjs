@@ -1,3 +1,4 @@
+import {decodeProjectDocument} from '../src/project-codec.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import {chromium} from 'playwright';
@@ -15,6 +16,9 @@ try{
  await page.locator('#project-preview-open').click();
  await page.waitForFunction(()=>document.getElementById('body-count').textContent==='1');
  await page.locator('#direct-coil-joint').evaluate(element=>element.click());
+ assert.equal(await page.locator('#cad-jointLatch').isChecked(),false);
+ await page.locator('#tools-dialog [data-guide-view=detail]').click();
+ await page.locator('#cad-jointLatch').check();
  assert.equal(await page.locator('#cad-latchStyle').inputValue(),'ridge');
  assert.equal(Number(await page.locator('#cad-latchGap').inputValue()),.05);
  assert.equal(await page.locator('#cad-latchFirm').isHidden(),true);
@@ -25,7 +29,7 @@ try{
  await page.waitForFunction(()=>!document.getElementById('tools-dialog').open,{},{timeout:600000});
  const download=page.waitForEvent('download');
  await page.locator('#save').click();
- const saved=JSON.parse(await fs.readFile(await(await download).path(),'utf8'));
+ const saved=(await decodeProjectDocument(await fs.readFile(await(await download).path(),'utf8'))).document;
  const joint=saved.features.find(feature=>feature.spec?.type==='coilJoint');
  assert.ok(joint);
  assert.equal(joint.spec.latchStyle,'ridge');

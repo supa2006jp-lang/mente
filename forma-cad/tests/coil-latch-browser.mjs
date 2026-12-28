@@ -1,3 +1,4 @@
+import {decodeProjectDocument} from '../src/project-codec.js';
 import {chromium} from 'playwright';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -20,7 +21,7 @@ try{
  }
  async function save(){
   const downloaded=page.waitForEvent('download');await page.locator('#save').click();
-  return JSON.parse(await fs.readFile(await(await downloaded).path(),'utf8'));
+  return (await decodeProjectDocument(await fs.readFile(await(await downloaded).path(),'utf8'))).document;
  }
  const openFold=selector=>page.locator(selector).evaluate(e=>{for(let d=e.closest('details');d;d=d.parentElement.closest('details'))d.open=true;});
  const state=()=>page.evaluate(()=>Object.fromEntries(['jointLatch','latchFirm','rimSeat','closeAngle','jointSeam','alignStop','latchGap','latchEngagement'].map(key=>{const input=document.getElementById('cad-'+key);return [key,{value:input.type==='checkbox'?input.checked:Number(input.value),disabled:input.disabled}];})));
@@ -31,6 +32,9 @@ try{
  await load(original,'coil-latch-original.forma.json');
  await page.waitForFunction(()=>document.getElementById('body-count').textContent==='1');
  await page.locator('#direct-coil-joint').evaluate(e=>e.click());
+ assert.equal(await page.locator('#cad-jointLatch').isChecked(),false);
+ await page.locator('#tools-dialog [data-guide-view=detail]').click();
+ await page.locator('#cad-jointLatch').check();
  // New joints offer the ridge trial first. The existing claw tests below
  // explicitly switch back and verify saved settings still restore.
  let s=await state();assert.equal(await page.locator('#cad-latchStyle').inputValue(),'ridge');assert.equal(s.latchFirm.disabled,true);assert.equal(await page.locator('#cad-latchFirm').isHidden(),true);assert.match(await page.locator('#cad-latchEngagement').locator('xpath=..').textContent(),/山の高さ/);assert.equal(Number(await page.locator('#cad-latchEngagement').inputValue()),1.6);assert.equal(Number(await page.locator('#cad-wall').inputValue()),4.2);assert.equal(Number(await page.locator('#cad-bodyBoreWall').inputValue()),1.5);

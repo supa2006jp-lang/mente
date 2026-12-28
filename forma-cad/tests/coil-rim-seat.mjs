@@ -5,7 +5,7 @@ import * as R from 'replicad';
 import {makeCoilJoint,resolveCoilJoint,screwLidPose} from '../src/coil-joint.js';
 import {validateCoilPreset} from '../src/coil-presets.js';
 R.setOC(await init({wasmBinary:await fs.readFile('node_modules/replicad-opencascadejs/dist/replicad_single.wasm')}));
-const p={wire:1,pitch:4,turns:1,wall:1.2,jointGap:.2,jointSeam:.15,jointSplit:10,hand:'右ねじ',autoAdjust:true,alignStop:true,closeAngle:0,jointPose:'閉じた状態',rimSeat:true};
+const p={verifyMotion:true,wire:1,pitch:4,turns:1,wall:1.2,jointGap:.2,jointSeam:.15,jointSplit:10,hand:'右ねじ',autoAdjust:true,alignStop:true,closeAngle:0,jointPose:'閉じた状態',rimSeat:true};
 const info={radius:12,height:30,origin:[0,0,0],axis:[0,0,1],shapeType:'cylinder'};
 const q=resolveCoilJoint(info,p);assert.equal(q.seam,0);assert.equal(q.alignStop,false);assert.equal(q.stop,null);assert.equal(q.wall,1.8);assert.ok(q.notes.some(s=>s.includes('0.00')));
 assert.throws(()=>resolveCoilJoint(info,{...p,rimSeat:'true'}),/設定が不正/);

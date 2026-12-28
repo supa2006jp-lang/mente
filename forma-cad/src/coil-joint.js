@@ -1,9 +1,8 @@
-import {BOOLEAN_TOLERANCES} from './model-precision.js';
+import {localParts,valid} from './coil-parts.js';
 import * as R from 'replicad';
 import * as THREE from 'three';
-import {fuseThread} from './thread-fuse.js';
 import {fuseSolid} from './solid-fuse.js';
-import {coilOverlapVolume,coilSeatDistance} from './coil-collision.js';
+import {coilSeatDistance} from './coil-collision.js';
 import {fixationTurns} from './coil-fixation-checks.js';
 import {finishCadSteps} from './cad-steps.js';
 import {compactBrep} from './cad-serialization.js';
@@ -11,20 +10,13 @@ import {screwLidPose,runCoilMotionSamples,validateCoilMotionCheck} from './coil-
 export {screwLidPose} from './coil-motion.js';
 import {filletCoilExteriors} from './coil-fillet.js';
 import {coilOpening,coilOpeningLimit} from './coil-opening.js';
-import {coilMouthRunout,cutCoilMouthRunout} from './coil-runout.js';
-import {prismJointInfo,polygonCylinder} from './coil-prism.js';
-import {attachCoilStop,cutCoilStopPocket,checkCoilStop} from './coil-stop.js';
-import {attachLatch,checkLatchSteps,latchDimensions,checkLatchStopReceiver} from './coil-latch.js';
-import {attachDetent,checkDetentSteps,detentDimensions,checkDetentReceiver} from './coil-detent.js';
+import {coilMouthRunout} from './coil-runout.js';
+import {prismJointInfo} from './coil-prism.js';
+import {checkCoilStop} from './coil-stop.js';
+import {checkLatchSteps,latchDimensions,checkLatchStopReceiver} from './coil-latch.js';
+import {checkDetentSteps,detentDimensions,checkDetentReceiver} from './coil-detent.js';
 
 const positive=(value,name,min=.01)=>{if(!Number.isFinite(value)||value<min)throw Error(name+'は '+min+' mm以上で指定してください');return value;};
-function validVolume(shape){
- const check=new (R.getOC().BRepCheck_Analyzer)(shape.wrapped,true,false),solids=shape.solids;
- try{return check.IsValid()&&solids.length===1?R.measureVolume(shape):NaN;}
- finally{check.delete();solids.forEach(s=>s.delete());}
-}
-const valid=shape=>validVolume(shape)>1e-7;
-
 function cylinderSurface(face){
  const owned=[],hold=object=>(owned.push(object),object);
  try{
@@ -61,7 +53,7 @@ export function resolveCoilJoint(info,p){
  const stopFaceSetback=p.stopFaceSetback??0;if(typeof stopFaceSetback!=='number'||!Number.isFinite(stopFaceSetback)||stopFaceSetback<0||stopFaceSetback>1)throw Error('回転止め面の引き込み量は0〜1 mmで指定してください');
  // The old claw-strength checkboxes stay saved for switching back, but cannot silently resize the new ridge.
  const latchExtraFirm=latchStyle==='ridge'?true:p.latchExtraFirm??false;if(typeof latchExtraFirm!=='boolean')throw Error('爪の追加強化の設定が不正です');const latchFirm=latchStyle==='ridge'?true:p.latchFirm??false;if(typeof latchFirm!=='boolean')throw Error('爪の強さの設定が不正です');if(latchExtraFirm&&!latchFirm)throw Error('爪の追加強化には腕と受け側の強化を有効にしてください');
- const jointLatch=p.jointLatch??false;if(typeof jointLatch!=='boolean')throw Error('爪の設定が不正です');
+ const jointLatch=p.jointLatch??false;if(p.verifyMotion!==undefined&&typeof p.verifyMotion!=='boolean')throw Error('開閉検査の設定が不正です');if(typeof jointLatch!=='boolean')throw Error('爪の設定が不正です');
  const fixationDimensions=latchStyle==='ridge'?detentDimensions:latchDimensions;
  const latchGap=p.latchGap??.3,requestedLatchEngagement=p.latchEngagement??.8;let latchEngagement=requestedLatchEngagement;if(jointLatch&&(!Number.isFinite(latchGap)||latchGap<.05||latchGap>1||!Number.isFinite(latchEngagement)||latchEngagement<.4||latchEngagement>1.6))throw Error((latchStyle==='ridge'?'山と溝のすき間は0.05〜1 mm、山の高さは':'爪のすき間は0.05〜1 mm、掛かり量は')+'0.4〜1.6 mmで指定してください');
  const rimSeat=jointLatch?true:p.rimSeat??false;if(typeof rimSeat!=='boolean')throw Error('縁の面で止める設定が不正です');const auto=p.autoAdjust!==false,notes=[],alignStop=rimSeat?false:p.alignStop??info.shapeType==='polygon',closeAngleAdjustment=p.closeAngle??0,closeAngleZero=p.closeAngleZero??0,closeAngle=closeAngleZero+closeAngleAdjustment;const angleLimit=jointLatch?10:180;if(![-2,0,2].includes(closeAngleZero))throw Error('角度補正の基準が不正です');if(!Number.isFinite(closeAngleAdjustment)||Math.abs(closeAngleAdjustment)>angleLimit)throw Error('締め位置の角度補正は−'+angleLimit+'〜'+angleLimit+'°で指定してください');if(typeof alignStop!=='boolean')throw Error('回転止めの設定が不正です');
@@ -104,117 +96,42 @@ export function resolveCoilJoint(info,p){
  const capFilletBound=autoFillet&&filletRadius<requestedCapFilletRadius-1e-8?capFilletBounds.find(bound=>Math.abs(bound.radius-filletRadius)<1e-8):null;
  const capFilletReason=capFilletBound?{type:capFilletBound.type,label:capFilletBound.label}:null;
  if(autoFillet&&(filletBodyBottom||filletLidTop)&&filletRadius<requestedCapFilletRadius-1e-8)notes.push('端面のフィレット半径 '+requestedCapFilletRadius.toFixed(2)+' → '+filletRadius.toFixed(2)+' mm');
- const resolved={...info,auto,autoFillet,filletBodyBottom,filletLidTop,filletVertical,requestedFilletRadius:autoFillet?requestedCapFilletRadius:.5,requestedVerticalFilletRadius:autoFillet?requestedVerticalFilletRadius:.5,requestedCapFilletRadius:autoFillet?requestedCapFilletRadius:.5,filletRadius,capFilletReason,jointLatch,latchFirm,latchExtraFirm,latchStyle,latchVersion:jointLatch?(latchStyle==='ridge'?'rounded-detent-v2':'internal-v1'):null,latchGap,latchEngagement,requestedLatchEngagement,stopFaceSetback,outerRadius:info.outerRadius||radius,rimSeat,alignStop,closeAngle,closeAngleZero,closeAngleAdjustment,stop,sourceHeight:info.height,height,wire,pitch,turns:p.turns,wall,bodyBoreWall,gap,seam,split,minimumSplit,minimumLidHeight,lead,pilot,extension,threadLength,neckLength,maleRadius,innerRadius,pilotRelief,pilotRadius:maleRadius+crest+gap+pilotRelief,boreRadius:maleRadius+gap,leftHand:p.hand==='左ねじ',notes};resolved.mouthRunout=coilMouthRunout(resolved);if(jointLatch){const fixation=fixationDimensions(resolved);if(latchStyle==='ridge')resolved.stopFacePreview={angle:fixation.hand*(fixation.phase+fixation.stopB),inner:fixation.stopInner,outer:fixation.stopOuter,height:fixation.stopHeight};}return resolved;
+ const resolved={...info,verifyMotion:jointLatch||p.verifyMotion===true,auto,autoFillet,filletBodyBottom,filletLidTop,filletVertical,requestedFilletRadius:autoFillet?requestedCapFilletRadius:.5,requestedVerticalFilletRadius:autoFillet?requestedVerticalFilletRadius:.5,requestedCapFilletRadius:autoFillet?requestedCapFilletRadius:.5,filletRadius,capFilletReason,jointLatch,latchFirm,latchExtraFirm,latchStyle,latchVersion:jointLatch?(latchStyle==='ridge'?'rounded-detent-v2':'internal-v1'):null,latchGap,latchEngagement,requestedLatchEngagement,stopFaceSetback,outerRadius:info.outerRadius||radius,rimSeat,alignStop,closeAngle,closeAngleZero,closeAngleAdjustment,stop,sourceHeight:info.height,height,wire,pitch,turns:p.turns,wall,bodyBoreWall,gap,seam,split,minimumSplit,minimumLidHeight,lead,pilot,extension,threadLength,neckLength,maleRadius,innerRadius,pilotRelief,pilotRadius:maleRadius+crest+gap+pilotRelief,boreRadius:maleRadius+gap,leftHand:p.hand==='左ねじ',notes};resolved.mouthRunout=coilMouthRunout(resolved);if(jointLatch){const fixation=fixationDimensions(resolved);if(latchStyle==='ridge')resolved.stopFacePreview={angle:fixation.hand*(fixation.phase+fixation.stopB),inner:fixation.stopInner,outer:fixation.stopOuter,height:fixation.stopHeight};}return resolved;
 }
 
-function cutChecked(base,tool,requireLoss=false,clean=result=>result){
- const before=R.measureVolume(base),eps=Math.max(1e-7,before*1e-9);
- const accept=result=>{
-  const after=validVolume(result);
-  return after>1e-7&&after<=before+eps&&(!requireLoss||after<before-eps);
- };
- let result;try{result=clean(base.cut(tool));if(accept(result))return result;}catch{}result?.delete();
- const oc=R.getOC();for(const tolerance of BOOLEAN_TOLERANCES){const builder=new oc.BRepAlgoAPI_Cut(base.wrapped,tool.wrapped);result=null;try{builder.SetNonDestructive(true);builder.SetFuzzyValue(tolerance);builder.Build();result=clean(R.cast(builder.Shape()).asShape3D());if(accept(result))return result;}catch{}finally{builder.delete();}result?.delete();}
- throw Error('コイルの受け溝を正常に作れませんでした。太さ・ピッチ・すき間を調整してください');
-}
-function helixTube(q,sectionRadius,start,span){
- const slope=(q.leftHand?-1:1)*q.pitch/(2*Math.PI),section=R.drawCircle(sectionRadius).sketchOnPlane(new R.Plane([q.maleRadius,0,0],[1,0,0],[0,q.maleRadius,slope])).wire;
- let path,shape;try{path=R.makeHelix(q.pitch,span,q.maleRadius,undefined,undefined,q.leftHand);shape=R.genericSweep(section,path,{frenet:true});return shape.rotate((q.leftHand?-1:1)*start/q.pitch*360,[0,0,0],[0,0,1]).translate([0,0,start]);}finally{section.delete();path?.delete();}
-}
-// Most of a joint is unchanged while tuning a lock, wall or closing
-// angle. Keep only the most recent unlatched shape on each side. Keys use
-// resolved local dimensions, including any automatic adjustments. Never
-// put a motion result or a partially cut/fused solid into these slots.
-const threadParts=new Map();
-function threadPart(side,dimensions,build,onProgress){
- const key=JSON.stringify(dimensions),old=threadParts.get(side);
- if(old?.key===key){
-  onProgress?.({stage:side==='body'?'オスのコイルを再利用しています':'メスの受け溝を再利用しています'});
-  return old.shape.clone();
- }
- const shape=build();
- threadParts.set(side,{key,shape});
- old?.shape.delete();
- return shape.clone();
-}
-
-function threadedBody(q,outer,start,finish,step,onProgress){
- const {split:s,wall:w,maleRadius:rm,innerRadius:ri}=q;
- let body,neck,tool;
- try{
-  body=outer(s);
-  neck=R.makeCylinder(rm,q.neckLength+.05,[0,0,s-.05]);
-  const joined=fuseSolid(body,neck);body.delete();body=joined;neck.delete();neck=null;
-  tool=R.makeCylinder(ri,s+q.neckLength-w+.1,[0,0,w]);
-  const cut=cutChecked(body,tool,true);body.delete();body=cut;tool.delete();tool=null;
-  for(let z=start;z<finish-1e-8;z+=step){
-   onProgress?.({stage:'オスのコイルを作成しています',current:Math.round((z-start)/step)+1,total:Math.ceil(q.threadLength/step)});const ridge=helixTube(q,q.wire/2,z,Math.min(step,finish-z));
-   try{const next=fuseThread(body,ridge,{requireJoined:true});body.delete();body=next;}finally{ridge.delete();}
-  }
-  return body;
- }catch(e){body?.delete();throw e;}finally{neck?.delete();tool?.delete();}
-}
-
-function threadedLid(q,outer,finish,step,onProgress){
- const {split:s,wall:w,maleRadius:rm,boreRadius:rb}=q;
- let lid,tool,cut;
- try{
-  // Orient only the exterior before cutting. The thread and stop remain in
-  // their common closed phase, avoiding rotated periodic tool seams.
-  lid=outer(q.height-s-q.seam,s+q.seam);if(q.profile&&q.closeAngle)lid=lid.rotate(q.closeAngle,[0,0,0],[0,0,1]);tool=R.makeCylinder(rb,q.height-s-q.seam-w+.1,[0,0,s+q.seam-.1]);cut=cutChecked(lid,tool,true);lid.delete();lid=cut;tool.delete();tool=null;
-  if(q.stop){const cut=cutCoilStopPocket(lid,{...q,closeAngle:0},cutChecked);lid.delete();lid=cut;}
-  tool=R.makeCylinder(q.pilotRadius,q.pilot+.02,[0,0,s+q.seam-.01]);cut=cutChecked(lid,tool,true);lid.delete();lid=cut;tool.delete();tool=null;
-  // Extend the female path through the mouth. On opening, each male turn moves
-  // downward along this same path in the lid's frame, including its end caps.
-  const grooveStart=s+q.seam-q.extension,grooveEnd=finish+q.extension,pilotTop=s+q.seam+q.pilot+.01,axialReach=(q.wire/2+q.gap)/Math.sqrt(1+(q.pitch/(2*Math.PI*rm))**2);
-  for(let z=grooveStart;z<grooveEnd-1e-8;z+=step){
-   onProgress?.({stage:'メスの受け溝を作成しています',current:Math.round((z-grooveStart)/step)+1,total:Math.ceil((grooveEnd-grooveStart)/step)});const span=Math.min(step,grooveEnd-z),cutter=helixTube(q,q.wire/2+q.gap,z,span);
-   // A cutter wholly swallowed by the pilot is an intentional no-op. Other
-   // groove segments must remove material, including during preview.
-   try{const next=cutChecked(lid,cutter,z+span+axialReach>pilotTop+1e-5);lid.delete();lid=next;}finally{cutter.delete();}
-  }
-  return lid;
- }catch(e){lid?.delete();throw e;}finally{tool?.delete();}
-}
-
-function localParts(q,onProgress){
- const {radius:r,split:s,wall:w,maleRadius:rm}=q;
- const outer=(height,z=0)=>q.profile?polygonCylinder(q.profile,height,z):R.makeCylinder(r,height,[0,0,z]);
- const start=s+q.lead+q.wire/2,finish=start+q.threadLength,step=q.pitch*.75;
- const common=[r,q.profile,s,w,rm,q.wire,q.pitch,q.leftHand,finish,step];
- let body,lid;
- try{
-  onProgress?.({stage:'本体と蓋の筒を作成しています'});
-  body=threadPart('body',[...common,start,q.innerRadius,q.neckLength],
-   ()=>threadedBody(q,outer,start,finish,step,onProgress),onProgress);
-  lid=threadPart('lid',[...common,q.height,q.seam,q.profile?q.closeAngle:0,q.boreRadius,q.pilotRadius,q.pilot,q.stop,q.extension,q.gap],
-   ()=>threadedLid(q,outer,finish,step,onProgress),onProgress);
-  if(q.stop){onProgress?.({stage:'締め位置の回転止めを作成しています'});const joined=attachCoilStop(body,q);body.delete();body=joined;}
-  if(q.jointLatch){onProgress?.({stage:q.latchStyle==='ridge'?'固定用の山と溝を作成しています':'固定用の爪と締め止めを作成しています'});const joined=q.latchStyle==='ridge'?attachDetent(body,lid,q):attachLatch(body,lid,q);body.delete();lid.delete();body=joined.body;lid=joined.lid;}
-  const relieved=cutCoilMouthRunout(lid,q,cutChecked);lid.delete();lid=relieved;
-  if(!valid(body)||!valid(lid))throw Error('接合部を正常な2つのソリッドとして作れませんでした');
-  return [body,lid];
- }catch(e){body?.delete();lid?.delete();throw e;}
-}
 function* checkMotionSteps(body,lid,q,onProgress){
  const stop=q.stop?checkCoilStop(q):null,ridge=q.latchStyle==='ridge';
  const dimensions=q.jointLatch?(ridge?detentDimensions(q):latchDimensions(q)):null;
  let seating,latch,prepared=false;
  if(q.rimSeat){
   onProgress?.({stage:'本体と蓋の縁の接触を確認しています'});
-  const distance=coilSeatDistance(body,lid);
+  const distance=coilSeatDistance(body,lid,q.split);
   if(!Number.isFinite(distance)||distance<0||distance>1e-5)throw Error('本体と蓋の縁が接触していません');
   seating={status:'clear',contactDistance:distance,probeTurns:.01/q.pitch,bearingWidth:dimensions?Math.min(dimensions.receiverBacking,dimensions.backing):q.wall};
  }
  const tipCrossing=(q.lead+q.wire/2+q.threadLength-q.seam)/q.pitch;
- const positions=[0,...(q.rimSeat?[.001,.01]:[]),.125,.5,1,Math.max(0,tipCrossing-q.gap/q.pitch),tipCrossing+q.gap/q.pitch,q.neckLength/q.pitch+1];
+ const positions=[0,...(q.rimSeat?[.001,.01]:[]),.125,.5,1,Math.max(0,tipCrossing-q.gap/q.pitch),tipCrossing+q.gap/q.pitch,coilOpeningLimit(q)];
  const poses=[...new Set([...positions,...(dimensions?fixationTurns(q,dimensions):[])])].sort((a,b)=>a-b);
  const samples=poses.map(turns=>({turns,deflection:0}));
+ // Bundle the independent tightening probe with the inexpensive fully open
+ // pose. This uses an existing engine while the parent solves the latch.
+ const seatIndex=seating?poses.indexOf(coilOpeningLimit(q)):-1;
+ if(seating)samples[seatIndex].probeSeat=true;
 
  // The parent engine retains the original solids. Publish an index only after
  // its native release probe, then overlap the remaining work with the pool.
  function* prepare(){
   const ready=new Set();
+  if(seating){
+   onProgress?.({stage:'縁の締め止めを確認しています'});
+   ready.add(seatIndex);yield seatIndex;
+  }
+  // Later turns and tip crossings do not depend on a lock deflection.
+  // Start them while the lock is being probed, not at the end of the queue.
+  if(dimensions){
+   const locked=new Set(fixationTurns(q,dimensions));
+   for(let i=0;i<samples.length;i++)if(!ready.has(i)&&!locked.has(poses[i])){ready.add(i);yield i;}
+  }
   if(dimensions){
    const probe=ridge?checkDetentSteps(q,onProgress):checkLatchSteps(q,onProgress);
    try{
@@ -232,15 +149,6 @@ function* checkMotionSteps(body,lid,q,onProgress){
    onProgress?.({stage:'固定用の受けを確認しています'});
    latch.actualReceiver=ridge?checkDetentReceiver(lid,q,latch):checkLatchStopReceiver(lid,q,latch);
   }
-  if(seating){
-   onProgress?.({stage:'縁の締め止めを確認しています'});
-   const moved=screwLidPose(lid,q,-seating.probeTurns);
-   try{
-    const volume=coilOverlapVolume(body,moved);
-    if(!Number.isFinite(volume)||volume<1e-5)throw Error('縁の面で締め込みを止められませんでした');
-    seating.tighteningOverlap=volume;
-   }finally{moved.delete();}
-  }
   prepared=true;
  }
  // Serial execution and a partially unavailable pool both drain the same
@@ -254,6 +162,10 @@ function* checkMotionSteps(body,lid,q,onProgress){
  if(checks===undefined)checks=runCoilMotionSamples(body,lid,q,seating,samples,onProgress);
  if(!Array.isArray(checks)||checks.length!==samples.length)throw Error('開閉の検査結果が不足しています');
  for(const [i,sample] of samples.entries())validateCoilMotionCheck(checks[i],sample,q);
+ if(seating){
+  const {tighteningOverlap,...opening}=checks[seatIndex];
+  seating.tighteningOverlap=tighteningOverlap;checks[seatIndex]=opening;
+ }
  return {checks,checkedTurns:Math.max(...poses),status:'clear',sampled:true,...(stop?{stop}:{}),...(seating?{seating}:{}),...(latch?{latch}:{})};
 }
 
@@ -266,24 +178,29 @@ function place(shape,q){const z=new THREE.Vector3(0,0,1),direction=new THREE.Vec
 // an unverified pair; apply and replay must finish the native motion checks.
 const coreJointCache=new Map(),jointCache=new Map();
 function cacheJoint(cache,key,value,limit){cache.set(key,value);if(cache.size>limit){const first=cache.keys().next().value;cache.get(first).parts.forEach(shape=>shape.delete());cache.delete(first);}}
-function coilCoreKey(q){const {autoFillet,filletBodyBottom,filletLidTop,filletVertical,requestedFilletRadius,requestedVerticalFilletRadius,requestedCapFilletRadius,filletRadius,capFilletReason,fillet,notes,...geometry}=q;return JSON.stringify(geometry);}
+function coilCoreKey(q){const {verifyMotion,autoFillet,filletBodyBottom,filletLidTop,filletVertical,requestedFilletRadius,requestedVerticalFilletRadius,requestedCapFilletRadius,filletRadius,capFilletReason,fillet,notes,...geometry}=q;return JSON.stringify(geometry);}
 
 function* closedCoilJointSteps(q,onProgress,preview){
  const key=JSON.stringify(q);let cached=jointCache.get(key);
  if(!cached){
   const coreKey=coilCoreKey(q);let core=coreJointCache.get(coreKey);
-  if(!core){const parts=localParts(q,onProgress);core={parts};cacheJoint(coreJointCache,coreKey,core,2);}else onProgress?.({stage:'コイルと爪の形状を再利用しています'});
+  if(!core){const parts=yield* localParts(q,onProgress);core={parts};cacheJoint(coreJointCache,coreKey,core,2);}else onProgress?.({stage:'コイルと爪の形状を再利用しています'});
   let parts;
   if(q.autoFillet){onProgress?.({stage:'本体と蓋の外側の角を丸めています'});const rounded=filletCoilExteriors(core.parts[0],core.parts[1],q);parts=rounded.parts;q.fillet=rounded.analysis;if(q.filletBodyBottom||q.filletLidTop){if(rounded.analysis.capRadius<.05)q.notes.push('端面は丸められませんでした');else if(rounded.analysis.capRadius<q.filletRadius-1e-8)q.notes.push('端面のフィレット半径 '+q.filletRadius.toFixed(2)+' → '+rounded.analysis.capRadius.toFixed(2)+' mm');}if(q.profile&&q.filletVertical){if(rounded.analysis.verticalRadius>=.05){if(rounded.analysis.verticalRadius<q.requestedVerticalFilletRadius-1e-8)q.notes.push('縦角のフィレット半径 '+q.requestedVerticalFilletRadius.toFixed(2)+' → '+rounded.analysis.verticalRadius.toFixed(2)+' mm');}else q.notes.push('縦の角は丸められませんでした');}}
   else parts=core.parts.map(shape=>shape.clone());
-  cached={parts,analysis:{...q,motion:{status:'pending',checks:[],checkedTurns:coilOpeningLimit(q)}}};cacheJoint(jointCache,key,cached,4);
+  const motion=q.verifyMotion?{status:'pending',checks:[],checkedTurns:0}:
+   {status:'skipped',reason:'no-lock',checks:[],checkedTurns:0,sampled:false};
+  cached={parts,analysis:{...q,motion}};cacheJoint(jointCache,key,cached,4);
  }
- if(!preview&&cached.analysis.motion.status!=='clear')cached.analysis.motion=yield* checkMotionSteps(cached.parts[0],cached.parts[1],q,onProgress);
+ if(!preview&&q.verifyMotion&&cached.analysis.motion.status!=='clear')cached.analysis.motion=yield* checkMotionSteps(cached.parts[0],cached.parts[1],q,onProgress);
  return cached;
 }
 export function makeCoilJoint(base,p,onProgress,options={}){return finishCadSteps(makeCoilJointSteps(base,p,onProgress,options));}
-export function* makeCoilJointSteps(base,p,onProgress,{preview=false,preferredAxis}={}){
- const q=resolveCoilJoint(coilJointInfo(base,p,preferredAxis),p),opening=p.jointPose==='開閉スライダー'?coilOpening(q,preview?0:p.jointOpenTurns??0):null;if(opening&&p.flipLidToGrid)throw Error('開閉スライダーでは蓋を逆さに置けません。表示姿勢を変更してください');const cached=yield* closedCoilJointSteps(q,onProgress,preview);
+export function* makeCoilJointSteps(base,p,onProgress,{preview=false,preferredAxis,inspectOnly=false}={}){
+ const q=resolveCoilJoint(coilJointInfo(base,p,preferredAxis),p),opening=p.jointPose==='開閉スライダー'?coilOpening(q,preview?0:p.jointOpenTurns??0):null;if(opening&&p.flipLidToGrid)throw Error('開閉スライダーでは蓋を逆さに置けません。表示姿勢を変更してください');
+ if(preview)onProgress?.({stage:'コイルの簡易形状を表示しています',coilDraft:q});
+ const cached=yield* closedCoilJointSteps(q,onProgress,preview);
+ if(inspectOnly)return {analysis:structuredClone(cached.analysis)};
  onProgress?.({stage:'本体と蓋を配置しています'});let local=cached.parts.map(shape=>shape.clone());
  try{
   if(opening){if(!preview){const opened=screwLidPose(local[1],q,opening.turns);local[1].delete();local[1]=opened;}}
@@ -294,7 +211,11 @@ export function* makeCoilJointSteps(base,p,onProgress,{preview=false,preferredAx
   if(p.flipLidToGrid){
    const beside=besideBody(parts[0],cached.parts[1]);parts[1].delete();parts[1]=beside;
   }
-  return {parts,analysis:structuredClone(cached.analysis)};
+  // Local to this kernel and this exact closed pair. Never share display
+  // arrays across different slider positions, placements or model edits.
+  const poseKey=JSON.stringify([p.jointPose||'閉じた状態',opening?.turns||0,!!p.flipLidToGrid]);
+  if(cached.display?.key!==poseKey)cached.display={key:poseKey,slots:[{},{}]};
+  return {parts,analysis:structuredClone(cached.analysis),displaySlots:cached.display.slots};
  }finally{local.forEach(shape=>shape.delete());}
 }
 

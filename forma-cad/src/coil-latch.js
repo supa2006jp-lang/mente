@@ -1,3 +1,4 @@
+import {attachLock} from './coil-lock-machining.js';
 // Hidden radial-release claw and mating lid pocket within the original profile.
 import * as R from 'replicad';
 import {finishCadSteps} from './cad-steps.js';
@@ -59,7 +60,7 @@ export function latchShapes(q){const d=latchDimensions(q),s=q.split;if(!Number.i
   return raw;
  }catch(e){beam?.delete();tooth?.delete();stop?.delete();channel?.delete();pocket?.delete();stopPocket?.delete();cuts.forEach(s=>s.delete());throw e;}
 }
-export function attachLatch(body,lid,q){const shapes=latchShapes(q);let b=body.clone(),l=lid.clone();try{for(const cut of shapes.cuts){const next=b.cut(cut);b.delete();b=next;}let next=add(b,shapes.arm);b.delete();b=next;next=add(b,shapes.stop);b.delete();b=next;for(const cut of [shapes.channel,shapes.pocket,shapes.stopPocket]){next=l.cut(cut);l.delete();l=next;}return {body:b,lid:l,d:shapes.d};}catch(e){b.delete();l.delete();throw e;}finally{for(const k of ['arm','stop','channel','pocket','stopPocket'])shapes[k].delete();shapes.cuts.forEach(s=>s.delete());}}
+export function attachLatch(body,lid,q){return attachLock(body,lid,latchShapes(q));}
 // Retraction is a rigid geometric approximation of the flexible arm. The
 // real arm remains rooted; elastic force and fatigue are not solved here.
 export function latchReleaseMotion(body,q){const shapes=latchShapes(q),d=shapes.d,a=d.hand*(d.phase+(d.toothA+d.toothB)/2);let fixed;

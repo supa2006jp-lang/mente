@@ -4,8 +4,8 @@ import {cadSubshapes} from './cad-topology.js';
 
 // An identical native vertex on the two rims proves distance zero. Use
 // unrounded BREP coordinates only; even a small offset, a rotated polygon or
-// disjoint vertex sets fall back to the full solid distance query.
-export function coilSeatDistance(body,lid){
+// disjoint vertex sets need another native witness or the full distance query.
+export function coilSeatDistance(body,lid,split){
  const points=new Set();
  function matches(shape,record){
   const vertices=cadSubshapes(shape,'vertex');
@@ -20,7 +20,23 @@ export function coilSeatDistance(body,lid){
   }finally{vertices.forEach(v=>v.delete());}
  }
  matches(body,true);
- return matches(lid,false)?0:R.measureDistanceBetween(body,lid);
+ if(matches(lid,false))return 0;
+ // A rotated polygon usually has no common vertex. Contact of two actual
+ // trimmed rim faces is also a witness for the global minimum of zero.
+ if(Number.isFinite(split)){
+  const left=body.faces,right=lid.faces;
+  const rim=face=>{
+   if(face.geomType!=='PLANE')return false;
+   const center=face.center;
+   try{return Math.abs(center.toTuple()[2]-split)<1e-6;}finally{center.delete();}
+  };
+  try{
+   const a=left.filter(rim),b=right.filter(rim);
+   for(const f of a)for(const g of b)if(R.measureDistanceBetween(f,g)===0)return 0;
+  }catch{/* A failed face query cannot establish contact. */}
+  finally{left.concat(right).forEach(f=>f.delete());}
+ }
+ return R.measureDistanceBetween(body,lid);
 }
 
 function boundaryRecord(solid){
@@ -36,6 +52,64 @@ function boundaryRecord(solid){
 }
 const hasExteriorVertex=(a,b)=>a.vertices.some(({point,tolerance})=>point.some((v,i)=>
  v<b.bounds[0][i]-tolerance-MODEL_PRECISION.contact||v>b.bounds[1][i]+tolerance+MODEL_PRECISION.contact));
+
+const apart=(a,b,gap)=>a[0].some((v,i)=>v>b[1][i]+gap||a[1][i]+gap<b[0][i]);
+function faceBounds(face){
+ const box=new R.BoundingBox();
+ try{
+  // Use native geometry, including tolerances, never the display triangles.
+  R.getOC().BRepBndLib.Add(face.wrapped,box.wrapped,false);
+  const bounds=box.bounds;
+  if(!bounds.flat().every(Number.isFinite))throw Error('面の範囲を取得できません');
+  return {face,bounds,free:face.wrapped.Free()};
+ }finally{box.delete();}
+}
+
+// For poses where no minimum gap is reported we only need to exclude
+// crossing. Keep both sides of every possible surface contact. A positive
+// result requires an exterior witness on EACH solid as well.
+function separatedFaces(left,right,pad,insideThread){
+ const a=left.faces,b=right.faces;
+ let first,second,groupA,groupB;
+ try{
+  if(!a.length||!b.length||a.length*b.length>24000)return false;
+  first=a.map(faceBounds);second=b.map(faceBounds);
+  const near=(faces,other)=>faces.filter(x=>other.some(y=>!apart(x.bounds,y.bounds,pad)));
+  const candidates=near(first,second);
+  const sa=insideThread&&pad<.002?candidates.filter(({face})=>!insideThread(face)):candidates;
+  const sb=near(second,sa);
+  if(!sa.length||!sb.length)return true;
+  groupA=R.makeCompound(sa.map(x=>x.face.clone()));
+  groupB=R.makeCompound(sb.map(x=>x.face.clone()));
+  const distance=R.measureDistanceBetween(groupA,groupB);
+  return Number.isFinite(distance)&&distance>pad;
+ }finally{
+  groupA?.delete();groupB?.delete();
+  for(const list of [first,second])if(list)for(const x of list)x.face.wrapped.Free(x.free);
+  a.forEach(face=>face.delete());b.forEach(face=>face.delete());
+ }
+}
+
+export function coilMotionOverlap(a,b,insideThread){
+ const left=a.solids,right=b.solids,records=[];
+ try{
+  const wrap=solid=>{
+   const item=boundaryRecord(solid);
+   records.push(item);
+   return {...item,solid};
+  };
+  const x=left.map(wrap),y=right.map(wrap);
+  if(x.length&&y.length&&x.every(first=>y.every(second=>{
+   const pad=MODEL_PRECISION.contact+first.tolerance+second.tolerance;
+   return apart(first.bounds,second.bounds,pad)||
+    hasExteriorVertex(first,second)&&hasExteriorVertex(second,first)&&separatedFaces(first.solid,second.solid,pad,insideThread);
+  })))return 0;
+ }catch{/* Uncertain bounds or a failed surface query require a full solid test. */}
+ finally{
+  records.forEach(r=>r.shape.delete());left.forEach(s=>s.delete());right.forEach(s=>s.delete());
+ }
+ return coilOverlapVolume(a,b);
+}
 
 // Positive boundary distance excludes crossing, but does not exclude one
 // solid enclosed in another. An actual vertex outside the other solid's

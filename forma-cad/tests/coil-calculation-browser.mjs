@@ -39,7 +39,7 @@ try{
  const save=async()=>{const event=page.waitForEvent('download');await page.locator('#save').click();const {document}=await decodeProjectDocument(await fs.readFile(await(await event).path(),'utf8'));validateProject(document);return document;};
  phase='load source';await load(source);phase='configure';await page.locator('#direct-coil-joint').evaluate(e=>e.click());
  await page.evaluate(()=>{
-  const values={jointLatch:false,rimSeat:false,alignStop:false,autoFillet:false,wire:.4,pitch:1,turns:1,wall:.6,bodyBoreWall:0,jointGap:.05,jointSeam:.1,jointSplit:2,latchFirm:false,latchExtraFirm:false};
+  const values={jointLatch:false,verifyMotion:true,rimSeat:false,alignStop:false,autoFillet:false,wire:.4,pitch:1,turns:1,wall:.6,bodyBoreWall:0,jointGap:.05,jointSeam:.1,jointSplit:2,latchFirm:false,latchExtraFirm:false};
   for(const [name,value] of Object.entries(values)){const e=document.getElementById('cad-'+name);if(typeof value==='boolean')e.checked=value;else e.value=value;}
   document.getElementById('cad-wire').dispatchEvent(new Event('input',{bubbles:true}));
  });

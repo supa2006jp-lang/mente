@@ -8,6 +8,9 @@ const legacy={
  closeAngle:0
 };
 assert.ok(coilPresetFields.includes('latchStyle'));
+assert.equal(validateCoilPreset(legacy).verifyMotion,false);
+assert.equal(validateCoilPreset({...legacy,jointLatch:false,verifyMotion:true}).verifyMotion,true);
+assert.throws(()=>validateCoilPreset({...legacy,verifyMotion:'false'}),/チェック設定/);
 assert.equal(validateCoilPreset(legacy).latchStyle,'claw','old presets retain the original claw');
 assert.equal(validateCoilPreset({...legacy,latchStyle:'ridge'}).latchStyle,'ridge');
 assert.equal(validateCoilPreset({...legacy,latchStyle:'claw'}).latchStyle,'claw');

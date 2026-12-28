@@ -22,7 +22,7 @@ export const solidGuides={
  thread:guide('ねじの向き','円柱の側面か穴の内側を選び、メートルねじ（M）または管用平行ねじ（G）を指定します。','',
   'label:has(#thread-direction)'),
  coil:guide('中心の位置','半径と巻き数、線の太さを決めます。ピッチは1周ごとに上がる高さです。','x y z'),
- coilJoint:guide('固定・仕上げ・試し刷り','部品を選び、本体と蓋に分ける位置を決めます。まずは寸法の自動調整を使い、開閉を確認します。','bodyBoreWall hand latchEngagement latchGap latchFirm latchExtraFirm',
+ coilJoint:guide('固定・仕上げ・試し刷り','部品を選び、本体と蓋に分ける位置を決めます。標準はロックなしです。ロックを付けると開閉の干渉を自動で検査します。','bodyBoreWall hand latchEngagement latchGap latchFirm latchExtraFirm',
   '#coil-alignment-settings,#coil-fillet-settings,#coil-print-settings,#coil-preset-fold,#coil-calculation-details,#coil-settings-help,#coil-extra-stronger-latch'),
  revolve:guide('回転の手順','回す領域か面と、回転の中心になる直線を選びます。360°で一周します。','','#revolve-axis-status:empty'),
  loft:guide('接続の順番','異なる平面上の閉じた領域を2つ以上選びます。一覧の順に断面がつながります。'),

@@ -318,6 +318,20 @@ export class KernelClient {
   return result;
  }
  warmup(){return this.request({type:'warmup'});}
+ // Cooperative cancellation retains the last good pair and its thread tools.
+ // OK is queued on this same client, so a pending inspection runs only once.
+ startCoilInspection(features,spec,onProgress){
+  if(spec.type!=='coilJoint')throw Error('コイル接合を指定してください');
+  return this.request({features:localKernelHistory(features,spec),spec:{type:'coilInspection',operation:spec}},kernelTimeout(features,spec),onProgress);
+ }
+ cancelCoilInspection(){
+  for(const [id,p] of this.pending){
+   if(p.payload.spec?.type!=='coilInspection')continue;
+   if(id!==this.active){this.cancel(id);continue;}
+   try{this.worker.postMessage({type:'supersedeCoilInspection',id});}
+   catch{this.cancel(id);}
+  }
+ }
  startSupportPreview(features,spec,options){
   if(spec?.type!=='printSupport'||spec.preview!==true)throw Error('サポートのプレビューを指定してください');
   const result=this.run(features,spec,options),id=result[requestId];

@@ -1,3 +1,5 @@
+import {parallelCoilParts,takeEngine,releaseEngine} from './coil-engines.js';
+import {cancelledCadJob} from './cad-steps.js';
 import {assetUrl} from './asset-url.js';
 const infrastructureError=message=>Object.assign(Error(message),{coilWorkerUnavailable:true});
 
@@ -9,14 +11,15 @@ export function coilMotionWorkerCount(q,{cores=globalThis.navigator?.hardwareCon
  return cores>=8&&memory>=8?4:2;
 }
 
-export async function finishCoilSteps(steps,onProgress,{advance=(method,value)=>steps[method](value),parallel=parallelCoilMotion}={}){
+export async function finishCoilSteps(steps,onProgress,{advance=(method,value)=>steps[method](value),parallel=parallelCoilMotion,parts=parallelCoilParts,signal}={}){
  let method='next',value;
  try{
   while(true){
+   if(signal?.aborted)throw cancelledCadJob();
    const step=advance(method,value);if(step.done)return step.value;
    method='next';value=undefined;
-   if(step.value?.type==='coilMotion'){
-    try{value=await parallel(step.value,onProgress);}
+   if(step.value?.type==='coilMotion'||step.value?.type==='coilParts'){
+    try{value=step.value.type==='coilParts'?await parts(step.value,onProgress):await parallel(step.value,onProgress,{signal});}
     // Resume through the generator's catch blocks so history errors retain
     // their feature IDs and diagnostics, exactly like serial native errors.
     catch(error){method='throw';value=error;}
@@ -25,9 +28,9 @@ export async function finishCoilSteps(steps,onProgress,{advance=(method,value)=>
  }finally{steps.return();}
 }
 
-export async function parallelCoilMotion(task,onProgress,{count=coilMotionWorkerCount(task.q),factory}={}){
+export async function parallelCoilMotion(task,onProgress,{count=coilMotionWorkerCount(task.q),factory,signal}={}){
  if(!Number.isFinite(count)||count<2||task.samples.length<4)return undefined;
- const workers=[];let timer,prepareTimer;
+ const workers=[];let timer,prepareTimer,cancel,reuse=false;
  try{
   let body=task.body.serialize(),lid=task.lid.serialize(),size=body.length+lid.length;
   if(size>16*1024*1024)return undefined;
@@ -47,7 +50,10 @@ export async function parallelCoilMotion(task,onProgress,{count=coilMotionWorker
    const queue=task.preparation?[]:task.samples.map((_,i)=>i);
    let done=0,settled=false,preparing=!!task.preparation,started=false;
    const fail=error=>{if(!settled){settled=true;reject(error);}};
-   const finish=()=>{if(!settled&&!preparing&&done===checks.length){settled=true;resolve(checks);}};
+   const finish=()=>{if(!settled&&!preparing&&done===checks.length){settled=true;reuse=!factory&&size<=2*1024*1024;resolve(checks);}};
+   cancel=()=>fail(cancelledCadJob());
+   if(signal?.aborted){cancel();return;}
+   signal?.addEventListener('abort',cancel,{once:true});
    const dispatch=()=>{while(!settled&&idle.length&&queue.length)idle.shift()(queue.shift());};
    // The same parent kernel that built the solids probes one latch position
    // at a time. Yield between native calls so completed workers can refill.
@@ -69,7 +75,7 @@ export async function parallelCoilMotion(task,onProgress,{count=coilMotionWorker
    timer=setTimeout(()=>fail(infrastructureError('開閉検査の応答がありません')),Math.min(480000,60000+Math.ceil(task.samples.length/capacity)*12000));
    for(let slot=0;slot<capacity&&!settled;slot++){
     let worker,pending=-1,ready=false;
-    try{worker=factory?factory(url,slot):new Worker(url,{type:'module'});workers.push(worker);}catch(error){fail(infrastructureError(error.message));break;}
+    try{worker=factory?factory(url,slot):takeEngine(slot);workers.push(worker);}catch(error){fail(infrastructureError(error.message));break;}
     const send=data=>{try{worker.postMessage(data);}catch(error){fail(infrastructureError(error.message));}};
     // Faster engines take the next pose instead of waiting for a fixed batch.
     // Shapes and release geometry are reused for this job only.
@@ -94,5 +100,9 @@ export async function parallelCoilMotion(task,onProgress,{count=coilMotionWorker
    }
   });
  }catch(error){if(error.coilWorkerUnavailable)return undefined;throw error;}
- finally{clearTimeout(timer);clearTimeout(prepareTimer);workers.forEach(worker=>worker.terminate());}
+ finally{
+  if(cancel)signal?.removeEventListener('abort',cancel);
+  clearTimeout(timer);clearTimeout(prepareTimer);
+  workers.forEach((worker,slot)=>reuse?releaseEngine(worker,slot):worker.terminate());
+ }
 }

@@ -13,7 +13,7 @@ try{
  browser=await chromium.launch({channel:'msedge',headless:true});const page=await browser.newPage(),cdp=await browser.newBrowserCDPSession();await cdp.send('Target.setDiscoverTargets',{discover:true});
  await page.goto('http://127.0.0.1:'+server.address().port);
  const device=await page.evaluate(()=>({cores:navigator.hardwareConcurrency,memory:navigator.deviceMemory})),childCount=coilMotionWorkerCount({turns:2,radius:10},device);assert(childCount>=2);
- const input={features:[{...defaults,id:'source',profile:'circle',diameter:20,depth:14}],spec:{type:'coilJoint',id:'joint',target:'source',wire:.4,pitch:1,turns:2,wall:.6,jointGap:.05,jointSeam:.1,jointSplit:4,hand:'左ねじ',autoAdjust:true,jointPose:'閉じた状態',jointLatch:false,rimSeat:false,alignStop:false,autoFillet:false}};
+ const input={features:[{...defaults,id:'source',profile:'circle',diameter:20,depth:14}],spec:{type:'coilJoint',id:'joint',target:'source',wire:.4,pitch:1,turns:2,wall:.6,jointGap:.05,jointSeam:.1,jointSplit:4,hand:'左ねじ',autoAdjust:true,jointPose:'閉じた状態',jointLatch:false,verifyMotion:true,rimSeat:false,alignStop:false,autoFillet:false}};
  const targets=async()=> (await cdp.send('Target.getTargets')).targetInfos.filter(t=>t.url.includes('coil-cancel-test'));
  const until=async(check,message,ms=90000)=>{const end=Date.now()+ms;while(Date.now()<end){if(await check())return;await new Promise(r=>setTimeout(r,100));}throw Error(message);};
  await page.evaluate(input=>{window.cancelResult=null;window.cancelWorker=new Worker('kernel-worker.js?coil-cancel-test',{type:'module'});cancelWorker.onmessage=({data})=>{if(data.result||data.error)window.cancelResult=data;};cancelWorker.postMessage({id:1,...input});},input);

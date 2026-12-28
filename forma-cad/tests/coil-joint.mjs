@@ -6,7 +6,7 @@ import {makeCoilJoint,cylinderJointInfo,resolveCoilJoint} from '../src/coil-join
 import {runOperation} from '../src/kernel.js';
 import {defaults,validateProject} from '../src/geometry.js';
 R.setOC(await init({wasmBinary:await fs.readFile('node_modules/replicad-opencascadejs/dist/replicad_single.wasm')}));
-const p={type:'coilJoint',id:'joint',target:'source',wire:1,pitch:4,turns:3,wall:1,jointGap:.2,jointSeam:.15,jointSplit:0,hand:'右ねじ',autoAdjust:true,jointPose:'閉じた状態'};
+const p={verifyMotion:true,type:'coilJoint',id:'joint',target:'source',wire:1,pitch:4,turns:3,wall:1,jointGap:.2,jointSeam:.15,jointSplit:0,hand:'右ねじ',autoAdjust:true,jointPose:'閉じた状態'};
 const validate=part=>{const c=new (R.getOC().BRepCheck_Analyzer)(part.wrapped,true,false);try{assert.ok(c.IsValid());assert.equal(part.solids.length,1);assert.ok(R.measureVolume(part)>0);}finally{c.delete();}};
 const source=R.makeCylinder(30,43);console.time('reference pair');const result=makeCoilJoint(source,p);console.timeEnd('reference pair');
 assert.ok(result.analysis.height>=result.analysis.split+result.analysis.neckLength+result.analysis.wall);

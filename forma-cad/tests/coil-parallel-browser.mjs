@@ -10,7 +10,7 @@ import {coilMotionWorkerCount} from '../src/coil-motion-pool.js';
 const root=path.resolve(process.argv[2]||'dist'),label=process.argv[3]||'normal';
 const out=process.argv[4]||'outputs/coil-performance-20261209';await fs.mkdir(out,{recursive:true});
 const mime={'.html':'text/html','.js':'application/javascript','.css':'text/css','.wasm':'application/wasm','.json':'application/json'};
-let workerRequests=0;const workerIds=new Set();
+let workerRequests=0,peak=0;const workerIds=new Set(),live=new Set();
 const server=http.createServer(async(req,res)=>{
  try{
   const pathname=decodeURIComponent(new URL(req.url,'http://localhost').pathname),file=path.resolve(root,'.'+(pathname==='/'?'/index.html':pathname));
@@ -23,7 +23,8 @@ let browser,monitor,phase='load',lastState='';
 try{
  browser=await chromium.launch({channel:'msedge',headless:true});
  const cdp=await browser.newBrowserCDPSession();
- const observe=({targetInfo})=>{if(targetInfo.type==='worker'&&targetInfo.url.includes('/coil-motion-worker.js')){workerIds.add(targetInfo.targetId);workerRequests=workerIds.size;}};
+ const observe=({targetInfo})=>{if(targetInfo.type==='worker'&&targetInfo.url.includes('/coil-motion-worker.js')){workerIds.add(targetInfo.targetId);workerRequests=workerIds.size;live.add(targetInfo.targetId);peak=Math.max(peak,live.size);}};
+ cdp.on('Target.targetDestroyed',({targetId})=>live.delete(targetId));
  cdp.on('Target.targetCreated',observe);cdp.on('Target.targetInfoChanged',observe);await cdp.send('Target.setDiscoverTargets',{discover:true});
  const page=await browser.newPage({viewport:{width:1700,height:1150},acceptDownloads:true}),errors=[];
  page.setDefaultTimeout(180000);page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept(d.defaultValue()));
@@ -45,7 +46,7 @@ try{
  const save=async()=>{const event=page.waitForEvent('download');await page.locator('#save').click();const {document}=await decodeProjectDocument(await fs.readFile(await(await event).path(),'utf8'));validateProject(document);return document;};
  phase='load source';await load(source);phase='configure';await page.locator('#direct-coil-joint').evaluate(e=>e.click());
  await page.evaluate(()=>{
-  const values={jointLatch:false,rimSeat:false,alignStop:false,autoFillet:false,wire:.4,pitch:1,turns:2,wall:.6,bodyBoreWall:0,jointGap:.05,jointSeam:.1,jointSplit:4,latchFirm:false,latchExtraFirm:false};
+  const values={jointLatch:false,verifyMotion:true,rimSeat:false,alignStop:false,autoFillet:false,wire:.4,pitch:1,turns:2,wall:.6,bodyBoreWall:0,jointGap:.05,jointSeam:.1,jointSplit:4,latchFirm:false,latchExtraFirm:false};
   for(const [name,value] of Object.entries(values)){const e=document.getElementById('cad-'+name);if(typeof value==='boolean')e.checked=value;else e.value=value;}
   document.getElementById('cad-wire').dispatchEvent(new Event('input',{bubbles:true}));
  });
@@ -90,7 +91,7 @@ try{
  await page.waitForFunction(()=>!!document.getElementById('canvas-host').dataset.coilOpening);
  assert.equal(await page.locator('#cad-jointOpenTurns').inputValue(),'0.375');
  await page.locator('#cad-cancel').click();assert.deepEqual(errors,[]);
- const beforeEdit=workerRequests;phase='geometry replay';
+ const beforeEdit=workerRequests;peak=live.size;phase='geometry replay';
  await page.locator('#features .tree-row').last().locator('button.row-label').click();
  await page.waitForFunction(()=>!!document.getElementById('canvas-host').dataset.coilOpening);
  await readStages();
@@ -101,7 +102,9 @@ try{
  await checkReuse();
  const changed=await save();assert.equal(changed.features.at(-1).spec.pitch,1.2);
  assert.equal(changed.features.at(-1).analysis.motion.status,'clear');
- assert.equal(workerRequests,beforeEdit+expectedWorkers,'geometry replay uses device-appropriate parallel workers');assert.deepEqual(errors,[]);
+ // An idle engine can serve both runs, so count concurrent engines too.
+ assert.equal(peak,expectedWorkers,'geometry replay keeps the device-appropriate pool');
+ assert.ok(workerRequests-beforeEdit<=expectedWorkers,'replay must not create redundant engines');assert.deepEqual(errors,[]);
  const release=await page.evaluate(async()=>{const url=new URL('release.json',location.href);url.search='check='+Date.now();return(await fetch(url)).json();});
  assert.equal(release.version,JSON.parse(await fs.readFile(path.join(root,'release.json'),'utf8')).version);
  await fs.writeFile(out+'/'+label+'-browser.json',JSON.stringify({passed:true,release,device,expectedWorkers,checks:joint.analysis.motion.checks.length,previewApplySaveEditUndoReload:true,parallelWorkerRequests:workerRequests,editedGeometryParallel:true,errors},null,2));

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {coilDraft} from './coil-draft.js';
 // Follow the moving seam while the exact enclosure is being rebuilt.
 // Non-rectangular shells use outline bounds only, as their shape can vary.
 function splitEnclosureBounds(group,box,spec){
@@ -20,7 +21,24 @@ function splitEnclosureBounds(group,box,spec){
 
 export function createOperationDraftPreview({scene,meshes,host}){
  let group=null;
- function clear(){if(group){group.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});group.removeFromParent();group=null;}delete host.dataset.machiningPreviewPhase;}
+ const hidden=new Map();
+ function clear(){
+  for(const [object,visible] of hidden)object.visible=visible;
+  hidden.clear();
+  if(group){group.traverse(o=>{o.geometry?.dispose();o.material?.dispose();});group.removeFromParent();group=null;}
+  delete host.dataset.machiningPreviewPhase;delete host.dataset.coilDraft;
+ }
+ function showCoil(q,spec,previous){
+  clear();
+  try{
+   group=coilDraft(q,spec);
+   for(const mesh of [meshes.get(spec.target),spec.id&&meshes.get(spec.id+'-lid'),previous]){
+    if(!mesh||hidden.has(mesh))continue;
+    hidden.set(mesh,mesh.visible);mesh.visible=false;
+   }
+   scene.add(group);host.dataset.coilDraft='true';host.dataset.machiningPreviewPhase='calculating';
+  }catch{clear();show(spec);}
+ }
  function show(spec){
   clear();
   const ids=[...new Set([spec.target,...(spec.targets||[]),spec.other,...(spec.others||[])].filter(Boolean))];
@@ -33,5 +51,5 @@ export function createOperationDraftPreview({scene,meshes,host}){
   }
   scene.add(group);host.dataset.machiningPreviewPhase='draft';
  }
- return {show,clear};
+ return {show,showCoil,clear};
 }

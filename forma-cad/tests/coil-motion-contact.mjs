@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import * as R from 'replicad';
 import init from '../node_modules/replicad-opencascadejs/dist/replicad_single.js';
-import {coilOverlapVolume,coilMotionContact} from '../src/coil-collision.js';
+import {coilOverlapVolume,coilMotionContact,coilMotionOverlap} from '../src/coil-collision.js';
 import {makeCoilJoint,screwLidPose} from '../src/coil-joint.js';
 
 R.setOC(await init({wasmBinary:await fs.readFile('node_modules/replicad-opencascadejs/dist/replicad_single.wasm')}));
 let count=0;
 function compare(a,b,label){
  const expected=coilOverlapVolume(a,b),before=[a.serialize(),b.serialize()],actual=coilMotionContact(a,b);
+ const reduced=coilMotionOverlap(a,b);
+ assert.ok(Math.abs(reduced-expected)<=Math.max(1e-9,expected*1e-6),label+' contact region only');
  assert.ok(Math.abs(actual.overlap-expected)<=Math.max(1e-9,expected*1e-6),label+' volume');
  for(const limit of [1e-7,.001])assert.equal(actual.overlap>limit,expected>limit,label+' rejection threshold');
  assert.ok(Number.isFinite(actual.distance)&&actual.distance>=0,label+' finite native distance');
@@ -36,7 +38,7 @@ try{
  compare(compound,separate,'compound pair with overlap');
 }finally{[a,inside,outside,far,compound,separate].forEach(s=>s.delete());}
 
-const base=R.makeCylinder(5,7),p={wire:.4,pitch:1,turns:1,wall:.6,jointGap:.05,jointSeam:.1,jointSplit:2,hand:'右ねじ',autoAdjust:true,jointPose:'閉じた状態'};
+const base=R.makeCylinder(5,7),p={verifyMotion:true,wire:.4,pitch:1,turns:1,wall:.6,jointGap:.05,jointSeam:.1,jointSplit:2,hand:'右ねじ',autoAdjust:true,jointPose:'閉じた状態'};
 const preview=makeCoilJoint(base,p,undefined,{preview:true});
 assert.equal(preview.analysis.motion.status,'pending');
 const pair=makeCoilJoint(base,p);assert.equal(pair.analysis.motion.status,'clear');
