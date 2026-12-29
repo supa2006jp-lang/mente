@@ -1,6 +1,7 @@
 import {button,el,field,group,select,row,stack,heading,note,card,input} from './design-controls.js';
 import {trialSession} from './trial-session.js';
 import {cleanName} from './trial-core.js';
+import {suggestSplitSteps} from './split-guide.js';
 import {resumeGuide,saveGuide} from './production-guide.js';
 import {savedProduction} from './production-records.js';
 import {directions,stepNo,guideSteps,guidePage} from './trial-guide-plan.js';
@@ -14,6 +15,12 @@ export async function guidePane(scope){
  session.explain();
  const parts=await session.load();session.check();
  const {include,order,numbers,missing}=resumeGuide(parts);
+ const split=session.source.slice().reverse().find(f=>f.analysis?.plateSplit&&(!scope.detail?.split||scope.detail.split===f.id));
+ if(split&&(!savedProduction().guide||scope.detail?.split)){
+  const applied=suggestSplitSteps(order,split.analysis.plateSplit);
+  if(applied&&scope.detail?.split)for(const c of split.analysis.plateSplit.cells)include.add(c.id);
+  if(applied) view.append(note('分割した部品の接合方向とプレート番号を手順に入れました。矢印と順番を確認してください。'));
+ }
  let page=0,timer,update=0,editing=null,focused=false;
  const renderer=guideRenderer(parts);
  onLeave(()=>{clearTimeout(timer);renderer.dispose();update++;});

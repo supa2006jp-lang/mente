@@ -342,12 +342,20 @@ await scenario('primitive',async p=>{
  const d=await desk(p,'jobs');
  await d.getByText(/加工にかかった時間/).waitFor();await shot(p,'extrusion');
 });
-await scenario('savedLayout',async p=>{
- const oc=await import('../node_modules/replicad-opencascadejs/dist/replicad_single.js');
- const R=await import('replicad');const {runOperation}=await import('../src/kernel.js');
- R.setOC(await oc.default({wasmBinary:await fs.readFile('node_modules/replicad-opencascadejs/dist/replicad_single.wasm')}));
+let layoutKernel;
+async function placedPair(){
+ if(!layoutKernel){
+  const oc=await import('../node_modules/replicad-opencascadejs/dist/replicad_single.js');
+  const R=await import('replicad');const {runOperation}=await import('../src/kernel.js');
+  R.setOC(await oc.default({wasmBinary:await fs.readFile('node_modules/replicad-opencascadejs/dist/replicad_single.wasm')}));
+  layoutKernel=runOperation;
+ }
  const input=two(),spec={type:'printLayout',id:'plate',targets:input.map(p=>p.id),margin:2,gap:3,allowRotation:true};
- const f={kind:'cadop',id:'plate',name:'印刷配置',spec,...runOperation(input,spec)};
+ const f={kind:'cadop',id:'plate',name:'印刷配置',spec,...layoutKernel(input,spec)};
+ return {input,f};
+}
+await scenario('savedLayout',async p=>{
+ const {input,f}=await placedPair();
  await load(p,[...input,f]);
  const d=await desk(p,'poses');await d.getByText(/末尾の印刷配置/).waitFor();
  await press(d,'組立状態');await d.getByText(/薄い部品は印刷対象外/).waitFor();
@@ -537,5 +545,6 @@ await scenario('numbering',async p=>{
  await d.getByText(/02　A17/).waitFor();await d.getByText('編集',{exact:true}).nth(1).click();
  assert.equal(await d.getByLabel('Instruction').inputValue(),'Place the flat side down');
 });
+await (await import('./production-workshop-browser.mjs')).exerciseWorkshop({scenario,placedPair,load,desk,press,two,close,source,shot,retrieve,verifyOutput,confirmLoad,command});
 // end of scenarios
 }finally{await browser?.close();if(!remote)server.close();}

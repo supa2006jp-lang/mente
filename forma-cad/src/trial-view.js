@@ -121,6 +121,16 @@ export function orbitStage(scope,{onPick,height=295,fitProjection=false,label='�
   bounds.setFromObject(objects);
   if(fit&&!bounds.isEmpty())frame();else render();
  }
+ function poseMany(matrices,limits){
+  for(const m of objects.children){
+   if(!m.isMesh)continue;
+   m.matrixAutoUpdate=false;
+   const matrix=matrices.get(m.userData.id);
+   if(matrix)m.matrix.copy(matrix);else m.matrix.identity();
+   m.matrixWorldNeedsUpdate=true;
+  }
+  if(limits){bounds.copy(limits);frame();}else render();
+ }
  function pose(id,matrix){
   const m=objects.children.find(x=>x.isMesh&&x.userData.id===id);
   if(!m)return;
@@ -163,5 +173,5 @@ export function orbitStage(scope,{onPick,height=295,fitProjection=false,label='�
  const release=scope.onLeave(dispose);
  scope.onResume?.(resize);
  const pane=stack(holder,row(button('全体',()=>frame()),button('上',()=>frame('top')),button('下',()=>frame('bottom')),button('正面',()=>frame('front')),button('右',()=>frame('right')),el('small','ドラッグで回転・ホイールで拡大')));
- return {pane,show,dispose,setBox,canvas,frame,render,fadeContext,pose};
+ return {pane,show,dispose,setBox,canvas,frame,render,fadeContext,pose,poseMany};
 }

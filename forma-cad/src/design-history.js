@@ -55,7 +55,7 @@ export function installDesignHistory(desk){
      const heading=el('h4',label+lineage+(entry.id===activeRevision()?.id?'　編集中の基準':''),'dd-grow');
      const details=stack(row(heading,el('small',new Date(entry.time).toLocaleString('ja-JP'))),
       el('strong',entry.comment||entry.name),el('small',entry.name+' ・ '+entry.count+'工程 ・ '+Math.ceil(entry.bytes/1024)+' KB'),
-      row(compare,button('差分・交換',()=>desk.open('exchange',{id:entry.id})),restore,download));
+      row(compare,button('差分・交換',()=>desk.open('exchange',{id:entry.id})),button('部品だけ戻す',()=>desk.open('workshop',{tool:'restore',id:entry.id})),restore,download));
      const record=card(details);
      if(entry.image?.startsWith('data:image/jpeg;base64,')){
       const image=el('img');image.alt=label+' の保存時の形状';image.loading='lazy';image.src=entry.image;

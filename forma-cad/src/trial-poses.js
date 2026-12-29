@@ -6,7 +6,7 @@ import {printOrientations} from './print-layout.js';
 import {orbitStage,diagramColor} from './trial-view.js';
 import {outputControls} from './trial-export.js';
 
-function pickParts(items,selected,changed){
+export function pickParts(items,selected,changed){
  const list=stack(),boxes=new Map(),name=el('strong');
  list.classList.add('dd-select-parts');
  function refresh(){
@@ -23,7 +23,7 @@ function pickParts(items,selected,changed){
  refresh();const pane=stack(name,options);
  return {pane,include(id){selected.add(id);refresh();}};
 }
-function selectedParts(api,parts,preferSelection,requested){
+export function selectedParts(api,parts,preferSelection,requested){
  const visible=requested?.length?requested:preferSelection&&api.ids().length?api.ids():api.exportIds();
  const ids=parts.filter(p=>visible.includes(p.id)).map(p=>p.id);
  return new Set(ids.length?ids:parts.map(p=>p.id));
@@ -33,6 +33,7 @@ const painted=(items)=>items.map((p,i)=>({...p,tint:diagramColor(i)}));
 export async function posePane(scope){
  const {api,view,status,detail,close}=scope,session=trialSession(scope);
  view.append(heading('組立 ⇄ 印刷','組み立てた状態とプレート上の位置を切り替えます。表示と出力だけに使い、設計は動かしません。'));
+ if(scope.open)view.append(row(...['split','foot','runner'].map((tool,i)=>button(['大型モデルの自動分割','第1層の広がり補正','ランナー生成'][i],()=>scope.open('workshop',{tool})))));
  session.explain();
  const items=await session.load();session.check();
  const ids=selectedParts(api,items,false,detail?.ids);

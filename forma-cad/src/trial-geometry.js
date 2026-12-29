@@ -174,8 +174,16 @@ export function priorBodies(spec,build){
   return before;
  }catch(e){before.forEach(s=>s.delete());throw e;}
 }
+function massProperties(shape){
+ const properties=R.measureShapeVolumeProperties(shape);
+ try{
+  const center=properties.centerOfMass,volume=Math.abs(properties.volume);
+  if(!center.every(Number.isFinite)||!Number.isFinite(volume)||volume<1e-9)throw Error('ソリッドの重心を求められません。');
+  return {center,volume};
+ }finally{properties.delete();}
+}
 export function trialOperation(features,spec,onProgress,{build,sameSource}){
- const current=build(spec.revisionCheck?spec.previous:features);
+ const current=build(spec.revisionCheck?spec.previous:spec.type==='trialParts'&&Array.isArray(spec.archive)?spec.archive:features);
  let before;
  try{
   if(spec.revisionCheck)return {ids:[...current.keys()]};
@@ -189,7 +197,7 @@ export function trialOperation(features,spec,onProgress,{build,sameSource}){
   if(spec.type==='trialGap')return gapMap(current,spec,onProgress);
   if(spec.type==='trialSample'&&spec.series)return seriesSamples(current,spec,onProgress,cutSamples);
   if(spec.type==='trialSample')return cutSamples(current,spec,onProgress);
-  if(spec.type==='trialParts')return {parts:[...current].filter(([id])=>!spec.targets||spec.targets.includes(id)).map(([id,shape])=>visiblePiece(shape,id,'part',!!spec.precise))};
+  if(spec.type==='trialParts')return {parts:[...current].filter(([id])=>!spec.targets||spec.targets.includes(id)).map(([id,shape])=>spec.mass?{...visiblePiece(shape,id,'part',true),...massProperties(shape)}:visiblePiece(shape,id,'part',!!spec.precise))};
   if(before)throw Error('旧部品の切り出し条件を確認してください。');
   before=priorBodies(spec,build);
   return spec.type==='trialReview'?modelReview(before,current,onProgress,sameSource):mixedFit(before,current,spec,onProgress);

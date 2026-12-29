@@ -119,6 +119,11 @@ import {isFilletBodySuppressed} from './fillet-state.js';
 import {chamferSolid} from './solid-chamfer.js';
 import {cadMesh} from './cad-mesh.js';
 import {checkFitSurface} from './fit-series-shapes.js';
+import {makeSprues} from './sprue.js';
+import {compensateBed} from './first-layer.js';
+import {divideForBed} from './plate-split.js';
+import {inspectSequence} from './sequence-cad.js';
+import {protectChanges} from './protected-zone.js';
 import {motionRelief} from './motion-relief.js';
 import {trialOperation} from './trial-geometry.js';
 import {measureRules} from './trial-metrology.js';
@@ -708,12 +713,17 @@ function* computeOperation(features,spec,onProgress,context={}){
   try{return makeTSlotFrame(measureFrameGeometry(bodies.get(spec.target)?.geometry),spec,onProgress);}
   finally{bodies.forEach(body=>body.geometry.dispose());}
  }
+ if(spec.type==='protectedVolumes')return protectChanges(features,spec,kernelBodies,(a,b)=>bodyTokens.has(a)&&bodyTokens.get(a)===bodyTokens.get(b),onProgress);
  if(spec.type==='trialMeasure'||spec.type==='trialBores'){
   const bodies=kernelBodies(features);
   try{return measureRules(bodies,spec);}finally{bodies.forEach(s=>s.delete());}
  }
  if(['trialReview','trialFit','trialSample','trialParts','trialGap'].includes(spec.type)){
   return trialOperation(features,spec,onProgress,{build:kernelBodies,sameSource:(a,b)=>bodyTokens.has(a)&&bodyTokens.get(a)===bodyTokens.get(b)});
+ }
+ if(spec.type==='motionSequence'){
+  const bodies=kernelBodies(features);
+  try{return inspectSequence(bodies,spec,onProgress);}finally{bodies.forEach(s=>s.delete());}
  }
  if(spec.type==='assemblyRoute'){
   const bodies=kernelBodies(features);
@@ -981,7 +991,26 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
  }
  return displayMesh||imageRelief?null:mesh;};let p=spec;try{
  if(['coilJoint','enclose','shell','fillet','chamfer','move','join','split','mirror','circular','rectangular'].includes(p.type)&&!base)throw Error('対象ボディを選択してください');
- if(p.type==='printSupport'){
+ if(p.type==='sprueFrame'){
+  const sprueFrame=makeSprues(bodies,p,emit,remove,onProgress);analysis={...analysis,sprueFrame};
+ }
+ else if(p.type==='bedCompensation'){
+  const bedCompensation=compensateBed(bodies,p,emit,onProgress);analysis={...analysis,bedCompensation};
+ }
+ else if(p.type==='plateSplit'){
+  const plateSplit=divideForBed(bodies,p,emit,onProgress);analysis={...analysis,plateSplit};
+ }
+ else if(p.type==='restoreShape'){
+  if(!base||!Array.isArray(p.previous))throw Error('復元先と保存した版を確認してください。');
+  const old=kernelBodies(p.previous);
+  try{
+   const shape=old.get(p.oldId);
+   if(!shape)throw Error('この版に選んだ部品がありません。');
+   emit(p.target,shape);
+   analysis={...analysis,restoredPart:{source:p.oldId,revision:p.revision,target:p.target}};
+  }finally{old.forEach(s=>s.delete());}
+ }
+ else if(p.type==='printSupport'){
   if(typeof p.id!=='string'||!p.id||bodies.has(p.id))throw Error('サポートの作成先が不正です');
   yield;
   const previousSupports=new Set(p.batch===true?features.filter(f=>f.spec?.type==='printSupport').flatMap(f=>f.outputs.map(o=>o.id)):[]);

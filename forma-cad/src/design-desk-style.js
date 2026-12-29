@@ -138,6 +138,18 @@ body [data-practice-focus]{outline:3px solid #09c9de!important;outline-offset:2p
 #design-desk .dd-duration-list{overflow:auto;max-height:365px}
 #design-desk .dd-status:empty{display:none}
 #design-desk .dd-status[data-error=true]{background:#fff3ec;color:#9e3715}
+#design-desk .dd-tool-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr));gap:8px}
+#design-desk .dd-tool-grid button{white-space:normal;line-height:1.5;display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:4px;padding:10px 12px}
+#design-desk .dd-tool-grid small{color:var(--muted);font-size:12px;font-weight:400}
+#design-desk .dd-tool-grid strong{color:var(--accent,#076b82)}
+#design-desk .dd-all-tools{justify-self:start;align-self:start;font-size:12px;border:0;padding:3px 0;color:var(--muted)}
+#design-desk .dd-all-tools:before{content:'‹ ';font-size:15px}
+#design-desk .dd-readings{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(135px,100%),1fr));gap:7px}
+#design-desk .dd-readings>div{background:var(--soft);border-radius:7px;padding:8px 12px}
+#design-desk .dd-readings strong{display:block;font-size:17px;margin-top:2px}
+#design-desk .dd-readings .dd-alert strong{color:#b53722}
+#design-desk .dd-readings .dd-ok strong{color:#06705d}
+#design-desk .dd-scroll-table{max-width:100%;overflow:auto}
 #design-desk table{border-collapse:collapse;width:100%;font-size:13px;text-align:left}
 #design-desk th,#design-desk td{padding:8px 6px;border-bottom:1px solid var(--rule);vertical-align:top}
 #design-desk th{color:var(--muted);background:var(--soft)}

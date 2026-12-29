@@ -91,6 +91,7 @@ export function renderAssembly({api,view,status,run,alive,onLeave,close,open}){
  const source=api.features(),items=meshItems(api),ids=items.map(o=>o.id),name=id=>api.bodyName(id)||id;
  view.append(heading('組み立てを確認','非表示を含む全ボディを現在の組み付け位置で調べます。印刷用に並べ替えている場合は、先に組み付け位置へ戻してください。'));
  if(open&&items.length)view.append(row(...(items.length>1?[button('面のすき間を色分け',()=>open('assembly',{gap:true}))]:[]),button('組立説明書を作る',()=>open('guide')),button('旧部品との互換性を確認',()=>open('exchange'))));
+ if(open&&items.length)view.append(row(button('重心・転倒チェック',()=>open('workshop',{tool:'balance'})),...(items.length>1?['fit','sequence'].map((tool,i)=>button(['印刷誤差とはめ合い','連動動作'][i],()=>open('workshop',{tool}))):[])));
  const warnings=retentionWarnings(source,new Set(ids),api.profile());
  if(warnings.length)view.append(note(warnings.join('\n'),true));
  if(items.length<2||items.length>250){view.append(note('組み立て検査には2〜250個のボディが必要です。'));return;}

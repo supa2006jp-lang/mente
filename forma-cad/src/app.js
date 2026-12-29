@@ -1,6 +1,7 @@
 import {observeTimes,annotateTime} from './trial-time-view.js';
 import {rememberDuration,restoreTimes,savedTimes} from './trial-times.js';
-import {readProduction,codedName,productionStem} from './production-records.js';
+import {markGuardCheck,validateProtectedEdit} from './protected-edits.js';
+import {hasGuards,readProduction,codedName,productionStem} from './production-records.js';
 import {hasLimits,readLimits} from './trial-limits.js';
 import {activateRevision,revisionFields} from './design-revisions.js';
 import {designCompute} from './design-compute.js';
@@ -433,7 +434,7 @@ function activeSketchSectionPlane(){
  if(stage!=='sketch'){sketchSectionState.clear();return null;}
  return sketchSectionState.plane({sketchSection:sketchSectionSetting===true,plane:$('plane').value,frame:activeFrame,x:Number($('x').value),y:Number($('y').value),z:Number($('z').value)},enteredSketchNumber);
 }
-let sectionControl,bodyDisplay,printQuality;
+let sectionControl,bodyDisplay,printQuality,dualView=null;
 import {throughDepth,depthToGridPlane} from './extrusion-extent.js';
 import {createAutomaticExtrusionProbe} from './automatic-extrusion-probe.js';
 import {extrusionCutCandidates} from './extrusion-auto-cut.js';
@@ -503,6 +504,7 @@ import {createRectangularPatternTool} from './rectangular-pattern-tool.js';
 import {moveBodyPointReferences} from './move-reference-points.js';
 let rectangularPatternTool=null,circularPatternTool=null,patternPreview=null;
 import {createMoveTool} from './move-tool.js';
+import {datumUV,localGridPoint} from './work-datum.js';
 import {offsetPlanePlacement,offsetPlaneFeature,offsetPlaneGridFace,OFFSET_PLANE_SIZE,OFFSET_PLANE_OPACITY} from './offset-plane.js';
 import {createOffsetPlanePreview} from './offset-plane-preview.js';
 let offsetPlanePreview=null;
@@ -814,7 +816,7 @@ if(measurementNavigation){
  };
  measurementNavigation.prepend(navigationToggle);
  const sketchLayout=new ResizeObserver(()=>{
-  const next=(!$('sketch-banner').hidden&&(host.clientWidth<650||host.clientHeight<440))||
+  const next=!!dualView||(!$('sketch-banner').hidden&&(host.clientWidth<650||host.clientHeight<440))||
    ($('tools-dialog').open&&(host.clientWidth<980||host.clientHeight<635));
   if(next===compactSketch)return;
   compactSketch=next;setNavigationCollapsed(next?compactCollapsed:normalCollapsed);
@@ -945,6 +947,7 @@ function renderViewport(motion='full',pointerOnly=false){
  const drawScene=()=>bodyBatches.render(()=>automatic
   ?displayLevels.render(camera,renderer.domElement.height,new Set(selectionBodyIds()),draw):draw());
  const renderSolids=()=>selectionAssist?selectionAssist.withDepth(drawScene):drawScene();
+ if(dualView)dualView.sync(meshes,[preview,machiningPreview]);
  if(bodyDisplay)bodyDisplay.withDisplay(renderSolids);else renderSolids();
  const reduced=String(automatic?displayLevels.reduced:0),saved=String(automatic?displayLevels.saved:0);
  if(host.dataset.reducedBodies!==reduced)host.dataset.reducedBodies=reduced;
@@ -1253,7 +1256,7 @@ function fillForm(f){thinFloorControls.load(f);profileOffsetActive=Object.protot
 function startFeature(profile='rect',newMode='solid',operation='new'){bodyDisplay?.stopExploded();if(editingSectionSplitId)sectionControl.cancel();centerRectangle=false;const preserveView=stage==='sketch'&&!selectedFace&&(sketch||!!activeSketchGroup||!!editingSketchGroup);if(stage!=='sketch'){activeSketchGroup=null;editingSketchGroup=null;}
  const workingFace=selectedFace||(stage==='sketch'?(pendingDrawingFace||sketchWorkingFace||activeSketchSectionPlane()):null);
  const previous=workingFace?{...current(),plane:'CUSTOM',frame:workingFace.frame,...Object.fromEntries(['x','y','z'].map((k,i)=>[k,workingFace.frame.n[i]*workingFace.offset]))}:(stage==='sketch'?current():{...defaults,plane:gridPlane});const keepPlane=previous.plane,keepOffset=planeCoordinates(previous).offset;
- chosenRegion=null;regionPayload=null;pendingExtrude=false;$('measurement').hidden=true;finishSketch(false);stage=operation==='cut'?'extrusion':'sketch';selected=null;const f={...defaults,...(previous.sketchSection!==undefined?{sketchSection:previous.sketchSection}:workingFace?.workingGrid||workingFace?.sectionSketch?{sketchSection:true}:{}),frame:previous.frame,plane:keepPlane,x:keepPlane==='YZ'?keepOffset:0,y:keepPlane==='XZ'?keepOffset:0,z:keepPlane==='XY'?keepOffset:0,profile,taperReference:'base',mode:profile==='line'?'thin':newMode,operation,name:operation==='cut'?'穴あけ':'スケッチ'};if(previous.frame)for(const [i,k] of ['x','y','z'].entries())f[k]=previous.frame.n[i]*keepOffset;pendingDrawingView=preserveView?{basis:basisFor(f),offset:planeCoordinates(f).offset}:null;pendingDrawingFace=workingFace;selectedFace=null;clearEdgeSelection();fillForm(f);renderTree();$('properties')?.scrollIntoView();if(stage==='sketch')notifySketchEntered(sketchEntryNumber(f));else enteredSketchNumber=null;
+ chosenRegion=null;regionPayload=null;pendingExtrude=false;$('measurement').hidden=true;finishSketch(false);stage=operation==='cut'?'extrusion':'sketch';selected=null;const f={...defaults,...(previous.sketchSection!==undefined?{sketchSection:previous.sketchSection}:workingFace?.workingGrid||workingFace?.sectionSketch?{sketchSection:true}:{}),frame:previous.frame,plane:keepPlane,x:keepPlane==='YZ'?keepOffset:0,y:keepPlane==='XZ'?keepOffset:0,z:keepPlane==='XY'?keepOffset:0,profile,taperReference:'base',mode:profile==='line'?'thin':newMode,operation,name:operation==='cut'?'穴あけ':'スケッチ'};if(previous.frame)for(const [i,k] of ['x','y','z'].entries())f[k]=workingFace?.workOrigin?workingFace.anchor[i]:previous.frame.n[i]*keepOffset;pendingDrawingView=preserveView?{basis:basisFor(f),offset:planeCoordinates(f).offset}:null;pendingDrawingFace=workingFace;selectedFace=null;clearEdgeSelection();fillForm(f);renderTree();$('properties')?.scrollIntoView();if(stage==='sketch')notifySketchEntered(sketchEntryNumber(f));else enteredSketchNumber=null;
 }
 function refreshDrawingCoordinates(revision,records){
  // Imported meshes already have the original coordinates. The exact kernel
@@ -1969,16 +1972,18 @@ async function checkDesignChange(after,values=namedDimensions,stillCurrent=()=>t
  const before=features,token=projectDocumentRevision,oldValues=namedDimensions;
  const minWall=getPrintProfile().minWall;
  const current=()=>token===projectDocumentRevision&&features===before&&oldValues===namedDimensions&&stillCurrent();
- const needsCheck=hasLimits()||after.some(f=>['enclose','shell','form'].includes(f.spec?.type)||f.kind==='extrusion'&&f.mode==='thin');
+ const needsCheck=hasGuards()||hasLimits()||after.some(f=>['enclose','shell','form'].includes(f.spec?.type)||f.kind==='extrusion'&&f.mode==='thin');
  if(needsCheck){
   const {beforeDimensionChange}=await import('./dimension-precheck.js');
   if(!current()||!await beforeDimensionChange({before,after,values,oldValues,minWall,current}))
    throw Object.assign(Error('変更は確定していません。寸法を見直してください。'),{code:'cancelled'});
  }
  if(!current())throw Object.assign(Error('編集中の設計か操作が変わりました。'),{code:'cancelled'});
+ markGuardCheck(before,after);
 }
 function setProject(next,{record=true,extruded=[],inheritConstraints=true,keepTextEditor=false,dimensions=namedDimensions,rules,progressive=false,opening=false,openingMeshes,openingBodies,displayStream}={}){
  const beforeProject=features;
+ if(record&&!opening&&hasGuards())validateProtectedEdit(features,next);
  // Synchronous primitive builds never pass through the kernel worker. Only
  // charge the current extrusion, and commit the sample after validation.
  const times=record&&extruded.length?new Map():null;
@@ -2683,9 +2688,7 @@ renderer.domElement.addEventListener('pointerleave',e=>{if(!e.buttons)clearSketc
 
 function sketchGridIntersection(hit){
  if(!sketchGridEnabled())return null;
- const point=sketchBasis.u.clone().multiplyScalar(Math.round(hit.dot(sketchBasis.u)/gridStep)*gridStep)
-  .addScaledVector(sketchBasis.v,Math.round(hit.dot(sketchBasis.v)/gridStep)*gridStep)
-  .addScaledVector(sketchBasis.n,sketchOrigin.dot(sketchBasis.n));
+ const point=localGridPoint(hit,sketchBasis,sketchWorkingFace,sketchOrigin.dot(sketchBasis.n),gridStep);
  const from=screenPoint(hit),to=screenPoint(point);
  return Math.hypot(to.x-from.x,to.y-from.y)<=snapThresholds(snapSettings.value.strength).pixels?point:null;
 }
@@ -2749,10 +2752,11 @@ function automaticSketchSnap(hit,event={},context=null){
  host.dataset.snapKind='free';return hit.clone();
 }
 function showSnap(hit,basis=sketchBasis){
- const coordinate=activeInference?.kind==='symmetry'||activeInference?.kind==='edgeSymmetry'?n=>Number(n.toFixed(5)):fmt;
+ const datum=sketch&&sketchWorkingFace?.workOrigin?datumUV(sketchWorkingFace,basis):null;
+ const coordinate=activeInference?.kind==='symmetry'||activeInference?.kind==='edgeSymmetry'?n=>Number(n.toFixed(5)):datum?n=>fmt(Math.abs(n)<.005?0:n):fmt;
  if(sketch)sketchBannerPoint=hit;
  const kind=host.dataset.snapKind||'grid',labels={gridLine:'＋ グリッド線',gridSketch:'× グリッドとスケッチ線の交点',gridBoundary:'× グリッドとソリッドの交点',edgeExtension:'× ソリッドの辺を延長した交点',perpendicularBoundary:'⊥ ソリッド境界へ垂直',perpendicularSketch:'⊥ スケッチ線へ垂直',axis:'⊥ '+(host.dataset.sketchSnapAxis||'作図')+'軸へ垂直',angle:'∠ '+(host.dataset.sketchSnapAngle||'0')+'°（'+sketchAngleStep($('line-angle-step').value)+'°吸着）',endpoint:'□ 端点',midpoint:'△ 中点',center:'⊙ 中心',point:'● スケッチ点',circumference:'◯ 円周',boundary:'◇ ソリッド境界',referenceBoundary:'◇ フィレット前の境界',grid:'＋ 交点',free:'自由位置',intersection:'× 交点'},icons={gridLine:'+',gridSketch:'×',gridBoundary:'×',edgeExtension:'×',perpendicularBoundary:'⊥',perpendicularSketch:'⊥',axis:'⊥',angle:'∠',endpoint:'□',midpoint:'△',center:'⊙',point:'●',circumference:'◯',boundary:'◇',referenceBoundary:'◇',grid:'+',free:'○',intersection:'×'};if(activeInference?.kind===kind){labels[kind]=activeInference.label+(kind==='edgeSymmetry'?' ／ 座標':'');icons[kind]=inferenceSymbol(kind);}
- const p=hit.clone().project(camera);$('snap-icon').hidden=kind==='free'||kind==='grid'&&!$('snap-enabled').checked;$('snap-icon').textContent=icons[kind];$('snap-icon').style.color=inferenceSymbol(kind)||['gridLine','gridSketch','gridBoundary','edgeExtension','angle','axis','perpendicularBoundary','perpendicularSketch'].includes(kind)?'#087f5b':'';$('snap-icon').style.left=((p.x+1)/2*host.clientWidth)+'px';$('snap-icon').style.top=((-p.y+1)/2*host.clientHeight)+'px';$('snap-readout').hidden=false;$('snap-readout').textContent=labels[kind]+' '+coordinate(hit.dot(basis.u))+' , '+coordinate(hit.dot(basis.v))+' mm · '+(sketchGridEnabled()?'グリッド '+gridStep+' mm':'グリッド吸着 OFF')+(sketchSnapCycle.items.length>1?' ／ 候補 '+(sketchSnapCycle.index+1)+'/'+sketchSnapCycle.items.length+' · Tabで切替（Shiftで逆順）':'');
+ const p=hit.clone().project(camera);$('snap-icon').hidden=kind==='free'||kind==='grid'&&!$('snap-enabled').checked;$('snap-icon').textContent=icons[kind];$('snap-icon').style.color=inferenceSymbol(kind)||['gridLine','gridSketch','gridBoundary','edgeExtension','angle','axis','perpendicularBoundary','perpendicularSketch'].includes(kind)?'#087f5b':'';$('snap-icon').style.left=((p.x+1)/2*host.clientWidth)+'px';$('snap-icon').style.top=((-p.y+1)/2*host.clientHeight)+'px';$('snap-readout').hidden=false;$('snap-readout').textContent=labels[kind]+(datum?' 作業原点から ':' ')+coordinate(hit.dot(basis.u)-(datum?.[0]||0))+' , '+coordinate(hit.dot(basis.v)-(datum?.[1]||0))+' mm · '+(sketchGridEnabled()?'グリッド '+gridStep+' mm':'グリッド吸着 OFF')+(sketchSnapCycle.items.length>1?' ／ 候補 '+(sketchSnapCycle.index+1)+'/'+sketchSnapCycle.items.length+' · Tabで切替（Shiftで逆順）':'');
  const size=currentSizeSnap(),matching=[];
  if(size){
   const fixed=size==='長さ'&&$('lock-angle').checked;
@@ -5832,7 +5836,7 @@ function updateSketchGrid(){
  const worldNormal=new THREE.Vector3(0,1,0).applyQuaternion(grid.quaternion),normal=basis?.n||worldNormal;
  const planeName=Math.abs(normal.z)>.999999?'XY':Math.abs(normal.y)>.999999?'XZ':Math.abs(normal.x)>.999999?'YZ':'任意平面';
  $('reference-plane').value=gridPlane;
- const activeLabel=basis?(sketch?'作図中：':holeActive?'穴あけ面：':'選択面：')+planeName+(scopedFace?.filletGridReference?'（フィレット前のグリッド）':''):'表示中：'+gridPlane;
+ const activeLabel=face?.workOrigin?(sketch?'作図中：':'選択面：')+face.name:basis?(sketch?'作図中：':holeActive?'穴あけ面：':'選択面：')+planeName+(scopedFace?.filletGridReference?'（フィレット前のグリッド）':''):'表示中：'+gridPlane;
  if($('active-plane').textContent!==activeLabel)$('active-plane').textContent=activeLabel;
  if(host.dataset.activePlane!==planeName)host.dataset.activePlane=planeName;
  if(host.dataset.referencePlane!==gridPlane)host.dataset.referencePlane=gridPlane;
@@ -5844,7 +5848,7 @@ function updateSketchGrid(){
  const scoped=scopedFace&&scope!=='unlimited',layout=scoped?null:viewportGridLayout(view,gridStep),bounds=scoped?faceGridBounds(scopedFace,scope):layout.bounds;
  let displayStep=scoped?gridStep:layout.step;if(scoped)while(Math.max(bounds.u[1]-bounds.u[0],bounds.v[1]-bounds.v[0])/displayStep>180)displayStep*=2;
  const patches=sketch&&scopedFace&&scope==='face'&&!construction?workingGridPatches(scopedFace,basis,displayStep):[];host.dataset.sketchGridExtensions=JSON.stringify(patches);
- const key=JSON.stringify([basis.u.toArray(),basis.v.toArray(),offset,displayStep,scope,!!scopedFace,scoped?scopedFace.id:layout.divisions,construction?bounds:null,patches]);
+ const key=JSON.stringify([basis.u.toArray(),basis.v.toArray(),offset,displayStep,scope,!!scopedFace,scoped?scopedFace.id:layout.divisions,construction?bounds:null,patches,face?.workOrigin]);
  if(key!==sketchGridKey){if(sketchGrid)disposeObject(sketchGrid);sketchGridKey=key;sketchGrid=scoped?scopedFaceGrid(scopedFace,scope,gridStep,patches).grid:cadGrid(displayStep,layout.divisions,false);sketchGrid.applyMatrix4(new THREE.Matrix4().makeBasis(basis.u,basis.n.clone().negate(),basis.v));sketchGrid.traverse(o=>{if(o.material){o.material.vertexColors=false;o.material.color.set(scopedFace?0xb678e8:0x9554c9);o.material.transparent=true;o.material.opacity=scopedFace ? .85 : .3;o.material.depthWrite=false;o.material.depthTest=true;}});sketchGrid.renderOrder=3;scene.add(sketchGrid);}
  // Lift face grids slightly above their supporting face; depth testing still hides them behind solids.
  sketchGrid.position.copy(basis.n).multiplyScalar(offset+(scopedFace?.02:0));if(!scoped)sketchGrid.position.addScaledVector(basis.u,layout.u).addScaledVector(basis.v,layout.v);else{const shift=bodyDisplay?.offset(scopedFace.bodyId)||new THREE.Vector3();sketchGrid.position.addScaledVector(basis.u,shift.dot(basis.u)).addScaledVector(basis.v,shift.dot(basis.v));}
@@ -7893,6 +7897,21 @@ bodyDisplay=createBodyDisplay({meshes,scene,host,hiddenBodies,onFourColors:()=>o
 for(const type of ['pointerdown','wheel','keydown'])host.parentElement.addEventListener(type,cancelSketchEditView,{capture:true});
 sketchSectionSwitch=createSketchSectionSwitch({anchor:$('editor-title'),onChange:enabled=>setSketchSectionPreference(enabled)});
 sketchSectionSwitch.sync({visible:stage==='sketch',enabled:sketchSectionSetting===true});
+const dualButton=document.createElement('button');
+dualButton.type='button';dualButton.id='dual-section-toggle';dualButton.textContent='◫ 2画面';
+dualButton.title='断面を見ながら編集';dualButton.setAttribute('aria-pressed','false');
+async function openDual(){
+ if(dualView||dualButton.disabled)return;
+ dualButton.disabled=true;
+ try{
+  const {showDual}=await import('./dual-section.js');
+  dualView=showDual({host,toggle:dualButton,requestRender:requestViewportRender,onClose:()=>{dualView=null;requestViewportRender();}});
+  requestViewportRender();
+ }catch(e){notify('2画面表示を開けませんでした。'+e.message);}
+ finally{dualButton.disabled=false;}
+}
+dualButton.onclick=()=>dualView?dualView.close():openDual();
+document.querySelector('.navigation').append(dualButton);
 sectionControl=sectionView({renderer,scene,meshes,raycaster,host,camera,getControls:()=>controls,getOverlays:()=>[...(!sectionControl?.sketching?[sketchGrid,regionGroup,sketchSnapFeedback.group]:[]),bodySelectionHighlight,extrusionBoundaryFeedback.group],getSelectionOverlays:()=>[...(!sectionControl?.sketching?[regionGroup]:[]),bodySelectionHighlight],getSelectedBody:()=>selectedBody||selectedFace?.bodyId||selectedEdge?.bodyId,getSketchPlane:activeSketchSectionPlane,getSelectedFace:()=>selectedFaces.length?selectionFacePlane(selectedFaces.at(-1)):selectedFace?.bodyId?selectedFace:null,getBodyName:bodyDisplayName,canSplit:()=>stage==='model'&&!pendingExtrude&&!extrusionBusy&&!$('tools-dialog').open&&!moveTool?.active&&(!editingSectionSplitId||features===sectionEditOriginal),canSketch:()=>stage==='model'&&!pendingExtrude&&!extrusionBusy&&!sketch&&!holeActive&&!editingSectionSplitId&&!document.querySelector('dialog[open]')&&!moveTool?.active,onSketch:face=>{
  selectionPicker?.close();pointDistance.reset();patternCenter=null;clearBodySelection();clearFaceSelection();selectedSurface=null;chooseConstructionPlane({...face,id:crypto.randomUUID()});startFeature('line','thin');$('draw').click();if(!sketch)return false;
  $('status').textContent='断面の位置・向きを基準に作図中です。';notify('断面の位置・向きを引き継いでスケッチを開始しました');return true;
@@ -9146,10 +9165,19 @@ queueMicrotask(()=>designDesk=installDesignDesk({
   if(['rectangular','circular','mirror'].includes(type)&&features.some(f=>f.kind==='sketch'&&f.id===$('cad-target')?.value))return false;
   return type!=='pull'||selectedFaces.length>0||$('cad-allThreadFaces')?.checked;
  },
+ workView:openDual,
+ addWorkFrame(datum,draw,before){
+  if(features!==before||stage!=='model'||pendingExtrude||extrusionBusy||moveTool?.active||projectSaving||$('tools-dialog').open)throw Error('編集中の操作を終了してから原点を作成してください。');
+  const plane={...datum,id:crypto.randomUUID()},next=[...features,plane];
+  validateProject({format:'forma-cad',version:1,features:next});
+  bodyDisplay?.stopExploded();clearFaceSelection();setProject(next);chooseConstructionPlane(plane);
+  if(draw){startFeature('line','thin');$('draw').click();}
+  notify(plane.name+'を保存しました。'+(draw?'頂点を0 mmとして作図できます。':'履歴から選択できます。'));
+ },
  async acceptJob(f,valid,proposed){
   const before=features,current=()=>valid()&&features===before&&stage==='model'&&!pendingExtrude&&!extrusionBusy&&!moveTool?.active&&!projectSaving&&!$('tools-dialog').open;
   if(!current())throw Error('編集中の操作を終了してから結果を確認してください。');
-  const next=proposed||[...(f.spec.type==='shell'?hideShellProfiles(before,f.spec.target):before),f];
+  const next=proposed||[...(f.spec?.type==='shell'?hideShellProfiles(before,f.spec.target):before),f];
   validateProject({format:'forma-cad',version:1,features:next});
   const accepted=await compareModels({before,after:next,beforeDimensions:namedDimensions,afterDimensions:namedDimensions,message:'「'+f.name+'」を現在の設計に適用します。右側の形を確認してください。',acceptLabel:'この結果を適用',isCurrent:current});
   if(!accepted)return false;

@@ -13,7 +13,9 @@ export function assemblySource(features){
  const plans=features.slice(n).map(f=>f.spec);
  const moved=plans.some(s=>s.type==='printLayout');
  const earlier=features.slice(0,n).some(f=>f.spec?.type==='printLayout');
- return {source:moved?features.slice(0,n):features,plan:plans.at(-1),moved,earlier};
+ const kit=features.slice(0,n).reverse().find(f=>f.analysis?.plateSplit?.printSpec||f.analysis?.sprueFrame?.printSpec)?.analysis;
+ const split=(kit?.plateSplit||kit?.sprueFrame)?.printSpec;
+ return {source:moved?features.slice(0,n):features,plan:plans.at(-1)??split,moved,earlier};
 }
 export function partBounds({vertices:v,id,name}){
  const min=[Infinity,Infinity,Infinity],max=[-Infinity,-Infinity,-Infinity];

@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import {basisFor} from './frames.js';
+import {datumUV} from './work-datum.js';
 import {regionContains} from './regions.js';
 export function faceGridBounds(face,mode){
  const bounds={u:[Math.min(...face.outer.map(p=>p[0])),Math.max(...face.outer.map(p=>p[0]))],v:[Math.min(...face.outer.map(p=>p[1])),Math.max(...face.outer.map(p=>p[1]))]};
@@ -10,11 +12,11 @@ export function faceGridPatches(face,points,step){
  const patches=new Map();for(const point of points){if(!point?.every(Number.isFinite)||regionContains(face,point)||onBoundary(point))continue;const center=point.map(value=>Math.round(value/step)*step),key=center.join(',');patches.set(key,{u:[center[0]-2*step,center[0]+2*step],v:[center[1]-2*step,center[1]+2*step]});}return [...patches.values()].sort((a,b)=>a.u[0]-b.u[0]||a.v[0]-b.v[0]);
 }
 export function scopedFaceGrid(face,mode,snapStep,patches=[]){
- const bounds=faceGridBounds(face,mode);let step=snapStep;while(Math.max(bounds.u[1]-bounds.u[0],bounds.v[1]-bounds.v[0])/step>180)step*=2;const positions=[],rings=[face.outer,...face.holes];
+ const bounds=faceGridBounds(face,mode);let step=snapStep;while(Math.max(bounds.u[1]-bounds.u[0],bounds.v[1]-bounds.v[0])/step>180)step*=2;const positions=[],rings=[face.outer,...face.holes],origin=face.workOrigin?datumUV(face,basisFor(face)):[0,0];
  const append=(fixed,axis,a,b)=>{if(b-a<1e-6)return;positions.push(...(axis===0?[fixed,0,a,fixed,0,b]:[a,0,fixed,b,0,fixed]));};
  for(const axis of [0,1]){const fixedBounds=axis===0?bounds.u:bounds.v,other=axis===0?bounds.v:bounds.u,indices=new Set();
-  for(const range of [fixedBounds,...patches.map(p=>axis===0?p.u:p.v)])for(let i=Math.ceil(range[0]/step);i<=Math.floor(range[1]/step);i++)indices.add(i);
-  for(const index of [...indices].sort((a,b)=>a-b)){const value=index*step;if(mode==='100'||mode==='200'){append(value,axis,...other);continue;}const crossings=[];
+  for(const range of [fixedBounds,...patches.map(p=>axis===0?p.u:p.v)])for(let i=Math.ceil((range[0]-origin[axis])/step);i<=Math.floor((range[1]-origin[axis])/step);i++)indices.add(i);
+  for(const index of [...indices].sort((a,b)=>a-b)){const value=origin[axis]+index*step;if(mode==='100'||mode==='200'){append(value,axis,...other);continue;}const crossings=[];
    for(const ring of rings)for(let i=0;i<ring.length;i++){const a=ring[i],b=ring[(i+1)%ring.length];if((a[axis]>value)!==(b[axis]>value))crossings.push(a[1-axis]+(b[1-axis]-a[1-axis])*(value-a[axis])/(b[axis]-a[axis]));}
    // Alternating intersections cover the outer ring and skip its holes.
    crossings.sort((a,b)=>a-b);const intervals=[];for(let i=0;i+1<crossings.length;i+=2)intervals.push([crossings[i],crossings[i+1]]);

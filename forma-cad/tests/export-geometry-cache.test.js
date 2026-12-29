@@ -25,7 +25,10 @@ function send(parts,action,sender,receiver,accept=true){
  return {transferred,saved:memo?.savedBytes,parts:result?.parts};
 }
 
-test('worker receipt skips unchanged buffers across format, edit, recolour and order changes',async()=>{
+test('worker receipt skips unchanged buffers across format, edit, recolour and order changes',async t=>{
+ // Keep the byte comparison strict even if compression crosses the ZIP
+ // timestamp's two-second tick between the cached and uncached archives.
+ t.mock.timers.enable({apis:['Date'],now:Date.UTC(2025,0,1)});
  const sender=exportGeometrySender(),receiver=exportGeometryReceiver();
  const source=[part(0),part(1)],original=structuredClone(source);
  const a=send(source,'keys',sender,receiver);

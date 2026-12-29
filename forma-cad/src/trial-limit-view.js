@@ -14,7 +14,7 @@ export function renderLimits(scope,monitor){
  const dims=Object.keys(JSON.parse(api.dimensions()));
  if(!dims.length&&!api.meshes().size)add.disabled=true;
  view.append(heading('重要寸法の監視','登録した場所を再測定します。寸法の編集時は、範囲を外れる値や測れなくなる位置を確定前にお知らせします。'),
-  row(add,button('今すぐ再検査',monitor.refresh)),editor,readings);
+  row(add,button('今すぐ再検査',monitor.refresh),button('加工禁止領域',()=>scope.open('workshop',{tool:'guards'}))),editor,readings);
  session.explain();
  function display({readings:rows,busy}){
   readings.replaceChildren();

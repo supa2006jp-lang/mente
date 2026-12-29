@@ -37,7 +37,7 @@ export function trialSession(scope){
  }
  const style=partStyles(source);
  const name=(id,i)=>api.meshes().has(id)?api.bodyName(id):partName(source,id,i);
- async function load(){
+ async function load({mass=false}={}){
   check();
   if(parts)return parts;
   if(!loading){
@@ -46,10 +46,10 @@ export function trialSession(scope){
     if(!api.meshes().size)throw Error('先にソリッドを作成するか、設計を開いてください。');
     status('組み立て位置の部品を読み込んでいます…');
     let items;
-    try{items=(await calculate({type:'trialParts'})).parts;}
+    try{items=(await calculate({type:'trialParts',...(mass?{mass:true}:{})})).parts;}
     catch(e){
      check(id);
-     if(moved||!/CAD形状データ|対象ボディ/.test(e.message))throw e;
+     if(moved||mass||!/CAD形状データ|対象ボディ/.test(e.message))throw e;
      items=api.meshParts();view.append(note('CAD形状のない部品は表示メッシュを使います。精密な切り出しと干渉検査にはCAD形状が必要です。',true));
     }
     check(id);

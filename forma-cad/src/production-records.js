@@ -1,3 +1,4 @@
+import {readWorkshop} from './workshop-settings.js';
 import {fitSeries} from './fit-series-plan.js';
 
 // Small portable project metadata. Revision geometry stays in the version store.
@@ -45,11 +46,12 @@ export function readProduction(value){
   fit={face:{bodyId:face.bodyId,point:[...face.point],normal:[...face.normal]},mode,count,centerValue,step,initialGap,signature};
   fitSeries(fit);
  }
- return {version:1,printed,numbers,guide,...(fit?{fit}:{})};
+ return {version:1,printed,numbers,guide,...(fit?{fit}:{}),...readWorkshop(value)};
 }
 export const productionRevision=()=>revision;
 export const savedProduction=()=>structuredClone(records);
-export const productionFields=()=>records.printed.length||records.numbers.length||records.guide||records.fit?{production:savedProduction()}:{};
+export const hasGuards=()=>!!records.guards?.some(r=>r.enabled);
+export const productionFields=()=>records.guards||records.sequence||records.printed.length||records.numbers.length||records.guide||records.fit?{production:savedProduction()}:{};
 export function restoreProduction(data){records=readProduction(data);revision++;}
 export function setProduction(update){
  const next=readProduction({...records,...update});

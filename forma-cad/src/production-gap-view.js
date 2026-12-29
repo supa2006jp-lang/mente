@@ -3,6 +3,7 @@ import {rounded} from './trial-core.js';
 import {trialSession,legend} from './trial-session.js';
 import {orbitStage} from './trial-view.js';
 
+import {describeBand} from './tolerance-view.js';
 const palette=[0xdc3a38,0x10875e,0x236fcc];
 export function gapColors({values,points},min,max){
  if(![min,max].every(v=>Number.isFinite(v)&&v>=0&&v<=1000)||min>max)throw Error('すき間の最小・最大を0〜1000 mmの範囲で指定してください。');
@@ -26,6 +27,11 @@ export async function gapPane(scope){
  const current=api.ids().find(id=>parts.some(p=>p.id===id)),first=prior?prior.targets.find(id=>!prior.retained.includes(id)):current||parts[0].id;
  const a=select(choices,first),b=select(choices,prior?.retained[0]||parts.find(p=>p.id!==first).id);
  const low=input('number',detail?.min??.15,{min:0,max:1000,step:'any'}),high=input('number',detail?.max??.35,{min:0,max:1000,step:'any'});
+ const errorA=input('number',.1,{min:0,max:100,step:'any'}),errorB=input('number',.1,{min:0,max:100,step:'any'});
+ const display=select([['nominal','設計値'],['low','最もきつい場合'],['high','最も緩い場合']]);
+ const band=el('details'),range=stack();
+ band.open=!!detail?.tolerance;
+ band.append(el('summary','印刷誤差を含めて確認'),row(field('面① ±mm',errorA),field('面② ±mm',errorB),field('色の基準',display)),range);
  const faces=[null,null],pickers=[button('① 基準の面',()=>pick(0)),button('② 相手の面',()=>pick(1))];
  const info=el('p','','dd-readout'),readout=el('strong'),summary=stack();
  let active=0,result=null,layers=[],serial=0;
@@ -55,7 +61,7 @@ export async function gapPane(scope){
   check.disabled=!faces.every(Boolean)||a.value===b.value;
  }
  function pick(i){
-  serial++;active=i;mark();readout.textContent='';summary.replaceChildren();
+  serial++;active=i;mark();range.replaceChildren();readout.textContent='';summary.replaceChildren();
   info.textContent=(i?'② 相手':'① 基準')+' の面をクリックしてください。';
   const id=[a,b][i].value;
   stage.show(parts.filter(p=>p.id===id).map(p=>({...p,tint:i?0xd39642:0x258ca6})));
@@ -67,8 +73,14 @@ export async function gapPane(scope){
  }
  function paint(fit=false){
   if(!result||active>=0)return;
-  try{layers=gapColors(result,low.valueAsNumber,high.valueAsNumber);status('');}
-  catch(e){status(e.message,true);stage.show([]);summary.replaceChildren();readout.textContent='';return;}
+  try{
+   const config={low:Math.min(result.low,result.nearest.distance),high:result.high,errorA:errorA.valueAsNumber,errorB:errorB.valueAsNumber,min:low.valueAsNumber,max:high.valueAsNumber};
+   const shift=band.open?({nominal:0,low:-1,high:1}[display.value])*(config.errorA+config.errorB):0;
+   if(band.open)range.replaceChildren(describeBand(config),el('small','入力した2面の位置誤差を合算します。最小は最短距離と測定点、最大は測定点からの目安です。'));
+   layers=gapColors(shift?{...result,values:result.values.map(v=>v+shift)}:result,config.min,config.max);
+   readout.textContent='';status('');
+  }
+  catch(e){status(e.message,true);stage.show([]);summary.replaceChildren();range.replaceChildren();readout.textContent='';return;}
   mark();
   info.textContent='選択面同士の最短距離　'+rounded(result.nearest.distance)+' mm';
   const bg=showPart.checked?parts.filter(p=>[a.value,b.value].includes(p.id)).map(p=>({...p,pickable:false,opacity:.12})):[];
@@ -82,10 +94,11 @@ export async function gapPane(scope){
   if(other.value===c.value){other.value=parts.find(p=>p.id!==c.value).id;faces[1-i]=null;}
   faces[i]=null;result=null;pick(i);
  };
- for(const c of [low,high])c.oninput=()=>paint();
+ for(const c of [low,high,errorA,errorB])c.oninput=()=>paint();
+ band.ontoggle=display.onchange=()=>paint();
  showPart.onchange=()=>paint(true);
  const stop=button('中止',()=>{serial++;session.cancel();status('計算を中止しました。');});stop.hidden=true;
  view.append(card(row(field('基準',a),pickers[0]),row(field('相手',b),pickers[1])),stage.pane,info,
-  row(field('最小 mm',low),field('最大 mm',high),check,stop),row(field('部品を薄く重ねる',showPart),readout),summary);
+  row(field('最小 mm',low),field('最大 mm',high),check,stop),row(field('部品を薄く重ねる',showPart),readout),band,summary);
  pick(0);
 }

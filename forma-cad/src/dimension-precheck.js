@@ -1,3 +1,4 @@
+import {savedProduction,productionRevision} from './production-records.js';
 import {limitJudgments,savedLimits,limitRevision} from './trial-limits.js';
 import {assemblySource,rounded} from './trial-core.js';
 import {KernelClient} from './kernel-client.js';
@@ -36,21 +37,35 @@ async function readMeasurements(features,values,rules,client){
 }
 function warningDialog(rows,current){
  return new Promise(resolve=>{
-  const dialog=el('dialog'),title=el('h2','変更前に寸法を確認'),list=el('div');
+  const guard=rows.some(r=>r.zone);
+  const dialog=el('dialog'),title=el('h2',guard?'加工禁止領域を確認':'変更前に寸法を確認'),list=el('div');
   dialog.id='production-precheck';dialog.setAttribute('aria-labelledby',title.id='precheck-title');
   const back=button('戻って修正',()=>dialog.close()),accept=button('確認して変更',()=>dialog.close('apply'),'primary');
   const mm=v=>Number.isFinite(v)?rounded(v,4)+' mm':'—';
-  list.append(table(['確認箇所','変更前','変更後','許容範囲'],rows.map(r=>[r.label,mm(r.from),
+  if(guard)list.append(table(['保護した場所','変更の内容'],rows.filter(r=>r.zone).map(r=>[r.label,r.error])));
+  if(rows.some(r=>!r.zone))list.append(table(['確認箇所','変更前','変更後','許容範囲'],rows.filter(r=>!r.zone).map(r=>[r.label,mm(r.from),
    r.state==='missing'?r.error||'再測定が必要':mm(r.value),
    r.min==null&&r.max==null?'—':r.min==null?mm(r.max)+' 以下':r.max==null?mm(r.min)+' 以上':mm(r.min)+' 〜 '+mm(r.max)])));
-  dialog.append(title,note('まだ設計は変更されていません。設定した限界や計測できない箇所を確認してください。',true),list,row(back,accept));
+  dialog.append(title,note(guard?'保護した範囲に影響する可能性があります。戻って修正するか、この変更だけ許可してください。':'まだ設計は変更されていません。設定した限界や計測できない箇所を確認してください。',true),list,row(back,accept));
   dialog.onclose=()=>{dialog.remove();resolve(dialog.returnValue==='apply'&&current());};
   document.body.append(dialog);dialog.showModal();back.focus();
  });
 }
 export async function beforeDimensionChange({before,after,oldValues,values,minWall,current}){
  const revision=limitRevision(),rules=savedLimits(),warnings=wallChanges(before,after,minWall);
- const valid=()=>current()&&limitRevision()===revision;
+ const serial=productionRevision(),guards=(savedProduction().guards||[]).filter(r=>r.enabled);
+ const valid=()=>current()&&limitRevision()===revision&&productionRevision()===serial;
+ if(guards.length){
+  const client=new KernelClient();
+  try{
+   const report=await client.request({features:assemblySource(before).source,spec:{type:'protectedVolumes',after:assemblySource(after).source,guards}},90000);
+   if(!valid())return false;
+   const amount=x=>x>0&&x<.0001?'0.0001 未満':rounded(x,4);
+   for(const r of report.warnings)warnings.push({zone:true,label:r.label,error:r.missing?'保護した部品がなくなります':r.unknown?'領域内の変化を未確認':
+    [r.loss>1e-7?'削除 '+amount(r.loss)+' mm³':'',r.gain>1e-7?'追加 '+amount(r.gain)+' mm³':''].filter(Boolean).join(' ／ ')});
+  }catch{warnings.push({zone:true,label:'加工禁止領域',error:'形状を照合できませんでした。'});}
+  finally{client.reset();}
+ }
  if(rules.length){
   const client=new KernelClient();
   try{

@@ -11,6 +11,7 @@ import {installDelivery} from './design-delivery.js';
 import {installDesignHistory} from './design-history.js';
 
 const icons={
+ workshop:'M4 20l9-9a6 6 0 0 1 7-8l-4 4 1 2 2 1 4-4a6 6 0 0 1-8 7l-9 9z M3 3l4 1 4 5-2 2-5-4z M16 14l6 6-2 2-6-6z',
  guide:'M5 2h10l5 5v15H5V2zm10 0v6h5M8 12h9m-9 4h9',
  backup:'M4 3h13l4 4v14H3V3h1zm3 0v6h9V3M7 21v-8h10v8',
  exchange:'M4 8h16l-5-5m5 13H4l5 5M4 12v-4m16 4v4',
@@ -136,10 +137,10 @@ export function installDesignDesk(api){
  function invalidate(ids){
   for(const entry of history)if(entry.cached&&entry.cached!==active&&ids.includes(entry.id))entry.cached.stale=true;
  }
- window.addEventListener('forma-revision-recorded',()=>invalidate(['history','exchange','package','backup']));
+ window.addEventListener('forma-revision-recorded',()=>invalidate(['history','exchange','package','backup','workshop']));
  window.addEventListener('forma-production-updated',e=>{
   const keys=e.detail||['numbers','printed','guide','fit'];
-  invalidate(['package','backup',...(keys.includes('printed')||keys.includes('numbers')?['exchange']:[]),
+  invalidate(['package','backup','workshop',...(keys.includes('printed')||keys.includes('numbers')?['exchange']:[]),
    ...(keys.includes('guide')||keys.includes('numbers')?['guide']:[]),...(keys.includes('fit')?['sample']:[])]);
  });
  panel.addEventListener('close',()=>{if(!panel.open)clear();});
@@ -154,6 +155,7 @@ export function installDesignDesk(api){
  const subview=(id,title,load)=>register(id,title,async scope=>{
   const fn=await load();if(scope.alive())return fn(scope);
  });
+ subview('workshop','設計・印刷ツール',async()=> (await import('./workshop.js')).workshop);
  subview('exchange','差分・交換部品',async()=> (await import('./trial-review.js')).reviewPane);
  subview('poses','組立 ⇄ 印刷',async()=> (await import('./trial-poses.js')).posePane);
  subview('sample','テスト片',async()=> (await import('./trial-poses.js')).samplePane);
