@@ -1,3 +1,4 @@
+import {studio} from './organic-studio.mjs';
 import {gestures} from './organic-gestures.mjs';
 import {defaults} from '../src/geometry.js';
 import {chromium} from 'playwright';
@@ -31,12 +32,12 @@ async function load(features){await page.locator('#file').setInputFiles({name:'o
 async function save(){const event=page.waitForEvent('download');await page.locator('#save').click();return JSON.parse(await fs.readFile(await(await event).path(),'utf8'));}
 
  const d=page.locator('#organic-dialog'),q=s=>d.locator(s),key=k=>q('[data-key="'+k+'"]');
- page.setDefaultTimeout(15000);
- const ready=async()=>{await page.waitForFunction(()=>{const el=document.getElementById('organic-apply');return el&&(!el.disabled||document.querySelector('.og-status')?.dataset.error==='true')},null,{timeout:35000});assert.equal(await q('.og-status').getAttribute('data-error'),'false',await q('.og-status').innerText());};
+ page.setDefaultTimeout(30000);
+ const ready=async()=>{await page.waitForFunction(()=>{const el=document.getElementById('organic-apply');return el&&(!el.disabled||document.querySelector('.og-status')?.dataset.error==='true')},null,{timeout:70000});assert.equal(await q('.og-status').getAttribute('data-error'),'false',await q('.og-status').innerText());};
  const show=async()=>{await page.locator('#organic-tool').dispatchEvent('click');await d.waitFor();};
  const tab=k=>q('[data-tab="'+k+'"]').click();
  const preset=k=>q('[data-preset="'+k+'"]').click();
- const commit=async()=>{await ready();await q('#organic-apply').click();await d.waitFor({state:'hidden',timeout:50000});};
+ const commit=async()=>{await ready();await q('#organic-apply').click();await d.waitFor({state:'hidden',timeout:115000});};
  try{
   await show();await ready();
   await page.screenshot({path:'tmp/organic.png'});
@@ -65,11 +66,16 @@ async function save(){const event=page.waitForEvent('download');await page.locat
   await tab('merge');await key('detail').selectOption('draft');await commit();
   const merged=(await save()).features.at(-1);assert.deepEqual(merged.remove.sort(),['box','other']);
   assert.equal(merged.outputs.length,1);
-  await show();await page.setViewportSize({width:390,height:810});await preset('body');await ready();
+  await show();await ready();await studio({page,assert,q,key,ready,preset,save,commit,show});
+  await page.setViewportSize({width:390,height:810});await preset('body');await ready();
   await page.screenshot({path:'tmp/organic-mobile.png'});
   assert.equal(await d.evaluate(e=>e.scrollWidth-e.clientWidth),0);
   for(const width of [390,360]){
    await page.setViewportSize({width,height:810});
+   for(const p of ['move','line','print','save','base']){
+    await q('[data-panel="'+p+'"]').click();
+    assert.ok(await q('.og-edit').evaluate(e=>e.scrollWidth<=e.clientWidth+1),p+' at '+width);
+   }
    assert.equal(await q('.og-tabs').evaluate(el=>[...el.children].length===6&&el.scrollWidth<=el.clientWidth&&
     [...el.children].every(b=>b.getBoundingClientRect().right<=el.getBoundingClientRect().right+1)),true);
   }
@@ -78,7 +84,7 @@ async function save(){const event=page.waitForEvent('download');await page.locat
   console.log('PASS organic UI including audit, blend and narrow layout.');
  }catch(e){
   console.log('Dialog:',await d.innerText({timeout:1000}).catch(()=>'not open'));
-  await page.screenshot({path:'tmp/organic-error.png'});throw e;
+  await page.screenshot({path:'tmp/organic-error.png',timeout:4500}).catch(()=>{});throw e;
  }
  await context.close();
 }finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

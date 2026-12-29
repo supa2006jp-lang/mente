@@ -1,3 +1,4 @@
+import {planeOf,profileFrames,mirrorSweep,mirroredBlobFrames,onAxis} from './organic-shapes.js';
 import {CatmullRomCurve3,Vector3} from 'three';
 import {evaluateDimensionExpression,normalizeDimensionExpression} from './dimension-expression.js';
 
@@ -55,7 +56,7 @@ function control(row,n){
  if(!Array.isArray(row)||row.length!==n)throw Error('座標と直径をすべて指定してください。');
  return row.map((x,i)=>i<3?numberIn(x,-10000,10000,'座標'):numberIn(x,.2,2000,'直径'));
 }
-function pathSamples(spec){
+export function pathSamples(spec){
  const points=spec.points??[];
  if(!Array.isArray(points)||points.length>32||points.length===1)throw Error('中心線は2〜32点で指定してください。');
  if(spec.equations){
@@ -97,5 +98,25 @@ export function organicProfile(spec){
  if(spec.mode==='merge'&&targets.length<2)throw Error('滑らかにつなぐ部品を2個以上選んでください。');
  const path=pathSamples(spec),ellipsoids=blobs.map(row=>control(row,6));
  if(!path.length&&!blobs.length&&targets.length<2)throw Error('中心線か楕円体を追加してください。');
- return {path,ellipsoids,blend,quality,targets};
+ planeOf(spec);
+ const profile=profileFrames(path,spec.section,spec);
+ const list=spec.branches??[],tracks=[];
+ if(!Array.isArray(list)||list.length>8)throw Error('枝は8本までです。');
+ for(const branch of list){
+  if(!Array.isArray(branch?.points)||branch.points.length<2)throw Error('枝には2点以上必要です。');
+  const pts=branch.points.slice();
+  if(branch.anchor){
+   const {kind,i}=branch.anchor,root=kind==='points'?spec.points?.[i]:kind==='blobs'?blobs[i]:null;
+   if(!root||!Number.isInteger(i))throw Error('枝の根元を選び直してください。');
+   pts[0]=[...root.slice(0,3),pts[0][3]];
+  }
+  const rows=pathSamples({points:pts,roundness:spec.roundness});
+  const k=spec.autoBlend!==false?Math.min(rows[0][3]*.45,12):blend;
+  const track={path:rows,profile:profileFrames(rows,spec.section),k};
+  tracks.push(track);
+  if(spec.symmetric&&pts.some(p=>!onAxis(spec,p)))tracks.push(mirrorSweep(spec,track));
+ }
+ const floor=spec.floorZ==null?null:numberIn(spec.floorZ,-10000,10000,'底面の高さ');
+ const sourceBlend=spec.autoBlend&&path.length?Math.min(12,path[0][3]*.45):blend;
+ return {path,ellipsoids,blend,quality,targets,profile,tracks,floor,sourceBlend,blobFrames:mirroredBlobFrames(spec,ellipsoids)};
 }

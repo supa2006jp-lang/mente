@@ -12,6 +12,9 @@ export function bodyIndex(features){
  for(const f of features){
   if(!original.has(f.id))original.set(f.id,f);
   const type=f.spec?.type;
+  if(type==='organic'&&Array.isArray(f.analysis?.organic?.partNames)){
+   for(const part of f.analysis.organic.partNames)if(part?.id&&typeof part.name==='string')original.set(part.id,{name:part.name});
+  }
   if(type==='organic'&&Array.isArray(f.analysis?.organic?.rows)){
    for(const row of f.analysis.organic.rows){
     if(!row?.id||typeof row.label!=='string')continue;

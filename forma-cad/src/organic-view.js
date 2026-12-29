@@ -1,3 +1,4 @@
+import {printReview,jointFrame} from './organic-analysis.js';
 import * as T from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 
@@ -11,8 +12,8 @@ export function organicView(host){
  camera.up.set(0,0,1);
  const controls=new OrbitControls(camera,canvas);
  controls.zoomToCursor=true;
- const solids=new T.Group(),overlay=new T.Group();
- scene.add(solids,overlay,new T.HemisphereLight(0xffffff,0xb0bcc9,1.8));
+ const solids=new T.Group(),ghost=new T.Group(),overlay=new T.Group();
+ scene.add(solids,overlay,ghost,new T.HemisphereLight(0xffffff,0xb0bcc9,1.8));
  for(const [pos,power] of [[[4,-5,9],2.25],[[-5,2,1],1.1]]){
   const light=new T.DirectionalLight(0xfff8f1,power);light.position.set(...pos);scene.add(light);
  }
@@ -83,9 +84,66 @@ export function organicView(host){
   for(const p of row?.points||[])if(Array.isArray(p))mark(p,range*.012,0xff5035);
   draw();
  }
+ function previous(mesh){
+  clear(ghost);
+  if(mesh){
+   const g=new T.BufferGeometry();
+   g.setAttribute('position',new T.Float32BufferAttribute(mesh.vertices,3));
+   g.setIndex(Array.from(mesh.triangles));g.computeVertexNormals();
+   const o=add(ghost,g,0x955bae,.28);
+   o.material.depthWrite=false;o.material.depthTest=false;o.material.side=T.FrontSide;o.renderOrder=2;
+  }
+  draw();
+ }
+ function hit(p){
+  const ray=new T.Raycaster();
+  ray.setFromCamera(new T.Vector2(p[0]*2/canvas.clientWidth-1,1-p[1]*2/canvas.clientHeight),camera);
+  const h=ray.intersectObjects(solids.children,false)[0];if(!h)return;
+  const n=h.face.normal.clone().transformDirection(h.object.matrixWorld);
+  if(n.dot(ray.ray.direction)>0)n.negate();
+  return {point:h.point.toArray(),normal:n.toArray()};
+ }
+ function wire(pts,color){
+  const g=new T.BufferGeometry().setFromPoints(pts.map(v=>new T.Vector3(...v)));
+  const line=new T.Line(g,new T.LineBasicMaterial({color,depthTest:false,transparent:true,depthWrite:false}));
+  line.renderOrder=4;overlay.add(line);
+ }
+ function review(mesh,mode,tool,joint){
+  clear(overlay);let label='';
+  if(mesh&&mode!=='none'){
+   const result=printReview(mesh,mode,tool);
+   label=result.summary;
+   if(mode==='balance'){
+    const {center,hull,z,edge}=result,foot=[center[0],center[1],z];
+    mark(center,range*.016,0xffad2c);mark(foot,range*.011,0xff5333);wire([center,foot],0xf27311);
+    if(hull.length>1)wire([...hull,hull[0]],0x4045d5);
+    if(edge){wire(edge,0xf34d32);for(const p of edge)mark(p,range*.006,0xff4221);}
+   }else if(result.faces.length){
+    const g=new T.BufferGeometry();
+    g.setAttribute('position',new T.Float32BufferAttribute(mesh.vertices,3));
+    g.setIndex(result.faces.flatMap(i=>[mesh.triangles[i],mesh.triangles[i+1],mesh.triangles[i+2]]));
+    const m=new T.MeshBasicMaterial({color:mode==='wall'?0xef4058:0xff9e25,side:T.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2});
+    overlay.add(new T.Mesh(g,m));
+   }
+  }
+  if(joint&&mesh){
+   const {center,n,u,v}=jointFrame(joint);
+   const p=(x,y,z)=>center.clone().addScaledVector(u,x).addScaledVector(v,y).addScaledVector(n,z).toArray();
+   const loop=[[-3.6,-2.24],[3.6,-2.24],[3.6,2.24],[-3.6,2.24],[-3.6,-2.24]];
+   for(const z of [-8.43,0,8.43])wire(loop.map(([x,y])=>p(x,y,z)),0x9a4dde);
+   for(const [x,y] of loop.slice(0,4))wire([p(x,y,-8.43),p(x,y,8.43)],0x9a4dde);
+   mark(center.toArray(),range*.009,0xc359fc);
+   const r=range*.32;
+   wire([p(-r,-r,0),p(r,-r,0),p(r,r,0),p(-r,r,0),p(-r,-r,0)],0xb774df);
+   const plate=add(overlay,new T.PlaneGeometry(2*r,2*r),0xa868d9,.09);
+   plate.position.copy(center);plate.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(u,v,n));plate.material.depthWrite=false;
+  }
+  draw();return label;
+ }
  function dispose(){
+  clear(ghost);
   observer.disconnect();controls.dispose();clear(solids);clear(overlay);
   renderer.dispose();renderer.forceContextLoss();canvas.remove();
  }
- return {show,frame,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;}};
+ return {show,frame,previous,hit,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;}};
 }

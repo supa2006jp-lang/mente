@@ -1,3 +1,5 @@
+import {splitKeyed} from './organic-surface-tools.js';
+import {readingsForJoint} from './organic-analysis.js';
 import * as R from 'replicad';
 import {organicSurface} from './organic-field.js';
 import {numberIn,series} from './organic-profile.js';
@@ -67,10 +69,14 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
  if(!['merge','shape'].includes(s.mode))throw Error('有機造形の操作を選んでください。');
  const mesh=organicSurface(s,id=>cadMesh(requireBody(bodies,id),{tolerance:.04,angularTolerance:.14}),progress);
  const info={pitch:mesh.pitch,faces:mesh.triangles.length/3};
+ if(s.joint){
+  info.keyFits=readingsForJoint(mesh,s.joint);
+  if(!info.keyFits&&!preview)throw Error('B4の穴の周りに厚みが足りません。中心を動かしてください。');
+ }
  if(preview)return {...info,mesh};
  progress?.({stage:'接続と面の向きを検査してソリッドに変換しています'});
  const body=solidFromSurface(mesh);
- try{emit(s.id,body);}finally{body.delete();}
+ try{if(s.joint)Object.assign(info,splitKeyed(body,s,emit,progress));else emit(s.id,body);}finally{body.delete();}
  return info;
 }
 export function previewOrganic(bodies,s,progress){

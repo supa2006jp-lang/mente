@@ -1,3 +1,4 @@
+import {planeOf,onAxis,mirrorRow,onPlane,side,slide,mirrorMatch} from './organic-shapes.js';
 // All edits are baked into ordinary world-space point and ellipsoid rows.
 // The kernel, saved features and MCP clients can use these rows unchanged.
 export const rounded=x=>Math.round(x*1000)/1000;
@@ -5,43 +6,80 @@ export const limit=(x,lo,hi)=>Math.max(lo,Math.min(hi,x));
 export function firstHandle(s){
  return s.points.length?{kind:'points',i:Math.floor((s.points.length-1)/2)}:s.blobs.length?{kind:'blobs',i:0}:null;
 }
-export function currentRow(s,h){return h&&s[h.kind]?.[h.i];}
-const reflect=([x,...r])=>[-x,...r];
-const centered=pts=>pts.every(p=>!p[0]);
-const same=(a,b)=>a.every((v,j)=>v===b[j]);
-function matching(blobs,i){
+export const keyOf=h=>h?h.kind+'.'+h.i:'';
+export const isBranch=k=>/^branch[0-7]$/.test(k);
+export function rowsOf(s,k){
+ if(k==='points'||k==='blobs')return s[k];
+ if(isBranch(k))return s.branches?.[+k.slice(6)]?.points;
+}
+export function kinds(s){return ['points','blobs',...(s.branches||[]).map((_,i)=>'branch'+i)];}
+export function currentRow(s,h){return h&&rowsOf(s,h.kind)?.[h.i];}
+export function anchored(s,h){return h&&isBranch(h.kind)&&!h.i&&s.branches[+h.kind.slice(6)].anchor;}
+export function bindRoots(s){
+ for(const b of s.branches||[]){
+  const a=currentRow(s,b.anchor);
+  if(a)b.points[0].splice(0,3,...a.slice(0,3));
+ }
+}
+const centered=(s,pts)=>pts.every(p=>onAxis(s,p));
+function matching(s,blobs,i){
  const row=blobs[i];
- return row[0]===0?i:blobs.findIndex(b=>same(b,reflect(row)));
+ return onAxis(s,row)?i:blobs.findIndex(b=>mirrorMatch(s,b,row));
 }
 export function partner(s,{kind,i}){
- if(!s.symmetric)return -1;
- if(kind==='blobs')return matching(s.blobs,i);
- return centered(s.points)?i:s.points.length-1-i;
+ if(!s.symmetric||isBranch(kind))return -1;
+ if(kind==='blobs')return matching(s,s.blobs,i);
+ return centered(s,s.points)?i:s.points.length-1-i;
+}
+export function fixed(s,h){
+ if(!h)return false;
+ const mate=partner(s,h);
+ return !!anchored(s,h)||!!s.locks?.some(k=>k===keyOf(h)||mate>=0&&k===h.kind+'.'+mate);
+}
+// Keep stable row references through insertions and deletions.
+export function structural(s,fn){
+ const locks=new Set(),links=[];
+ for(const kind of kinds(s))rowsOf(s,kind).forEach((p,i)=>{if(s.locks?.includes(kind+'.'+i))locks.add(p);});
+ for(const b of s.branches||[])if(b.anchor)links.push([b,currentRow(s,b.anchor)]);
+ const result=fn();
+ for(const [b,p] of links)if(s.branches.includes(b)){
+  const i=rowsOf(s,b.anchor.kind).indexOf(p);
+  if(i<0)throw Error('この点から枝が出ています。先に枝を削除してください。');
+  b.anchor={kind:b.anchor.kind,i};
+ }
+ if(locks.size){
+  s.locks=[];
+  for(const kind of kinds(s))rowsOf(s,kind).forEach((p,i)=>{if(locks.has(p))s.locks.push(kind+'.'+i);});
+ }
+ return result;
 }
 export function symmetry(s,selected,enabled){
  if(!enabled){s.symmetric=false;return;}
+ planeOf(s);
  const pts=s.points.map(p=>p.slice()),blobs=s.blobs.map(b=>b.slice());
- if(!centered(pts)){
+ if(!centered(s,pts)){
   const last=pts.length-1,fromRight=selected?.kind==='points'&&selected.i>last/2;
-  const sign=Math.sign(pts[fromRight?last:0][0])||(fromRight?1:-1);
+  const sign=Math.sign(side(s,pts[fromRight?last:0]))||(fromRight?1:-1);
   for(let i=0;i<=last/2;i++){
-   const j=fromRight?last-i:i;
-   const p=pts[j];
-   p[0]=i*2===last?0:sign*Math.max(.05,Math.abs(p[0]));
-   pts[last-j]=reflect(p);
+   const j=fromRight?last-i:i,p=pts[j],d=side(s,p);
+   pts[j]=i*2===last?onPlane(s,p):slide(s,p,sign*Math.max(.05,Math.abs(d))-d);
+   pts[last-j]=mirrorRow(s,pts[j]);
   }
  }
- for(let i=0;i<s.blobs.length;i++)if(matching(blobs,i)<0)blobs.push(reflect(blobs[i]));
+ for(let i=0;i<s.blobs.length;i++)if(matching(s,blobs,i)<0)blobs.push(mirrorRow(s,blobs[i]));
  if(blobs.length>20)throw Error('左右の楕円体が合計20個を超えます。数を減らしてください。');
- s.points=pts;s.blobs=blobs;s.symmetric=true;
+ if(pts.some((p,i)=>s.locks?.includes('points.'+i)&&p.some((v,j)=>Math.abs(v-s.points[i][j])>1e-5)))throw Error('対称移動する点の固定を解除してください。');
+ s.points=pts;s.blobs=blobs;s.symmetric=true;bindRoots(s);
 }
 export function changeRow(s,h,next){
- const list=s[h.kind],mate=partner(s,h);
- const row=next.map((v,k)=>Number.isFinite(v)?rounded(k<3?limit(v,-10000,10000):limit(v,.2,2000)):v);
- if(mate===h.i)row[0]=0;
- else if(mate>=0&&Math.abs(row[0])<.025)row[0]=list[h.i][0]<0?-.025:.025;
+ if(fixed(s,h))return;
+ const list=rowsOf(s,h.kind),mate=partner(s,h);
+ let row=next.map((v,k)=>Number.isFinite(v)?rounded(k<3?limit(v,-10000,10000):limit(v,.2,2000)):v);
+ if(mate===h.i)row=onPlane(s,row);
+ else if(mate>=0&&Math.abs(side(s,row))<.025)row=slide(s,row,(side(s,list[h.i])<0?-.025:.025)-side(s,row));
  list[h.i]=row;
- if(mate>=0&&mate!==h.i)list[mate]=reflect(row);
+ if(mate>=0&&mate!==h.i)list[mate]=mirrorRow(s,row);
+ bindRoots(s);
 }
 export function resized(row,diameter){
  const next=row.slice();
@@ -52,53 +90,63 @@ export function resized(row,diameter){
  }
  return next;
 }
-export function insertAt(s,index,point){
+export function insertAt(s,index,point,kind="points"){
+ return structural(s,()=>{
+ if(isBranch(kind)){
+  const branch=rowsOf(s,kind);if(branch.length>=32)throw Error("枝の制御点は32点までです。");
+  branch.splice(index,0,point.map(rounded));return {kind,i:index};
+ }
  const pts=s.points,other=pts.length-index,p=point.map(rounded);
- const paired=s.symmetric&&!centered(pts);
- const atCenter=paired&&index===other&&Math.abs(p[0])<.02;
+ const paired=s.symmetric&&!centered(s,pts);
+ const atCenter=paired&&index===other&&Math.abs(side(s,p))<.02;
  const both=paired&&!atCenter;
  if(pts.length+(both?2:1)>32)throw Error('制御点は左右を合わせて32点までです。');
- if(s.symmetric&&!both)p[0]=0;
+ if(s.symmetric&&!both)p.splice(0,3,...onPlane(s,p).slice(0,3));
  let i=index;
  if(both&&index===other){
-  const reverse=Math.sign(p[0])!==Math.sign(pts[index-1][0]);
-  pts.splice(index,0,...(reverse?[reflect(p),p]:[p,reflect(p)]));if(reverse)i++;
+  const reverse=Math.sign(side(s,p))!==Math.sign(side(s,pts[index-1]));
+  pts.splice(index,0,...(reverse?[mirrorRow(s,p),p]:[p,mirrorRow(s,p)]));if(reverse)i++;
  }else{
   pts.splice(index,0,p);
   if(both){
-   pts.splice(other+(other>index?1:0),0,reflect(p));
+   pts.splice(other+(other>index?1:0),0,mirrorRow(s,p));
    if(other<index)i++;
   }
  }
  return {kind:'points',i};
+ });
 }
-export function extend(s,start=false){
- const pts=s.points;
+export function extend(s,start=false,kind='points'){
+ const pts=rowsOf(s,kind);if(isBranch(kind))start=false;
  if(!pts.length){
   s.points=[[-10,0,8,12],[10,0,8,12]];return {kind:'points',i:1};
  }
  const a=pts[start?0:pts.length-1],b=pts[start?1:pts.length-2];
  const v=a.slice(0,3).map((x,i)=>x-b[i]),len=Math.hypot(...v)||1;
- return insertAt(s,start?0:pts.length,[...v.map((x,i)=>a[i]+x*limit(len,4,20)/len),a[3]]);
+ return insertAt(s,start?0:pts.length,[...v.map((x,i)=>a[i]+x*limit(len,4,20)/len),a[3]],kind);
 }
 export function addBlob(s,selection){
  const p=currentRow(s,selection)||s.points.at(-1)||s.blobs.at(-1)||[0,0,8,14];
  const d=Math.max(p[3],2),x=rounded(p[0]+(selection?.kind==='blobs'?d*.4:0));
  const b=[x,p[1],p[2],d,d,d];
- const pair=s.symmetric&&x!==0;
+ const pair=s.symmetric&&!onAxis(s,b);
  if(s.blobs.length+(pair?2:1)>20)throw Error('楕円体は合計20個までです。');
  const i=s.blobs.length;
- s.blobs.push(b);if(pair)s.blobs.push(reflect(b));
+ s.blobs.push(b);if(pair)s.blobs.push(mirrorRow(s,b));
  return {kind:'blobs',i};
 }
 export function erase(s,h){
  if(!currentRow(s,h))return h;
- const a=s[h.kind],indices=[...new Set([h.i,partner(s,h)])].filter(i=>i>=0).sort((a,b)=>b-a);
+ if(fixed(s,h))throw Error('固定を解除してから削除してください。');
+ return structural(s,()=>{
+ const a=rowsOf(s,h.kind),indices=[...new Set([h.i,partner(s,h)])].filter(i=>i>=0).sort((a,b)=>b-a);
  const left=a.length-indices.length;
+ if(isBranch(h.kind)&&left<2)throw Error('枝全体を消すには「枝を削除」を使ってください。');
  if((h.kind==='points'&&left<2)||(h.kind==='blobs'&&!left&&!s.points.length&&!s.equations))
   throw Error(h.kind==='points'?'中心線には2点以上必要です。':'最後の楕円体は残してください。');
  for(const i of indices)a.splice(i,1);
  return a.length?{kind:h.kind,i:Math.min(a.length-1,h.i)}:firstHandle(s);
+ });
 }
 // Projection on the actual sampled curve. Retain the interpolated z and diameter.
 export function hitSpan(path,screen,count,x,y){
@@ -115,7 +163,7 @@ export function hitSpan(path,screen,count,x,y){
  return best;
 }
 // Allocate the limited number of nodes to the largest deviations first.
-export function strokePoints(rows,diameter,tolerance,mirror){
+export function strokePoints(rows,diameter,tolerance,mirror,s={}){
  let input=[];
  for(const r of rows){
   const v=r.slice(0,3).map(rounded);
@@ -125,14 +173,14 @@ export function strokePoints(rows,diameter,tolerance,mirror){
  if(mirror){
   // One side of the stroke is the source. If drawn across the plane,
   // keep the half that reaches furthest and start it on the centre axis.
-  const far=input.reduce((p,v)=>Math.abs(v[0])>Math.abs(p[0])?v:p);
-  const sign=Math.sign(far[0]);
-  if(!sign||Math.abs(far[0])<.06)throw Error('中央の線から左右どちらかへ描いてください。');
-  input=input.filter(v=>v[0]*sign>.025);
+  const far=input.reduce((p,v)=>Math.abs(side(s,v))>Math.abs(side(s,p))?v:p);
+  const sign=Math.sign(side(s,far));
+  if(!sign||Math.abs(side(s,far))<.06)throw Error('中央の線から左右どちらかへ描いてください。');
+  input=input.filter(v=>side(s,v)*sign>.025);
   if(!input.length)throw Error('中央から外側へ描いてください。');
-  if(Math.abs(input[0][0])>Math.abs(input.at(-1)[0]))input.reverse();
-  if(Math.abs(input[0][0])<tolerance&&input.length>1)input[0][0]=0;
-  else input.unshift([0,...input[0].slice(1)]);
+  if(Math.abs(side(s,input[0]))>Math.abs(side(s,input.at(-1))))input.reverse();
+  if(Math.abs(side(s,input[0]))<tolerance&&input.length>1)input[0]=onPlane(s,input[0]);
+  else input.unshift(onPlane(s,input[0]));
  }
  const keep=[0,input.length-1];
  while(keep.length<(mirror?16:32)){
@@ -152,5 +200,5 @@ export function strokePoints(rows,diameter,tolerance,mirror){
  const result=keep.map(i=>[...input[i],diameter]);
  if(Math.hypot(...result[0].slice(0,3).map((x,i)=>x-result.at(-1)[i]))<.01&&result.length<3)
   throw Error('線の始点と終点を離してください。');
- return mirror?[...result.slice(1).reverse().map(reflect),...result]:result;
+ return mirror?[...result.slice(1).reverse().map(p=>mirrorRow(s,p)),...result]:result;
 }

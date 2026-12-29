@@ -3,7 +3,7 @@ import {MeshBVH} from 'three-mesh-bvh';
 import {organicProfile} from './organic-profile.js';
 import {inspectSculptSurface} from './sculpt-safety.js';
 
-import {smoothUnion,measures,unionBounds,sample,contour} from './organic-lattice.js';
+import {smoothUnion,fieldBounds,sample,contour} from './organic-lattice.js';
 export {smoothUnion};
 function distanceSource(mesh){
  const geo=new BufferGeometry();
@@ -34,12 +34,7 @@ export function organicSurface(spec,bodyMesh,progress){
  const info=organicProfile(spec),sources=[];
  try{
   for(const id of info.targets)sources.push(distanceSource(bodyMesh(id)));
-  const boxes=[...info.path,...info.ellipsoids].map(measures).concat(sources.map(s=>s.bounds));
-  const raw=unionBounds(boxes);
-  const extra=(info.ellipsoids.length+sources.length+(info.path.length?1:0)>1)?info.blend:0;
-  const bounds=raw.map((row,j)=>row.map(x=>x+(j?extra:-extra)));
-  const span=raw[1].map((v,i)=>v-raw[0][i]),longest=Math.max(...span);
-  if(extra>longest*.6)throw Error('なじませ幅が部品に対して大きすぎます。');
+  const {bounds,span:longest}=fieldBounds(info,sources);
   const budget={draft:1500,normal:3500,fine:7400}[info.quality];
   let pitch=longest/27,mesh;
   for(let i=0;i<4;i++){

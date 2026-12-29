@@ -1,3 +1,4 @@
+import {spanField} from './organic-shapes.js';
 // Negative inside. Compact smooth minimum: outside the chosen blend band the
 // other operand makes no contribution. Sample existing solids with a parity
 // scan per row and distances to real triangles rather than bounding boxes.
@@ -9,13 +10,27 @@ export const measures=([x,y,z,a,b=a,c=a])=>[[x-a/2,y-b/2,z-c/2],[x+a/2,y+b/2,z+c
 export function unionBounds(boxes){
  return [0,1].map(j=>[0,1,2].map(i=>(j?Math.max:Math.min)(...boxes.map(b=>b[j][i]))));
 }
+export function fieldBounds(info,sources=[]){
+ const {path,tracks=[],ellipsoids,blobFrames,blend}=info;
+ const boxes=path.map(measures);
+ for(const track of tracks)for(const p of track.path)boxes.push(measures(p));
+ for(const [i,p] of ellipsoids.entries())boxes.push(measures(blobFrames?.[i]?[...p.slice(0,3),Math.max(...p.slice(3))]:p));
+ const raw=unionBounds(boxes.concat(sources.map(s=>s.bounds)));
+ const span=Math.max(...raw[1].map((n,j)=>n-raw[0][j]));
+ if(info.floor!=null&&info.floor>=raw[1][2])throw Error('底面が形の上端以上です。Zを下げてください。');
+ const extra=Math.max(ellipsoids.length+sources.length+Number(!!path.length)>1?blend:0,...tracks.map(t=>t.k),sources.length?info.sourceBlend||0:0);
+ if(extra>span*.6)throw Error('なじませ幅が部品に対して大きすぎます。');
+ return {span,extra,bounds:raw.map((row,j)=>row.map(x=>x+(j?extra:-extra)))};
+}
 export function sample(info,bounds,sources,h,phase=0){
- const {path,ellipsoids,blend:k}=info,band=2*h+k;
+ const {path,ellipsoids,tracks=[],blend:k,floor}=info,band=2*h+Math.max(k,info.sourceBlend||0,...tracks.map(t=>t.k));
  const origin=bounds[0].map((v,j)=>v-h*(2.415+phase*[.137,.273,.331][j]%1));
+ if(floor!=null&&floor>bounds[0][2]-h)origin[2]=floor-2.5*h;
  const size=bounds[1].map((v,i)=>Math.ceil((v-origin[i])/h)+4);
  const [nx,ny,nz]=size,n=nx*ny*nz,slab=nx*ny;
  if(!Number.isSafeInteger(n)||n>1_400_000)throw Error('形状に対して計算範囲が広すぎます。部品の距離を縮めてください。');
  const values=new Float32Array(n).fill(band);
+ let field=values;
  function paint([lo,hi],func,mix){
   const a=lo.map((v,i)=>Math.max(0,Math.floor((v-band-origin[i])/h)));
   const b=hi.map((v,i)=>Math.min(size[i]-1,Math.ceil((v+band-origin[i])/h)));
@@ -24,38 +39,46 @@ export function sample(info,bounds,sources,h,phase=0){
    let off=z*slab+y*nx+a[0];
    for(let x=a[0];x<=b[0];x++,off++){
     const d=func(origin[0]+x*h,Y,Z);
-    values[off]=mix?smoothUnion(values[off],d,k):Math.min(values[off],d);
+    field[off]=mix?smoothUnion(field[off],d,k):Math.min(field[off],d);
    }
   }
  }
- // Exact distance envelope of a linearly varying sphere on each short span.
- for(let i=1;i<path.length;i++){
-  const a=path[i-1],b=path[i],r=a[3]/2,dr=b[3]/2-r;
-  const len=Math.hypot(b[0]-a[0],b[1]-a[1],b[2]-a[2]);
-  const [u,v,w]=[0,1,2].map(j=>(b[j]-a[j])/(len||1));
-  const slope=Math.abs(dr)<len?dr/Math.sqrt(len*len-dr*dr):0;
-  paint(unionBounds([measures(a),measures(b)]),(x,y,z)=>{
-   x-=a[0];y-=a[1];z-=a[2];
-   const f=u*x+v*y+w*z,radial=Math.max(0,x*x+y*y+z*z-f*f);
-   const t=Math.abs(dr)>=len?(dr>0?len:0):Math.max(0,Math.min(len,f+slope*Math.sqrt(radial)));
-   return Math.sqrt(radial+(f-t)**2)-r-(len?t/len*dr:Math.max(0,dr));
-  },false);
+ function sweep(rows,profile){
+  for(let i=1;i<rows.length;i++){
+   const a=rows[i-1],b=rows[i];
+   paint(unionBounds([measures(a),measures(b)]),spanField(a,b,profile,i),false);
+  }
  }
- for(const blob of ellipsoids){
+ sweep(path,info.profile);
+ for(const [index,blob] of ellipsoids.entries()){
+  const axes=info.blobFrames?.[index];
+  const dot=(v,x,y,z)=>v[0]*x+v[1]*y+v[2]*z;
   const [cx,cy,cz,dx,dy,dz]=blob,a=dx/2,b=dy/2,c=dz/2;
-  paint(measures(blob),(x,y,z)=>{
-   const u=(x-cx)/a,v=(y-cy)/b,w=(z-cz)/c;
+  paint(measures(axes?[cx,cy,cz,Math.max(dx,dy,dz)]:blob),(x,y,z)=>{
+   x-=cx;y-=cy;z-=cz;
+   if(axes)[x,y,z]=axes.map(v=>dot(v,x,y,z));
+   const u=x/a,v=y/b,w=z/c;
    return (Math.sqrt(u*u+v*v+w*w)-1)*Math.min(a,b,c);
   },true);
  }
  for(const source of sources)for(let z=0;z<nz;z++)for(let y=0;y<ny;y++)
-  source.scan(origin[0],origin[1]+y*h,origin[2]+z*h,h,nx,values,z*slab+y*nx,k,band);
- return {values,size,origin,h};
+  source.scan(origin[0],origin[1]+y*h,origin[2]+z*h,h,nx,values,z*slab+y*nx,info.sourceBlend??k,band);
+ // Blend each complete branch only once so adding samples cannot inflate it.
+ if(tracks.length)field=new Float32Array(n);
+ for(const branch of tracks){
+  field.fill(band);sweep(branch.path,branch.profile);
+  for(let i=0;i<n;i++)if(field[i]<band)values[i]=smoothUnion(values[i],field[i],branch.k);
+ }
+ if(floor!=null)for(let z=0,i=0;z<nz;z++){
+  const d=floor-(origin[2]+z*h);
+  for(const end=i+slab;i<end;i++)values[i]=Math.max(values[i],d);
+ }
+ return {values,size,origin,h,floor};
 }
 
 // One vertex per crossed cell. Join the four incident cells around every
 // sign-changing edge in a consistent orientation, using the shorter diagonal.
-export function contour({values:v,size:[nx,ny,nz],origin,h}){
+export function contour({values:v,size:[nx,ny,nz],origin,h,floor}){
  const strides=[1,nx,nx*ny],corners=Array.from({length:8},(_,i)=>(i&1)+((i>>1)&1)*nx+(i>>2)*nx*ny);
  const ids=new Int32Array(v.length).fill(-1),vertices=[],triangles=[];
  const sq=(i,j)=>{i*=3;j*=3;return (vertices[i]-vertices[j])**2+(vertices[i+1]-vertices[j+1])**2+(vertices[i+2]-vertices[j+2])**2;};
@@ -75,6 +98,7 @@ export function contour({values:v,size:[nx,ny,nz],origin,h}){
   }
   const id=ids[idx]=vertices.length/3;
   for(let j=0;j<3;j++)vertices.push(origin[j]+h*([x,y,z][j]+Math.max(.012,Math.min(.988,q[j]/count))));
+  if(floor!=null&&vertices.at(-1)<floor+1e-5)vertices[vertices.length-1]=floor;
   for(let j=0;j<3;j++){
    if((v[idx]<0)===(v[idx+strides[j]]<0))continue;
    const f=strides[(j+1)%3],g=strides[(j+2)%3];
@@ -91,14 +115,16 @@ export function contour({values:v,size:[nx,ny,nz],origin,h}){
 
 // During a gesture use the same field as the final shape with a small, bounded grid.
 // Existing BREP operands are evaluated by the worker when the gesture ends.
-export function draftMesh({path,ellipsoids,blend}){
- if(!path.length&&!ellipsoids.length)return null;
- const box=unionBounds([...path,...ellipsoids].map(measures));
- const length=Math.max(...box[1].map((v,i)=>v-box[0][i]));
- const k=ellipsoids.length?Math.min(blend,length*.6):0;
- const bounds=box.map((a,j)=>a.map(v=>v+(j?k:-k)));
- if(path.length>60)path=Array.from({length:60},(_,i)=>path[Math.round((path.length-1)*i/59)]);
- const h=(length+k*2)/34;
- const data=contour(sample({path,ellipsoids,blend:k},bounds,[],h));
+export function draftMesh(info){
+ if(!info.path.length&&!info.ellipsoids.length)return null;
+ const {bounds,span,extra}=fieldBounds(info);
+ const reduce=t=>{
+  const n=t.path.length;
+  if(n<=42)return t;
+  const take=rows=>Array.from({length:42},(_,i)=>rows[Math.round((n-1)*i/41)]);
+  return {...t,path:take(t.path),profile:t.profile&&{...t.profile,frames:take(t.profile.frames)}};
+ };
+ const draft={...reduce(info),tracks:info.tracks?.map(reduce)};
+ const data=contour(sample(draft,bounds,[],(span+extra*2)/34));
  return data.triangles.length?data:null;
 }
