@@ -1695,6 +1695,15 @@
         const problems = [];
         const data = store.activeData;
         if (ref.contact) {
+            // Compare the actual To field as well as the supplier directory. A valid address can still belong to another company.
+            const expected = String(ref.contact.email || '').trim();
+            if (expected && this.getOutlookAssistRecipientPlan) {
+                const to = this.getOutlookAssistRecipientPlan(draft).groups.to;
+                if (to.length !== 1 || to[0].toLowerCase() !== expected.toLowerCase()) {
+                    problems.push('作成時の仕入先と宛先が一致しません。作成時　' + ref.company + ' 〈' + expected +
+                        '〉　現在の宛先　' + (to.join('、') || '未入力'));
+                }
+            }
             const matches = (data.partSuppliers || []).filter(c => c.id === ref.contact.id);
             const current = matches[0];
             if (matches.length !== 1 || !this.getPartSupplierIndex().valid(current)) {
