@@ -44666,14 +44666,32 @@ test('photo assist: touch creates or cancels a caption near a corner and leaves 
     await resize(375,740);await reset([]);await hit('#image-edit-tab-text');await hit('.ps-note-arrow');
     await page.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:2});
     const touch=(type,x,y)=>page.send('Input.dispatchTouchEvent',{type,touchPoints:x==null?[]:[{id:1,x,y}]});
-    const swipe=async(x,y,dx=0,dy=0)=>{await touch('touchStart',x,y);if(dx||dy)await touch('touchMove',x+dx,y+dy);await touch('touchEnd');await settle();};
-    const tap=async(s,dx,dy)=>{const r=await bounds(s);await swipe(r.cx,r.cy,dx,dy);};
-    const p=await photo(),draw=async()=>{await swipe(p.x+p.w*.2,p.y+p.h*.19,p.w*.72,p.h*.70);await settle();};
+    const tap=async selector=>{
+        const r=await bounds(selector);
+        await touch('touchStart',r.cx,r.cy);await sleep(55);await touch('touchEnd');await settle();
+    };
+    const p=await photo(),draw=async()=>{
+        // A single instantaneous 250px move can start a fling. Chrome then consumes
+        // the next tap. Trace the drag and let the finger stop before lifting it.
+        await touch('touchStart',p.x+p.w*.2,p.y+p.h*.19);
+        for(const step of [.4,.75,1]){
+            await sleep(60);
+            await touch('touchMove',p.x+p.w*(.2+.72*step),p.y+p.h*(.19+.70*step));
+        }
+        await sleep(150);await touch('touchEnd');await settle();await settle();
+    };
     const area='.ps-caption-editor textarea';
     await draw();assert.ok(await visible(area));await set(area,'給油\n点検');
     const rect1=await bounds('.ps-caption-editor');assert.ok(rect1.x>=0&&rect1.x+rect1.w<=375&&rect1.y>=0&&rect1.y+rect1.h<=740);
-    await tap('.ps-caption-editor button');assert.equal((await marks()).length,0);
-    await draw();await set(area,'給油\n点検');await tap('.ps-caption-editor [type=checkbox]');
+    await tap('.ps-caption-editor button');
+    assert.equal(await visible(area),false,'Cancel must close the caption editor');
+    assert.equal((await marks()).length,0);
+    await draw();assert.ok(await visible(area));await set(area,'給油\n点検');
+    const frame='.ps-caption-editor [type=checkbox]';
+    const checked=()=>run(s=>document.querySelector(s).checked,frame);
+    assert.equal(await checked(),true);
+    await tap(frame);
+    assert.equal(await checked(),false,'The tap must actually clear the frame checkbox');
     await set('.ps-caption-editor [type=color]','#1c4393');await settle();
     await tap('.ps-caption-add');await settle();const [lead,note]=await marks();
     assert.equal(lead.color,'#1c4393');assert.equal(note.mode,'text');assert.equal(note.text,'給油\n点検');assert.equal(note.leaderId,lead.leaderFor);
