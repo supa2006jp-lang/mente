@@ -15,7 +15,7 @@ import {checkRibRemoval} from './reinforcement-rib-removal.js';
 import {fuseSolids} from './solid-fuse.js';
 import {resolveRibProtectedFaces,touchesProtected,resolveRibRegions,touchesRibRegion} from './reinforcement-rib-protection.js';
 import {reinforcementRibCheck,downwardRegions} from './reinforcement-rib-check.js';
-import {reinforcementRibSettings} from './reinforcement-rib-settings.js';
+import {reinforcementRibSettings,ribHeightWindows,latestRibHeights,ribHeightCandidates} from './reinforcement-rib-settings.js';
 
 const Z = [0,0,1], origin = [0,0,0], penetration = 0.4;
 const bounds = shape => {
@@ -86,6 +86,13 @@ export function makeReinforcementRib(source, spec, bodies = new Map(), onProgres
   const [lo,hi] = bounds(source);
   const anchor = [(lo[0]+hi[0])/2,(lo[1]+hi[1])/2,lo[2]];
   const height=hi[2]-lo[2],independent=p.supportMode==='independent',shapePlan=p.heightMode==='shape'&&(independent||!p.levels?.length)?ribShapeLevels(source,p):null,{levels,stagger}=heightPlan({...p,...(independent?{levels:undefined}:{}),...(shapePlan?{levels:shapePlan.levels}:{})},height),manual=!independent&&!!p.levels?.length;
+  // Preserve protected height bands when rebuilding a saved support.
+  // Only opt into window-based placement when the file specifies bands.
+  const bands=p.excludedRanges?.length?p.excludedRanges:null;
+  const windows=bands?ribHeightWindows(bands,height,p.tabHeight,stagger,p.exclusionLayerHeight,independent?1:p.sides):null;
+  const inWindow=z=>windows.some(([a,b])=>z>=a-1e-8&&z<=b+1e-8);
+  const latest=windows&&!manual&&!p.manualContacts?latestRibHeights(windows,levels.length):null;
+  if(windows&&manual&&levels.some(z=>!inWindow(z)))throw Error('指定した段が接合禁止範囲またはその前後1層分の余裕に重なります。');
   const owned = [], keep = shape => { owned.push(shape); return shape; };
   const local = keep(source.clone().translate(anchor.map(v => -v)).rotate(-p.direction,origin,Z));
   let joined;
@@ -125,8 +132,18 @@ export function makeReinforcementRib(source, spec, bodies = new Map(), onProgres
     }else if(p.supportMode==='independent'){
       for(let side=0;side<p.sides;side++){
         const explicit=p.sideLevels[side]?.length>0,desired=explicit?p.sideLevels[side]:levels.map(z=>z+stagger*side);let last=-Infinity;
-        for(const wanted of desired){let found=null;const shifts=explicit||manual?[0]:autoShifts;
-          for(const shift of shifts){const raw=wanted+shift,z=p.sizing==='print'?Math.round((raw+anchor[2])/p.layerHeight)*p.layerHeight-anchor[2]:raw;if(z<=2||z+p.tabHeight+.8>=height||z-last<3.5)continue;found=autoContact(side,z,z);if(found)break;}
+        for(const [index,wanted] of desired.entries()){
+          let found=null;
+          const candidates=explicit||manual?[wanted]:windows?ribHeightCandidates(windows,wanted,last+3.5,latest[index]):autoShifts.map(shift=>wanted+shift);
+          for(const raw of candidates){
+            const z=p.sizing==='print'?Math.round((raw+anchor[2])/p.layerHeight)*p.layerHeight-anchor[2]:raw;
+            if(windows&&!inWindow(z)){
+              if(explicit)throw Error('指定した高さが接合禁止範囲またはその前後1層分の余裕に重なります。');
+              continue;
+            }
+            if(z<=2||z+p.tabHeight+.8>=height||z-last<3.5)continue;
+            found=autoContact(side,z,z);if(found)break;
+          }
           if(!found)throw Error('支持側 '+(side+1)+'・高さ '+wanted.toFixed(1)+' mm に接続できません。この側の高さを変更するか部分保護を確認してください。');
           keep(found.neck);keep(found.shoulder);pieces.push(found.neck,found.shoulder);legContacts[side].push(found.neck,found.shoulder);builtContacts.push(found);last=found.z;if(side===0)contacts.push([found.z]);
         }
@@ -136,8 +153,10 @@ export function makeReinforcementRib(source, spec, bodies = new Map(), onProgres
         const rows=[];
         for(const [i,target] of heights.entries()){
           onProgress?.({stage:'横つなぎの接合面を確認しています',current:i+1,total:heights.length});
-          for(const shift of manual?[0]:autoShifts){
-            const raw=target+shift,z=p.sizing==='print'?Math.round((raw+anchor[2])/p.layerHeight)*p.layerHeight-anchor[2]:raw;
+          const candidates=manual?[target]:windows?ribHeightCandidates(windows,target,i?rows.at(-1)[0].z+3.5:2,latest[i]):autoShifts.map(shift=>target+shift);
+          for(const raw of candidates){
+            const z=p.sizing==='print'?Math.round((raw+anchor[2])/p.layerHeight)*p.layerHeight-anchor[2]:raw;
+            if(windows&&!inWindow(z))continue;
             if(z<=2||z+stagger*(p.sides-1)+p.tabHeight+.8>=height||(i&&z-rows.at(-1)[0].z<3.5))continue;
             const row=[];
             for(let side=0;side<p.sides;side++){
@@ -171,6 +190,10 @@ export function makeReinforcementRib(source, spec, bodies = new Map(), onProgres
       const c=findContact(local,ref.side,profiles?contourAt(profiles[ref.side],ref.z):inside[ref.side],ref.z,p,protectedFaces,ref.tangent,protectedRegions);
       if(!c||Math.abs(c.surface-ref.radial)>.8){c?.neck.delete();c?.shoulder.delete();throw Error('接続指定 '+(ref.index+1)+'：禁止面・穴・段差、または内側の面のため接続できません。外側の側面を選び直してください。');}
       keep(c.neck);keep(c.shoulder);c.preferred=true;c.preferredIndex=ref.index;pieces.push(c.neck,c.shoulder);legContacts[c.side].push(c.neck,c.shoulder);builtContacts.push(c);
+    }
+    if(bands)for(const c of builtContacts){
+      if(bands.some(([lo,hi])=>c.z+c.settings.tabHeight>=lo-p.exclusionLayerHeight&&c.z<=hi+p.exclusionLayerHeight))
+        throw Error('横つなぎが接合禁止範囲に重なります。高さまたは厚さを変更してください。');
     }
     expectedOverlap=builtContacts.reduce((sum,c)=>sum+c.overlap,0);
     const stumpPreviews=[],stumpInfo=[];
@@ -252,7 +275,7 @@ export function makeReinforcementRib(source, spec, bodies = new Map(), onProgres
     if(p.wallStyle==='windows'&&!windowCount)checks.issues.push({code:'no-windows',severity:'warning',message:'窓を入れる空間がないため、この寸法では壁を残しました。'});
     checks.errors=checks.issues.filter(x=>x.severity==='error').length;checks.warnings=checks.issues.filter(x=>x.severity==='warning').length;
     const ribPreview = spec.previewRib === true ? placed.mesh({tolerance:0.06,angularTolerance:0.2}) : undefined;
-    const result={shape:joined,...(spec.previewRemoval?{removalMeshes:makeRemovalMeshes(removalGroups,contactDetails,sections,keep)}:{}),ribPreview,stumpPreviews,aidBounds:a,...(spec.cacheAid?{aidBrep:placed.serialize()}:{}),analysis:{...(base?{firstLayer:base.info}:{}),branchInfo,referenceFollow:p.referenceFollow||null,sourceKey:ribHash(source.serialize()),levels:contacts.map(pair=>pair.map(z=>Number(z.toFixed(3)))),contacts:builtContacts.length,contactDetails,printStages,rootCheck,footprint,unusedOverrides,reviewKey:ribReviewKey(source.serialize(),p),supportMode:p.supportMode,sections,sectionCuts,observations:p.observations,aidBounds:a,wallMode:p.wallMode,contourProfiles:profiles,finish:{cutOffset:p.cutOffset,calculated:!!spec.previewStumps,stumps:stumpInfo},sides:p.sides,sourceBounds:[lo,hi],shapePlan,removalCheck,structure:{wallThickness:wall,footThickness:p.footThickness,footWidth:p.footWidth,braceThickness:p.braceThickness,rootExtra:p.rootExtra},
+    const result={shape:joined,...(spec.previewRemoval?{removalMeshes:makeRemovalMeshes(removalGroups,contactDetails,sections,keep)}:{}),ribPreview,stumpPreviews,aidBounds:a,...(spec.cacheAid?{aidBrep:placed.serialize()}:{}),analysis:{...(bands?{excludedRanges:bands,exclusionLayerHeight:p.exclusionLayerHeight}:{}),...(base?{firstLayer:base.info}:{}),branchInfo,referenceFollow:p.referenceFollow||null,sourceKey:ribHash(source.serialize()),levels:contacts.map(pair=>pair.map(z=>Number(z.toFixed(3)))),contacts:builtContacts.length,contactDetails,printStages,rootCheck,footprint,unusedOverrides,reviewKey:ribReviewKey(source.serialize(),p),supportMode:p.supportMode,sections,sectionCuts,observations:p.observations,aidBounds:a,wallMode:p.wallMode,contourProfiles:profiles,finish:{cutOffset:p.cutOffset,calculated:!!spec.previewStumps,stumps:stumpInfo},sides:p.sides,sourceBounds:[lo,hi],shapePlan,removalCheck,structure:{wallThickness:wall,footThickness:p.footThickness,footWidth:p.footWidth,braceThickness:p.braceThickness,rootExtra:p.rootExtra},
       tabWidth:p.tabWidth,tabHeight:p.tabHeight,neckWidth:p.neckWidth,gap:p.gap,direction:p.direction,disableAutoSupport:p.disableAutoSupport,removal:p.removal,wallStyle:p.wallStyle,windowCount,materialVolume,solidWallVolume:materialVolume+removedVolume,savedPercent:removedVolume>0?100*removedVolume/(materialVolume+removedVolume):0,contactRegions,checks,printSettings:{material:p.material,nozzleDiameter:p.nozzleDiameter,lineWidth:p.lineWidth,layerHeight:p.layerHeight,lines:p.lines,layers:p.layers}}};
     joined=null;
     return result;
