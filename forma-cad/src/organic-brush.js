@@ -1,7 +1,9 @@
+import {checkLayer,surfaceCopies} from './organic-follow.js';
+import {patterns,relief,regionalChange} from './organic-relief.js';
 // One gesture is one reversible feature entry. Samples store world positions
 // and hit normals, never transient triangle indices or camera coordinates.
 export const brushNames={grab:'伸ばす',inflate:'膨らませる',deflate:'へこませる',smooth:'滑らかにする',
- ridge:'盛り線',groove:'溝',refine:'部分を細かく',cut:'楕円で削る',guard:'保護',bridge:'両端をつなぐ'};
+ ridge:'盛り線',groove:'溝',refine:'部分を細かく',cut:'楕円で削る',guard:'保護',bridge:'両端をつなぐ',fur:'毛並み',feather:'羽',scales:'うろこ',scale:'部分サイズ',rebuild:'面を作り直す',region:'色別ボディ'};
 const limit=(v,min,max)=>Number.isFinite(v)&&v>=min&&v<=max;
 const row=(p,n)=>Array.isArray(p)&&p.length===n&&p.every(v=>limit(v,-50000,50000));
 const clamp=x=>Math.max(0,Math.min(1,x));
@@ -32,13 +34,18 @@ export function readGestures(strokes=[]){
  if(!Array.isArray(strokes)||strokes.length>96)throw Error('表面操作は96回までです。いったん作成してから続けてください。');
  let total=0;
  for(const s of strokes){
-  if(!s||!['grab','inflate','deflate','smooth','ridge','groove','refine'].includes(s.brush)||
+  checkLayer(s);
+  if(!s||!['grab','inflate','deflate','smooth','ridge','groove','refine','scale','rebuild',...patterns].includes(s.brush)||
      !limit(s.radius,.2,1000)||!limit(s.strength,.01,1)||!Array.isArray(s.path)||!s.path.length||s.path.length>192||
      s.path.some(p=>!row(p,6)||!limit(Math.hypot(p[3],p[4],p[5]),.85,1.15)))
    throw Error('表面操作の範囲・強さ・軌跡を確認してください。');
   if((total+=s.path.length)>6144)throw Error('表面の線が多いため、一度作成してから続きを描いてください。');
   if(s.brush==='grab'&&(!row(s.delta,3)||Math.hypot(...s.delta)>s.radius*2.001))throw Error('伸ばす長さは半径の2倍以内で指定してください。');
-  if(s.brush==='refine'&&!limit(s.edge,.08,100))throw Error('細分化する辺の長さは0.08〜100 mmです。');
+  if(patterns.includes(s.brush)&&(!limit(s.spacing,.25,100)||!limit(s.depth,.01,50)||s.invert!=null&&typeof s.invert!=='boolean'))
+   throw Error('模様の間隔は0.25〜100 mm、高さは0.01〜50 mmにしてください。');
+  if(s.brush==='scale'&&(!row(s.pivot,3)||!limit(s.scale,.3,1.7)||!['X','Y','Z','all'].includes(s.axis??'all')))
+   throw Error('部分サイズの中心・方向と倍率（30〜170%）を確認してください。');
+  if((s.brush==='refine'||s.brush==='rebuild')&&!limit(s.edge,.08,100))throw Error('細分化する辺の長さは0.08〜100 mmです。');
   if(s.detail!=null&&typeof s.detail!=='boolean')throw Error('表面の細分化を確認してください。');
  }
  return strokes;
@@ -66,12 +73,18 @@ export function surfaceData(mesh){
 // Use distance to a continuous polyline rather than summing dabs. The line
 // has the same depth whether it was drawn with 10 or 150 pointer events.
 export function paintSurface(mesh,stroke,guards=[],data=surfaceData(mesh),floor=null){
+ if(stroke.brush==='scale')return regionalChange(mesh,stroke,guards,guardWeight,floor);
  const {vertices:v}=mesh,{normals:n,neighbors}=data;
  const {path,radius:r,brush,strength}=stroke,grab=brush==='grab',line=brush==='ridge'||brush==='groove';
  const weights=new Float64Array(v.length/3),seeds=new Set();
+ const pattern=patterns.includes(brush),samples=pattern?new Map():null;
+ let length=0;
  for(let j=0;j<path.length;j++){
   const a=path[j],b=path[j+1]||a;
   const dx=b[0]-a[0],dy=b[1]-a[1],dz=b[2]-a[2],len=dx*dx+dy*dy+dz*dz;
+  const seg=Math.sqrt(len);
+  const start=length;
+  if(seg<=r*2)length+=seg;
   // Never tunnel between opposite sides when a stroke crosses a gap.
   const scale=len>1e-10&&len<=r*r*4?1/len:0;
   let near=-1,best=r*r;
@@ -87,6 +100,10 @@ export function paintSurface(mesh,stroke,guards=[],data=surfaceData(mesh),floor=
    const u=1-Math.sqrt(d2)/r;
    const weight=fade(u)*clamp((facing+.04)*4);
    weights[i/3]=Math.max(weights[i/3],line?weight*weight:weight);
+   if(pattern&&scale&&d2<(samples.get(i/3)?.dist??Infinity)){
+    const across=((a[4]*dz-a[5]*dy)*x+(a[5]*dx-a[3]*dz)*y+(a[3]*dy-a[4]*dx)*z)/seg;
+    samples.set(i/3,{dist:d2,along:start+k*seg,across});
+   }
   }
   if(near>=0)seeds.add(near);
  }
@@ -98,9 +115,16 @@ export function paintSurface(mesh,stroke,guards=[],data=surfaceData(mesh),floor=
   const i=id*3;if(floor!=null&&v[i+2]<=floor+1e-6)continue;
   const w=weights[id]*strength*(1-guardWeight(guards,v[i],v[i+1],v[i+2]));
   if(w<=0)continue;
+  let displacement;
+  if(pattern){
+   const at=samples.get(id);
+   const across=at?.across??(v[i]-path[0][0]);
+   displacement=relief(brush,at?.along||0,across,length,r,stroke.spacing)*stroke.depth*(stroke.invert?-1:1);
+  }
   for(let k=0;k<3;k++){
    let d;
-   if(grab)d=stroke.delta[k];
+   if(pattern)d=n[i+k]*displacement;
+   else if(grab)d=stroke.delta[k];
    else if(brush==='smooth'){
     let avg=0;for(const q of neighbors[id])avg+=v[3*q+k];
     d=(avg/neighbors[id].size-v[i+k])*.72;
@@ -114,4 +138,22 @@ export function paintSurface(mesh,stroke,guards=[],data=surfaceData(mesh),floor=
   if(Math.abs(next[i]-v[i])+Math.abs(next[i+1]-v[i+1])+Math.abs(next[i+2]-v[i+2])>1e-8)moved++;
  }
  return {vertices:next,triangles:mesh.triangles,moved};
+}
+
+// Each side is evaluated from the same source. Blend coincident samples
+// once (including the normal component of a pull at the mirror plane).
+export function paintPair(mesh,stroke,s,guards=[],data=surfaceData(mesh),floor=null){
+ const [a,b]=surfaceCopies(s,stroke).map(copy=>paintSurface(mesh,copy,guards,data,floor));
+ if(!b)return a;
+ const v=mesh.vertices,vertices=[...v];
+ let moved=0;
+ for(let j=0;j<v.length;j+=3){
+  let ca=0,cb=0;
+  for(let k=j;k<j+3;k++){ca+=(a.vertices[k]-v[k])**2;cb+=(b.vertices[k]-v[k])**2;}
+  if(ca+cb<1e-18)continue;
+  const weight=ca**2/(ca**2+cb**2);
+  for(let k=j;k<j+3;k++)vertices[k]=a.vertices[k]*weight+b.vertices[k]*(1-weight);
+  moved++;
+ }
+ return {vertices,triangles:mesh.triangles,moved};
 }

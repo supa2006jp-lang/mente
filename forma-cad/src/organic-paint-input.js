@@ -1,5 +1,7 @@
 import {Vector3} from 'three';
-import {paintSurface,readGuards,surfaceData} from './organic-brush.js';
+import {simplifyLoop} from './organic-regions.js';
+import {patterns} from './organic-relief.js';
+import {paintPair,readGestures,readGuards,surfaceData} from './organic-brush.js';
 import {padPoints} from './organic-panels.js';
 import {limit,rounded} from './organic-edit.js';
 
@@ -22,19 +24,42 @@ export function paintInput(view,api){
  }
  function ring(p,t){
   if(!t.brush)return hide();
-  const r=t.brush==='cut'?t.cut[0]/2:t.brush==='guard'?t.guardRadius:t.brush==='bridge'?t.diameter/2:t.radius;
+  if(t.brush==='region'&&t.regionMode==='lasso'){outline.style.display='none';return;}
+  const r=t.brush==='region'?t.regionWidth/2:t.brush==='cut'?t.cut[0]/2:t.brush==='guard'?t.guardRadius:t.brush==='bridge'?t.diameter/2:t.radius;
   outline.style.display='';outline.setAttribute('cx',p[0]);outline.setAttribute('cy',p[1]);
   outline.setAttribute('r',Math.max(3,scale()*r));layer.dataset.mode=t.brush;
  }
  function proposal(){
-  if(!drag||frame||drag.stroke.brush==='refine')return;
+  if(!drag||frame||drag.lasso||['refine','rebuild'].includes(drag.stroke.brush))return;
   frame=requestAnimationFrame(()=>{
    frame=0;if(!drag)return;
    const {base,stroke,guards,normals,floor}=drag;
-   view.live(paintSurface(base,stroke,guards,normals,floor).vertices);
+   view.live(paintPair(base,stroke,api.state().s,guards,normals,floor).vertices);
   });
  }
+ function lassoHit(pixels){
+  const min=[0,1].map(i=>Math.min(...pixels.map(p=>p[i]))),max=[0,1].map(i=>Math.max(...pixels.map(p=>p[i])));
+  const mid=min.map((q,i)=>(q+max[i])/2);
+  if(max.some((v,i)=>v-min[i]<4))throw Error('色を付ける範囲を少し大きく囲んでください。');
+  const sp=scale(),toWorld=(x,y,z)=>new Vector3(x,y,z).applyQuaternion(camera.quaternion);
+  // Allow the stroke to start off the silhouette. Use an actual ray hit
+  // inside the outline to set the depth for a shallow inlay.
+  let anchor;
+  for(const px of [mid,...pixels.filter((_,i)=>!(i%Math.ceil(pixels.length/24)))]){
+   const hit=view.hit(px);
+   if(hit){anchor=toWorld((mid[0]-px[0])/sp,(px[1]-mid[1])/sp,0).add(new Vector3(...hit.point));break;}
+  }
+  if(!anchor)throw Error('表面に重なるように範囲を囲んでください。');
+  const loop=simplifyLoop(pixels.map(p=>[(p[0]-mid[0])/sp,(mid[1]-p[1])/sp]),Math.max(.025,.85/sp));
+  return {point:anchor.toArray(),normal:toWorld(0,0,1).toArray(),right:toWorld(1,0,0).toArray(),loop};
+ }
  function update(p){
+  if(drag.lasso){
+   if(dist(drag.pixels.at(-1),p)<2)return;
+   drag.pixels.push(p);if(drag.pixels.length>512)drag.pixels=drag.pixels.filter((_,i)=>!(i%2));
+   track.setAttribute('points',[...drag.pixels,drag.pixels[0]].join(' '));return;
+  }
+  if(drag.stroke.brush==='scale')return;
   const {start,stroke,picker,mode}=drag;
   const dx=p[0]-start[0],dy=p[1]-start[1];
   if(stroke.brush==='grab'){
@@ -67,17 +92,21 @@ export function paintInput(view,api){
  function finish(e,abort=false){
   if(!drag||e&&e.pointerId!==drag.id)return;
   if(e){consume(e);if(!abort)update(pos(e));}
-  const {stroke,base,picker,id}=drag;
+  const {stroke,base,picker,id,lasso,pixels}=drag;
   drag=null;cancelAnimationFrame(frame);frame=0;
-  picker.dispose();controls.enabled=true;
+  picker?.dispose();controls.enabled=true;
   if(canvas.hasPointerCapture(id))canvas.releasePointerCapture(id);
   hide();
+  if(lasso){
+   if(!abort)try{api.pick(lassoHit(pixels));}catch(err){api.note(err.message,true);}
+   return;
+  }
   if(abort){view.live(base.vertices);api.note('表面の操作を中止しました。');return;}
   if(stroke.brush==='grab'&&Math.hypot(...stroke.delta)<.001){
    view.live(base.vertices);api.note('表面を押したまま、動かしたい方向にドラッグしてください。');return;
   }
   // Keep the visible dab until the worker returns its verified mesh.
-  if(stroke.brush!=='refine')view.live(paintSurface(base,stroke,readGuards(api.state().s.guards),undefined,api.state().s.floorZ).vertices);
+  if(!['refine','rebuild'].includes(stroke.brush))view.live(paintPair(base,stroke,api.state().s,readGuards(api.state().s.guards),undefined,api.state().s.floorZ).vertices);
   if(!api.commit(stroke))view.live(base.vertices);
  }
  on('pointerdown',e=>{
@@ -85,14 +114,26 @@ export function paintInput(view,api){
   const {s,tool:t,ready,base,busy}=api.state(),brush=t.brush;
   if(!s||!brush||e.button!==0||!e.isPrimary||busy)return;
   if(!ready||!base){consume(e);api.note('プレビューができてから表面を選んでください。');return;}
-  const p=pos(e),hit=view.hit(p);
+  const p=pos(e);
+  if(brush==='region'&&t.regionMode==='lasso'){
+   consume(e);hide();layer.dataset.mode='lasso';drag={id:e.pointerId,lasso:true,pixels:[p]};
+   controls.enabled=false;canvas.setPointerCapture(e.pointerId);return;
+  }
+  const hit=view.hit(p);
   if(!hit)return;
   consume(e);hide();
-  if(['cut','guard','bridge'].includes(brush)){api.pick(hit);return;}
-  const stroke={brush,path:[sample(hit)],radius:t.radius,strength:t.power/100};
+  if(['cut','guard','bridge','region'].includes(brush)){api.pick(hit);return;}
+  const stroke={brush,path:[sample(hit)],radius:t.radius,strength:t.power/100,mirror:t.brushMirror,follow:t.follow};
+  if(patterns.includes(brush))Object.assign(stroke,{spacing:t.spacing,depth:t.reliefDepth,invert:t.invert});
+  if(brush==='scale'){
+   if(t.scaleDepth<0||t.scaleDepth>=t.radius){api.note('中心の深さは0以上で、ブラシ半径より小さくしてください。',true);return;}
+   if(t.localScale===100){api.note('100% より大きくすると膨張、小さくすると収縮します。');return;}
+   Object.assign(stroke,{strength:1,scale:t.localScale/100,axis:t.scaleAxis,pivot:hit.point.map((x,i)=>x-hit.normal[i]*t.scaleDepth)});
+  }
   if(brush==='grab')stroke.delta=[0,0,0];
-  if(brush==='refine')stroke.edge=t.edge;
-  else if(t.autoDetail&&brush!=='smooth')stroke.detail=true;
+  if(brush==='refine'||brush==='rebuild')stroke.edge=t.edge;
+  else if(t.autoDetail&&brush!=='smooth'&&brush!=='scale')stroke.detail=true;
+  try{readGestures([stroke]);}catch(err){api.note(err.message,true);return;}
   drag={id:e.pointerId,base,stroke,mode:t.pullMode,start:p,pixels:[p],picker:view.captureSurface(),
     normals:surfaceData(base),guards:readGuards(s.guards),floor:s.floorZ};
   controls.enabled=false;canvas.setPointerCapture(e.pointerId);

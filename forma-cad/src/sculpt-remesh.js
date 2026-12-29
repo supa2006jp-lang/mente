@@ -27,3 +27,6 @@ export function remeshSculpt(mesh,s,symmetric,maxTriangles=8000){
  if(!inspectSculptSurface(current).ok)throw Error('面を安全に作り直せませんでした。元の形を保っています。');
  return {...current,safetyScale:1,maxDisplacement:0,remeshReport:{before:mesh.triangles.length/3,after:current.triangles.length/3}};
 }
+
+// The organic brush supplies a mask that locks the rest of the part.
+export {topology,flipEdges};

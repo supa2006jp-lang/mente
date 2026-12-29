@@ -1,3 +1,6 @@
+import {splitRegions} from './organic-split.js';
+import {colorRegions} from './organic-regions.js';
+import {detectMachining} from './organic-recognize.js';
 import {preserveMachining} from './organic-preserve.js';
 import {splitKeyed} from './organic-surface-tools.js';
 import {readingsForJoint} from './organic-analysis.js';
@@ -68,6 +71,8 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
  if(s.mode==='fit')return fits(s,emit);
  if(s.mode==='sizes')return copies(bodies,s,emit);
  if(!['merge','shape'].includes(s.mode))throw Error('有機造形の操作を選んでください。');
+ const colorCells=colorRegions(s);
+ if(colorCells.length&&s.joint)throw Error('B4分割と色分けは別の工程で行います。先にどちらかを解除してください。');
  const mesh=organicSurface(s,id=>cadMesh(requireBody(bodies,id),{tolerance:.04,angularTolerance:.14}),progress);
  const info={pitch:mesh.pitch,faces:mesh.triangles.length/3,...(mesh.direct?{direct:true}:{}),...(mesh.finish?{finish:mesh.finish}:{})};
  if(s.joint){
@@ -77,7 +82,7 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
  if(preview)return {...info,mesh};
  progress?.({stage:'接続と面の向きを検査してソリッドに変換しています'});
  const source=s.targets?.length===1&&requireBody(bodies,s.targets[0]);
- const original=mesh.direct&&!s.surface?.length;
+ const original=mesh.direct&&!s.surface?.some(layer=>!layer.hidden);
  const base=original?source.clone():solidFromSurface(mesh);
  let protectedBody;
  try{
@@ -87,11 +92,19 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
    info.protected=s.guards.length;
   }
   const body=protectedBody||base;
-  if(s.joint)Object.assign(info,splitKeyed(body,s,emit,progress));else emit(s.id,body);
+  if(s.joint)Object.assign(info,splitKeyed(body,s,emit,progress));
+  else if(colorCells.length)Object.assign(info,splitRegions(body,s,colorCells,emit,progress));
+  else emit(s.id,body);
  }finally{protectedBody?.delete();base.delete();}
  return info;
 }
-export function previewOrganic(bodies,s,progress){
+export function previewOrganic(bodies,s,progress,features=[]){
+ if(s.guardHit){
+  const target=s.targets?.length===1&&s.targets[0];
+  if(!target)throw Error('自動認識は元の部品1個を選んでから使います。');
+  const hints=features.filter(f=>!f.suppressed&&f.spec?.type==='thread'&&f.spec.target===target).map(f=>f.spec);
+  return {outputs:[],info:{guard:detectMachining(requireBody(bodies,target),s.guardHit,s.guardMargin,hints)}};
+ }
  const outputs=[];
  const {mesh,...info}=makeOrganic(bodies,s,(id,shape)=>outputs.push({id,...cadMesh(shape)}),progress,true);
  if(mesh)outputs.push({id:s.id,...mesh});

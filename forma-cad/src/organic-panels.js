@@ -2,6 +2,9 @@ import {safe,button,group,note,textField,toggle,range,select,block,xy} from './o
 import {keyOf} from './organic-edit.js';
 import {branchLinked,targetsFor} from './organic-rig.js';
 import {brushNames} from './organic-brush.js';
+import {followed} from './organic-follow.js';
+import {organicProfile} from './organic-profile.js';
+import {photoImage,photoTools} from './organic-reference.js';
 import {outlineExample} from './organic-outlines.js';
 
 const directions=['X','Y','Z'].map(k=>[k,k+' 軸']);
@@ -24,9 +27,12 @@ export function pointPanel(s,h){
  return block('点ごとの断面',individual+note('隣の点まで自然につながります。元の形に戻すには「全体と同じ」を選びます。'));
 }
 export function posePanel(s,h,t){
- return block('関節で曲げる',group(select('poseAxis','回転軸',t.poseAxis,directions)+textField('poseAngle','角度（°）',t.poseAngle,'min="-180" max="180"'))+
+ return block('手足のポーズ',toggle('ik','端をドラッグして関節を曲げる',t.ik)+
+   (t.ik?select('ikPole','曲がる方向',t.ikPole,[['auto','元の曲がり方を保つ'],...['X','-X','Y','-Y','Z','-Z'].map(a=>[a,a+' 方向'])])+
+    note('緑の点線で囲んだ端を動かします。固定した点までの各節の長さを保ちます。線上に3点以上必要です。'):'')+
+   (h.kind==='points'&&s.blobs.length&&!s.symmetric?toggle('carryBlobs','近くのふくらみも動かす',t.carryBlobs):''))+
+  block('角度を指定して曲げる',group(select('poseAxis','回転軸',t.poseAxis,directions)+textField('poseAngle','角度（°）',t.poseAngle,'min="-180" max="180"'))+
    group(select('poseSide','曲げる側',t.poseSide,[['tip','点 '+(h.i+1)+' から先端へ'],['root','点 '+(h.i+1)+' から根元へ']])+button('pose','この点で曲げる'))+
-   (h.kind==='points'&&s.blobs.length&&!s.symmetric?toggle('carryBlobs','近くのふくらみも動かす',t.carryBlobs):'')+
    note('選んだ点を中心に、点と点の距離を保って回します。逆に曲げるには角度をマイナスにします。'));
 }
 
@@ -42,6 +48,12 @@ export function branchPanel(s,h,t){
     note('反転の基準は「変形」の対称面です。回転コピーは根元を中心に作ります。'));
 }
 const hints={
+ fur:'毛の流れに沿ってドラッグします。模様の間隔を小さくすると密になります。',
+ feather:'羽の根元から先へなぞります。ブラシ半径で羽の幅が変わります。',
+ scales:'うろこの並ぶ方向になぞります。間隔を小さくすると数が増えます。',
+ scale:'変えたい部分の表面を押します。内側に置いた中心から範囲内を滑らかに拡大・縮小します。',
+ rebuild:'伸びたり荒れたりしたところをなぞります。面の大きさをそろえて滑らかにします。',
+ region:'色を付ける場所を選びます。作成すると境界で本体を切り分けます。',
  grab:'表面をつまんでドラッグします。広い範囲を動かすときは半径を大きくします。',
  inflate:'膨らませたいところを軽く押すか、なぞります。',
  deflate:'くぼませたいところを押すか、なぞります。',
@@ -54,6 +66,7 @@ const hints={
  bridge:'1か所目を選んだ後、別の面か同じ面の離れた所を押します。'
 };
 export function surfaceHint(t){
+ if(t.brush==='region')return t.regionMode==='lasso'?'色を付ける範囲をひと筆で囲みます。':'色を付ける場所の中心を押します。';
  return t.brush==='bridge'&&t.firstHit?'2か所目を選んでください。Esc で中止できます。':hints[t.brush]||'画面下の4つのボタンから操作を選んでください。';
 }
 const field=(k,label,v)=>textField(k,label,v,'min="0.2" max="2000"');
@@ -65,26 +78,41 @@ export function surfacePanel(s,t,bodies){
  let tools='';
  if(b==='cut'){
   const i=Math.min(t.cutIndex,hasCut-1),cut=s.cuts?.[i];
-  tools=shapeSize(t)+(cut?block('作ったくぼみ',switchIndex('cutIndex','位置 X / Y / Z',s.cuts,i)+xy('holeAt',cut.center)+
+  let cuts=s.cuts;
+  if(cut)try{const info=organicProfile(s);cuts=cuts.map(v=>followed(info,v));}catch{}
+  tools=shapeSize(t)+(cut?block('作ったくぼみ',switchIndex('cutIndex','位置 X / Y / Z',cuts,i)+xy('holeAt',cuts[i].center)+
    group(button('cutResize','上の寸法に変更')+button('cutRemove','このくぼみを消す'))):'');
  }else if(b==='guard'){
   const i=Math.min(t.guardIndex,hasGuard-1),g=s.guards?.[i];
-  tools=select('guardKind','保護の形',t.guardKind,Object.entries(guards))+
+  const auto=s.targets?.length===1;
+  if(!auto&&t.guardKind==='auto')t.guardKind='ball';
+  tools=select('guardKind','保護の形',t.guardKind,Object.entries(auto?{auto:'自動認識（穴・球・平面）',...guards}:guards))+
+   (t.guardKind==='auto'?textField('guardMargin','外側の余白（mm）',t.guardMargin,'min="0.1" max="25"')+
+    note('穴の内面、球面、平面を押します。元の部品の加工面を調べて範囲を決めます。'):
    group(field('guardRadius',t.guardKind==='flat'?'面の前後（mm）':'半径（mm）',t.guardRadius)+
     (t.guardKind==='ball'?'':select('guardAxis','方向',t.guardAxis,[['auto','押した面の法線'],...directions])))+
-   note(t.guardKind==='bore'?'穴の中心を通る軸を選び、穴の外側まで覆います。追加後に中心の座標を調整できます。':t.guardKind==='flat'?'押した平面の両側を、指定した厚みずつ守ります。':'球体関節などをすっぽり囲みます。中心は追加後に動かせます。')+
-   (g?block('追加した保護',switchIndex('guardIndex',guards[g.kind]+' ・ '+safe(g.radius)+' mm',s.guards,i)+xy('guardAt',g.center)+
+   note(t.guardKind==='bore'?'穴の中心を通る軸を選び、穴の外側まで覆います。追加後に中心の座標を調整できます。':t.guardKind==='flat'?'押した平面の両側を、指定した厚みずつ守ります。':'球体関節などをすっぽり囲みます。中心は追加後に動かせます。'))+
+   (g?block('追加した保護',switchIndex('guardIndex',safe(g.label||guards[g.kind])+' ・ '+safe(g.radius)+' mm',s.guards,i)+xy('guardAt',g.center)+
     group(button('guardResize',g.kind==='flat'?'上の厚みに変更':'上の半径に変更')+button('guardRemove','この保護を消す'))):'')+
    note(s.targets?.length===1?'確定時に保護内の加工面を元の部品から戻します。加工部全体と周りの余白を含めてください。':'くぼみと表面操作から保護します。元の加工面を残すには下で既存の部品を1つ選びます。');
  }else if(b&&b!=='bridge'){
   tools=range('radius','ブラシ半径',t.radius,.5,Math.max(35,Math.ceil(t.radius)),.5,' mm')+
-   (b==='refine'?field('edge','目標の辺の長さ（mm）',t.edge)+note('面の増えすぎを防ぐため、設定値に届く前に止まることがあります。'):
+   (b==='scale'?range('localScale','倍率',t.localScale,30,170,1,' %')+
+    group(textField('scaleDepth','中心の深さ（mm）',t.scaleDepth,'min="0"')+select('scaleAxis','変える方向',t.scaleAxis,[['all','全方向'],...directions]))+
+    note('100% で元の大きさです。頭全体を変えるには深さを頭の半径に合わせ、ブラシ半径を広げます。'):
+    (b==='refine'||b==='rebuild')?textField('edge','目標の辺の長さ（mm）',t.edge,'min="0.08" max="100"')+(b==='rebuild'?range('power','滑らかさ',t.power,1,100,1,' %'):'')+note('面の増えすぎを防ぐため、設定値に届く前に止まることがあります。'):
     range('power','強さ',t.power,1,100,1,' %')+toggle('autoDetail','なぞった所を自動で細かくする',t.autoDetail))+
+    (['fur','feather','scales'].includes(b)?group(textField('spacing','間隔（mm）',t.spacing,'min="0.25" max="100"')+
+     textField('reliefDepth','高さ（mm）',t.reliefDepth,'min="0.01" max="50"'))+toggle('invert','模様を彫り込む',t.invert):'')+
     (b==='grab'?select('pullMode','動かす方向',t.pullMode,[['screen','ドラッグした方向'],['normal','表面に垂直（上下にドラッグ）'],...directions]):'');
  }
+ if(b&&b!=='guard'&&b!=='bridge')tools+=toggle('brushMirror','左右同時に加工（変形の対称面）',t.brushMirror)+
+  (s.targets?.length&&!s.points?.length&&!s.blobs?.length&&!s.outlines?'':toggle('follow','形を変えたときに表面に追従',t.follow));
  return block(b?brushNames[b]:'表面を直接編集',note(surfaceHint(t))+tools+
    (b?group(button('stopBrush','操作を終了（Esc）')):''))+
    block('描く・削る・保護する',group(brushButton('ridge',t)+brushButton('groove',t)+brushButton('cut',t))+
+    group(brushButton('fur',t)+brushButton('feather',t)+brushButton('scales',t))+
+    group(brushButton('scale',t)+brushButton('rebuild',t))+
     group(brushButton('refine',t)+brushButton('guard',t))+
     (s.surface?.length?group(button('removeStroke','最後の表面操作を消す（'+s.surface.length+'）')):'')+
     note('余白をドラッグすると視点を変えられます。'))+
@@ -98,10 +126,11 @@ export function padPoints(pts){
 export function outlinePanel(s,t){
  const o=t.pads??=structuredClone(s.outlines||outlineExample());
  const pad=(k,title)=>'<div><b>'+title+'</b><svg data-outline="'+k+'" role="img" aria-label="'+title+'の輪郭" viewBox="0 0 200 232">'+
-  '<path d="M100 0V232M0 116H200" stroke="#93aebd" stroke-width="1.4" stroke-dasharray="4 4"/><polygon points="'+padPoints(o[k])+'"/></svg>'+
-  button('clear'+k,title+'を消す')+'</div>';
+  photoImage(t,k)+'<path d="M100 0V232M0 116H200" stroke="#93aebd" stroke-width="1.4" stroke-dasharray="4 4"/><polygon points="'+padPoints(o[k])+'"/></svg>'+
+  button('clear'+k,title+'を消す')+photoTools(t,k,title)+'</div>';
  return block('正面と右面から形を作る',note('両方の枠に外周をひと筆で描きます。線は自動で閉じて高さをそろえます。')+
-  '<div class="og-pads">'+pad('front','正面')+pad('side','右面')+'</div>'+
+  '<div class="og-pads" data-wide="'+safe(t.widePad)+'">'+pad('front','正面')+pad('side','右面')+'</div>'+
+  (t.pictures?.front||t.pictures?.side?toggle('keepPhotos','下絵もモデル内に保存する',t.keepPhotos)+note('下絵は端末内で読み込みます。保存の変更は輪郭を反映したときに適用されます。'):'')+
   group(field('ow','幅 X',o.width)+field('od','奥行き Y',o.depth)+field('oh','高さ Z',o.height))+
   group(textField('oz','底の位置 Z',o.z??0)+button('samplePads','見本に戻す'))+
   group(button('buildPads',s.outlines?'輪郭を更新':'この輪郭で作り直す'))+

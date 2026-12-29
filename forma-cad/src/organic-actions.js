@@ -1,3 +1,6 @@
+import {attachLayer,rebound} from './organic-follow.js';
+import {editLayer,layerAction,addRegion} from './organic-layer-ui.js';
+import {savePhotos} from './organic-reference.js';
 import {axes} from './organic-shapes.js';
 import {organicPreset,organicProfile} from './organic-profile.js';
 import {keyOf,rounded} from './organic-edit.js';
@@ -18,15 +21,20 @@ function replaceShape(s,data){
 export function commitPaint(s,stroke){
  const strokes=s.surface??=[];
  strokes.push(stroke);readGestures(strokes);
+ attachLayer(organicProfile(s),stroke);
 }
 export function surfacePick(s,t,hit){
  const center=hit.point.map(rounded);
- if(t.brush==='guard'){
+ if(t.brush==='region'){
+  addRegion(s,t,hit);
+ }else if(t.brush==='guard'){
   const normal=t.guardAxis==='auto'?hit.normal.slice():axes['XYZ'.indexOf(t.guardAxis)];
   (s.guards??=[]).push({kind:t.guardKind,center,normal:[...normal],radius:t.guardRadius});
   readGuards(s.guards);t.guardIndex=s.guards.length-1;
  }else if(t.brush==='cut'){
-  (s.cuts??=[]).push({center,diameters:t.cut.slice(),blend:t.roundCut});
+  const cut={center,diameters:t.cut.slice(),blend:t.roundCut,mirror:!!t.brushMirror,follow:t.follow!==false};
+  attachLayer(organicProfile(s),cut);
+  (s.cuts??=[]).push(cut);t.layer='cuts'+(s.cuts.length-1);
   readCuts(s.cuts);t.cutIndex=s.cuts.length-1;
  }else if(t.brush==='bridge'){
   if(t.body)replaceShape(s,{targets:[t.body,t.otherBody].filter(Boolean)});
@@ -49,12 +57,18 @@ export function recallSettings(s,t,key){
 }
 export function organicActions(t,ui){
  function option(k,v){
+  if(editLayer(t,ui,k,v))return true;
+  if(['ik','ikPole','keepPhotos','brushMirror','follow','invert','scaleAxis'].includes(k)){
+   t[k]=v;
+   if(k==='ik'){t.multi=false;t.group=[];ui.panel();ui.sync();}
+   return true;
+  }
   if(['pullMode','guardKind','guardAxis','copyAxis','poseAxis','poseSide','carryBlobs','otherBody','source','autoDetail'].includes(k)){
    t[k]=v;
    if(k==='guardKind')ui.panel();
    return true;
   }
-  if(['power','radius','edge','roundCut','poseAngle','copyAngle','guardRadius'].includes(k)){
+  if(['power','radius','edge','roundCut','poseAngle','copyAngle','guardRadius','spacing','reliefDepth','guardMargin','localScale','scaleDepth','regionDepth','regionHeight','regionWidth'].includes(k)){
    if(v!==''&&Number.isFinite(+v))t[k]=+v;
    return true;
   }
@@ -81,13 +95,17 @@ export function organicActions(t,ui){
   if(/^(holeAt|guardAt)[012]$/.test(k)){
    if(v!=='')ui.adjust(k,s=>{
     const item=k.startsWith('hole')?s.cuts.at(Math.min(s.cuts.length-1,t.cutIndex)):s.guards.at(Math.min(s.guards.length-1,t.guardIndex));
+    const info=k.startsWith('hole')?organicProfile(s):null;
+    if(info)rebound(info,item);
     item.center[+k.at(-1)]=+v;
+    if(info)attachLayer(info,item);
    });
    return true;
   }
   return false;
  }
  function action(k){
+  if(layerAction(t,ui,k))return true;
   if(k==='samplePads'||k==='clearfront'||k==='clearside'){
    if(k==='samplePads')t.pads=outlineExample();
    else t.pads[k.slice(5)]=[];
@@ -105,6 +123,7 @@ export function organicActions(t,ui){
     outlineField(t.pads);
     if(s.outlines)s.outlines=structuredClone(t.pads);
     else replaceShape(s,{outlines:structuredClone(t.pads)});
+    savePhotos(t,s);
     return null;
    },
    cutResize:s=>{

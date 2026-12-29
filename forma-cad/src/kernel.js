@@ -1111,16 +1111,17 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
    return result;
   }finally{made.shape?.delete();made.blockers?.forEach(s=>s.delete());}
  }
- else if(p.type==='organicPreview')return previewOrganic(bodies,p,onProgress);
+ else if(p.type==='organicPreview')return previewOrganic(bodies,p,onProgress,features);
  else if(p.type==='organicProbe'){
   if(!base)throw Error('検査する部品を選択してください。');
   const mesh=cadMesh(base,{tolerance:.025,angularTolerance:.10});
   return {rows:probeSupports(mesh,p),outputs:[{id:p.target,...mesh}]};
  }
  else if(p.type==='organic'){
-  const info=makeOrganic(bodies,p,(id,shape,source)=>{
+  const info=makeOrganic(bodies,p,(id,shape,source,color)=>{
    if(!id||bodies.has(id))throw Error('有機造形の部品IDが重複しています。');
    emit(id,shape,source);
+   if(color)outputs.at(-1).materialColor={color,painted:true};
   },onProgress);
   if((p.mode==='merge'||p.mode==='shape')&&!p.keep)remove.push(...(p.targets||[]));
   analysis={...analysis,organic:info};

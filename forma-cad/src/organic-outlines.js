@@ -38,7 +38,11 @@ export function outlineField(o){
   throw Error('輪郭の幅・奥行き・高さは1〜2000 mm、底の位置は±10000 mmで指定してください。');
  const front=drawing(o.front,'正面',width,z,height),side=drawing(o.side,'右面',depth,z,height);
  let last,ox,oy,a,b;
- return {bounds:[[-width/2,-depth/2,z],[width/2,depth/2,z+height]],field(x,y,h){
+ return {bounds:[[-width/2,-depth/2,z],[width/2,depth/2,z+height]],
+  section(u){
+   const h=z+height*u,[x,rx]=front(h),[y,ry]=side(h);
+   return {key:'body',u,o:[x,y,h],r:[rx,ry,height/2]};
+  },field(x,y,h){
   if(h!==last){[ox,a]=front(h);[oy,b]=side(h);last=h;}
   const edge=(Math.sqrt(((x-ox)/a)**2+((y-oy)/b)**2)-1)*Math.min(a,b);
   return Math.max(edge,z-h,h-z-height);
@@ -51,7 +55,9 @@ export function readCuts(cuts=[]){
   if(!Array.isArray(c?.center)||c.center.length!==3||!c.center.every(v=>Number.isFinite(v)&&Math.abs(v)<=10000)
     ||!Array.isArray(c.diameters)||c.diameters.length!==3||!c.diameters.every(v=>Number.isFinite(v)&&v>=.2&&v<=2000)
     ||!Number.isFinite(c.blend??0)||(c.blend??0)<0||(c.blend??0)>100)throw Error('くぼみの位置・3方向の直径・丸みを確認してください。');
-  const [cx,cy,cz]=c.center,[a,b,d]=c.diameters.map(v=>v/2),scale=Math.min(a,b,d);
+  const power=c.strength??1;
+  if(!Number.isFinite(power)||power<.01||power>1)throw Error('くぼみの強さを1〜100%にしてください。');
+  const [cx,cy,cz]=c.center,[a,b,d]=c.diameters.map(v=>v/2*power),scale=Math.min(a,b,d);
   const blend=Math.min(c.blend??0,scale);
   return {bounds: [[cx-a-blend,cy-b-blend,cz-d-blend],[cx+a+blend,cy+b+blend,cz+d+blend]],blend,
    distance:(x,y,z)=>(Math.sqrt(((x-cx)/a)**2+((y-cy)/b)**2+((z-cz)/d)**2)-1)*scale};

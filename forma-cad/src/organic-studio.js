@@ -7,7 +7,10 @@ const xyz=p=>new Vector3(...p);
 const distance=(a,b)=>xyz(a).distanceTo(xyz(b));
 const fmt=v=>Math.round(v*100)/100;
 export function initialize(){
- return {brush:'',radius:8,power:65,autoDetail:true,edge:.8,pullMode:'screen',
+ return {brushMirror:false,follow:true,ik:false,ikPole:'auto',layer:'',guardMargin:1.2,
+  spacing:3,reliefDepth:.65,invert:false,localScale:120,scaleAxis:'all',scaleDepth:4,
+  regionMode:'oval',regionInk:1,regionWidth:8,regionHeight:6,regionDepth:2,regionThrough:false,regionIndex:0,
+  brush:'',radius:8,power:65,autoDetail:true,edge:.8,pullMode:'screen',
   guardKind:'ball',guardRadius:6,guardAxis:'auto',guardIndex:0,cut:[9,8,6],roundCut:1,cutIndex:0,
   poseAxis:'Y',poseAngle:30,poseSide:'tip',carryBlobs:true,copyAxis:'Z',copyAngle:35,
   panel:'base',snap:0,carry:false,soft:0,axis:false,group:[],multi:false,ink:'new',compare:false,inspect:'none',angle:45,wall:1.2,from:0,to:2,diameter:9,length:23,body:'',file:0};
@@ -112,7 +115,7 @@ function validateNew(s){
  organicProfile(s);bindRoots(s);
 }
 export function clearDetails(s){
- for(const key of ['pointSections','outlines','surface','cuts','guards','direct'])delete s[key];
+ for(const key of ['pointSections','outlines','surface','cuts','guards','direct','regions','inks','referencePictures'])delete s[key];
 }
 export function redraw(s,trace,tool,h){
  const kind=h&&isBranch(h.kind)?h.kind:'points';

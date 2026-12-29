@@ -55,7 +55,22 @@ export function structural(s,fn){
   const a=b[end],parent=isBranch(a.kind)?s.branches[+a.kind.slice(6)]:null;
   links.push([b,currentRow(s,a),parent,end]);
  }
+ const arms=[...s.branches||[]],blobs=[...s.blobs||[]];
  const result=fn();
+ // Preserve the identity of a painted limb after an unrelated deletion.
+ for(const layer of [...s.surface||[],...s.cuts||[],...s.regions||[]]){
+  for(const p of layer.pins||[]){
+   const parts=p&&/^(arm|blob)(\d+)(m?)$/.exec(p.key);
+   if(!parts)continue;
+   const arm=parts[1]==='arm',source=(arm?arms:blobs)[+parts[2]];
+   const i=((arm?s.branches:s.blobs)||[]).indexOf(source);
+   if(i<0){
+    layer.hidden=true;layer.follow=false;delete layer.pins;
+    break;
+   }
+   p.key=parts[1]+i+parts[3];
+  }
+ }
  for(const [b,p,parent,end] of links)if(s.branches.includes(b)){
   const kind=parent?'branch'+s.branches.indexOf(parent):b[end].kind;
   const i=rowsOf(s,kind)?.indexOf(p)??-1;

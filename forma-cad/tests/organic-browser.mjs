@@ -39,7 +39,7 @@ async function save(){const event=page.waitForEvent('download');await page.locat
  const preset=k=>q('[data-preset="'+k+'"]').click();
  const commit=async()=>{await ready();await q('#organic-apply').click();await d.waitFor({state:'hidden',timeout:115000});};
  try{
-  if(process.argv.some(k=>k==='--surface'||k.startsWith('--surface='))){
+  if(process.argv.some(k=>/^--(surface|plus)(=|$)/.test(k))){
    await (await import('./organic-surface-browser.mjs')).organicSurfaceUI({page,assert,q,key,ready,preset,save,show,load,defaults,commit});
    assert.deepEqual(errors,[]);
   }else if(process.argv.includes('--details')){

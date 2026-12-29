@@ -1,7 +1,10 @@
 import {Triangle,Vector3} from 'three';
 import {refineSculptRegion} from './sculpt-refine.js';
 import {inspectSculptSurface} from './sculpt-safety.js';
-import {guardWeight,paintSurface,readGestures,surfaceData} from './organic-brush.js';
+import {shorten,regularize} from './organic-rebuild.js';
+import {patterns} from './organic-relief.js';
+import {followed,projectGesture,surfaceCopies} from './organic-follow.js';
+import {guardWeight,paintPair,readGestures,surfaceData} from './organic-brush.js';
 
 const cap=10000;
 const edgeKey=(a,b)=>Math.min(a,b)+','+Math.max(a,b);
@@ -29,7 +32,8 @@ function region(mesh,stroke,guards){
 }
 
 function refine(base,stroke,guards){
- const explicit=stroke.brush==='refine',target=explicit?stroke.edge:stroke.radius/(stroke.brush==='ridge'||stroke.brush==='groove'?4.5:3);
+ const explicit=stroke.brush==='refine'||stroke.brush==='rebuild';
+ const target=explicit?stroke.edge:patterns.includes(stroke.brush)?Math.min(stroke.spacing/3.2,stroke.radius/3):stroke.radius/(stroke.brush==='ridge'||stroke.brush==='groove'?4.5:3);
  let mesh=base,limited=false;
  const maxTriangles=Math.min(cap,base.triangles.length/3+(explicit?3400:1300));
  for(let i=0;i<9;i++){
@@ -44,7 +48,7 @@ function refine(base,stroke,guards){
  // Interpolate a curved midpoint on smooth faces. Keep mechanical creases,
  // protected vertices and level floors fixed. If a fillet is too small the
  // exact linear subdivision remains a valid detail mesh.
- if(explicit&&mesh!==base){
+ if(stroke.brush==='refine'&&mesh!==base){
   const {vertices:v}=mesh,{neighbors,normals}=surfaceData(mesh);
   const next=[...v];
   for(let i=base.vertices.length/3;i<v.length/3;i++){
@@ -92,26 +96,36 @@ const equal=(a,b)=>a.length===b.length&&a.every((n,i)=>n===b[i]);
 let last;
 // Cache only an exactly identical input and stroke prefix between previews.
 // No native OCCT resources or references to the mutable UI are retained.
-export function finishOrganic(base,s,guards,progress){
- const strokes=readGestures(s.surface);
+export function finishOrganic(base,s,guards,progress,info){
+ const strokes=readGestures(s.surface).filter(p=>!p.hidden).map(layer=>layer.pins&&info?followed(info,layer):layer);
  if(!strokes.length)return base;
- const options=JSON.stringify([guards,s.floorZ]),keys=strokes.map(stroke=>JSON.stringify(stroke));
+ const options=JSON.stringify([guards,s.floorZ,s.plane]),keys=strokes.map(stroke=>JSON.stringify(stroke));
  const resume=last&&last.options===options&&last.keys.length<=keys.length&&last.keys.every((k,i)=>k===keys[i])&&
   equal(last.base.vertices,base.vertices)&&equal(last.base.triangles,base.triangles);
  const stats=resume?{...last.stats}:{refined:0,limited:false,scale:1,unchanged:0};
  let mesh=resume?last.mesh:base;
  for(let i=resume?last.keys.length:0;i<strokes.length;i++){
-  const stroke=strokes[i];
+  const stroke=projectGesture(mesh,strokes[i]);
+  if(!stroke||stroke.detached){stats.unchanged++;stats.detached=(stats.detached||0)+1;continue;}
   progress?.({stage:'表面の加工と保護を確認しています',current:i+1,total:strokes.length});
-  if(stroke.brush==='refine'||stroke.detail){
-   const detail=refine(mesh,stroke,guards);
+  const rebuild=stroke.brush==='rebuild',only=stroke.brush==='refine',copies=surfaceCopies(s,stroke);
+  if(only||rebuild||stroke.detail){
+   const reference=mesh;
+   if(rebuild)mesh=shorten(mesh,{...stroke,path:copies.flatMap(c=>c.path)},guards,s.floorZ);
+   const area=copies.length===1?stroke:{...stroke,path:copies.flatMap(c=>c.path)};
+   const detail=refine(mesh,area,guards);
    mesh=detail.mesh;stats.refined+=detail.added;stats.limited||=detail.limited;
-   if(stroke.brush==='refine'){
+   if(rebuild){
+    mesh=regularize(mesh,area,guards,s.floorZ,reference);
+    stats.rebuilt=(stats.rebuilt||0)+1;
+    continue;
+   }
+   if(only){
     if(!detail.added)stats.unchanged++;
     continue;
    }
   }
-  const changed=paintSurface(mesh,stroke,guards,undefined,s.floorZ);
+  const changed=paintPair(mesh,stroke,s,guards,undefined,s.floorZ);
   if(!changed.moved){stats.unchanged++;continue;}
   const result=safe(mesh,changed.vertices);
   mesh=result.mesh;stats.scale=Math.min(stats.scale,result.scale);

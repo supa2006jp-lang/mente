@@ -109,7 +109,14 @@ export function duplicateBranch(s,h,reflect=false,angle=30,axis='Z'){
   const i=rowsOf(s,a.kind).findIndex(q=>vec(dest).distanceTo(vec(q))<.0001);
   if(i>=0)copy[key]={kind:a.kind,i,...(a.offset?{offset:vec(p).sub(vec(dest)).toArray()}:{})};
  }
- if(reflect)b.mirror=false;
+ if(reflect){
+  // The linked reflected surface is now a branch in its own right. Keep
+  // existing marks on the same side without changing their rest frames.
+  const oldKey='arm'+branchId(h.kind)+'m',newKey='arm'+list.length;
+  for(const layer of [...s.surface||[],...s.cuts||[],...s.regions||[]])
+   for(const pin of layer.pins||[])if(pin?.key===oldKey)pin.key=newKey;
+  b.mirror=false;
+ }
  list.push(copy);
  for(let i=0;i<points.length;i++){
   const e=s.pointSections?.[h.kind+'.'+i];if(!e)continue;

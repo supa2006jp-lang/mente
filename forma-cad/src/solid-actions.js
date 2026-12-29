@@ -117,7 +117,7 @@ const tools=[
  ['shape','direct-rectangular','矩形状パターン','single','配列 複製'],
  ['shape','linked-copies-open','連動コピー','single'],
  ['shape','form-tool','フォーム','single'],
- ['shape','organic-tool','有機造形','whole','手描き 線を描く 左右対称 太さ 制御点 しっぽ 耳 手足 胴体 U字 グリップ 可変径 曲線 楕円体 なめらか結合 はめ合い サイズ展開 接触位置 干渉検査'],
+ ['shape','organic-tool','有機造形','whole','手描き 線を描く 左右対称 太さ 制御点 しっぽ 耳 手足 胴体 U字 グリップ 可変径 曲線 楕円体 なめらか結合 はめ合い サイズ展開 接触位置 干渉検査 表面保護 毛並み うろこ 色別ボディ ポーズ'],
  ['shape','forma-sculpt-toggle','スカルプト','single'],
  ['shape','honeycomb-tool','ハニカム格子','single'],
  ['shape','t-slot-frame-tool','T溝フレーム','single'],

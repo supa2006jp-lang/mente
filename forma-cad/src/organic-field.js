@@ -45,7 +45,7 @@ export function organicSurface(spec,bodyMesh,progress){
  const key=!info.targets.length?baseKey(spec):null;
  if(key&&sampled?.key===key&&spec.surface?.length){
   const {vertices,triangles,pitch}=sampled;
-  return finishOrganic({vertices:[...vertices],triangles:[...triangles],pitch},spec,info.guards,progress);
+  return finishOrganic({vertices:[...vertices],triangles:[...triangles],pitch},spec,info.guards,progress,info);
  }
  try{
   const direct=info.targets.length===1&&!info.path.length&&!info.ellipsoids.length&&!info.tracks.length&&
@@ -57,7 +57,7 @@ export function organicSurface(spec,bodyMesh,progress){
     const indexed=indexedSculptMesh({vertices:Array.from(mesh.vertices),triangles:Array.from(mesh.triangles)});
     const test=inspectSculptSurface(indexed);
     if(test.ok&&test.checked.shells.length===1){
-     const ready=finishOrganic({...indexed,pitch:0},spec,info.guards,progress);
+     const ready=finishOrganic({...indexed,pitch:0},spec,info.guards,progress,info);
      return {...ready,direct:true};
     }
    }
@@ -77,14 +77,22 @@ export function organicSurface(spec,bodyMesh,progress){
   if(mesh.triangles.length>30000)throw Error('面数が多すぎます。細かさを下げてください。');
   // A saddle on a grid face can produce a non-manifold dual edge. Try
   // different lattice origins deterministically; never store an open surface.
-  for(let phase=0;phase<5;phase++){
-   if(phase)mesh=contour(sample(info,bounds,sources,pitch,phase));
+  // A flat floor pins the Z layers even when X and Y change phase. If the
+  // same saddle survives every phase, try a nearby pitch before giving up.
+  const steps=[1,1,1,1,1,.98,.98,1.018,.968,1.031,.987,1.009];
+  for(let pass=0;pass<steps.length;pass++){
+   const step=pitch*steps[pass];
+   if(pass){
+    const phase=pass<5?pass:(pass-5)%4;
+    if(pass===5)progress?.({stage:'面のつながりを確認し、格子間隔を微調整しています'});
+    mesh=contour(sample(info,bounds,sources,step,phase));
+   }
    if(!mesh.triangles.length||mesh.triangles.length>30000)continue;
    const checked=inspectSculptSurface(mesh);
    if(!checked.ok)continue;
    if(checked.checked.shells.length!==1)throw Error('離れた部分か閉じた空洞があります。部品を重ねて、なじませ幅を調整してください。');
-   if(key)sampled={key,vertices:[...mesh.vertices],triangles:[...mesh.triangles],pitch};
-   return finishOrganic({...mesh,pitch},spec,info.guards,progress);
+   if(key)sampled={key,vertices:[...mesh.vertices],triangles:[...mesh.triangles],pitch:step};
+   return finishOrganic({...mesh,pitch:step},spec,info.guards,progress,info);
   }
   throw Error('面の接続を維持できません。細かさを変えるか、細い部分を太くしてください。');
  }finally{for(const source of sources)source.dispose();}

@@ -1,3 +1,4 @@
+import {followed,mirroredCut} from './organic-follow.js';
 import {branchFrames,planeOf,profileFrames,localSections,mirrorSweep,mirroredBlobFrames,onAxis} from './organic-shapes.js';
 import {readGuards,readGestures} from './organic-brush.js';
 import {outlineField,readCuts} from './organic-outlines.js';
@@ -108,7 +109,7 @@ export function organicProfile(spec){
  const targets=spec.targets??[];
  if(!Array.isArray(targets)||targets.length>10||new Set(targets).size!==targets.length||targets.some(x=>typeof x!=='string'||!x))throw Error('異なる部品を10個以内で選んでください。');
  if(spec.mode==='merge'&&targets.length<2)throw Error('滑らかにつなぐ部品を2個以上選んでください。');
- const outlines=outlineField(spec.outlines),cuts=readCuts(spec.cuts),guards=readGuards(spec.guards);
+ const outlines=outlineField(spec.outlines),rawCuts=readCuts(spec.cuts),guards=readGuards(spec.guards);
  readGestures(spec.surface);
  if(spec.pointSections!=null){
   if(typeof spec.pointSections!=='object'||Array.isArray(spec.pointSections))throw Error('個別断面の設定を確認してください。');
@@ -142,11 +143,24 @@ export function organicProfile(spec){
   resolved.push(pts);
   const rows=pathSamples({points:pts,roundness:spec.roundness});
   const k=spec.autoBlend!==false?Math.min(rows[0][3]*.45,12):blend;
-  const track={path:rows,profile:branchFrames(rows,branch.basis,spec.section,localSections(spec,'branch'+index,pts)),k};
+  const track={key:'arm'+index,path:rows,profile:branchFrames(rows,branch.basis,spec.section,localSections(spec,'branch'+index,pts)),k};
   tracks.push(track);
-  if((branch.mirror??spec.symmetric)&&pts.some(p=>!onAxis(spec,p)))tracks.push(mirrorSweep(spec,track));
+  if((branch.mirror??spec.symmetric)&&pts.some(p=>!onAxis(spec,p)))tracks.push({...mirrorSweep(spec,track),key:track.key+'m'});
  }
  const floor=spec.floorZ==null?null:numberIn(spec.floorZ,-10000,10000,'底面の高さ');
  const sourceBlend=spec.autoBlend&&path.length?Math.min(12,path[0][3]*.45):blend;
- return {path,ellipsoids,blend,quality,targets,profile,tracks,floor,sourceBlend,outlines,cuts,guards,blobFrames:mirroredBlobFrames(spec,ellipsoids)};
+ const info={path,ellipsoids,blend,quality,targets,profile,tracks,floor,sourceBlend,outlines,cuts:[],guards,blobFrames:mirroredBlobFrames(spec,ellipsoids)};
+ for(const [i,item] of (spec.cuts||[]).entries()){
+  const c=followed(info,item);
+  if(c.hidden||c.detached)continue;
+  const cut=c===item?rawCuts[i]:readCuts([c])[0];
+  info.cuts.push(cut);
+  if(c.mirror){const other=mirroredCut(spec,cut,c.center);if(other){
+    // Subtract the two impressions together so a seam is never cut twice.
+    info.cuts[info.cuts.length-1]={blend:cut.blend,
+     bounds:cut.bounds.map((v,i)=>v.map((x,j)=>(i?Math.max:Math.min)(x,other.bounds[i][j]))),
+     distance:(x,y,z)=>Math.min(cut.distance(x,y,z),other.distance(x,y,z))};
+   }}
+ }
+ return info;
 }

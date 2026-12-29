@@ -2,10 +2,11 @@ import {currentRow,rowsOf,isBranch,anchored,fixed} from './organic-edit.js';
 import {selection,presets} from './organic-studio.js';
 import {widthTools} from './organic-width-view.js';
 import {pointPanel,posePanel,branchPanel,surfacePanel,outlinePanel} from './organic-panels.js';
+import {layerPanel,colorPanel} from './organic-layer-ui.js';
 import {axes} from './organic-shapes.js';
 
 import {safe,button,group,note,textField,toggle,range,select,block,xy} from './organic-fields.js';
-export const nav=()=>'<div class="og-nav" role="group" aria-label="造形の設定">'+['基本','変形','太さ','線と枝','2方向','表面','仕上げ','保存'].map((n,i)=>'<button type="button" data-panel="'+['base','move','width','line','outlines','surface','print','save'][i]+'">'+n+'</button>').join('')+'</div>';
+export const nav=()=>'<div class="og-nav" role="group" aria-label="造形の設定">'+['基本','変形','太さ','線と枝','2方向','表面','レイヤー','色分け','仕上げ','保存'].map((n,i)=>'<button type="button" data-panel="'+['base','move','width','line','outlines','surface','layers','colors','print','save'][i]+'">'+n+'</button>').join('')+'</div>';
 export function planeText(s){
  const n=s.plane?.normal||axes[0],offset=s.plane?.offset||0;
  const index=axes.findIndex(a=>a.every((v,i)=>v===n[i]));
@@ -17,6 +18,8 @@ export function panelHTML(s,h,t,bodies){
   (fixed(s,h)?'　固定中':'')+'<span data-pos></span></div>':'';
  const active=selection(t,h),lock=active.length&&active.every(c=>fixed(s,c));
  if(t.panel==='outlines')return outlinePanel(s,t);
+ if(t.panel==='layers')return layerPanel(s,t);
+ if(t.panel==='colors')return colorPanel(s,t);
  if(t.panel==='surface')return surfacePanel(s,t,bodies);
  if(t.panel==='width')return widthTools(s,h);
  if(t.panel==='move'){

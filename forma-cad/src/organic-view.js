@@ -1,5 +1,7 @@
 import {guardWeight,readGuards} from './organic-brush.js';
 import {printReview,jointFrame} from './organic-analysis.js';
+import {tintGeometry} from './organic-region-view.js';
+import {colorRegions,inks} from './organic-regions.js';
 import * as T from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 
@@ -124,7 +126,7 @@ export function organicView(host){
  function tint(entries){
   const mesh=solids.children[0];if(!mesh)return;
   const guards=readGuards(entries),geo=mesh.geometry,attr=geo.attributes.position;
-  if(!guards.length&&!mesh.material.vertexColors)return;
+  if(!guards.length&&!mesh.material.vertexColors&&mesh.material.color.equals(new T.Color(colors[0])))return;
   if(guards.length){
    const rgb=new Float32Array(attr.count*3),shade=new T.Color(),base=new T.Color(colors[0]),mask=new T.Color(0x8064cb);
    for(let i=0;i<attr.count;i++)shade.copy(base).lerp(mask,guardWeight(guards,attr.getX(i),attr.getY(i),attr.getZ(i))).toArray(rgb,3*i);
@@ -132,6 +134,20 @@ export function organicView(host){
   }else geo.deleteAttribute('color');
   mesh.material.color.set(guards.length?0xffffff:colors[0]);
   mesh.material.vertexColors=!!guards.length;mesh.material.needsUpdate=true;draw();
+ }
+ function painted(s){
+  const mesh=solids.children[0];if(!mesh)return;
+  const regions=colorRegions(s);
+  if(!regions.length)return tint([]);
+  tint([]);
+  mesh.material.color.set((s.inks??inks)[0]);
+  for(const [i,r] of regions.entries())for(const tool of r.tools){
+   const geo=tintGeometry(mesh.geometry,tool,r.through?Infinity:r.depth);
+   if(!geo)continue;
+   const patch=add(overlay,geo,r.color);patch.renderOrder=i+1;
+   Object.assign(patch.material,{polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2,depthWrite:false});
+  }
+  draw();
  }
  function showGuard(guard){
   if(!guard)return;
@@ -200,5 +216,5 @@ export function organicView(host){
   observer.disconnect();controls.dispose();clear(solids);clear(overlay);
   renderer.dispose();renderer.forceContextLoss();canvas.remove();
  }
- return {show,frame,orientation,previous,hit,captureSurface,live,tint,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;}};
+ return {show,frame,orientation,previous,hit,captureSurface,live,tint,painted,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;}};
 }

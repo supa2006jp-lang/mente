@@ -6,6 +6,7 @@ import {pathSamples} from './organic-profile.js';
 import {currentRow,hitSpan,strokePoints,resized,rounded,limit} from './organic-edit.js';
 
 const dist=([x,y],[u,v])=>Math.hypot(x-u,y-v);
+import {endpoint} from './organic-reach.js';
 const same=(a,b)=>a?.kind===b.kind&&a?.i===b.i;
 const fmt=x=>Number(x.toFixed(2));
 const route=pts=>pts.map(p=>p.slice(0,2).map(fmt).join(',')).join(' ');
@@ -139,6 +140,8 @@ export function editCanvas(view,api){
    for(const v of handles){
     const active=same(sel,v),locked=fixed(s,v),group=tool.group.some(h=>same(h,v));
     const color=locked?'#44485a':active?'#d76015':group?'#9853c8':v.kind==='blobs'?'#435d98':isBranch(v.kind)?'#2d7793':'#0b5254';
+    if(tool.ik&&tool.panel==='move'&&endpoint(s,v))
+     content.push(circle(v.p,14,'fill="none" stroke="#008d80" stroke-dasharray="5 3" stroke-width="2.6" data-tip="'+v.kind+'.'+v.i+'"'));
     if(group||locked)content.push(circle(v.p,12,'fill="none" stroke="'+color+'" stroke-width="1.7"'));
     const r=active?9:7;
     content.push(circle(v.p,r,'fill="'+color+'" stroke="white" stroke-width="2" data-handle="'+v.kind+'.'+v.i+'"'));
