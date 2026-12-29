@@ -10,6 +10,10 @@ const fit=v=>Number.isFinite(v)?rounded(v):'';
 export function widthTools(s,h){
  const tracks=[...(s.points.length||s.equations?['points']:[]),...(s.branches||[]).map((_,i)=>'branch'+i)];
  const k=tracks.includes(h?.kind)?h.kind:tracks[0];
+ if(!k&&!s.blobs?.length){
+  const message=s.outlines?'「2方向」で幅と奥行きを変更します。':'「表面」で厚みを変えたいところを膨らませたり、へこませたりできます。';
+  return '<section><b>この形の太さ</b>'+hint(message+'「線と枝」で枝を追加すると、ここでその太さをまとめて変えられます。')+'</section>';
+ }
  if(!k)return '<section><b>楕円体の太さ</b>'+hint('オレンジの輪で大きさを調整できます。中心線や枝を追加すると、その線の太さをここでまとめて変えられます。')+'</section>';
  const menu='<label>調整する線<select data-opt="track">'+tracks.map(v=>'<option value="'+v+'" '+(v===k?'selected':'')+'>'+label(v)+'</option>').join('')+'</select></label>';
  let t;try{t=trackStats(s,k);}catch{return menu+hint('「基本」の座標や数式を確認してください。');}

@@ -1,0 +1,117 @@
+// One gesture is one reversible feature entry. Samples store world positions
+// and hit normals, never transient triangle indices or camera coordinates.
+export const brushNames={grab:'伸ばす',inflate:'膨らませる',deflate:'へこませる',smooth:'滑らかにする',
+ ridge:'盛り線',groove:'溝',refine:'部分を細かく',cut:'楕円で削る',guard:'保護',bridge:'両端をつなぐ'};
+const limit=(v,min,max)=>Number.isFinite(v)&&v>=min&&v<=max;
+const row=(p,n)=>Array.isArray(p)&&p.length===n&&p.every(v=>limit(v,-50000,50000));
+const clamp=x=>Math.max(0,Math.min(1,x));
+const fade=x=>x*x*(3-2*x);
+
+export function readGuards(entries=[]){
+ if(!Array.isArray(entries)||entries.length>32)throw Error('保護範囲は32か所までです。');
+ return entries.map(g=>{
+  if(!['ball','bore','flat'].includes(g?.kind)||!row(g.center,3)||!limit(g.radius,.1,5000)||!row(g.normal,3))
+   throw Error('保護の種類・中心・半径・向きを確認してください。');
+  const l=Math.hypot(...g.normal);
+  if(l<.001)throw Error('保護する面の法線を確認してください。');
+  return {...g,normal:g.normal.map(n=>n/l)};
+ });
+}
+// Sphere for a joint, through cylinder for a bore, slab for a machined face.
+export function guardWeight(guards,x,y,z){
+ let w=0;
+ for(const {center:c,normal:n,radius,kind} of guards){
+  const u=x-c[0],v=y-c[1],t=z-c[2],h=u*n[0]+v*n[1]+t*n[2],r2=u*u+v*v+t*t;
+  const d=kind==='flat'?Math.abs(h):Math.sqrt(Math.max(0,r2-(kind==='bore'?h*h:0)));
+  if(d<=radius)return 1;
+  w=Math.max(w,fade(clamp(1-(d-radius)/Math.max(.5,Math.min(3,radius*.25)))));
+ }
+ return w;
+}
+export function readGestures(strokes=[]){
+ if(!Array.isArray(strokes)||strokes.length>96)throw Error('表面操作は96回までです。いったん作成してから続けてください。');
+ let total=0;
+ for(const s of strokes){
+  if(!s||!['grab','inflate','deflate','smooth','ridge','groove','refine'].includes(s.brush)||
+     !limit(s.radius,.2,1000)||!limit(s.strength,.01,1)||!Array.isArray(s.path)||!s.path.length||s.path.length>192||
+     s.path.some(p=>!row(p,6)||!limit(Math.hypot(p[3],p[4],p[5]),.85,1.15)))
+   throw Error('表面操作の範囲・強さ・軌跡を確認してください。');
+  if((total+=s.path.length)>6144)throw Error('表面の線が多いため、一度作成してから続きを描いてください。');
+  if(s.brush==='grab'&&(!row(s.delta,3)||Math.hypot(...s.delta)>s.radius*2.001))throw Error('伸ばす長さは半径の2倍以内で指定してください。');
+  if(s.brush==='refine'&&!limit(s.edge,.08,100))throw Error('細分化する辺の長さは0.08〜100 mmです。');
+  if(s.detail!=null&&typeof s.detail!=='boolean')throw Error('表面の細分化を確認してください。');
+ }
+ return strokes;
+}
+
+export function surfaceData(mesh){
+ const {vertices:v,triangles:t}=mesh,normals=new Float64Array(v.length),neighbors=Array.from({length:v.length/3},()=>new Set());
+ for(let i=0;i<t.length;i+=3){
+  const a=t[i]*3,b=t[i+1]*3,c=t[i+2]*3;
+  const x=v[b]-v[a],y=v[b+1]-v[a+1],z=v[b+2]-v[a+2],u=v[c]-v[a],w=v[c+1]-v[a+1],h=v[c+2]-v[a+2];
+  const nx=y*h-z*w,ny=z*u-x*h,nz=x*w-y*u;
+  for(let k=0;k<3;k++){
+   const j=t[i+k],r=j*3;
+   normals[r]+=nx;normals[r+1]+=ny;normals[r+2]+=nz;
+   neighbors[j].add(t[i+(k+1)%3]).add(t[i+(k+2)%3]);
+  }
+ }
+ for(let i=0;i<v.length;i+=3){
+  const m=Math.hypot(normals[i],normals[i+1],normals[i+2])||1;
+  normals[i]/=m;normals[i+1]/=m;normals[i+2]/=m;
+ }
+ return {normals,neighbors};
+}
+
+// Use distance to a continuous polyline rather than summing dabs. The line
+// has the same depth whether it was drawn with 10 or 150 pointer events.
+export function paintSurface(mesh,stroke,guards=[],data=surfaceData(mesh),floor=null){
+ const {vertices:v}=mesh,{normals:n,neighbors}=data;
+ const {path,radius:r,brush,strength}=stroke,grab=brush==='grab',line=brush==='ridge'||brush==='groove';
+ const weights=new Float64Array(v.length/3),seeds=new Set();
+ for(let j=0;j<path.length;j++){
+  const a=path[j],b=path[j+1]||a;
+  const dx=b[0]-a[0],dy=b[1]-a[1],dz=b[2]-a[2],len=dx*dx+dy*dy+dz*dz;
+  // Never tunnel between opposite sides when a stroke crosses a gap.
+  const scale=len>1e-10&&len<=r*r*4?1/len:0;
+  let near=-1,best=r*r;
+  for(let i=0;i<v.length;i+=3){
+   const x=v[i]-a[0],y=v[i+1]-a[1],z=v[i+2]-a[2];
+   const k=clamp((dx*x+dy*y+dz*z)*scale);
+   const d2=(x-dx*k)**2+(y-dy*k)**2+(z-dz*k)**2;
+   if(d2>=r*r)continue;
+   const facing=n[i]*(a[3]+(b[3]-a[3])*k)+n[i+1]*(a[4]+(b[4]-a[4])*k)+n[i+2]*(a[5]+(b[5]-a[5])*k);
+   if(facing<=-.04)continue;
+   const d=x*x+y*y+z*z;
+   if(d<best){near=i/3;best=d;}
+   const u=1-Math.sqrt(d2)/r;
+   const weight=fade(u)*clamp((facing+.04)*4);
+   weights[i/3]=Math.max(weights[i/3],line?weight*weight:weight);
+  }
+  if(near>=0)seeds.add(near);
+ }
+ // Isolate the touched connected patch where two fingers nearly touch.
+ const next=[...v];
+ let moved=0;
+ for(const id of seeds){
+  for(const neighbor of neighbors[id])if(weights[neighbor]>0)seeds.add(neighbor);
+  const i=id*3;if(floor!=null&&v[i+2]<=floor+1e-6)continue;
+  const w=weights[id]*strength*(1-guardWeight(guards,v[i],v[i+1],v[i+2]));
+  if(w<=0)continue;
+  for(let k=0;k<3;k++){
+   let d;
+   if(grab)d=stroke.delta[k];
+   else if(brush==='smooth'){
+    let avg=0;for(const q of neighbors[id])avg+=v[3*q+k];
+    d=(avg/neighbors[id].size-v[i+k])*.72;
+   }else d=n[i+k]*r*(line?.24:.28)*(brush==='deflate'||brush==='groove'?-1:1);
+   next[i+k]+=d*w;
+  }
+  if(floor!=null)next[i+2]=Math.max(floor,next[i+2]);
+  if(guards.length&&guardWeight(guards,next[i],next[i+1],next[i+2])===1){
+   for(let k=0;k<3;k++)next[i+k]=v[i+k];
+  }
+  if(Math.abs(next[i]-v[i])+Math.abs(next[i+1]-v[i+1])+Math.abs(next[i+2]-v[i+2])>1e-8)moved++;
+ }
+ return {vertices:next,triangles:mesh.triangles,moved};
+}

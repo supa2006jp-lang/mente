@@ -1,3 +1,4 @@
+import {guardWeight,readGuards} from './organic-brush.js';
 import {printReview,jointFrame} from './organic-analysis.js';
 import * as T from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
@@ -105,13 +106,57 @@ export function organicView(host){
   }
   draw();
  }
- function hit(p){
+ function captureSurface(){
+  // Raycast the unmodified surface throughout a gesture. The displayed mesh
+  // can then change without pulling the pointer towards the previous stamp.
+  const picked=solids.children.map(item=>{
+   const target=new T.Mesh(item.geometry.clone(),item.material);
+   target.updateMatrixWorld();return target;
+  });
+  return {hit:p=>hit(p,picked),dispose(){picked.forEach(o=>o.geometry.dispose());}};
+ }
+ function live(vertices){
+  const geometry=solids.children[0]?.geometry,positions=geometry?.attributes.position;
+  if(!positions||positions.array.length!==vertices.length)return;
+  positions.array.set(vertices);positions.needsUpdate=true;
+  geometry.computeVertexNormals();geometry.computeBoundingSphere();draw();
+ }
+ function tint(entries){
+  const mesh=solids.children[0];if(!mesh)return;
+  const guards=readGuards(entries),geo=mesh.geometry,attr=geo.attributes.position;
+  if(!guards.length&&!mesh.material.vertexColors)return;
+  if(guards.length){
+   const rgb=new Float32Array(attr.count*3),shade=new T.Color(),base=new T.Color(colors[0]),mask=new T.Color(0x8064cb);
+   for(let i=0;i<attr.count;i++)shade.copy(base).lerp(mask,guardWeight(guards,attr.getX(i),attr.getY(i),attr.getZ(i))).toArray(rgb,3*i);
+   geo.setAttribute('color',new T.BufferAttribute(rgb,3));
+  }else geo.deleteAttribute('color');
+  mesh.material.color.set(guards.length?0xffffff:colors[0]);
+  mesh.material.vertexColors=!!guards.length;mesh.material.needsUpdate=true;draw();
+ }
+ function showGuard(guard){
+  if(!guard)return;
+  const g=readGuards([guard])[0],n=new T.Vector3(...g.normal),p=new T.Vector3(...g.center);
+  const u=n.clone().cross(Math.abs(n.z)<.9?new T.Vector3(0,0,1):new T.Vector3(0,1,0)).normalize();
+  const v=n.clone().cross(u),r=g.radius,color=0x6846bd;
+  const ring=(a,b,offset=0,radius=r)=>wire(Array.from({length:65},(_,i)=>{
+   const angle=i*Math.PI/32;
+   return p.clone().addScaledVector(a,radius*Math.cos(angle)).addScaledVector(b,radius*Math.sin(angle)).addScaledVector(n,offset).toArray();
+  }),color);
+  mark(g.center,range*.008,color);
+  if(g.kind==='ball'){ring(u,v);ring(n,u);ring(n,v);}
+  else if(g.kind==='bore'){
+   ring(u,v);
+   wire([-1,1].map(i=>p.clone().addScaledVector(n,i*range*.43).toArray()),color);
+  }else for(const side of [-1,1])ring(u,v,r*side,range*.21);
+  draw();
+ }
+ function hit(p,objects=solids.children){
   const ray=new T.Raycaster();
   ray.setFromCamera(new T.Vector2(p[0]*2/canvas.clientWidth-1,1-p[1]*2/canvas.clientHeight),camera);
-  const h=ray.intersectObjects(solids.children,false)[0];if(!h)return;
+  const h=ray.intersectObjects(objects,false)[0];if(!h)return;
   const n=h.face.normal.clone().transformDirection(h.object.matrixWorld);
   if(n.dot(ray.ray.direction)>0)n.negate();
-  return {point:h.point.toArray(),normal:n.toArray()};
+  return {point:h.point.toArray(),normal:n.toArray(),index:objects.indexOf(h.object)};
  }
  function wire(pts,color){
   const g=new T.BufferGeometry().setFromPoints(pts.map(v=>new T.Vector3(...v)));
@@ -155,5 +200,5 @@ export function organicView(host){
   observer.disconnect();controls.dispose();clear(solids);clear(overlay);
   renderer.dispose();renderer.forceContextLoss();canvas.remove();
  }
- return {show,frame,orientation,previous,hit,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;}};
+ return {show,frame,orientation,previous,hit,captureSurface,live,tint,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;}};
 }

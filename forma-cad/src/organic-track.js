@@ -33,13 +33,13 @@ export function redistribute(s,h,count){
  const n=pts.length,must=new Set(),onCenter=kind==='points'&&s.symmetric&&!paired&&!formula;
  if(!formula){
   must.add(0);must.add(n-1);
-  for(let i=0;i<n;i++)if(fixed(s,{kind,i})||s.branches?.some(b=>b.anchor?.kind===kind&&b.anchor.i===i)){
+  for(let i=0;i<n;i++)if(fixed(s,{kind,i})||s.pointSections?.[kind+'.'+i]||s.branches?.some(b=>[b.anchor,b.endAnchor].some(a=>a?.kind===kind&&a.i===i))){
    must.add(i);
    if(paired)must.add(n-1-i);
   }
  }
  if(paired&&must.has((n-1)/2)&&count%2===0)throw Error('中央の固定点や枝を残すには奇数の点数を指定してください。');
- if(must.size>count)throw Error('両端、固定点、枝の根元を残すため、点数を増やしてください。');
+ if(must.size>count)throw Error('両端、固定点、個別断面と枝の接続点を残すため、点数を増やしてください。');
  const last=count-1;
  const slots=new Map();
  const sorted=[...must].sort((a,b)=>a-b);
@@ -79,17 +79,19 @@ export function redistribute(s,h,count){
 export function fineFeature(s,pitch){
  if(!Number.isFinite(pitch)||pitch<=0)return null;
  let pick=null;
- function check(rows,name,skipRoot=false,blob=false){
+ function check(rows,name,skipRoot=false,blob=false,kind='points'){
   rows?.forEach((row,i)=>{
    if(skipRoot&&i===0||s.floorZ!=null&&row[2]<s.floorZ)return;
-   const width=blob?Math.min(...row.slice(3,6)):row[3]*(s.section?.ratio??1);
+   const local=s.pointSections?.[kind+'.'+i];
+   const ratio=local?(local.shape==='circle'?1:local.ratio??(local.shape==='ellipse'?.65:1)):(s.section?.ratio??1);
+   const width=blob?Math.min(...row.slice(3,6)):row[3]*ratio;
    if(!(width<2*pitch)||pick&&width>=pick.width)return;
    const target=blob?name+(i+1):name+(i===0?'の始点':i===rows.length-1?'の先端':'の点'+(i+1));
    pick={target,width:rounded(width)};
   });
  }
  check(s.equations?pathSamples(s):s.points,s.equations?'数式':'中心線');
- s.branches?.forEach((b,i)=>check(b.points,'枝'+(i+1),!!b.anchor));
+ s.branches?.forEach((b,i)=>check(b.points,'枝'+(i+1),!!b.anchor,false,'branch'+i));
  check(s.blobs,'楕円体',false,true);
  return pick;
 }

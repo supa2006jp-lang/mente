@@ -14,11 +14,18 @@ export function rowsOf(s,k){
 }
 export function kinds(s){return ['points','blobs',...(s.branches||[]).map((_,i)=>'branch'+i)];}
 export function currentRow(s,h){return h&&rowsOf(s,h.kind)?.[h.i];}
-export function anchored(s,h){return h&&isBranch(h.kind)&&!h.i&&s.branches[+h.kind.slice(6)].anchor;}
+export const ends=['anchor','endAnchor'];
+export function anchored(s,h){
+ if(!h||!isBranch(h.kind))return false;
+ const b=s.branches[+h.kind.slice(6)];
+ return h.i===0?b.anchor:h.i===b.points.length-1&&b.endAnchor;
+}
 export function bindRoots(s){
  for(const b of s.branches||[]){
-  const a=currentRow(s,b.anchor);
-  if(a)b.points[0].splice(0,3,...a.slice(0,3));
+  for(const key of ends){
+   const a=currentRow(s,b[key]);
+   if(a)b.points.at(key==='anchor'?0:-1).splice(0,3,...a.slice(0,3).map((x,j)=>x+(b[key].offset?.[j]??0)));
+  }
  }
 }
 const centered=(s,pts)=>pts.every(p=>onAxis(s,p));
@@ -38,18 +45,28 @@ export function fixed(s,h){
 }
 // Keep stable row references through insertions and deletions.
 export function structural(s,fn){
- const locks=new Set(),links=[];
- for(const kind of kinds(s))rowsOf(s,kind).forEach((p,i)=>{if(s.locks?.includes(kind+'.'+i))locks.add(p);});
- for(const b of s.branches||[])if(b.anchor){
-  const parent=isBranch(b.anchor.kind)?s.branches[+b.anchor.kind.slice(6)]:null;
-  links.push([b,currentRow(s,b.anchor),parent]);
+ const locks=new Set(),links=[],sections=new Map();
+ for(const kind of kinds(s))rowsOf(s,kind).forEach((p,i)=>{
+  const key=kind+'.'+i;
+  if(s.locks?.includes(key))locks.add(p);
+  if(s.pointSections?.[key])sections.set(p,s.pointSections[key]);
+ });
+ for(const b of s.branches||[])for(const end of ends)if(b[end]){
+  const a=b[end],parent=isBranch(a.kind)?s.branches[+a.kind.slice(6)]:null;
+  links.push([b,currentRow(s,a),parent,end]);
  }
  const result=fn();
- for(const [b,p,parent] of links)if(s.branches.includes(b)){
-  const kind=parent?'branch'+s.branches.indexOf(parent):b.anchor.kind;
+ for(const [b,p,parent,end] of links)if(s.branches.includes(b)){
+  const kind=parent?'branch'+s.branches.indexOf(parent):b[end].kind;
   const i=rowsOf(s,kind)?.indexOf(p)??-1;
   if(i<0)throw Error('この点から枝が出ています。先に子の枝を削除してください。');
-  b.anchor={kind,i};
+  b[end]={...b[end],kind,i};
+ }
+ if(sections.size){
+  delete s.pointSections;
+  for(const kind of kinds(s))rowsOf(s,kind).forEach((p,i)=>{
+   if(sections.has(p))(s.pointSections??={})[kind+'.'+i]=sections.get(p);
+  });
  }
  if(locks.size){
   s.locks=[];
@@ -68,6 +85,10 @@ export function symmetry(s,selected,enabled){
    const j=fromRight?last-i:i,p=pts[j],d=side(s,p);
    pts[j]=i*2===last?onPlane(s,p):slide(s,p,sign*Math.max(.05,Math.abs(d))-d);
    pts[last-j]=mirrorRow(s,pts[j]);
+   if(s.pointSections){
+    const local=s.pointSections['points.'+j],other='points.'+(last-j);
+    if(local)s.pointSections[other]={...local};else delete s.pointSections[other];
+   }
   }
  }
  for(let i=0;i<s.blobs.length;i++)if(matching(s,blobs,i)<0)blobs.push(mirrorRow(s,blobs[i]));
@@ -97,7 +118,9 @@ export function resized(row,diameter){
 export function insertAt(s,index,point,kind="points"){
  return structural(s,()=>{
  if(isBranch(kind)){
-  const branch=rowsOf(s,kind);if(branch.length>=32)throw Error("枝の制御点は32点までです。");
+  const branch=rowsOf(s,kind);
+  if(index===branch.length&&anchored(s,{kind,i:index-1})||!index&&anchored(s,{kind,i:0}))throw Error('接続した端の内側に点を追加してください。');
+  if(branch.length>=32)throw Error("枝の制御点は32点までです。");
   branch.splice(index,0,point.map(rounded));return {kind,i:index};
  }
  const pts=s.points,other=pts.length-index,p=point.map(rounded);
@@ -146,7 +169,7 @@ export function erase(s,h){
  const a=rowsOf(s,h.kind),indices=[...new Set([h.i,partner(s,h)])].filter(i=>i>=0).sort((a,b)=>b-a);
  const left=a.length-indices.length;
  if(isBranch(h.kind)&&left<2)throw Error('枝全体を消すには「枝を削除」を使ってください。');
- if((h.kind==='points'&&left<2)||(h.kind==='blobs'&&!left&&!s.points.length&&!s.equations))
+ if((h.kind==='points'&&left<2)||(h.kind==='blobs'&&!left&&!s.points.length&&!s.equations&&!s.outlines&&!s.targets?.length))
   throw Error(h.kind==='points'?'中心線には2点以上必要です。':'最後の楕円体は残してください。');
  for(const i of indices)a.splice(i,1);
  return a.length?{kind:h.kind,i:Math.min(a.length-1,h.i)}:firstHandle(s);

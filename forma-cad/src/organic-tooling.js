@@ -1,3 +1,4 @@
+import {preserveMachining} from './organic-preserve.js';
 import {splitKeyed} from './organic-surface-tools.js';
 import {readingsForJoint} from './organic-analysis.js';
 import * as R from 'replicad';
@@ -68,15 +69,26 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
  if(s.mode==='sizes')return copies(bodies,s,emit);
  if(!['merge','shape'].includes(s.mode))throw Error('有機造形の操作を選んでください。');
  const mesh=organicSurface(s,id=>cadMesh(requireBody(bodies,id),{tolerance:.04,angularTolerance:.14}),progress);
- const info={pitch:mesh.pitch,faces:mesh.triangles.length/3};
+ const info={pitch:mesh.pitch,faces:mesh.triangles.length/3,...(mesh.direct?{direct:true}:{}),...(mesh.finish?{finish:mesh.finish}:{})};
  if(s.joint){
   info.keyFits=readingsForJoint(mesh,s.joint);
   if(!info.keyFits&&!preview)throw Error('B4の穴の周りに厚みが足りません。中心を動かしてください。');
  }
  if(preview)return {...info,mesh};
  progress?.({stage:'接続と面の向きを検査してソリッドに変換しています'});
- const body=solidFromSurface(mesh);
- try{if(s.joint)Object.assign(info,splitKeyed(body,s,emit,progress));else emit(s.id,body);}finally{body.delete();}
+ const source=s.targets?.length===1&&requireBody(bodies,s.targets[0]);
+ const original=mesh.direct&&!s.surface?.length;
+ const base=original?source.clone():solidFromSurface(mesh);
+ let protectedBody;
+ try{
+  if(source&&!original&&s.guards?.length){
+   progress?.({stage:'保護した元の加工面を復元しています'});
+   protectedBody=preserveMachining(source,base,s.guards);
+   info.protected=s.guards.length;
+  }
+  const body=protectedBody||base;
+  if(s.joint)Object.assign(info,splitKeyed(body,s,emit,progress));else emit(s.id,body);
+ }finally{protectedBody?.delete();base.delete();}
  return info;
 }
 export function previewOrganic(bodies,s,progress){

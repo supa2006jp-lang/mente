@@ -11,6 +11,9 @@ import {firstHandle,currentRow,partner,changeRow,symmetry,insertAt,extend,addBlo
 import {draftMesh} from './organic-lattice.js';
 import {organicProfile,organicPreset} from './organic-profile.js';
 import {organicView} from './organic-view.js';
+import {quickTools,surfaceHint} from './organic-panels.js';
+import {paintInput,bindOutlinePads} from './organic-paint-input.js';
+import {commitPaint,organicActions,surfacePick,recallSettings} from './organic-actions.js';
 import {organicStyle} from './organic-style.js';
 
 const tabs={shape:'曲線・ふくらみ',merge:'なめらか結合',fit:'はめ合い',sizes:'サイズ展開',probe:'接触位置',audit:'干渉検査'};
@@ -124,13 +127,18 @@ function results(mode,s,data,lookup){
    (data.rows.length?table(['部品 A','部品 B','状態','距離 mm','重複 mm³'],data.rows.map((r,i)=>
    [esc(lookup(r.source)),esc(lookup(r.target)),btn(names[r.status]||'未確認','data-show="'+i+'"'),fmt(r.distance),fmt(r.volume)])):hint('指定した範囲に表示できる組はありません。'));
  }
- if(data.info?.pitch&&data.outputs?.length){
+ if((data.info?.pitch||data.info?.direct)&&data.outputs?.length){
   const min=[Infinity,Infinity,Infinity],max=[-Infinity,-Infinity,-Infinity];
   for(const {vertices} of data.outputs)for(let i=0;i<vertices.length;i++){
    const a=i%3;
    min[a]=Math.min(min[a],vertices[i]);max[a]=Math.max(max[a],vertices[i]);
   }
-  return '<b>仕上がりの目安（mm）</b>'+table(['幅 X','奥行 Y','高さ Z'],[max.map((v,i)=>fmt(v-min[i]))])+
+  const finish=data.info.finish;
+  return (finish?'<div class="og-finish">'+(finish.refined?'細分化で '+finish.refined+' 面追加　':'')+
+   (finish.scale<1?'折り返しを防ぐため変形を '+fmt(finish.scale*100)+' % に調整　':'')+
+   (finish.limited?'細分化は面数上限まで　':'')+
+   (finish.unchanged?'変化なし '+finish.unchanged+' 回。位置・保護範囲・半径を確認してください。':'')+'</div>':'')+
+   '<b>仕上がりの目安（mm）</b>'+table(['幅 X','奥行 Y','高さ Z'],[max.map((v,i)=>fmt(v-min[i]))])+
    hint('プレビューで測った外寸です。角ピンの分割前の形を基準にします。');
  }
  return '';
@@ -158,10 +166,10 @@ export function createOrganicTool(api){
    '<small>'+(editing?'履歴を編集 ・ ':'')+'単位 mm</small><button type="button" data-extra="compare" aria-pressed="false">変更前と比較</button>'+btn('×','aria-label="閉じる" data-action="close"')+'</div>'+
    '<div class="og-tabs" role="group" aria-label="操作">'+
    Object.entries(tabs).filter(([k])=>!editing||k===mode).map(([k,n])=>btn(n,'data-tab="'+k+'"')).join('')+'</div>'+
-   '<div class="og-body"><div class="og-view"><div class="og-views">'+
+   '<div class="og-body"><div class="og-stage"><div class="og-view"><div class="og-views">'+
     [['iso','立体'],['top','上面'],['front','正面'],['side','右面']].map(([k,n])=>btn(n,'data-frame="'+k+'"')).join('')+'</div>'+
     directTools()+'<div class="og-reading"></div><div class="og-legend"><span class="og-info">プレビュー</span><span class="og-instruction"></span></div></div>'+
-    '<div class="og-edit"><div class="og-fields"></div><div class="og-report"></div></div></div>'+
+    quickTools()+'</div><div class="og-edit"><div class="og-fields"></div><div class="og-report"></div></div></div>'+
    '<div class="og-foot"><div class="og-status" role="status"></div>'+btn('閉じる','data-action="close"')+
    btn('再計算','data-action="refresh"')+btn(editing?'更新してスカルプト':'作成してスカルプト','id="organic-sculpt" title="形を確定して、続けて表面をブラシで加工します" disabled')+btn('作成','class="og-primary" id="organic-apply" disabled')+'</div>';
   document.body.append(d);
@@ -173,14 +181,14 @@ export function createOrganicTool(api){
   let sel=firstHandle(specs.shape),drawing=false,guides=true,expanded=false,raf=0;
   let pending=null,groupKey='',groupTime=0;
   const undo=[],redo=[];
-  const tool=initialize();
+  const tool=initialize();tool.source=target;
   let previous=null,pendingMesh=null,frozen=null,inspectorId='';
   const activeMesh=()=>mode==='shape'&&last?.outputs?.[0];
   const numOpt=k=>Number(el('[data-opt="'+k+'"]')?.value);
   function panel(force=false){
    if(mode!=='shape')return;
    const s=specs.shape,basic=tool.panel==='base',box=el('.og-more');
-   const signature=[tool.panel,keyOf(sel),tool.group.map(keyOf),tool.grow,tool.inspect,tool.axis,tool.multi,tool.body,tool.confirm].join('|');
+   const signature=[tool.panel,keyOf(sel),tool.group.map(keyOf),tool.grow,tool.brush,!!tool.firstHit,tool.inspect,tool.axis,tool.multi,tool.body,tool.confirm].join('|');
    if(force||inspectorId!==signature){
     inspectorId=signature;
     for(const b of all('[data-panel]'))b.setAttribute('aria-pressed',String(b.dataset.panel===tool.panel));
@@ -209,7 +217,13 @@ export function createOrganicTool(api){
    const m=activeMesh();
    if(!m||tool.grow)return;
    const s=specs.shape;
+   if(tool.brush==='bridge'&&tool.body)return;
    const label=view.review(m,tool.panel==='print'?tool.inspect:'none',tool,s.joint);
+   if(tool.panel==='surface'){
+    view.tint(s.guards);
+    if(tool.brush==='guard'&&s.guards?.length)view.showGuard(s.guards[Math.min(tool.guardIndex,s.guards.length-1)]);
+   }else view.tint([]);
+   if(tool.firstHit)view.highlight({points:[tool.firstHit.point]});
    if(el('[data-result]'))el('[data-result]').textContent=label;
    if(el('[data-fits]')){
     const ok=last.info.keyFits;
@@ -231,13 +245,72 @@ export function createOrganicTool(api){
    const external=tool.body;tool.grow=false;sculpt.disabled=apply.disabled=!ready;if(tool.compare)view.previous(frozen);
    operation(s=>{sel=branch(s,tool,hit.point,hit.normal,null,external);tool.body='';},true);
   }
+  const actions=organicActions(tool,{
+   shape:()=>specs.shape,panel:()=>panel(true),review,
+   change(fn,reframe){operation(s=>{const next=fn(s,sel);if(next!==undefined)sel=next;},reframe);},
+   adjust(k,fn){
+    remember(snapshot(),'detail.'+k+'.'+keyOf(sel));
+    fn(specs.shape,sel);sync();schedule(135);draft();
+   }
+  });
+  function stopBrush(){
+   if(!tool.brush)return;
+   paint.cancel();paint.hide();
+   if(tool.brush==='bridge'){
+    if(tool.body&&last?.outputs)view.show(last.outputs,true);
+    tool.firstHit=null;sculpt.disabled=apply.disabled=!ready;
+   }
+   tool.brush='';guides=!['surface','print'].includes(tool.panel);
+   panel(true);sync();review();
+  }
+  function startBrush(brush){
+   if(mode!=='shape')return;
+   stopSurface();drawing=false;
+   const toggle=tool.brush===brush;
+   stopBrush();
+   if(toggle){message('表面の操作を終了しました。');return;}
+   if(brush==='bridge'){
+    if(!ready||!activeMesh()){message('プレビューの計算が終わってから選択してください。',true);return;}
+    if(tool.body){
+     const targets=[tool.body,tool.otherBody].filter(Boolean).map(id=>({geometry:api.meshes.get(id)?.geometry}));
+     if(targets.some(m=>!m.geometry)){message('部品を選び直してください。',true);return;}
+     view.show(targets,true);
+    }
+    sculpt.disabled=apply.disabled=true;
+   }else{
+    tool.panel='surface';el('.og-edit').scrollTop=0;
+    if(brush==='ridge'||brush==='groove'){
+     if(tool.radius===8)tool.radius=3;
+    }else if(brush==='grab'&&tool.radius===3)tool.radius=8;
+   }
+   recallSettings(specs.shape,tool,brush);
+   tool.brush=brush;guides=false;tool.group=[];tool.multi=false;
+   panel(true);sync();review();message(surfaceHint(tool));
+  }
+  function pickSurface(hit){
+   const bridge=tool.brush==='bridge';
+   if(bridge){
+    if(!tool.firstHit){
+     tool.firstHit=hit;view.highlight({points:[hit.point]});panel(true);sync();message(surfaceHint(tool));return;
+    }
+    if(tool.body&&tool.otherBody&&hit.index===tool.firstHit.index){message('もう一方の部品の面を選んでください。',true);return;}
+   }
+   operation(s=>{
+    const h=surfacePick(s,tool,hit);
+    if(h){sel=h;tool.firstHit=null;tool.brush='';tool.body='';tool.otherBody='';}
+   },bridge);
+  }
   function extra(action){
    const s=specs.shape,p=currentRow(s,sel);
+   if(action==='load'||action==='useBody')tool.pads=null;
    if(action==='refine'&&mode==='shape')return operation(o=>{useWidths(o);o.detail='fine';});
    if(action==='compare'){
     tool.compare=!tool.compare;
     frozen=tool.compare?previous||activeMesh():null;view.previous(frozen);panel();return;
    }
+   if(action==='stopBrush'){stopBrush();message('表面の操作を終了しました。');return;}
+   if(tool.brush==='bridge')stopBrush();
+   if(actions.action(action))return;
    if(action==='sprout'){
     if(tool.grow)return stopSurface();
     if(!activeMesh()&&!tool.body){message('プレビューの計算が終わってから選択してください。',true);return;}
@@ -326,7 +399,10 @@ export function createOrganicTool(api){
    if(k==='carry'){tool.carry=v;return;}
    if(k==='nodes')return;
    if(k==='track'){
-    sel=v==='points'&&s.equations?null:{kind:v,i:rowsOf(s,v).length-1};
+    if(!v)return;
+    const lastIndex=(rowsOf(s,v)?.length||1)-1;
+    sel=v==='points'&&s.equations?null:{kind:v,i:tool.panel==='line'?Math.floor(lastIndex/2):lastIndex};
+    if(tool.panel==='line')guides=true;
     tool.group=[];panel(true);sync();return;
    }
    if(['startWidth','endWidth','belly'].includes(k)){
@@ -335,9 +411,10 @@ export function createOrganicTool(api){
    if(k==='plane'){el('[data-normal]').hidden=+v!==-1;return;}
    if(k==='name'||k==='floor'||k==='offset'||k.startsWith('normal'))return;
    if(k==='file'){tool.file=+v;tool.confirm=false;panel(true);return;}
-   if(k==='body'){tool.body=v;panel(true);return;}
+   if(k==='body'){tool.body=v;tool.otherBody='';panel(true);return;}
    if(k==='inspect'){tool.inspect=v;panel(true);review();return;}
    const output=el('[data-out="'+k+'"]');if(output)output.textContent=v+output.dataset.unit;
+   if(actions.option(k,v))return;
    if(['wall','angle','diameter','length','from','to','soft'].includes(k)){
     tool[k]=+v;if(k==='wall'||k==='angle')review();return;
    }
@@ -355,7 +432,7 @@ export function createOrganicTool(api){
    sync();schedule(180);draft();
   }
 
-  function state(){return {s:mode==='shape'?specs.shape:null,sel,draw:drawing,guides,busy,tool,grow:tool.grow};}
+  function state(){return {s:mode==='shape'?specs.shape:null,sel,draw:drawing,guides:guides&&!tool.brush,busy,tool,grow:tool.grow,ready,base:activeMesh()};}
   function snapshot(){return {s:structuredClone(specs.shape),sel:sel&&{...sel}};}
   function remember(prev,key=''){
    const stamp=performance.now();
@@ -366,7 +443,9 @@ export function createOrganicTool(api){
    redo.length=0;groupKey=key;groupTime=stamp;
   }
   function restore(prev){
-   specs.shape=prev.s;sel=prev.sel;drawing=false;tool.group=[];tool.grow=false;guides=tool.panel!=='print';
+   specs.shape=prev.s;sel=prev.sel;drawing=false;tool.group=[];tool.grow=false;tool.pads=null;
+   recallSettings(specs.shape,tool,tool.brush);
+   guides=!tool.brush&&!['surface','print'].includes(tool.panel);
    groupKey='';render(false);
   }
   function step(back){
@@ -376,24 +455,32 @@ export function createOrganicTool(api){
   }
   function operation(change,reframe=false,keepGroup=false){
    const prev=snapshot();
-   try{change(specs.shape);if(!keepGroup)tool.group=[];remember(prev);drawing=false;if(tool.panel!=='print')guides=true;render(reframe);}
-   catch(e){specs.shape=prev.s;sel=prev.sel;sync();message(e.message,true);}
+   try{
+    change(specs.shape);
+    if(!keepGroup)tool.group=[];
+    remember(prev);drawing=false;
+    if(!tool.brush&&tool.panel!=='print')guides=true;
+    render(reframe);return true;
+   }catch(e){specs.shape=prev.s;sel=prev.sel;panel(true);sync();message(e.message,true);return false;}
   }
   function sync(){
    const s=specs.shape;
    const shape=mode==='shape';
    const bar=el('.og-direct');
-   bar.hidden=!shape;el('[data-extra="compare"]').hidden=!shape;
+   el('.og-quick').hidden=bar.hidden=!shape;
+   for(const b of all('[data-brush]'))b.setAttribute('aria-pressed',String(b.dataset.brush===tool.brush));el('[data-extra="compare"]').hidden=!shape;
    const tip=el('.og-instruction');
    tip.textContent=!shape?'余白をドラッグで回転 ・ ホイールでズーム':
-    tool.grow?'面をクリックして追加 ・ Esc で中止':
+    tool.brush?surfaceHint(tool):tool.grow?'面をクリックして追加 ・ Esc で中止':
     drawing&&tool.ink==='drawBranch'?'オレンジの点から枝を描く ・ Esc で中止':
     drawing&&tool.ink!=='new'?(tool.ink==='append'?'端から描き足す ・ Esc で中止':'始点から終点まで描き直す ・ Esc で中止'):
     drawing?(s.symmetric?'中央の紫線から片側へ描く ・ Esc で取消':'ドラッグで中心線を描き直す ・ Esc で取消'):
     !guides||s.equations?'余白をドラッグで回転 ・ ホイールでズーム':
     '点をドラッグで移動 ・ 輪かホイールで太さを変更 ・ 線をダブルクリックで点を追加';
+   if(shape&&!tool.brush&&!drawing&&!tool.grow&&tool.panel==='outlines')tip.textContent='正面・右面を描き、下のボタンで輪郭を反映';
+   else if(shape&&!tool.brush&&!drawing&&!tool.grow&&!sel)tip.textContent='下の4つのボタンで直接編集 ・ 余白で回転';
    if(shape){
-    for(const [a,v] of [['edit',guides&&!drawing&&!s.equations],['sketch',drawing],['guides',guides]]){
+    for(const [a,v] of [['edit',guides&&!drawing&&!s.equations&&!tool.brush],['sketch',drawing],['guides',guides&&!tool.brush]]){
      const b=el('[data-direct="'+a+'"]');b.setAttribute('aria-pressed',String(v));
      b.disabled=!!s.equations&&a!=='sketch';
     }
@@ -433,7 +520,7 @@ export function createOrganicTool(api){
    panel();handles.sync();
   }
   function draft(){
-   if(mode!=='shape'||raf)return;
+   if(mode!=='shape'||raf||tool.brush==='bridge')return;
    raf=requestAnimationFrame(()=>{
     raf=0;
     if(mode!=='shape'||!d.open||busy)return;
@@ -462,6 +549,8 @@ export function createOrganicTool(api){
    }else{sel=h;if(!multiple)tool.group=[];}
    guides=true;sync();
   }
+  const paint=paintInput(view,{state,pick:pickSurface,note:message,commit:stroke=>operation(s=>commitPaint(s,stroke))});
+  const pads=bindOutlinePads(d,tool,message);
   const handles=editCanvas(view,{
    state,
    begin(h,multi){pending=snapshot();pendingMesh=activeMesh();if(h)pick(h,multi);},
@@ -496,7 +585,11 @@ export function createOrganicTool(api){
    if(handles.dragging()||mode!=='shape')return;
    const s=specs.shape;
    stopSurface();
-   if(action==='undo'||action==='redo')return step(action==='undo');
+   if(action==='undo'||action==='redo'){
+    if(tool.brush==='bridge')stopBrush();
+    return step(action==='undo');
+   }
+   stopBrush();
    if(action==='edit'||action==='guides'||action==='sketch'){
     drawing=action==='sketch'&&!drawing;
     guides=action==='guides'?!guides:true;
@@ -506,7 +599,15 @@ export function createOrganicTool(api){
    if(action==='erase')return operation(s=>{sel=erase(s,sel);});
    if(action==='blob')return operation(s=>{sel=addBlob(s,sel);});
    if(action==='add')return operation(s=>{
-    if(isBranch(sel?.kind)){sel=extend(s,false,sel.kind);return;}
+    if(isBranch(sel?.kind)){
+     const pts=rowsOf(s,sel.kind),end=pts.length-1;
+     if(anchored(s,{kind:sel.kind,i:end})||sel.i>0&&sel.i<end){
+      const index=Math.min(sel.i,end-1);
+      const p=pts[index].map((v,j)=>(v+pts[index+1][j])/2);
+      sel=insertAt(s,index+1,p,sel.kind);
+     }else sel=extend(s,false,sel.kind);
+     return;
+    }
     if(sel?.kind==='points'&&sel.i>0&&sel.i<s.points.length-1){
      const path=organicProfile(s).path;
      const v=path[Math.round((sel.i+.5)*(path.length-1)/(s.points.length-1))];
@@ -525,12 +626,12 @@ export function createOrganicTool(api){
   }
   function close(){
    if(active!==d)return;
-   active=null;window.removeEventListener('keydown',keys,true);cancel();handles.dispose();view.dispose();d.close();d.remove();
+   active=null;window.removeEventListener('keydown',keys,true);cancel();paint.dispose();pads.cancel();handles.dispose();view.dispose();d.close();d.remove();
   }
   function message(text,error=false){status.dataset.error=String(error);status.textContent=text;}
   function lock(value){
-   busy=value;el('.og-direct').inert=value;el('.og-fields').inert=value;el('.og-tabs').inert=value;
-   el('[data-action="refresh"]').disabled=value;sculpt.disabled=apply.disabled=value||!ready||tool.grow;
+   busy=value;el('.og-quick').inert=el('.og-direct').inert=value;el('.og-fields').inert=value;el('.og-tabs').inert=value;
+   el('[data-action="refresh"]').disabled=value;sculpt.disabled=apply.disabled=value||!ready||tool.grow||tool.brush==='bridge';
   }
   function showRow(i){
    if(!last?.rows?.length)return;
@@ -543,10 +644,12 @@ export function createOrganicTool(api){
    const outputs=mode==='audit'?s.targets.map(id=>({id,geometry:api.meshes.get(id)?.geometry})).filter(o=>o.geometry):data.outputs;
    view.show(outputs,reset);reset=false;last=data;
    report.innerHTML=results(mode,s,data,lookup);showRow(row);
-   legend.textContent=data.info?.pitch?'格子間隔 約 '+fmt(data.info.pitch)+' mm  ・  '+data.info.faces+' 三角面':
+   legend.textContent=data.info?.direct?'元の部品の表面 ・ '+data.info.faces+' 三角面':data.info?.pitch?'格子間隔 約 '+fmt(data.info.pitch)+' mm  ・  '+data.info.faces+' 三角面':
     mode==='probe'?'支持面と棒の接触位置':mode==='audit'?'選択中の '+s.targets.length+' 部品':outputs.length+' 個のソリッド';
    ready=s.type==='organic';review();
    if(s.joint&&!ready)return;
+   if(data.info?.finish?.unchanged){message('変化がない表面操作があります。保護範囲や半径を確認してください。');return;}
+   if(data.info?.finish?.limited){message('部分的な細分化を面数の上限まで行いました。');return;}
    const thin=mode==='shape'&&fineFeature(s,data.info?.pitch);
    if(thin){
     message(thin.target+'（幅 '+fmt(thin.width)+' mm）は格子2つ分未満です。形が欠ける場合は'+
@@ -568,7 +671,7 @@ export function createOrganicTool(api){
    if(plan.changes)applyWidths(spec,plan.kind,plan.diameters);
   }
   async function run(commit,thenSculpt=false){
-   if(busy||!d.open||commit&&(!ready||tool.grow))return;
+   if(busy||!d.open||commit&&(!ready||tool.grow||tool.brush==='bridge'))return;
    cancel();
    const rev=revision,controller=job=new AbortController();
    const isCurrent=()=>d.open&&rev===revision&&!controller.signal.aborted;
@@ -618,7 +721,8 @@ export function createOrganicTool(api){
    sculpt.hidden=!['shape','merge'].includes(mode)||!!specs[mode].joint;
    apply.hidden=specs[mode].type!=='organic';apply.textContent=editing?'更新':specs[mode].joint?'分割して作成':'作成';
    if(reframe){el('.og-edit').scrollTop=0;reset=true;row=0;view.show([]);}
-   schedule(mode==='shape'?35:0);if(mode==='shape')draft();
+   schedule(mode==='shape'?35:0);
+   if(mode==='shape'&&(reframe||!tool.brush||tool.brush==='cut'))draft();
   }
   d.addEventListener('toggle',event=>{
    if(event.target.matches('.og-values')&&event.target.isConnected&&!specs.shape.equations)expanded=event.target.open;
@@ -630,6 +734,7 @@ export function createOrganicTool(api){
   d.addEventListener('input',event=>{
    if(busy)return;
    const t=event.target,s=specs[mode],{key,body,adjust}=t.dataset;
+   if(tool.brush==='bridge'&&['otherBody','body'].includes(t.dataset.opt))stopBrush();
    if(t.dataset.opt)return optionChange(t);
    if(t.hasAttribute('data-mirror'))return operation(o=>symmetry(o,sel,t.checked));
    if(!key&&!body&&!adjust)return;
@@ -669,8 +774,9 @@ export function createOrganicTool(api){
    const {action,tab,frame,show,preset,add,remove,clear,direct:cmd}=button.dataset,s=specs[mode];
    if(action==='close')return close();
    if(unavailable())return;
+   if(button.dataset.brush)return startBrush(button.dataset.brush);
    if(button.dataset.panel){
-    stopSurface();drawing=false;tool.panel=button.dataset.panel;guides=tool.panel!=='print';tool.confirm=false;tool.multi=false;tool.group=[];
+    stopBrush();stopSurface();drawing=false;tool.panel=button.dataset.panel;guides=!['surface','print'].includes(tool.panel);tool.confirm=false;tool.multi=false;tool.group=[];
     el('.og-edit').scrollTop=0;panel(true);sync();review();return;
    }
    if(button.dataset.extra)return extra(button.dataset.extra);
@@ -680,10 +786,10 @@ export function createOrganicTool(api){
    if(action==='refresh')return schedule(0);
    if(action==='boss'){close();api.openBoss();return;}
    if(show!=null)return showRow(Number(show));
-   if(tab){stopSurface();mode=tab;drawing=false;render();return;}
+   if(tab){stopBrush();stopSurface();mode=tab;drawing=false;render();return;}
    if(preset)return operation(()=>{
     specs.shape={...organicPreset(preset),detail:s.detail,targets:s.targets,keep:s.keep};
-    sel=firstHandle(specs.shape);expanded=false;
+    sel=firstHandle(specs.shape);tool.pads=null;expanded=false;
    },true);
    if(add)return operation(()=>{sel=extend(s);});
    if(remove)return operation(()=>{
@@ -691,14 +797,19 @@ export function createOrganicTool(api){
    });
    if(clear)return operation(()=>{
     if(!s.blobs.length)throw Error('楕円体を追加してから中心線を消してください。');
-    if(s.branches?.some(b=>b.anchor?.kind==='points')||s.locks?.some(k=>k.startsWith('points.')))throw Error('枝か固定点が残っています。');
-    s.points=[];sel=firstHandle(s);
+    if(s.branches?.some(b=>b.anchor?.kind==='points'||b.endAnchor?.kind==='points')||s.locks?.some(k=>k.startsWith('points.')))throw Error('枝か固定点が残っています。');
+    s.points=[];if(s.pointSections)for(const name of Object.keys(s.pointSections))if(name.startsWith('points.'))delete s.pointSections[name];sel=firstHandle(s);
    });
   });
-  function unavailable(){return busy||handles.dragging();}
+  function unavailable(){return busy||handles.dragging()||paint.dragging()||pads.dragging();}
   function keys(event){
    if(!d.open||mode!=='shape'||event.isComposing)return;
    const k=event.key.toLowerCase();
+   if(k==='escape'&&(tool.brush||pads.dragging())){
+    event.stopImmediatePropagation();event.preventDefault();
+    if(pads.dragging())pads.cancel();else if(paint.dragging())paint.cancel();else{stopBrush();message('表面の操作を終了しました。');}
+    return;
+   }
    if(k==='escape'&&(drawing||handles.dragging()||tool.grow)){
     stopSurface();
     event.stopImmediatePropagation();event.preventDefault();
@@ -707,7 +818,7 @@ export function createOrganicTool(api){
    if(event.target.closest('input:not([type=range]),select,textarea'))return;
    if((event.ctrlKey||event.metaKey)&&['z','y'].includes(k)){
     event.preventDefault();event.stopImmediatePropagation();
-    if(!unavailable())step(k==='z'&&!event.shiftKey);
+    if(!unavailable())direct(k==='z'&&!event.shiftKey?'undo':'redo');
    }
    if(!event.repeat&&['delete','backspace'].includes(k)){
     event.preventDefault();event.stopImmediatePropagation();if(!unavailable()&&guides&&!drawing)direct('erase');

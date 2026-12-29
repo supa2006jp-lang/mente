@@ -18,7 +18,7 @@ const places={
  layerRisk:'preview =6方向を比較 here =この向きで印刷配置を確認',
  insertPocket:'=封入物 =底厚 =空洞を確認 here',
  pathCheck:'=スライス済み3MF =対象プレート =次の候補|here =部分補強をプレビュー|here',
- organic:'organic-tool|here preview preview =太さ =線と枝 =作成',
+ organic:'preview =変形 =線と枝 =表面 =伸ばす =作成',
  sketchProjection:'projection-target projection-edge|projection-face projection-apply',
  selectionScope:'selection-thin|selection-scope-lock|selection-assist-open selection-lasso|selection-box-mode|selection-assist-open selection-more|selection-assist-open selection-more|selection-assist-open selection-run|selection-step|selection-more|selection-assist-open selection-groups|selection-assist-open',
  selectionAssist:'scene scene selection-through|selection-assist-open|scene [data-related=outer]|[data-related=equal-size]|solid-actions|scene [data-related=start-path]|solid-actions|scene undo-selection|selection-assist-open|scene',

@@ -7,7 +7,10 @@ const xyz=p=>new Vector3(...p);
 const distance=(a,b)=>xyz(a).distanceTo(xyz(b));
 const fmt=v=>Math.round(v*100)/100;
 export function initialize(){
- return {panel:'base',snap:0,carry:false,soft:0,axis:false,group:[],multi:false,ink:'new',compare:false,inspect:'none',angle:45,wall:1.2,from:0,to:2,diameter:9,length:23,body:'',file:0};
+ return {brush:'',radius:8,power:65,autoDetail:true,edge:.8,pullMode:'screen',
+  guardKind:'ball',guardRadius:6,guardAxis:'auto',guardIndex:0,cut:[9,8,6],roundCut:1,cutIndex:0,
+  poseAxis:'Y',poseAngle:30,poseSide:'tip',carryBlobs:true,copyAxis:'Z',copyAngle:35,
+  panel:'base',snap:0,carry:false,soft:0,axis:false,group:[],multi:false,ink:'new',compare:false,inspect:'none',angle:45,wall:1.2,from:0,to:2,diameter:9,length:23,body:'',file:0};
 }
 export function selection(tool,h){
  const all=[h,...tool.group].filter(Boolean);
@@ -108,11 +111,14 @@ export function readings(s,h){
 function validateNew(s){
  organicProfile(s);bindRoots(s);
 }
+export function clearDetails(s){
+ for(const key of ['pointSections','outlines','surface','cuts','guards','direct'])delete s[key];
+}
 export function redraw(s,trace,tool,h){
  const kind=h&&isBranch(h.kind)?h.kind:'points';
  const a=rowsOf(s,kind);
  if(tool.ink==='new'){
-  delete s.equations;s.points=trace;s.blobs=[];s.branches=[];s.locks=[];
+  clearDetails(s);delete s.equations;s.points=trace;s.blobs=[];s.branches=[];s.locks=[];
   delete s.joint;delete s.floorZ;
   return {kind:'points',i:trace.length-1};
  }
@@ -135,6 +141,7 @@ export function redraw(s,trace,tool,h){
  const end=tool.ink==='patch'?Math.max(tool.from,tool.to):start;
  if(!a[start]||!a[end]||tool.ink==='patch'&&start===end)throw Error('描き直す区間の始点と終点を選んでください。');
  if(start===0&&end===0&&anchored(s,{kind,i:0}))throw Error('枝の根元からは描き足せません。先端から伸ばしてください。');
+ if(start===end&&anchored(s,{kind,i:end}))throw Error('接続した端からは描き足せません。接続を解除してください。');
  if(tool.ink==='patch'&&paired&&start<(a.length-1)/2&&end>(a.length-1)/2)throw Error('対称面をまたぐ描き直しは左右対称を一度オフにしてください。');
  const mate=paired&&a.some(p=>!onAxis(s,p));
  const out=[];
@@ -176,7 +183,7 @@ export function branch(s,tool,point,normal,anchor=null,external=''){
  const make=(d,size)=>[...root.clone().addScaledVector(v,d).toArray().map(rounded),rounded(size)];
  const pts=[make(anchor?0:-r*.18,r),make(l*.4,r*.92),make(l,r*.62)];
  if(external){
-  delete s.equations;delete s.floorZ;delete s.joint;delete s.section;
+  clearDetails(s);delete s.equations;delete s.floorZ;delete s.joint;delete s.section;
   s.points=pts;s.blobs=[];s.targets=[external];s.locks=['points.0'];s.symmetric=false;
   s.branches=[];s.keep=false;s.autoBlend=true;
   return {kind:'points',i:2};
@@ -191,7 +198,7 @@ export function branch(s,tool,point,normal,anchor=null,external=''){
 }
 export function removeBranch(s,kind){
  if(!isBranch(kind))return;
- if(s.branches.some(b=>b.anchor?.kind===kind))throw Error('子の枝が付いています。先に子の枝を削除してください。');
+ if(s.branches.some(b=>b.anchor?.kind===kind||b.endAnchor?.kind===kind))throw Error('子の枝が付いています。先に子の枝を削除してください。');
  structural(s,()=>s.branches.splice(+kind.slice(6),1));
  return firstHandle(s);
 }
@@ -204,6 +211,8 @@ export function presets(storage){
  }catch{return [];}
 }
 export function template(s){
+ if(s.targets?.length&&!s.points?.length&&!s.equations&&!s.blobs?.length&&!s.outlines)
+  throw Error('既存の部品を使った表面の加工は「作成」後に「名前を付けて保存」で保管できます。');
  const x=structuredClone(s);
  x.type='organic';x.mode='shape';x.targets=[];x.keep=false;delete x.id;
  delete x.joint;

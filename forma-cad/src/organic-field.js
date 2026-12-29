@@ -1,6 +1,8 @@
 import {BufferGeometry,BufferAttribute,Vector3,Ray,DoubleSide} from 'three';
 import {MeshBVH} from 'three-mesh-bvh';
 import {organicProfile} from './organic-profile.js';
+import {finishOrganic} from './organic-finish.js';
+import {indexedSculptMesh} from './sculpt-mesh.js';
 import {inspectSculptSurface} from './sculpt-safety.js';
 
 import {smoothUnion,fieldBounds,sample,contour} from './organic-lattice.js';
@@ -30,10 +32,37 @@ function distanceSource(mesh){
   }
  }};
 }
+// Only procedural shapes without external dependencies share a sampled base.
+// Keep one verified mesh and copy its arrays before returning to callers, so
+// an edit to a CAD source or a transferred preview cannot reuse stale geometry.
+let sampled;
+function baseKey(s){
+ return JSON.stringify([s.points,s.equations,s.blobs,s.branches,s.section,s.pointSections,s.roundness,
+  s.blend,s.autoBlend,s.detail,s.plane,s.symmetric,s.floorZ,s.outlines,s.cuts,s.guards]);
+}
 export function organicSurface(spec,bodyMesh,progress){
  const info=organicProfile(spec),sources=[];
+ const key=!info.targets.length?baseKey(spec):null;
+ if(key&&sampled?.key===key&&spec.surface?.length){
+  const {vertices,triangles,pitch}=sampled;
+  return finishOrganic({vertices:[...vertices],triangles:[...triangles],pitch},spec,info.guards,progress);
+ }
  try{
-  for(const id of info.targets)sources.push(distanceSource(bodyMesh(id)));
+  const direct=info.targets.length===1&&!info.path.length&&!info.ellipsoids.length&&!info.tracks.length&&
+   !info.outlines&&!info.cuts.length&&info.floor==null;
+  for(const id of info.targets){
+   const mesh=bodyMesh(id);
+   if(direct&&mesh.triangles.length<=30000){
+    // Do not resample a stand-alone machined body through the voxel grid.
+    const indexed=indexedSculptMesh({vertices:Array.from(mesh.vertices),triangles:Array.from(mesh.triangles)});
+    const test=inspectSculptSurface(indexed);
+    if(test.ok&&test.checked.shells.length===1){
+     const ready=finishOrganic({...indexed,pitch:0},spec,info.guards,progress);
+     return {...ready,direct:true};
+    }
+   }
+   sources.push(distanceSource(mesh));
+  }
   const {bounds,span:longest}=fieldBounds(info,sources);
   const budget={draft:1500,normal:3500,fine:7400}[info.quality];
   let pitch=longest/27,mesh;
@@ -54,7 +83,8 @@ export function organicSurface(spec,bodyMesh,progress){
    const checked=inspectSculptSurface(mesh);
    if(!checked.ok)continue;
    if(checked.checked.shells.length!==1)throw Error('離れた部分か閉じた空洞があります。部品を重ねて、なじませ幅を調整してください。');
-   return {...mesh,pitch};
+   if(key)sampled={key,vertices:[...mesh.vertices],triangles:[...mesh.triangles],pitch};
+   return finishOrganic({...mesh,pitch},spec,info.guards,progress);
   }
   throw Error('面の接続を維持できません。細かさを変えるか、細い部分を太くしてください。');
  }finally{for(const source of sources)source.dispose();}

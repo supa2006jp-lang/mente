@@ -1,3 +1,4 @@
+import {guardWeight} from './organic-brush.js';
 import {spanField} from './organic-shapes.js';
 // Negative inside. Compact smooth minimum: outside the chosen blend band the
 // other operand makes no contribution. Sample existing solids with a parity
@@ -10,15 +11,17 @@ export const measures=([x,y,z,a,b=a,c=a])=>[[x-a/2,y-b/2,z-c/2],[x+a/2,y+b/2,z+c
 export function unionBounds(boxes){
  return [0,1].map(j=>[0,1,2].map(i=>(j?Math.max:Math.min)(...boxes.map(b=>b[j][i]))));
 }
+const spanBounds=(p,pr)=>measures(pr?.local?[p[0],p[1],p[2],p[3]*1.19]:p);
 export function fieldBounds(info,sources=[]){
  const {path,tracks=[],ellipsoids,blobFrames,blend}=info;
- const boxes=path.map(measures);
- for(const track of tracks)for(const p of track.path)boxes.push(measures(p));
+ const boxes=path.map(p=>spanBounds(p,info.profile));
+ if(info.outlines)boxes.push(info.outlines.bounds);
+ for(const track of tracks)for(const p of track.path)boxes.push(spanBounds(p,track.profile));
  for(const [i,p] of ellipsoids.entries())boxes.push(measures(blobFrames?.[i]?[...p.slice(0,3),Math.max(...p.slice(3))]:p));
  const raw=unionBounds(boxes.concat(sources.map(s=>s.bounds)));
  const span=Math.max(...raw[1].map((n,j)=>n-raw[0][j]));
  if(info.floor!=null&&info.floor>=raw[1][2])throw Error('底面が形の上端以上です。Zを下げてください。');
- const extra=Math.max(ellipsoids.length+sources.length+Number(!!path.length)>1?blend:0,...tracks.map(t=>t.k),sources.length?info.sourceBlend||0:0);
+ const extra=Math.max(ellipsoids.length+sources.length+Number(!!path.length)+Number(!!info.outlines)>1?blend:0,...tracks.map(t=>t.k),sources.length?info.sourceBlend||0:0);
  if(extra>span*.6)throw Error('なじませ幅が部品に対して大きすぎます。');
  return {span,extra,bounds:raw.map((row,j)=>row.map(x=>x+(j?extra:-extra)))};
 }
@@ -31,7 +34,7 @@ export function sample(info,bounds,sources,h,phase=0){
  if(!Number.isSafeInteger(n)||n>1_400_000)throw Error('形状に対して計算範囲が広すぎます。部品の距離を縮めてください。');
  const values=new Float32Array(n).fill(band);
  let field=values;
- function paint([lo,hi],func,mix){
+ function paint([lo,hi],func,mix,difference){
   const a=lo.map((v,i)=>Math.max(0,Math.floor((v-band-origin[i])/h)));
   const b=hi.map((v,i)=>Math.min(size[i]-1,Math.ceil((v+band-origin[i])/h)));
   for(let z=a[2];z<=b[2];z++)for(let y=a[1];y<=b[1];y++){
@@ -39,17 +42,18 @@ export function sample(info,bounds,sources,h,phase=0){
    let off=z*slab+y*nx+a[0];
    for(let x=a[0];x<=b[0];x++,off++){
     const d=func(origin[0]+x*h,Y,Z);
-    field[off]=mix?smoothUnion(field[off],d,k):Math.min(field[off],d);
+    field[off]=difference?-smoothUnion(-field[off],d,difference.blend):mix?smoothUnion(field[off],d,k):Math.min(field[off],d);
    }
   }
  }
  function sweep(rows,profile){
   for(let i=1;i<rows.length;i++){
    const a=rows[i-1],b=rows[i];
-   paint(unionBounds([measures(a),measures(b)]),spanField(a,b,profile,i),false);
+   paint(unionBounds([spanBounds(a,profile),spanBounds(b,profile)]),spanField(a,b,profile,i),false);
   }
  }
  sweep(path,info.profile);
+ if(info.outlines)paint(info.outlines.bounds,info.outlines.field,true);
  for(const [index,blob] of ellipsoids.entries()){
   const axes=info.blobFrames?.[index];
   const dot=(v,x,y,z)=>v[0]*x+v[1]*y+v[2]*z;
@@ -61,17 +65,32 @@ export function sample(info,bounds,sources,h,phase=0){
    return (Math.sqrt(u*u+v*v+w*w)-1)*Math.min(a,b,c);
   },true);
  }
- for(const source of sources)for(let z=0;z<nz;z++)for(let y=0;y<ny;y++)
-  source.scan(origin[0],origin[1]+y*h,origin[2]+z*h,h,nx,values,z*slab+y*nx,info.sourceBlend??k,band);
+ const protection=info.guards?.length>0;
+ let reference;
+ for(const source of sources){
+  const save=protection&&sources.length===1;
+  if(save)reference=new Float32Array(n).fill(band);
+  for(let z=0;z<nz;z++)for(let y=0;y<ny;y++)
+   source.scan(origin[0],origin[1]+y*h,origin[2]+z*h,h,nx,save?reference:values,z*slab+y*nx,save?0:info.sourceBlend??k,band);
+  if(save)for(let i=0;i<n;i++)if(reference[i]<band)values[i]=smoothUnion(values[i],reference[i],info.sourceBlend??k);
+ }
  // Blend each complete branch only once so adding samples cannot inflate it.
  if(tracks.length)field=new Float32Array(n);
  for(const branch of tracks){
   field.fill(band);sweep(branch.path,branch.profile);
   for(let i=0;i<n;i++)if(field[i]<band)values[i]=smoothUnion(values[i],field[i],branch.k);
  }
+ field=values;
+ if(protection&&!reference&&info.cuts?.length)reference=values.slice();
+ for(const cut of info.cuts||[])paint(cut.bounds,cut.distance,false,cut);
  if(floor!=null)for(let z=0,i=0;z<nz;z++){
   const d=floor-(origin[2]+z*h);
   for(const end=i+slab;i<end;i++)values[i]=Math.max(values[i],d);
+ }
+ if(reference)for(let z=0,i=0;z<nz;z++)for(let y=0;y<ny;y++)for(let x=0;x<nx;x++,i++){
+  if(values[i]===reference[i])continue;
+  const w=guardWeight(info.guards,origin[0]+x*h,origin[1]+y*h,origin[2]+z*h);
+  if(w)values[i]=values[i]*(1-w)+reference[i]*w;
  }
  return {values,size,origin,h,floor};
 }
@@ -116,13 +135,13 @@ export function contour({values:v,size:[nx,ny,nz],origin,h,floor}){
 // During a gesture use the same field as the final shape with a small, bounded grid.
 // Existing BREP operands are evaluated by the worker when the gesture ends.
 export function draftMesh(info){
- if(!info.path.length&&!info.ellipsoids.length)return null;
+ if(!info.path.length&&!info.ellipsoids.length&&!info.outlines)return null;
  const {bounds,span,extra}=fieldBounds(info);
  const reduce=t=>{
   const n=t.path.length;
   if(n<=42)return t;
   const take=rows=>Array.from({length:42},(_,i)=>rows[Math.round((n-1)*i/41)]);
-  return {...t,path:take(t.path),profile:t.profile&&{...t.profile,frames:take(t.profile.frames)}};
+  return {...t,path:take(t.path),profile:t.profile&&{...t.profile,frames:take(t.profile.frames),local:t.profile.local&&take(t.profile.local)}};
  };
  const draft={...reduce(info),tracks:info.tracks?.map(reduce)};
  const data=contour(sample(draft,bounds,[],(span+extra*2)/34));

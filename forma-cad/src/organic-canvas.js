@@ -1,5 +1,5 @@
 import {snapHandle} from './organic-track.js';
-import {side,planeOf,onPlane,axes} from './organic-shapes.js';
+import {side,planeOf,onPlane,axes,mirrorRow} from './organic-shapes.js';
 import {keyOf,kinds,fixed,rowsOf,isBranch,anchored} from './organic-edit.js';
 import {Vector3} from 'three';
 import {pathSamples} from './organic-profile.js';
@@ -64,7 +64,7 @@ export function editCanvas(view,api){
   const w=canvas.clientWidth,h=canvas.clientHeight,px=scale();
   if(!w||!h||!Number.isFinite(px))return;
   const content=[];
-  if(s.symmetric){
+  if(s.symmetric||s.branches?.some(b=>b.mirror)){
    const axis=new Vector3(...planeOf(s).n).cross(camera.getWorldDirection(new Vector3()));
    if(axis.lengthSq()>.00001){
     const o=new Vector3(...onPlane(s,controls.target.toArray()));
@@ -87,12 +87,17 @@ export function editCanvas(view,api){
     try{rows=isBranch(kind)?pathSamples({points:rowsOf(s,kind),roundness:s.roundness}):pathRows(s);}catch{continue;}
     if(!rows.length)continue;
     const samples=rows.map(screen),path=route(samples);
+    if(isBranch(kind)&&(s.branches[+kind.slice(6)].mirror??s.symmetric)){
+     const line=route(rows.map(p=>screen(mirrorRow(s,p))));
+     content.push('<polyline points="'+line+'" fill="none" stroke="#8763b4" stroke-width="2" stroke-dasharray="3 4" data-linked=""/>');
+    }
     spans.push({kind,rows,samples});
     content.push('<polyline points="'+path+'" fill="none" stroke="#fff" stroke-width="3.6" opacity=".93"/>',
      '<polyline points="'+path+'" fill="none" stroke="#14474d" stroke-width="1.8" stroke-dasharray="5 4" data-centerline=""/>');
    }
    for(const kind of kinds(s))rowsOf(s,kind).forEach((row,i)=>{
-    if(good(row)&&!anchored(s,{kind,i}))handles.push({kind,i,p:screen(row),row});
+    const link=anchored(s,{kind,i});
+    if(good(row)&&(!link||link.offset))handles.push({kind,i,p:screen(row),row});
    });
    const a=handles.find(h=>same(sel,h));
    if(a&&!fixed(s,a)){

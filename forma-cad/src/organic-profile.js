@@ -1,4 +1,6 @@
-import {planeOf,profileFrames,mirrorSweep,mirroredBlobFrames,onAxis} from './organic-shapes.js';
+import {branchFrames,planeOf,profileFrames,localSections,mirrorSweep,mirroredBlobFrames,onAxis} from './organic-shapes.js';
+import {readGuards,readGestures} from './organic-brush.js';
+import {outlineField,readCuts} from './organic-outlines.js';
 import {CatmullRomCurve3,Vector3} from 'three';
 import {evaluateDimensionExpression,normalizeDimensionExpression} from './dimension-expression.js';
 
@@ -106,32 +108,45 @@ export function organicProfile(spec){
  const targets=spec.targets??[];
  if(!Array.isArray(targets)||targets.length>10||new Set(targets).size!==targets.length||targets.some(x=>typeof x!=='string'||!x))throw Error('異なる部品を10個以内で選んでください。');
  if(spec.mode==='merge'&&targets.length<2)throw Error('滑らかにつなぐ部品を2個以上選んでください。');
+ const outlines=outlineField(spec.outlines),cuts=readCuts(spec.cuts),guards=readGuards(spec.guards);
+ readGestures(spec.surface);
+ if(spec.pointSections!=null){
+  if(typeof spec.pointSections!=='object'||Array.isArray(spec.pointSections))throw Error('個別断面の設定を確認してください。');
+  for(const key of Object.keys(spec.pointSections)){
+   const m=/^(points|branch[0-7])\.(0|[1-9]\d?)$/.exec(key);
+   const rows=m&&(m[1]==='points'?spec.points:spec.branches?.[+m[1].slice(6)]?.points);
+   if(!rows?.[m?.[2]])throw Error('個別断面を指定する点がありません。');
+  }
+ }
  const path=pathSamples(spec),ellipsoids=blobs.map(row=>control(row,6));
- if(!path.length&&!blobs.length&&targets.length<2)throw Error('中心線か楕円体を追加してください。');
+ if(!path.length&&!blobs.length&&!spec.outlines&&!targets.length)throw Error('中心線か楕円体を追加してください。');
  planeOf(spec);
- const profile=profileFrames(path,spec.section,spec);
+ const profile=profileFrames(path,spec.section,spec,localSections(spec,'points',spec.points));
  const list=spec.branches??[],tracks=[];
  if(!Array.isArray(list)||list.length>8)throw Error('枝は8本までです。');
  const resolved=[];
- for(const branch of list){
+ for(const [index,branch] of list.entries()){
   if(!Array.isArray(branch?.points)||branch.points.length<2)throw Error('枝には2点以上必要です。');
   const pts=branch.points.slice();
-  if(branch.anchor){
+  for(const key of ['anchor','endAnchor'])if(branch[key]){
    // Only older branches may serve as parents, so there are no cycles.
-   const {kind,i}=branch.anchor;
+   const {kind,i}=branch[key];
    const parent=typeof kind==='string'&&/^branch[0-7]$/.test(kind)?resolved[Number(kind.slice(6))]:null;
    const root=kind==='points'?spec.points?.[i]:kind==='blobs'?blobs[i]:parent?.[i];
-   if(!root||!Number.isInteger(i))throw Error('枝の根元を選び直してください。');
-   pts[0]=[...root.slice(0,3),pts[0][3]];
+   if(!root||!Number.isInteger(i))throw Error(key==='anchor'?'枝の根元を選び直してください。':'枝の先端の接続先を選び直してください。');
+   const at=key==='anchor'?0:pts.length-1;
+   const offset=branch[key].offset??[0,0,0];
+   if(!Array.isArray(offset)||offset.length!==3||!offset.every(Number.isFinite))throw Error('枝の接続位置を確認してください。');
+   pts[at]=[...root.slice(0,3).map((x,j)=>x+offset[j]),pts[at][3]];
   }
   resolved.push(pts);
   const rows=pathSamples({points:pts,roundness:spec.roundness});
   const k=spec.autoBlend!==false?Math.min(rows[0][3]*.45,12):blend;
-  const track={path:rows,profile:profileFrames(rows,spec.section),k};
+  const track={path:rows,profile:branchFrames(rows,branch.basis,spec.section,localSections(spec,'branch'+index,pts)),k};
   tracks.push(track);
-  if(spec.symmetric&&pts.some(p=>!onAxis(spec,p)))tracks.push(mirrorSweep(spec,track));
+  if((branch.mirror??spec.symmetric)&&pts.some(p=>!onAxis(spec,p)))tracks.push(mirrorSweep(spec,track));
  }
  const floor=spec.floorZ==null?null:numberIn(spec.floorZ,-10000,10000,'底面の高さ');
  const sourceBlend=spec.autoBlend&&path.length?Math.min(12,path[0][3]*.45):blend;
- return {path,ellipsoids,blend,quality,targets,profile,tracks,floor,sourceBlend,blobFrames:mirroredBlobFrames(spec,ellipsoids)};
+ return {path,ellipsoids,blend,quality,targets,profile,tracks,floor,sourceBlend,outlines,cuts,guards,blobFrames:mirroredBlobFrames(spec,ellipsoids)};
 }

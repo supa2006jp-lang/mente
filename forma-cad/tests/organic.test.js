@@ -157,7 +157,7 @@ test('symmetric ellipsoids keep their aspect and the centre plane',()=>{
 test('find the organic editor by a gesture or shape as well as its name',()=>{
  const organic={name:'有機造形',category:'立体編集'};
  const commands=[{name:'線分',category:'作図'},organic];
- for(const word of ['手描き','線を描く','フリーハンド','しっぽ','制御点 太さ','左右対称 U字','freehand']){
+ for(const word of ['手描き','線を描く','フリーハンド','しっぽ','制御点 太さ','左右対称 U字','freehand','関節で曲げる','表面を伸ばす','2方向','盛り線']){
   assert.deepEqual(searchCommands(commands,word),[organic]);
  }
 });

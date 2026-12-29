@@ -205,4 +205,45 @@ export const organicStyle=String.raw`
  #organic-dialog .og-foot #organic-apply{grid-column:4;min-width:49px}
  #organic-dialog .og-nav button{font-size:11px}
 }
+
+#organic-dialog .og-stage{display:grid;grid-template-rows:minmax(0,1fr) auto;min-height:0;min-width:0}
+#organic-dialog .og-quick{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;background:#f7fafb;border-top:1px solid #d6e3e6;padding:8px 10px}
+#organic-dialog .og-quick button{display:flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;min-width:0;padding:9px 2px;border-radius:9px;color:#1c4c54;font-size:13px;font-weight:650;line-height:1.4}
+#organic-dialog .og-quick svg{flex:none;color:#087c72}
+#organic-dialog button[data-brush][aria-pressed=true],#organic-dialog button[data-extra=buildPads]{color:#fff;background:#086d64;border-color:#086d64}
+#organic-dialog button[data-brush][aria-pressed=true] svg{color:#fff}
+#organic-dialog .og-paint{position:absolute;inset:0;pointer-events:none;z-index:1;display:block;width:100%;height:100%}
+#organic-dialog .og-paint circle{stroke:#006961;stroke-width:1.7px;fill:#23b6a11a;filter:drop-shadow(0 0 1px white)}
+#organic-dialog .og-paint:is([data-mode=groove],[data-mode=cut],[data-mode=deflate]) circle{stroke:#c9531d;fill:#e582251f}
+#organic-dialog .og-paint[data-mode=guard] circle{stroke:#6b48bf;fill:#664bc02c}
+#organic-dialog .og-paint polyline{fill:none;stroke:#ffe7a1;stroke-linecap:round;stroke-width:2px;stroke-linejoin:round}
+#organic-dialog .og-nav{grid-template-columns:repeat(4,minmax(0,1fr));gap:3px;padding:4px;top:0}
+#organic-dialog .og-nav button{padding:6px 1px}
+#organic-dialog .og-pads{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin:14px 0 10px}
+#organic-dialog .og-pads b{font-size:13px;font-weight:600}
+#organic-dialog .og-pads button{width:100%;margin-top:5px;font-size:12px}
+#organic-dialog svg[data-outline]{display:block;width:100%;aspect-ratio:200/232;border:1px solid #bad2d5;border-radius:9px;touch-action:none;cursor:crosshair;user-select:none;background:radial-gradient(circle,#a6c1cc88 1px,transparent 1.2px) center/16px 16px,#f4f9fa}
+#organic-dialog svg[data-outline] polygon{stroke:#12837e;fill:#20a29133;stroke-width:2.2;stroke-linejoin:round}
+#organic-dialog svg[data-outline=side] polygon{stroke:#4067a1;fill:#557aba30}
+#organic-dialog .og-finish:not(:empty){color:#315669;background:#edf4f7;border-radius:7px;margin:5px 0;padding:8px 10px}
+#organic-dialog .og-row>*{min-width:0}
+#organic-dialog .og-more .og-row button{overflow-wrap:anywhere}
+@media(max-width:1020px){
+ #organic-dialog .og-quick{padding:6px 4px;gap:4px}
+ #organic-dialog .og-quick button{font-size:12px;padding:8px 0;gap:4px}
+ #organic-dialog .og-quick svg{width:16px;height:16px}
+}
+@media(max-width:930px) and (min-width:756px),(max-width:441px),(max-height:550px) and (max-width:755px){
+ #organic-dialog .og-quick svg{display:none}
+ #organic-dialog .og-quick button{font-size:clamp(10px,3vw,12px);padding:8px 0}
+ #organic-dialog .og-quick{padding:4px;gap:3px}
+}
+@media(max-width:755px){
+ #organic-dialog .og-body{grid-template-rows:49% minmax(0,1fr)}
+ #organic-dialog .og-nav{top:-1px;padding:2px}
+ #organic-dialog .og-nav button{font-size:12px;padding:5px 0}
+}
+@media(max-height:550px) and (max-width:755px) and (min-width:570px){
+ #organic-dialog .og-body{grid-template-rows:minmax(0,1fr)}
+}
 `;
