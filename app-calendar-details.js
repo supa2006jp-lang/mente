@@ -14,6 +14,11 @@
         return [line && this.getLineLabel(line), equipment].filter(Boolean).join(' ／ ');
     }
 
+    calendarTaskLabel(task, machine) {
+        const owners = this.splitWorkerText(task.workers).join('、');
+        return [this.calendarEquipmentLabel(task, machine), owners && '担当者：' + owners].filter(Boolean).join(' ／ ');
+    }
+
     calendarLineCaption() {
         return !this.calLineFilter || this.calLineFilter === 'all' ? '全ライン' : this.getLineLabel(this.calLineFilter);
     }
@@ -33,7 +38,8 @@
         };
         scheduled.forEach((task, i) => {
             const tag = this.getScheduledTaskOccurrencePeriodDays(task, date) <= 0 ? '単発' : '定期';
-            add('plan', i, tag, task.content || '予定', this.calendarEquipmentLabel(task, machineFor(task)),
+            const info = this.calendarTaskLabel(task, machineFor(task));
+            add('plan', i, tag, task.content || '予定', info,
                 tag + '予定 未完了' + (date < today ? ' 期限切れ' : ''), date < today);
         });
         deliveries.forEach(({ order, remaining, overdue }, i) => {
@@ -200,7 +206,7 @@
             tools.className = 'calendar-agenda-tools';
             tools.innerHTML = `
                 <div class="calendar-agenda-search">
-                    <input type="search" placeholder="設備名・部品名・注文番号・日付・メモなど" aria-label="この月の一覧を検索">
+                    <input type="search" placeholder="担当者・設備名・部品名・注文番号・日付・メモなど" aria-label="この月の一覧を検索">
                     <button type="button" class="calendar-agenda-reset">条件クリア</button>
                 </div>
                 <div class="calendar-agenda-kinds" role="group" aria-label="表示する種類">
@@ -504,44 +510,130 @@
         });
     }
 
-    calendarDrafts() {
-        const key = 'maintenance.day-note.v1:' + JSON.stringify([store.DB_NAME, String(store.data.currentDepartmentId)]);
+    // Both editors use one map. Each draft has its own slot so that saving a
+    // note never clears another date or a newer copy from a different tab.
+    calendarDrafts(departmentId = store.data.currentDepartmentId) {
+        const scope = JSON.stringify([store.DB_NAME, String(departmentId)]);
+        const key = 'maintenance.day-note.v1:' + scope;
         const cache = this._dayMemoDraftCache ??= new Map();
-        if (!cache.has(key)) {
-            const map = new Map();
-            const entry = {key, map, failed:false};
-            cache.set(key, entry);
+        if (cache.has(key)) return cache.get(key);
+        const map = new Map();
+        const entry = { key, map, departmentId, prefix:'maintenance.memo.v2:' + scope + ':',
+            other:new Map(), failed:false, legacy:'maintenance.dashboard.memo.v1:' + scope };
+        cache.set(key,entry);
+        const notes = store.data.deptData?.[departmentId]?.memos || {};
+        const loaded = [];
+        const read = (item,slot,raw) => {
+            const value = item?.value ?? item?.text;
+            if (typeof value !== 'string' || typeof item?.base !== 'string'
+                || typeof item.date !== 'string' || !MaintenanceStore.validOrderDay(item.date)) return;
+            if (value === (notes[item.date] || '')) {
+                if (slot && localStorage.getItem(slot) === raw) localStorage.removeItem(slot);
+                return;
+            }
+            loaded.push({ value, base:item.base, date:item.date, at:Number(item.at) || 0, slot, raw, state:'recovered' });
+        };
+        let available = false;
+        try {
+            const slots = Object.keys(localStorage).filter(s => s.startsWith(entry.prefix));
+            available = true;
+            for (const slot of slots) {
+                const raw = localStorage.getItem(slot);
+                try { read(JSON.parse(raw),slot,raw); } catch { entry.failed = true; }
+            }
+        } catch { entry.failed = true; }
+        for (const name of [key,entry.legacy]) {
             try {
-                const data = JSON.parse(sessionStorage.getItem(key) || '[]');
-                if (Array.isArray(data)) for (const item of data) {
-                    if (typeof item?.base !== 'string' || typeof item.text !== 'string' || typeof item.date !== 'string'
-                        || !MaintenanceStore.validOrderDay(item.date)) continue;
-                    map.set(item.date,item);
+                const saved = JSON.parse(sessionStorage.getItem(name) || '[]');
+                if (Array.isArray(saved)) for (const row of saved) {
+                    if (!row?.durable || !available) read(row);
                 }
-            } catch { entry.failed = true; }
+            } catch { /* The persistent copy remains usable. */ }
         }
-        return cache.get(key);
+        loaded.sort((a,b) => a.at - b.at);
+        for (const item of loaded) {
+            const previous = map.get(item.date);
+            if (previous && previous.value === item.value && previous.base === item.base && !item.slot) continue;
+            if (!item.slot) this.persistMemoSlot(entry,item);
+            if (previous) {
+                if (!entry.other.has(item.date)) entry.other.set(item.date,[]);
+                entry.other.get(item.date).push(previous);
+            }
+            map.set(item.date,item);
+            map.recoveredDate = item.date;
+        }
+        this.mirrorMemoDrafts(entry);
+        return entry;
     }
 
-    writeCalendarDraft(entry, date, text = null, base = '') {
-        const { map, key } = entry;
-        if (text === null) map.delete(date);
-        else map.set(date,{date, text, base});
+    persistMemoSlot(entry, item) {
         try {
-            if (map.size) sessionStorage.setItem(key, JSON.stringify([...map.values()]));
-            else sessionStorage.removeItem(key);
-            entry.failed = false;
-        } catch {
-            entry.failed = true;
-            if (!this._dayMemoUnloadCheck) {
-                this._dayMemoUnloadCheck = event => {
-                    if ([...this._dayMemoDraftCache.values()].some(d => d.failed && d.map.size)) {
-                        event.preventDefault(); event.returnValue = '';
-                    }
-                };
-                window.addEventListener('beforeunload', this._dayMemoUnloadCheck);
+            // If another tab updated or discarded this version, fork rather than replace it.
+            if (!item.slot || localStorage.getItem(item.slot) !== item.raw) {
+                const id = globalThis.crypto?.randomUUID?.() || Date.now() + '-' + Math.random().toString(36).slice(2);
+                item.slot = entry.prefix + item.date + ':' + id;
             }
+            const raw = JSON.stringify({date:item.date, value:item.value, base:item.base, at:item.at});
+            localStorage.setItem(item.slot,raw);
+            item.raw = raw;
+            item.unsaved = false;
+        } catch { item.unsaved = true; }
+    }
+
+    mirrorMemoDrafts(entry) {
+        const all = [...entry.other.values()].flat().concat([...entry.map.values()]);
+        entry.failed = entry.map.unprotected = all.some(item => item.unsaved);
+        try {
+            if (all.length) sessionStorage.setItem(entry.key, JSON.stringify(all.map(item => ({
+                date:item.date, text:item.value, base:item.base, at:item.at, durable:!item.unsaved
+            }))));
+            else sessionStorage.removeItem(entry.key);
+            sessionStorage.removeItem(entry.legacy);
+        } catch { /* The local copy is primary. */ }
+        if (entry.failed && !this._dayMemoUnloadCheck) {
+            this._dayMemoUnloadCheck = event => {
+                if ([...this._dayMemoDraftCache.values()].some(d => d.failed && d.map.size)) {
+                    event.preventDefault(); event.returnValue = '';
+                }
+            };
+            window.addEventListener('beforeunload', this._dayMemoUnloadCheck);
         }
+    }
+
+    writeCalendarDraft(entry, date, text = null, base = '', state = 'recovered') {
+        const old = entry.map.get(date);
+        clearTimeout(old?.timer);
+        if (text === null) {
+            if (!old) return;
+            try {
+                if (old.slot && localStorage.getItem(old.slot) === old.raw) localStorage.removeItem(old.slot);
+            } catch { this.showToast?.('下書きの保存先を確認できません。再起動時に内容を確認してください。','warning'); }
+            entry.map.delete(date);
+            if (entry.map.recoveredDate === date) delete entry.map.recoveredDate;
+            const others = entry.other.get(date);
+            if (others?.length) {
+                entry.map.set(date,others.pop());
+                entry.map.recoveredDate = date;
+                if (!others.length) entry.other.delete(date);
+            }
+        } else {
+            const draft = { date, value:text, base, state, at:Date.now(), slot:old?.slot, raw:old?.raw };
+            this.persistMemoSlot(entry,draft);
+            entry.map.set(date,draft);
+            if (state === 'recovered') entry.map.recoveredDate = date;
+        }
+        this.mirrorMemoDrafts(entry);
+        return entry.map.get(date);
+    }
+
+    rotateMemoDraft(entry, date) {
+        const others = entry.other.get(date);
+        const current = entry.map.get(date);
+        if (!others?.length || !current || current.state !== 'recovered') return;
+        others.unshift(current);
+        entry.map.set(date,others.pop());
+        entry.map.recoveredDate = date;
+        this.mirrorMemoDrafts(entry);
     }
 
     renderCalendarMemoDrafts() {
@@ -560,7 +652,8 @@
         for (const {date} of items) {
             const button = document.createElement('button');
             button.type = 'button';
-            button.textContent = 'メモを再開 ' + date;
+            const other = pending.other.get(date)?.length || 0;
+            button.textContent = 'メモを再開 ' + date + (other ? '（' + (other + 1) + '件）' : '');
             button.onclick = () => {
                 if (pending === this.calendarDrafts()) this.openCalendarMemoEditor(date, null);
             };
@@ -651,15 +744,34 @@
         textarea.value = String(memoValue);
         popover.savedText = textarea.value;
         const drafts = popover.dayDrafts = this.calendarDrafts();
-        const restored = drafts.map.get(dateStr);
-        if (restored && restored.text !== textarea.value) {
-            textarea.value = restored.text;
+        let restored = drafts.map.get(dateStr);
+        while (restored && restored.value === textarea.value && restored.state !== 'saving') {
+            restored = this.writeCalendarDraft(drafts, dateStr);
+        }
+        if (restored?.state === 'pending' || restored?.state === 'error') {
+            clearTimeout(restored.timer);
+            restored.state = 'recovered';
+        }
+        if (restored) {
+            textarea.value = restored.value;
             popover.draftBase = restored.base;
             popover.resumed = true;
             const status = popover.querySelector('.calendar-memo-editor-status');
-            status.textContent = restored.base === popover.savedText ? '下書きを復元' : '保存内容に変更あり';
+            status.textContent = drafts.failed ? '一時保存不可・保存してください'
+                : restored.base === popover.savedText ? '下書きを復元' : '保存内容に変更あり';
+            if (drafts.other.get(dateStr)?.length) {
+                const swap = document.createElement('button');
+                swap.type = 'button'; swap.className = 'secondary-btn';
+                swap.textContent = '別の下書き';
+                swap.onclick = () => {
+                    this.rotateMemoDraft(drafts,dateStr);
+                    this.closeCalendarMemoEditor();
+                    this.openCalendarMemoEditor(dateStr,anchorEl,options);
+                };
+                status.before(swap);
+            }
             status.classList.add('visible','pending');
-        } else if (restored) this.writeCalendarDraft(drafts, dateStr);
+        }
         this.renderCalendarMemoDrafts();
         textarea.focus({ preventScroll: true });
         textarea?.setSelectionRange(textarea.value.length, textarea.value.length);
@@ -681,7 +793,9 @@
             clearTimeout(this._calendarMemoEditorStatusTimer);
             const changed = textarea.value !== popover.savedText;
             const status = popover.querySelector('.calendar-memo-editor-status');
-            this.writeCalendarDraft(drafts, dateStr, changed ? textarea.value : null, popover.draftBase ?? popover.savedText);
+            // Keep an alternate draft separate while the user edits or clears this one.
+            const retainSlot = changed || drafts.other.has(dateStr);
+            this.writeCalendarDraft(drafts, dateStr, retainSlot ? textarea.value : null, popover.draftBase ?? popover.savedText);
             if (!changed) { popover.resumed = false; delete popover.draftBase; }
             status.textContent = changed ? (drafts.failed ? '一時保存不可・保存してください' : '未保存') : '';
             status.classList.toggle('visible', changed);
@@ -779,13 +893,14 @@
             this.closeCalendarMemoEditor();
             return false;
         }
+        const committedDraft = editor.dayDrafts.map.get(dateStr);
         const finish = changed => {
-            this.writeCalendarDraft(editor.dayDrafts, dateStr);
+            if (committedDraft === editor.dayDrafts.map.get(dateStr)) this.writeCalendarDraft(editor.dayDrafts, dateStr);
             if (this._calendarMemoEditor !== editor) return;
             editor.resumed = false;
             delete editor.draftBase;
             const next = editor.nextMemo;
-            if (keepOpen && !next) {
+            if (keepOpen && !next && !editor.dayDrafts.map.has(dateStr)) {
                 editor.querySelector('.edit-save-error')?.remove();
                 editor.savedText = field.value;
                 this.showCalendarMemoEditorStatus(changed ? (value ? '保存済み' : '未入力に戻しました') : '変更なし');
@@ -883,8 +998,8 @@
         const icon = { planned: 'fa-wrench', 'one-off-planned': 'fa-calendar-day', done: 'fa-circle-check', sudden: 'fa-bolt-lightning',
             nonProductionStop: 'fa-circle-pause', dokatei: 'fa-triangle-exclamation' }[type];
         const machineLabel = machine ? `${machine.name || ''}${machine.model ? ` [${machine.model}]` : ''}` : '対象機械なし';
-        const workers = Array.isArray(item.workers) ? item.workers : String(item.workers || '').split(',').map(s => s.trim()).filter(Boolean);
-        const sub = !planned && workers.length ? machineLabel + ' / ' + workers.join(', ') : machineLabel;
+        const workers = this.splitWorkerText(item.workers);
+        const sub = workers.length ? machineLabel + ' / ' + (planned ? '担当者：' : '') + workers.join('、') : machineLabel;
         const title = planned ? item.content || '予定' : this.getHistoryDisplayText(item);
         const expired = planned && dateStr < this.getLocalDateString();
         const label = planned ? (single ? '単発予定' : '定期予定') + (expired ? '・期限切れ' : '') : this.calendarRecordLabel(item);

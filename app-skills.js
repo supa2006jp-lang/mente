@@ -4,6 +4,32 @@
     const modelKey = value => MaintenanceStore.toHalfWidthLower(String(value ?? ''));
     const normalizeRating = value => value === '◯' || value === '〇' ? '○' : value === '×' ? '✕' : value;
 
+    const validMark = value => ['', '○', '△', '✕'].includes(normalizeRating(value));
+    const ratingOf = (dept, worker, key) => {
+        const evaluations = dept.skillEvaluations;
+        const values = evaluations && Object.hasOwn(evaluations,worker) && evaluations[worker];
+        return values && Object.hasOwn(values,key) ? normalizeRating(values[key] ?? '') : '';
+    };
+    const gradeText = value => normalizeRating(value) || '未評価';
+    const skillScope = () => JSON.stringify([store.DB_NAME, store.data.currentDepartmentId]);
+    const displayItem = (items, key) => {
+        const item = items[key];
+        return item ? [item.machine, item.label].filter(Boolean).join(' ／ ') : String(key).replace('__', ' ／ ');
+    };
+    const add = (parent, tag, text, cls) => {
+        const node = document.createElement(tag);
+        if (text != null) node.textContent = text;
+        if (cls) node.className = cls;
+        parent.append(node);
+        return node;
+    };
+    const actionButton = (parent, text, handler, cls = 'secondary-btn') => {
+        const button = add(parent, 'button', text, cls);
+        button.type = 'button';
+        button.onclick = handler;
+        return button;
+    };
+
     class MaintenanceAppSkillMethods extends MaintenanceApp {
     // --- Skill Map ---
     getHistorySkillItem(h, findTask) {
@@ -38,21 +64,26 @@
     }
 
     getSkillMapData() {
-        const history = store.getHistory({}).filter(h => !h.hideFromSkillMap && (h.isManualGuide || h.isFirstTime !== false));
+        const source = store.getHistory({});
+        const today = this.getLocalDateString();
+        const dateIssues = { future: [], undated: [] };
+        const history = source.filter(h => !h.hideFromSkillMap && (h.isManualGuide || h.isFirstTime !== false));
         const machinesById = new Map(store.getMachines(true).map(machine => [String(machine.id), machine]));
         const findTask = MaintenanceStore.scheduledTaskLookup(store.activeData.tasks);
         const deleted = new Set(store.activeData.deletedSkillKeys || []);
 
         const skillEvals = store.activeData.skillEvaluations || {};
+        const ratingsAtRender = { skillEvaluations:skillEvals };
 
         const workerTasks = Object.create(null);
         const recordsBySkill = new Map();
         const deletedWorkers = new Set(store.activeData.deletedWorkers || []);
         const getEffectiveVal = (worker, taskKey) => {
             if (deletedWorkers.has(worker)) return '';
-            return normalizeRating(skillEvals[worker]?.[taskKey]) || '';
+            return ratingOf(ratingsAtRender, worker, taskKey);
         };
-        const taskCategories = {};
+        const pendingRated = new Map();
+        const taskCategories = Object.create(null);
         const latestNotesMap = {};
         const taskTypeMap = {}; 
         const firstRespondersMap = {};
@@ -63,8 +94,17 @@
             const { key: taskKey, content, machineId } = this.getHistorySkillItem(h, findTask);
             const machine = this.getHistoryMachine(h, machinesById.get(String(machineId)) || null);
             const participants = this.splitWorkerText(h.workers);
-            for (const worker of participants) workerTasks[worker] ??= {};
             if (deleted.has(taskKey)) return;
+            const { day, group } = this.historyDayForTotals(h.date, today);
+            if (group !== 'actual') {
+                if (participants.length) {
+                    dateIssues[group].push(h);
+                    pendingRated.set(taskKey, { label: content, machine: machine?.name || '不明', machineId, model: machine?.model || '',
+                        lineNo: h.lineNo || machine?.lineNo, category: h.category || 'other', latestNotes: '日付要確認・経験の対象外', color:'var(--text-main)', isManual:false });
+                }
+                return;
+            }
+            for (const worker of participants) workerTasks[worker] ??= Object.create(null);
             if (participants.length) {
                 if (!recordsBySkill.has(taskKey)) recordsBySkill.set(taskKey, []);
                 recordsBySkill.get(taskKey).push(h);
@@ -89,13 +129,13 @@
                 }
                 const experience = workerTasks[ww][taskKey];
                 experience.count++;
-                if (!experience.lastDate || h.date > experience.lastDate) experience.lastDate = h.date;
-                if (!experience.firstDate || h.date < experience.firstDate) experience.firstDate = h.date;
+                if (!experience.lastDate || day > experience.lastDate) experience.lastDate = day;
+                if (!experience.firstDate || day < experience.firstDate) experience.firstDate = day;
 
-                if (!taskEarliestDateMap[taskKey] || h.date < taskEarliestDateMap[taskKey]) {
-                    taskEarliestDateMap[taskKey] = h.date;
+                if (!taskEarliestDateMap[taskKey] || day < taskEarliestDateMap[taskKey]) {
+                    taskEarliestDateMap[taskKey] = day;
                     firstRespondersMap[taskKey] = new Set([ww]);
-                } else if (h.date === taskEarliestDateMap[taskKey]) {
+                } else if (day === taskEarliestDateMap[taskKey]) {
                     if (firstRespondersMap[taskKey]) firstRespondersMap[taskKey].add(ww);
                 }
             });
@@ -159,6 +199,11 @@
                 };
         });
 
+        // A bad work date is not a reason to lose a deliberate assessment.
+        for (const [key, item] of pendingRated) {
+            if (!allTaskMap[key] && ratedWorkers.some(worker => getEffectiveVal(worker, key))) allTaskMap[key] = item;
+        }
+
         let filteredTaskEntries = Object.entries(allTaskMap).filter(([tk, info]) => !store.isTaskArchived(tk));
         
         if (this.skillRiskFilter) {
@@ -194,7 +239,41 @@
             }
         });
 
-        return { workers, allTaskEntries, skillEvals, workerTasks, recordsBySkill, firstRespondersMap, getEffectiveVal };
+        const visible = new Set(allTaskEntries.map(([key]) => key));
+        const visibleWorkers = new Set(workers);
+        const hidden = [];
+        for (const worker of ratedWorkers) {
+            for (const [key,value] of Object.entries(skillEvals[worker])) {
+                if (!value || (visible.has(key) && visibleWorkers.has(worker) && validMark(value))) continue;
+                const archived = !visibleWorkers.has(worker) || store.isTaskArchived(key);
+                const filtered = Boolean(allTaskMap[key]) && !visible.has(key) && !store.isTaskArchived(key);
+                const causes = [];
+                if (!visibleWorkers.has(worker)) causes.push('作業者がアーカイブされています');
+                if (store.isTaskArchived(key)) causes.push('項目が除外されています');
+                if (filtered) causes.push('検索・型式・リスクなどの絞り込み対象外です');
+                if (!validMark(value)) causes.push('評価記号を確認してください');
+                hidden.push({ worker, key, value, archived, filtered, causes });
+            }
+        }
+        if (hidden.length) {
+            const missing = new Set(hidden.filter(row => !allTaskMap[row.key]).map(row => row.key));
+            const reasons = new Map();
+            for (const h of source) {
+                if (!missing.size) break;
+                const { key } = this.getHistorySkillItem(h, findTask);
+                if (!missing.has(key)) continue;
+                const reason = h.hideFromSkillMap ? '元の記録がスキルマップで非表示です'
+                    : h.isManualGuide && store.isGuideArchived(h.id) ? '手順書がアーカイブされています'
+                    : h.isFirstTime === false ? '再発として登録されています'
+                    : !this.splitWorkerText(h.workers).length ? '元の記録に作業者がありません' : '';
+                if (reason) { reasons.set(key,reason); missing.delete(key); }
+            }
+            for (const row of hidden) if (!allTaskMap[row.key]) {
+                row.causes.push(reasons.get(row.key) || '対応する項目が見つかりません。元の履歴や手順書の名称を確認してください');
+            }
+        }
+        return { workers, allTaskEntries, skillEvals, workerTasks, recordsBySkill, firstRespondersMap,
+            getEffectiveVal, allTaskMap, dateIssues, hidden, scope:skillScope() };
     }
 
     openSkillHistory(taskKey, label) {
@@ -210,6 +289,7 @@
         const { workers, allTaskEntries, workerTasks, recordsBySkill, firstRespondersMap, getEffectiveVal } = this._lastSkillData;
         if (!workers.length && !allTaskEntries.length) {
             container.innerHTML = '<div style="padding:40px; color:var(--text-light)">作業者がいません。「連絡帳 人名管理」で基幹社員に設定するか、メンテナンス記録に作業者名を入力してください。</div>';
+            this.renderSkillActions(container);
             this.renderSkillStats();
             return;
         }
@@ -225,7 +305,7 @@
                 </div>
                 <div style="margin-bottom:8px;">
                     ・「連絡帳 人名管理」の基幹社員は、作業実績がなくても設定した順番で表示されます。<br>
-                    ・作業履歴があると青い<b>自動○</b>を表示します。手入力の評価が優先されます。<br>
+                    ・本日までの有効な作業履歴があると青い<b>自動○</b>を表示します。手入力の評価が優先されます。<br>
                     ・単独で作業できると確認したら<b>○</b>を押します。習熟率・単独可能の判定には手入力の○を使います。<br>
                     ・同じ評価をもう一度押すと未評価に戻ります。作業履歴は残ります。<br>
                     ・カレンダーで初回の作業を登録すると、スキルに追加されます。<br>
@@ -324,6 +404,7 @@
 
         container.innerHTML += `<div id="skill-stats-container" style="margin-top:40px;"></div>`;
 
+        this.renderSkillActions(container);
         this.renderSkillStats();
     }
 
@@ -493,25 +574,356 @@
         }
     }
 
+    writeSkillRating(dept, worker, taskKey, value, action = 'rate') {
+        if (!worker || !taskKey || !validMark(value)) throw new Error('評価する人・項目・記号を選び直してください。');
+        if (store.isWorkerDeleted(worker)) throw new Error('この作業者は削除されています。');
+        if (dept.deletedSkillKeys?.includes(taskKey)) throw new Error('このスキル項目は削除されています。');
+        const before = ratingOf(dept, worker, taskKey);
+        if (!validMark(before)) throw new Error('元の評価記号が不明なため、記録を保護しました。');
+        const after = normalizeRating(value);
+        if (before === after) return;
+        const evaluations = dept.skillEvaluations ??= {};
+        const ratings = Object.hasOwn(evaluations, worker) ? { ...evaluations[worker] } : {};
+        if (after) Object.defineProperty(ratings, taskKey, { value:after, writable:true, enumerable:true, configurable:true });
+        else delete ratings[taskKey];
+        Object.defineProperty(evaluations, worker, { value:ratings, writable:true, enumerable:true, configurable:true });
+        MaintenanceStore.recordSkillEvaluation(dept, worker, taskKey, after, this.getLocalDateString(), { before, action });
+    }
+
+    refreshSkillMatrix() {
+        const previous = document.querySelector('#workers-container .skill-pane');
+        const x = previous?.scrollLeft, y = previous?.scrollTop;
+        this.renderWorkers();
+        const pane = document.querySelector('#workers-container .skill-pane');
+        if (pane && previous) { pane.scrollLeft = x; pane.scrollTop = y; }
+    }
+
     async saveSkillEval(worker, taskKey, val) {
-        if (await this.saveDepartmentSkillChange(dept => {
-            if (store.isWorkerDeleted(worker)) throw new Error('この作業者は削除されています。');
-            if (dept.deletedSkillKeys?.includes(taskKey)) throw new Error('このスキル項目は削除されています。');
+        taskKey = String(taskKey);
+        const before = ratingOf(store.activeData, worker, taskKey);
+        const next = before === normalizeRating(val) ? '' : normalizeRating(val);
+        const ok = await this.saveDepartmentSkillChange(dept => {
+            if (ratingOf(dept, worker, taskKey) !== before) throw new Error('別の変更があります。評価を確認してください。');
             MaintenanceStore.initializeSkillEvaluationHistory(dept, store.data.settings?.lastSuccessfulSaveAt);
-            const evaluations = dept.skillEvaluations || {};
-            const ratings = Object.hasOwn(evaluations, worker) ? { ...evaluations[worker] } : {};
-            if (normalizeRating(ratings[taskKey]) === normalizeRating(val)) delete ratings[taskKey];
-            else ratings[taskKey] = normalizeRating(val);
-            dept.skillEvaluations = { ...evaluations, [worker]: ratings };
-            MaintenanceStore.recordSkillEvaluation(dept, worker, taskKey, Object.hasOwn(ratings, taskKey) ? ratings[taskKey] : '');
-        })) {
-            // Repainting the matrix must not send a user grading a later column back to the first person.
-            const previous = document.querySelector('#workers-container .skill-pane');
-            const x = previous?.scrollLeft, y = previous?.scrollTop;
-            this.renderWorkers();
-            const pane = document.querySelector('#workers-container .skill-pane');
-            if (pane && previous) { pane.scrollLeft = x; pane.scrollTop = y; }
+            this.writeSkillRating(dept, worker, taskKey, next);
+        });
+        if (ok) this.refreshSkillMatrix();
+        return ok;
+    }
+
+    latestSkillRatingEdit() {
+        let latest;
+        for (const row of store.activeData.skillEvaluationHistory || []) {
+            const edit = row.ratingEdits?.at(-1);
+            if (!edit || (latest && latest.at > edit.at)) continue;
+            latest = { ...edit, worker:row.worker, key:row.taskKey, date:row.date, position:row.ratingEdits.length, scope:skillScope() };
         }
+        return latest;
+    }
+
+    async undoSkillRating(expected) {
+        if (!expected || expected.action === 'undo' || this._skillUndoBusy) return false;
+        this._skillUndoBusy = true;
+        try {
+            const ok = await this.saveDepartmentSkillChange(dept => {
+                if (JSON.stringify(this.latestSkillRatingEdit()) !== JSON.stringify(expected)
+                    || ratingOf(dept, expected.worker, expected.key) !== expected.after) {
+                    throw new Error('評価が変わりました。履歴を開き直してください。');
+                }
+                this.writeSkillRating(dept, expected.worker, expected.key, expected.before, 'undo');
+            });
+            if (ok) this.refreshSkillMatrix();
+            return ok;
+        } finally { this._skillUndoBusy = false; }
+    }
+
+    renderSkillActions(container) {
+        const data = this._lastSkillData;
+        const bar = document.createElement('div');
+        bar.className = 'skill-review-bar';
+        const issueCount = data.dateIssues.future.length + data.dateIssues.undated.length;
+        const check = actionButton(bar, '評価の確認' + (data.hidden.length ? ' ・ 非表示 ' + data.hidden.length + '件' : '')
+            + (issueCount ? ' ・ 日付 ' + issueCount + '件' : ''), () => this.openSkillReview(false));
+        check.id = 'skill-review-open';
+        if (data.hidden.length || issueCount) check.classList.add('has-issues');
+        actionButton(bar, '評価履歴', () => this.openSkillReview(true)).id = 'skill-rating-history';
+        const file = add(bar, 'input');
+        file.type = 'file';
+        file.hidden = true;
+        file.accept = '.json,application/json';
+        file.id = 'skill-restore-file';
+        const restore = actionButton(bar, '評価だけ復元', () => file.click());
+        restore.id = 'skill-restore-open';
+        restore.title = '全データまたは部署のバックアップJSONから、現在の部署の評価を選んで復元';
+        file.onchange = async () => {
+            const source = file.files?.[0];
+            file.value = '';
+            if (!source) return;
+            restore.disabled = true;
+            try {
+                const text = await source.text();
+                if (!bar.isConnected || data.scope !== skillScope() || this.currentView !== 'workers') return;
+                await this.previewSkillRestore(text, source.name, () => bar.isConnected && this.currentView === 'workers');
+            } catch (error) { this.showToast(error.message,'error'); }
+            finally { restore.disabled = false; }
+        };
+        const latest = this.latestSkillRatingEdit();
+        if (latest && latest.date === this.getLocalDateString() && ratingOf(store.activeData,latest.worker,latest.key) === latest.after) {
+            const note = add(bar, 'div', null, 'skill-last-edit');
+            const label = latest.worker + '　' + displayItem(data.allTaskMap, latest.key);
+            const change = gradeText(latest.before) + ' → ' + gradeText(latest.after);
+            const text = label + '　' + change;
+            const info = add(note,'span', (latest.action === 'undo' ? '元に戻しました　' : '') + label);
+            add(info,'b',change);
+            info.title = text;
+            info.setAttribute('role','status');
+            if (latest.action !== 'undo') {
+                const undo = actionButton(note,'元に戻す',() => this.undoSkillRating(latest));
+                undo.id = 'skill-undo';
+                undo.title = text + ' を取り消す';
+            }
+        }
+        const table = container.querySelector('.skill-pane');
+        if (table) table.before(bar);
+        else container.prepend(bar);
+    }
+
+    openSkillReview(log) {
+        const data = this.getSkillMapData();
+        const { hidden, dateIssues, allTaskMap } = data;
+        const title = log ? '評価履歴' : '評価の確認';
+        this.openModal('skill-review', title, () => {
+            const content = document.getElementById('modal-content');
+            const footer = content.parentElement.querySelector('.modal-footer');
+            footer.replaceChildren();
+            actionButton(footer,'閉じる',() => this.closeModal());
+            const lead = add(content, 'section', null, 'skill-review-note');
+            const live = () => data.scope === skillScope() && lead.isConnected
+                && document.getElementById('modal-container')?.dataset.modalType === 'skill-review';
+            const entries = [];
+            if (log) {
+                add(lead,'strong','手入力・復元・取り消しの記録');
+                add(lead,'p','新しい順に表示します。旧版の記録は日付ごとの最終評価です。未評価は手入力がない状態で、実績があれば自動○が表示されます。');
+                const names = { rate:'手入力', undo:'取り消し', restore:'復元' };
+                for (const row of store.activeData.skillEvaluationHistory || []) {
+                    const label = displayItem(allTaskMap,row.taskKey);
+                    const common = { name:row.worker, label };
+                    if (row.ratingEdits?.length) {
+                        for (const edit of row.ratingEdits) {
+                            const at = new Date(edit.at);
+                            const time = at.toLocaleTimeString('ja-JP', { hour12:false });
+                            entries.push({ ...common, order:edit.at, detail:row.date + ' ' + time + '　' + names[edit.action],
+                                mark:gradeText(edit.before) + ' → ' + gradeText(edit.after) });
+                        }
+                    } else entries.push({ ...common, order:row.date, detail:row.date + '　保存時の評価', mark:gradeText(row.value) });
+                }
+                entries.reverse().sort((a,b) => b.order.localeCompare(a.order));
+                const latest = this.latestSkillRatingEdit();
+                if (latest?.action !== 'undo' && latest && ratingOf(store.activeData,latest.worker,latest.key) === latest.after) {
+                    const name = latest.worker + ' ／ ' + displayItem(allTaskMap,latest.key);
+                    actionButton(lead, '直前の評価を元に戻す',async () => {
+                        if (live() && confirm(name + ' を「' + gradeText(latest.before) + '」に戻しますか？')
+                            && await this.undoSkillRating(latest) && live()) this.openSkillReview(true);
+                    });
+                    add(lead,'small','対象　' + name);
+                }
+            } else {
+                add(lead,'strong', '保存済みで表に出ていない評価　' + hidden.length + '件');
+                add(lead,'p', 'この部署の手入力評価と、現在表示している行・人名を照合しました。ここで記録が削除されることはありません。');
+                if (hidden.some(h => h.filtered)) actionButton(lead, '絞り込みを解除', () => {
+                    if (!live()) return;
+                    this.closeModal();
+                    this.clearCurrentViewSearchAndFilters();
+                });
+                if (hidden.some(h => h.archived)) actionButton(lead,'除外・アーカイブを管理',() => {
+                    if (!live()) return;
+                    this.closeModal(); this.openWorkerMaintenance(); this.setAdminManagementTab('archive');
+                });
+                for (const [key, text] of [['future','未来日'],['undated','日付要確認']]) {
+                    const rows = dateIssues[key];
+                    if (rows.length) actionButton(lead, text + '・自動○の対象外 ' + rows.length + '件', () => {
+                        if (live()) this.openEvidenceRecords(rows,text + 'の作業記録（経験の対象外）');
+                    });
+                }
+                for (const row of hidden) entries.push({name:row.worker,label:displayItem(allTaskMap,row.key),
+                    mark:gradeText(row.value), detail:row.causes.join('。')});
+            }
+            if (!entries.length) {
+                add(content,'p',log ? 'まだ手入力の評価はありません。' : '表示されていない手入力の評価はありません。');
+                return;
+            }
+            const query = add(content,'input',null,'skill-review-search');
+            query.type = 'search'; query.placeholder = '人名・作業名・評価で検索';
+            query.setAttribute('aria-label',query.placeholder);
+            const summary = add(content,'small');
+            summary.setAttribute('role','status');
+            const list = add(content,'div',null,'skill-check-list');
+            const draw = (count = 60) => {
+                const term = query.value.normalize('NFKC').trim().toLowerCase();
+                const results = entries.filter(e => [e.name,e.label,e.mark,e.detail].join(' ').normalize('NFKC').toLowerCase().includes(term));
+                list.replaceChildren();
+                summary.textContent = '該当 ' + results.length + '件';
+                for (const e of results.slice(0,count)) {
+                    const item = add(list,'article');
+                    add(item,'strong',e.name); add(item,'b',e.mark);
+                    add(item,'div',e.label); add(item,'small',e.detail);
+                }
+                if (count < results.length) actionButton(list,'続きを表示',() => draw(count + 60));
+            };
+            query.oninput = () => draw();
+            draw();
+        });
+    }
+
+    skillRestoreRows(raw) {
+        const id = String(store.data.currentDepartmentId);
+        const localName = store.data.departments.find(d => String(d.id) === id)?.name;
+        const single = raw?.type === 'single_department_backup';
+        const full = raw?.mainData ?? raw;
+        const mismatch = () => { throw new Error('現在の部署とバックアップの部署が一致しません。台帳と部署を確認してください。'); };
+        if (!localName || raw?.type === 'maintenance_initialization_json') mismatch();
+        let incoming;
+        if (single) {
+            if (raw.departmentName !== localName || (raw.departmentId != null && String(raw.departmentId) !== id)) mismatch();
+            incoming = raw.data;
+        } else {
+            if (!Array.isArray(full?.departments) || !store.isImportRecord(full.deptData)) {
+                throw new Error('全部署または部署単体のバックアップJSONを選んでください。');
+            }
+            const matches = full.departments.filter(d => String(d?.id) === id);
+            if (matches.length !== 1 || matches[0]?.name !== localName || !Object.hasOwn(full.deptData, id)) mismatch();
+            incoming = full.deptData[id];
+        }
+        if (!store.isImportRecord(incoming)) throw new Error('部署データを確認できません。');
+        // A legacy top-level map may combine multiple departments. Never borrow it across departments.
+        const allowLegacy = single || (Object.keys(full.deptData).length === 1 && full.departments.length === 1);
+        if (allowLegacy) {
+            incoming.skillEvaluations ??= raw.skillEvaluations;
+            incoming.manualSkills ??= raw.manualSkills;
+        }
+        if (!store.isImportRecord(incoming.skillEvaluations)) throw new Error('対象部署のスキル評価がありません。');
+        store.getImportedSkillUpdates(incoming);
+        const issues = store.getStoredDataShapeIssues({ currentDepartmentId:id, departments:[{id, name:localName}], deptData:{[id]:incoming} });
+        if (issues.length) throw new Error('取込データを確認してください。' + issues[0]);
+        MaintenanceStore.restoreRenamedTaskSkills(incoming);
+        const { allTaskMap, workers } = this.getSkillMapData();
+        const people = new Set(workers);
+        const manual = new Map((incoming.manualSkills || []).map(skill => [String(skill.id),skill]));
+        const current = store.activeData;
+        const removedWorkers = new Set([...(current.deletedWorkers || []), ...(incoming.deletedWorkers || [])]);
+        const removedKeys = new Set([...(current.deletedSkillKeys || []), ...(incoming.deletedSkillKeys || [])].map(String));
+        const rows = [];
+        let identical = 0;
+        const values = incoming.skillEvaluations;
+        for (const worker of new Set([...Object.keys(values), ...Object.keys(current.skillEvaluations || {})])) {
+            const from = Object.hasOwn(values,worker) ? values[worker] : {};
+            const to = Object.hasOwn(current.skillEvaluations || {}, worker) ? current.skillEvaluations[worker] : {};
+            for (const key of new Set([...Object.keys(from), ...Object.keys(to)])) {
+                const value = Object.hasOwn(from,key) ? normalizeRating(from[key]) : '';
+                const before = Object.hasOwn(to,key) ? normalizeRating(to[key]) : '';
+                if (!worker.trim() || !key.trim() || !validMark(value) || !validMark(before)) throw new Error('人名、作業名、評価記号を確認してください。');
+                if (before === value) { if (value) identical++; continue; }
+                const item = allTaskMap[key];
+                const other = manual.get(key);
+                const reason = !value ? '現在の評価を保持' : removedKeys.has(key) || removedWorkers.has(worker) ? '削除済み'
+                    : store.isWorkerArchived(worker) || store.isTaskArchived(key) ? '除外・アーカイブ中'
+                    : !item ? '該当する作業なし'
+                    : (other && (!item.isManual || item.label !== other.label || item.machine !== other.machine)) || (item.isManual && !other)
+                        ? '手動スキルの内容が不一致' : '';
+                rows.push({ worker, key, label:displayItem(allTaskMap,key), before, value, reason, newWorker:!people.has(worker) });
+            }
+        }
+        return { rows, identical, localName, legacy: single && raw.departmentId == null };
+    }
+
+    async previewSkillRestore(text, fileName, active = () => true) {
+        if (store.storageLock || store.recoveryFile) throw new Error('読み取り専用です。保存状態を確認してください。');
+        const scope = skillScope(), original = store.data, revision = store._saveRequestedRevision;
+        const current = () => skillScope() === scope && store.data === original && store._saveRequestedRevision === revision;
+        await this.inspectProtectedCopy(text, fileName);
+        if (!active()) return;
+        if (!current()) throw new Error('台帳が変わりました。ファイルを選び直してください。');
+        const {rows, identical, localName, legacy} = this.skillRestoreRows(JSON.parse(text));
+        const selected = new Set();
+        this.pendingFullImportPreview = null;
+        this.openModal('skill-restore','スキル評価だけを復元',() => {
+            const root = document.getElementById('modal-content');
+            const note = add(root,'section',null,'skill-review-note');
+            add(note,'strong',localName + ' ／ ' + fileName);
+            if (legacy) add(note,'p','部署IDのない旧ファイルです。部署名が一致しています。作業と人名を確認してください。');
+            add(note,'p','選んだ手入力評価だけを本日の変更として記録します。以前の履歴・作業記録・他部署のデータは変わりません。「未評価」は手入力がない状態で、自動○も含みます。');
+            const available = rows.filter(row => !row.reason);
+            add(note,'p',`選択可能 ${available.length}件　同じ評価 ${identical}件　変更対象外 ${rows.length - available.length}件`);
+            const feedback = add(root,'div',null,'skill-restore-feedback');
+            feedback.setAttribute('role','alert');
+            const list = add(root,'div',null,'skill-check-list');
+            const footer = root.parentElement.querySelector('.modal-footer');
+            footer.replaceChildren();
+            let busy = false, count = 60;
+            const cancel = actionButton(footer,'キャンセル',() => { if (!busy) this.closeModal(); });
+            const apply = actionButton(footer,'復元',async () => {
+                if (busy || !selected.size) return;
+                const chosen = [...selected];
+                const changed = chosen.filter(row => row.before).length;
+                if (!confirm(`「${localName}」の評価を${chosen.length}件復元しますか？\n空欄への追加 ${chosen.length - changed}件 ／ 既存評価の変更 ${changed}件\nほかのデータは変更しません。`)) return;
+                busy = true;
+                for (const c of root.querySelectorAll('input,button')) c.disabled = true;
+                apply.disabled = cancel.disabled = true;
+                try {
+                    await store.runAtomicSaveBatch(() => {
+                        if (!current() || !apply.isConnected || document.getElementById('modal-container')?.dataset.modalType !== 'skill-restore'
+                            || store.storageLock || store.recoveryFile) throw new Error('台帳が変わりました。ファイルを選び直してください。');
+                        const dept = store.activeData;
+                        const { allTaskMap } = this.getSkillMapData();
+                        for (const row of chosen) {
+                            if (ratingOf(dept,row.worker,row.key) !== row.before || store.isWorkerArchived(row.worker)
+                                || store.isTaskArchived(row.key) || !allTaskMap[row.key]
+                                || displayItem(allTaskMap,row.key) !== row.label) throw new Error('評価や作業が変わりました。再度確認してください。');
+                        }
+                        MaintenanceStore.initializeSkillEvaluationHistory(dept, store.data.settings?.lastSuccessfulSaveAt);
+                        for (const row of chosen) this.writeSkillRating(dept,row.worker,row.key,row.value,'restore');
+                    });
+                    if (apply.isConnected && document.getElementById('modal-container')?.dataset.modalType === 'skill-restore') this.closeModal();
+                    if (skillScope() === scope && this.currentView === 'workers') this.refreshSkillMatrix();
+                    this.showToast('選択した評価を' + chosen.length + '件復元しました。','success');
+                } catch (error) {
+                    feedback.textContent = '復元を中止しました。' + error.message;
+                    feedback.scrollIntoView({block:'nearest'});
+                    cancel.disabled = false;
+                    busy = false;
+                }
+            },'primary-btn');
+            apply.id = 'skill-restore-confirm';
+            const update = () => {
+                apply.textContent = '選択した' + selected.size + '件を復元';
+                apply.disabled = !selected.size;
+            };
+            const draw = () => {
+                list.replaceChildren();
+                for (const row of rows.slice(0,count)) {
+                    const item = add(list,'label');
+                    const box = add(item,'input');
+                    box.type = 'checkbox'; box.disabled = !!row.reason; box.checked = selected.has(row);
+                    box.onchange = () => { if (box.checked) selected.add(row); else selected.delete(row); update(); };
+                    const group = add(item,'div');
+                    add(group,'strong',row.worker + '　' + row.label);
+                    add(group,'div','現在 ' + gradeText(row.before) + '　→　ファイル ' + gradeText(row.value));
+                    add(group,'small',row.reason || (row.newWorker ? '現在の表にない人名です。確認して選択' : row.before ? '手入力済み・選択すると変更' : '空欄に追加'));
+                }
+                if (!rows.length) add(list,'p','現在の評価とファイルの評価に差はありません。');
+                if (count < rows.length) actionButton(list,'続きを表示',() => { count += 60; draw(); });
+                update();
+            };
+            if (available.length) {
+                actionButton(note,'空欄のみ一括選択',() => {
+                    selected.clear();
+                    for (const row of available) if (!row.before && !row.newWorker) selected.add(row);
+                    draw();
+                }).id = 'skill-restore-empty';
+                actionButton(note,'選択を解除',() => { selected.clear(); draw(); });
+            }
+            draw();
+        });
     }
 
     setSkillSortMode(mode) {

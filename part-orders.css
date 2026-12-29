@@ -1130,3 +1130,14 @@ button.calendar-delivery:focus-visible { outline: 2px solid var(--delivery-accen
 .po-amount-scroll th:first-child { text-align:left; white-space:normal; overflow-wrap:anywhere; min-width:7rem; }
 .po-amount-scroll thead th { background:#eff6ff; position:sticky; top:0; }
 .po-amount-report small { display:block; padding:.5rem .8rem; color:#38536e; line-height:1.6; }
+
+.po-spend-balance { display:flex; flex-wrap:wrap; gap:.35rem .6rem; padding-top:.4rem; font-size:.88rem; }
+.po-spend-balance span { background:#d2efe9; color:#065852; border-radius:6px; padding:.22rem .5rem; }
+.po-spend-balance span + span { background:#ffedcb; color:#7b3a04; }
+.po-amount-report .po-receipt-export { margin:0 .75rem .7rem; font-size:.83rem; padding:.5rem .7rem; }
+.po-amount-report .po-receipt-export[hidden] { display:none; }
+@media (max-width:560px) {
+    .po-amount-scroll .po-receipt-months :is(th,td) { padding:.5rem .35rem; font-size:.8rem; }
+    .po-amount-scroll .po-receipt-months th:first-child { min-width:5.2rem; }
+    .po-amount-scroll .po-receipt-months thead th { white-space:normal; }
+}

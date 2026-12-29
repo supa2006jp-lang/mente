@@ -118,8 +118,8 @@
         const fy = month >= 4 ? year : year - 1;
         const saved = this.getPeriodDateState(view);
         const ranges = {
-            last_30_days: [date(year, month, day - 29), today],
-            prev_30_days: [date(year, month, day - 59), date(year, month, day - 30)],
+            last_30_days: this.rolling30DayRange('last_30_days', today),
+            prev_30_days: this.rolling30DayRange('prev_30_days', today),
             this_month: [date(year, month, 1), today],
             last_month: [date(year, month - 1, 1), date(year, month, 0)],
             fiscal_year: [date(fy, 4, 1), today],
@@ -155,7 +155,7 @@
         const history = this.filterWorkTimeRecordsByLine(store.activeData.history, line, store.getMachines(true))
             .filter(h => !h.isManualGuide && !this.isPlannedHistory(h));
         const getStats = (range) => {
-            const troubles = history.filter(h => h.date >= range.start && h.date <= range.end);
+            const troubles = history.filter(h => h.date >= range.start && h.date <= range.end && MaintenanceStore.validOrderDay(h.date));
             let time = 0, missingTime = 0;
             for (const record of troubles) {
                 const facts = this.getWorkTimeRecordFacts(record);

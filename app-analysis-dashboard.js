@@ -138,6 +138,8 @@
         const date = (m, d) => new Date(Date.UTC(year, m - 1, d)).toISOString().slice(0, 10);
         let start = '', end = today;
         switch (period) {
+            case 'last_30_days':
+            case 'prev_30_days': [start, end] = this.rolling30DayRange(period, today); break;
             case 'today': start = today; break;
             case 'yesterday': start = end = date(month, day - 1); break;
             case 'yesterday_today': start = date(month, day - 1); break;
@@ -215,13 +217,88 @@
             }
         }
         const days = stock / rate;
-        let available = stock, risk = '';
+        let available = stock, risk = '', shortage = 0, runsOut = '';
         for (const date of [...dates.keys()].sort()) {
             const consumed = (Date.parse(date) - Date.parse(today)) / 86400000 * rate;
-            if (consumed - available > 1e-9) { risk = date; break; }
+            if (consumed - available > 1e-9) {
+                risk = date;
+                shortage = consumed - available;
+                runsOut = new Date(Date.parse(today) + Math.floor(available / rate + 1e-9) * 86400000).toISOString().slice(0, 10);
+                break;
+            }
             available += dates.get(date);
         }
-        return { days, risk, skipped, unit, rate, scheduled: dates.size };
+        return { days, risk, skipped, unit, rate, scheduled: dates.size, shortage, runsOut };
+    }
+
+    getDashboardPartRisks(today = this.getLocalDateString()) {
+        const orders = store.getOpenPartOrders().filter(order => !order.detachedPart);
+        if (!orders.length) return [];
+        const incoming = store.getOpenPartOrderIndex(orders);
+        const retired = store.getRetiredPartFilter();
+        const cards = store.activeData.partsMaster || [];
+        const candidates = cards.filter(part => incoming(part).length && !retired(part.name, part.model));
+        if (!candidates.length) return [];
+        const partIndex = MaintenanceStore.indexPartCards(cards);
+        const history = (store.activeData.history || []).filter(h => !h.isManualGuide && h.replacedParts?.length);
+        const range = this.getPartObservationRange('all',today);
+        const risks = [];
+        for (const part of this.getPartsWithUsage(history,candidates,partIndex)) {
+            const { master } = part;
+            const stock = MaintenanceStore.partStockBalance(master);
+            const [usage] = this.getPartConsumptionByUnit(part,partIndex,range);
+            const orders = incoming(master);
+            const outlook = this.partStockOutlook(stock,usage,orders,today);
+            if (!outlook?.risk) continue;
+            const suppliers = orders.filter(o => MaintenanceStore.partDeliveryPlan(o).some(d => d.dueDate === outlook.risk))
+                .map(o => o.supplier).filter(Boolean);
+            risks.push({ master, stock, ...outlook, supplier:[...new Set(suppliers)].join('、') || master.supplier || '',
+                observation:usage.observation });
+        }
+        return risks.sort((a,b) => a.runsOut.localeCompare(b.runsOut) || a.risk.localeCompare(b.risk)
+            || a.master.name.localeCompare(b.master.name,'ja'));
+    }
+
+    openDashboardPartRisks() {
+        const department = store.data.currentDepartmentId;
+        const rows = this.getDashboardPartRisks();
+        const fmt = value => value.toLocaleString('ja-JP',value < 0.01 ? {maximumSignificantDigits:2} : {maximumFractionDigits:2});
+        this.openModal('part-shortfalls','入荷前の欠品予測',() => {
+            const root = document.getElementById('modal-content');
+            root.innerHTML = '<p class="stock-risk-scope">部署全体・本日までの累計で計算します。新品の初回使用日を含めて7日以上の記録があり、使用日が2日以上ある部品が対象です。分納は予定日の朝に入荷すると仮定し、中古・納期超過・予定日未定の分は補充に含めません。不足数は1個・1g単位で切り上げます。</p>';
+            if (!rows.length) root.insertAdjacentHTML('beforeend','<p>現在、入荷前に不足する見込みの部品はありません。</p>');
+            for (const row of rows) {
+                const {master,stock,unit,observation} = row;
+                const needed = unit === '個' || unit === 'g' ? Math.ceil(row.shortage - 1e-9) : row.shortage;
+                const label = [master.name,master.model].filter(Boolean).join('　');
+                const explain = [row.supplier,master.shelf && '棚番 ' + master.shelf].filter(Boolean).join(' ／ ');
+                const item = document.createElement('article');
+                item.className = 'stock-risk-item';
+                item.innerHTML = `<div><b>${this.escapeHtml(label)}</b>
+                    <small>${this.escapeHtml(explain)}</small></div>
+                    <strong>${row.runsOut.replaceAll('-', '/')} 頃に欠品の見込み</strong>
+                    <p>${row.risk.replaceAll('-', '/')} の入荷前に約${fmt(needed)}${this.escapeHtml(unit)}不足</p>
+                    <small>新品 ${stock.toLocaleString('ja-JP',{maximumFractionDigits:10})}${this.escapeHtml(unit)} ／ 1日あたり約${fmt(row.rate)}${this.escapeHtml(unit)}
+                        （${observation.days}日間で${observation.usedDays}日使用）</small>
+                    <div><button type="button" class="secondary-btn">部品を確認</button>
+                    <button type="button" class="primary-btn">入荷予定を確認</button></div>`;
+                const open = action => {
+                    if (department !== store.data.currentDepartmentId || !item.isConnected || document.getElementById('modal-container')?.dataset.modalType !== 'part-shortfalls') return;
+                    if (!this.getDashboardPartRisks().some(r => r.master === master && r.risk === row.risk)) {
+                        this.showToast('在庫または注文が変わりました。更新した予測を確認してください。','warning');
+                        return this.openDashboardPartRisks();
+                    }
+                    this.closeModal();
+                    action();
+                };
+                item.querySelector('.secondary-btn').onclick = () => open(() => this.openPartMasterModal(master.name, master.model || ''));
+                item.querySelector('.primary-btn').onclick = () => open(() => this.openPartOrderers({
+                    bySupplier:true, schedule:true, initialSearch:label, onChange:() => this.renderDashboard()
+                }));
+                root.append(item);
+            }
+            root.parentElement.querySelector('.modal-footer').innerHTML = '<button type="button" class="secondary-btn" onclick="app.closeModal()">閉じる</button>';
+        });
     }
 
     partStockOutlookHtml(stock, usage, incoming, today) {
@@ -875,49 +952,12 @@
     }
 
     getDashboardMemoDrafts(departmentId = store.data.currentDepartmentId) {
-        this._dashboardMemoDrafts ??= new Map();
-        const key = this.dashboardMemoStorageKey(departmentId);
-        if (this._dashboardMemoDrafts.has(key)) return this._dashboardMemoDrafts.get(key);
-        const drafts = new Map();
-        this._dashboardMemoDrafts.set(key, drafts);
-        try {
-            const entries = JSON.parse(sessionStorage.getItem(key) || '[]');
-            if (Array.isArray(entries)) {
-                for (const item of entries) {
-                    if (!/^\d{4}-\d{2}-\d{2}$/.test(item?.date) || typeof item.value !== 'string' || typeof item.base !== 'string') continue;
-                    const current = store.data.deptData[departmentId]?.memos?.[item.date] || '';
-                    if (item.value.trim() === current) continue;
-                    drafts.set(item.date, { value: item.value, base: item.base, state: 'recovered' });
-                    drafts.recoveredDate = item.date;
-                }
-                if (entries.length && !drafts.size) sessionStorage.removeItem(key);
-            }
-        } catch { /* Storage may be disabled. Keep the regular save path available. */ }
-        return drafts;
-    }
-
-    persistDashboardMemoDrafts(departmentId, drafts) {
-        const key = this.dashboardMemoStorageKey(departmentId);
-        const items = [...drafts].map(([date, { value, base }]) => ({ date, value, base }));
-        try {
-            if (items.length) sessionStorage.setItem(key, JSON.stringify(items));
-            else sessionStorage.removeItem(key);
-            drafts.unprotected = false;
-        } catch {
-            drafts.unprotected = items.length > 0;
-            if (!this._memoUnloadCheck) {
-                this._memoUnloadCheck = event => {
-                    if (![...this._dashboardMemoDrafts.values()].some(map => map.size && map.unprotected)) return;
-                    event.preventDefault();
-                    event.returnValue = '';
-                };
-                window.addEventListener('beforeunload', this._memoUnloadCheck);
-            }
-        }
+        return this.calendarDrafts(departmentId).map;
     }
 
     hasUnsavedDashboardMemos() {
-        return [...(this._dashboardMemoDrafts?.values() || [])].some(drafts => drafts.size > 0);
+        return [...(this._dayMemoDraftCache?.values() || [])].some(({ map }) =>
+            [...map.values()].some(row => row.state !== 'recovered' || row.unsaved));
     }
 
     updateDashboardMemoSaveStatus() {
@@ -937,8 +977,16 @@
         if (hint) hint.classList.toggle('needs-attention', !!this.getDashboardMemoDrafts(departmentId).unprotected);
         if (hint) hint.textContent = this.getDashboardMemoDrafts(departmentId).unprotected
             ? '一時保存できません。保存を確認してから更新してください。'
-            : recovered ? '内容を確認し、保存するか破棄してください。' : '入力内容は自動保存されます';
+            : recovered ? 'カレンダーと共有の下書きです。保存または破棄を選んでください。' : '入力内容は自動保存されます';
         document.getElementById('dashboard-memo-discard').hidden = !recovered;
+        const swap = document.getElementById('dashboard-memo-other');
+        if (swap) {
+            swap.hidden = !recovered || !this.calendarDrafts(departmentId).other.get(date)?.length;
+            swap.onclick = () => {
+                this.rotateMemoDraft(this.calendarDrafts(departmentId),date);
+                this.renderDashboard();
+            };
+        }
         status.title = draft?.error || '';
         status.dataset.state = state;
         retry.hidden = state !== 'error' && !recovered;
@@ -955,11 +1003,11 @@
         clearTimeout(previous?.timer);
         const base = store.data.deptData[departmentId]?.memos?.[dateStr] || '';
         const recovered = previous?.state === 'recovered';
-        const draft = { value, base: recovered ? previous.base : base, state: recovered ? 'recovered' : 'pending' };
-        drafts.delete(dateStr);
-        drafts.set(dateStr, draft);
-        this.persistDashboardMemoDrafts(departmentId, drafts);
-        if (!recovered) draft.timer = setTimeout(() => this.saveDashboardMemo(dateStr, value, departmentId), 500);
+        const entry = this.calendarDrafts(departmentId);
+        const draft = this.writeCalendarDraft(entry, dateStr, value, previous?.state === 'saving' ? base : previous?.base ?? base, recovered ? 'recovered' : 'pending');
+        if (!recovered) draft.timer = setTimeout(() => {
+            if (entry === this.calendarDrafts(departmentId) && drafts.get(dateStr) === draft) this.saveDashboardMemo(dateStr, value, departmentId);
+        }, 500);
         this.updateDashboardMemoSaveStatus();
     }
 
@@ -968,12 +1016,11 @@
         let draft = drafts.get(dateStr);
         clearTimeout(draft?.timer);
         if (draft?.state === 'recovered') return Promise.resolve(false);
-        const memo = value.trim();
+        const memo = value.trim() ? value : '';
         if (!draft && (store.data.deptData[departmentId]?.memos?.[dateStr] || '') === memo) return Promise.resolve(true);
         if (!draft || draft.value !== value) {
-            draft = { value, base: store.data.deptData[departmentId]?.memos?.[dateStr] || '' };
-            drafts.set(dateStr, draft);
-            this.persistDashboardMemoDrafts(departmentId, drafts);
+            draft = this.writeCalendarDraft(this.calendarDrafts(departmentId), dateStr, value,
+                draft?.base ?? store.data.deptData[departmentId]?.memos?.[dateStr] ?? '', 'pending');
         }
         if (draft.promise) return draft.promise;
         draft.state = 'saving';
@@ -991,8 +1038,8 @@
             else delete dept.memos[dateStr];
         }).then(() => {
             if (drafts.get(dateStr) === draft) {
-                drafts.delete(dateStr);
-                this.persistDashboardMemoDrafts(departmentId, drafts);
+                this.writeCalendarDraft(this.calendarDrafts(departmentId), dateStr);
+                if (drafts.has(dateStr) && this.currentView === 'dashboard') this.renderDashboard();
             }
             this.updateDashboardMemoSaveStatus();
             if (String(store.data.currentDepartmentId) === String(departmentId)) this.renderCalendar();
@@ -1024,8 +1071,7 @@
         const { date, departmentId } = document.getElementById('dashboard-memo-editor').dataset;
         const drafts = this.getDashboardMemoDrafts(departmentId);
         if (drafts.get(date)?.state !== 'recovered' || !confirm('復元した下書きを破棄し、保存済みのメモに戻しますか？')) return;
-        drafts.delete(date);
-        this.persistDashboardMemoDrafts(departmentId, drafts);
+        this.writeCalendarDraft(this.calendarDrafts(departmentId), date);
         this.renderDashboard();
     }
 
@@ -1087,6 +1133,7 @@
                     <span id="dashboard-memo-hint">入力内容は自動保存されます</span>
                     <span id="dashboard-memo-save-status" class="dashboard-memo-save-status" role="status"></span>
                     <button type="button" id="dashboard-memo-retry" class="secondary-btn" onclick="app.retryDashboardMemo()" hidden>再試行</button>
+                    <button type="button" id="dashboard-memo-other" class="secondary-btn" hidden>別の下書き</button>
                     <button type="button" id="dashboard-memo-discard" class="secondary-btn" onclick="app.discardDashboardMemoDraft()" hidden>下書きを破棄</button>
                 </div>
             </div>
@@ -1284,6 +1331,7 @@
             ['today-overdue-inspections', 'danger', 'fa-calendar-days', '未実施の点検', actionSummary.overdueTasks.length],
             ['low', 'warn', 'fa-box-open', '在庫不足', lowStockParts.length],
             ['short', 'danger', 'fa-box-open', '入荷後も不足', orders.short.length],
+            ['stock-risk', 'danger', 'fa-triangle-exclamation', '入荷前の欠品予測', this.getDashboardPartRisks(todayStr).length],
             ['overdue', 'danger', 'fa-truck', '部品の納期超過', orders.overdue.length],
             ['dokatei', 'danger', 'fa-bolt', 'ドカ停', times.dokatei.count],
             ['today-important-notices', 'warn', 'fa-star', '重要連絡', actionSummary.importantRows.length]
@@ -1586,6 +1634,7 @@
             link.onclick = () => {
                 if (department !== store.data.currentDepartmentId) return;
                 const id = link.dataset.dashboardAlert;
+                if (id === 'stock-risk') return this.openDashboardPartRisks();
                 if (id === 'dokatei') return this.openDashboardTimeHistory(id);
                 if (['low', 'short', 'overdue'].includes(id)) return this.openLowStockParts(null, id);
                 if (!id) {
@@ -1598,6 +1647,12 @@
             };
         }
         this.setupDashboardCardOrdering();
+        // The HTML parser drops a leading newline in a textarea. Restore the exact text.
+        const memoEditor = document.getElementById('dashboard-memo-editor');
+        if (memoEditor) {
+            const { date, departmentId } = memoEditor.dataset;
+            memoEditor.value = this.getDashboardMemoDrafts(departmentId).get(date)?.value ?? store.activeData.memos?.[date] ?? '';
+        }
         this.autoResizeDashboardMemo();
         this.updateDashboardMemoSaveStatus();
         this.scheduleDashboardRefresh(todayDate, actionSummary.pending);

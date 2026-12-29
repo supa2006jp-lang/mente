@@ -736,14 +736,19 @@
         await window.maintenanceLazyFeatures.loadZip();
         const headers = rows[0];
         const input = headers.indexOf('実棚数');
-        if (headers.length !== widths.length || headers.length > 26) throw Error('Excelの列数を確認してください。');
+        if (headers.length !== widths.length || !headers.length || headers.length > 16384) throw Error('Excelの列数を確認してください。');
+        const columnName = n => {
+            let result = '';
+            for (; n > 0; n = Math.floor((n - 1) / 26)) result = String.fromCharCode(65 + (n - 1) % 26) + result;
+            return result;
+        };
         const sheetNS = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
         const relNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
         const packageNS = 'http://schemas.openxmlformats.org/package/2006/relationships';
         const type = 'application/vnd.openxmlformats-officedocument.spreadsheetml';
         const sheetRows = rows.map((row, i) => {
             const cells = row.map((value, j) => {
-                const ref = String.fromCharCode(65 + j) + (i + 1);
+                const ref = columnName(j + 1) + (i + 1);
                 if (typeof value === 'number' && Number.isFinite(value)) return `<c r="${ref}" s="${j === input ? 2 : 0}"><v>${value}</v></c>`;
                 // Literal strings preserve leading zeros in phone numbers and model codes.
                 const text = this.escapeHtml(String(value).replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, ''));
@@ -787,7 +792,7 @@
             file('xl/worksheets/sheet1.xml', `<worksheet xmlns="${sheetNS}">
                 <sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
                 <cols>${widths.map((width, i) => `<col min="${i+1}" max="${i+1}" width="${width || 12}" customWidth="1"${width ? '' : ' hidden="1"'}/>`).join('')}</cols>
-                <sheetData>${sheetRows.join('')}</sheetData><autoFilter ref="A1:${String.fromCharCode(64 + headers.length)}${rows.length}"/>
+                <sheetData>${sheetRows.join('')}</sheetData><autoFilter ref="A1:${columnName(headers.length)}${rows.length}"/>
             </worksheet>`)
         ]);
         const link = node('a', document.body);

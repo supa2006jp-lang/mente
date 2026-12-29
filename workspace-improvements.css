@@ -4193,3 +4193,39 @@ button.rate-open, #cost-labor-rate-box button.rate-open {
     #view-workers .view-header button { min-width:0; padding:.4rem .55rem !important; }
     #view-workers #skill-search { width:100% !important; }
 }
+
+/* Keep the last assessment and its undo action in reach above the grid. */
+#workers-container .skill-review-bar {
+    display:flex; flex-wrap:wrap; align-items:center; gap:.45rem; margin:0 0 .6rem;
+    background:#e9f2ff; border:1px solid #a3c4ec; border-radius:10px; padding:.55rem;
+}
+#workers-container .skill-review-bar button,
+.skill-review-note button { font-size:.8rem; padding:.48rem .7rem; background:#fff; color:#144279; border:1px solid #81a5d4; white-space:normal; }
+#workers-container .skill-review-bar button.has-issues { background:#ffefcc; border-color:#dc9c43; color:#863501; }
+#workers-container .skill-review-bar button:hover, .skill-review-note button:hover { background:#d4e8ff; }
+.skill-last-edit { display:flex; flex:1 1 19rem; min-width:0; align-items:center; gap:.5rem; justify-content:flex-end; }
+.skill-last-edit span { min-width:0; overflow-wrap:anywhere; font-weight:700; font-size:.79rem; line-height:1.6; }
+.skill-last-edit span b { display:inline-block; white-space:nowrap; margin-inline-start:.5em; color:#123d78; }
+#workers-container .skill-review-bar #skill-undo { flex:none; color:#fff; background:#18539b; }
+#modal-container:is([data-modal-type="skill-restore"],[data-modal-type="skill-review"]) { width:min(94vw,760px); max-width:94vw; }
+.skill-review-note { border:1px solid #97b9e6; border-left:4px solid #2462a9; border-radius:10px; background:#eef5ff; padding:.85rem; color:#183c64; overflow-wrap:anywhere; }
+.skill-review-note p { font-size:.84rem; margin:.4rem 0; line-height:1.6; }
+.skill-review-note :is(small,button) { margin:.35rem .4rem 0 0; }
+.skill-review-search { box-sizing:border-box; padding:.7rem; width:100%; margin:.75rem 0 .45rem; border:1px solid #9db6d2; border-radius:8px; }
+.skill-restore-feedback:not(:empty) { color:#9b1b1b; font-weight:bold; margin:.6rem 0; }
+.skill-check-list { display:grid; gap:.48rem; margin-top:.65rem; }
+.skill-check-list :is(article,label) { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.2rem .7rem; align-items:center; border:1px solid #c8d7ec; background:#f8fbff; color:#173454; border-radius:9px; padding:.65rem; font-size:.88rem; overflow-wrap:anywhere; }
+.skill-check-list article :is(div,small) { grid-column:1 / -1; }
+.skill-check-list label { grid-template-columns:auto minmax(0,1fr); cursor:pointer; }
+.skill-check-list label:has(:checked) { border-color:#138477; background:#e7faf3; }
+.skill-check-list label:has(:disabled) { cursor:default; background:#f1f3f7; color:#465978; }
+.skill-check-list label input { height:1.15rem; width:1.15rem; accent-color:#087469; }
+.skill-check-list small { color:#4c6381; }
+.workspace-stats .equipment-time-excluded { background:#fff2da; color:#8a3600; border-color:#dda257; white-space:normal; }
+
+.stock-risk-scope, .stock-risk-item small { color:#395475; line-height:1.55; font-size:.84rem; }
+.stock-risk-item { margin-top:.7rem; display:grid; gap:.35rem; padding:.8rem; border:1px solid #e4b081; border-left:4px solid #c05113; border-radius:.65rem; background:#fff9ed; overflow-wrap:anywhere; }
+.stock-risk-item strong { color:#a52212; }
+.stock-risk-item div { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem; justify-content:space-between; }
+.stock-risk-item div:last-child { justify-content:flex-end; }
+.stock-risk-item button { padding:.5rem .65rem; font-size:.82rem; white-space:normal; }

@@ -72,7 +72,14 @@ test('duplicate workers, invalid times and guide-only entries cannot inflate or 
     assert.equal(app.getWorkTimeMinutes(records),45);
     assert.equal(records.reduce((n,h)=>n+app.getWorkTimeContribution(h,'worker','田中'),0),30);
     assert.equal(records.reduce((n,h)=>n+app.getWorkTimeContribution(h,'category'),0),45);
-    data.history=records; assert.equal(app.getEquipmentWorkspace('m1').minutes,45);
+    data.history=records;
+    const unknown = app.getEquipmentWorkspace('m1');
+    assert.equal(unknown.minutes,0);
+    assert.equal(unknown.timeRecords.undated.length,8);
+    // Keep the duplicate/time case independent of the date eligibility rule.
+    data.history=records.map(record=>({...record,date:'2026-11-15'}));
+    assert.equal(app.getEquipmentWorkspace('m1').minutes,45);
+    assert.equal(app.getEquipmentWorkspace('m1').unknownTime,5);
     assert.equal(JSON.stringify(records), original, 'derivation must not edit legacy records');
 });
 
@@ -97,4 +104,77 @@ test('today filters recover from an older preset with null state', () => {
     app._todayWorkspaceDepartment=store.data.currentDepartmentId; app.todayWorkspaceFilters=null;
     assert.equal(app.getTodayWorkspaceFilters().line,'all');
     assert.equal(app.matchesTodayWorkspaceFilter({machineId:'m1'}),true);
+});
+
+test('equipment totals separate unverifiable days, retain drill-down and include today once', () => {
+    const { app,data }=runtime();
+    data.history=['2026-11-14','2026-11-15','2026-11-16','2026-02-30',''].map((date,i)=>({date,id:i,machineId:'m1',workTime:10+i}));
+    const result=app.getEquipmentWorkspace('m1');
+    assert.equal(result.minutes,21);
+    assert.equal(result.history.length,5);
+    assert.equal(result.timeRecords.future.length,1);
+    assert.equal(result.timeRecords.undated.length,2);
+    assert.equal(result.timeRecords.actual.length,2);
+});
+
+test('two adjacent local 30-day periods include leap day, cross years, and have no shared or missing days', () => {
+    const { app }=runtime();
+    for (const today of ['2024-03-01','2026-01-02','2026-12-29']) {
+        const days=Array.from({length:61},(_,i)=>new Date(Date.parse(today)-86400000*i).toISOString().slice(0,10));
+        const [a,b]=app.rolling30DayRange('last_30_days',today);
+        const [c,d]=app.rolling30DayRange('prev_30_days',today);
+        assert.deepEqual([a,b,c,d],[days[29],days[0],days[59],days[30]]);
+    }
+    const now = new Date();
+    const records = Array.from({length:61},(_,i)=>{
+        const date = new Date(now.getFullYear(),now.getMonth(),now.getDate()-i);
+        return {date:MaintenanceStore.toLocalDateString(date)};
+    });
+    for(const [period,start] of [['last_30_days',0],['prev_30_days',30]]) {
+        assert.deepEqual(app.filterHistoryByPeriod(records,period),records.slice(start,start+30));
+    }
+});
+
+test('Workspace 185: each split in grams reconciles to its priced order for open, closed and corrected receipts', () => {
+    const M=MaintenanceStore;
+    for (const price of [0,0.005,0.335,1.5,19.9,1492]) {
+        const order={name:'試験',unit:'g',quantity:1001,received:991,...M.orderPricing(price,1001)};
+        const receipts=[{date:'2026-02-28',quantity:499,correctedQuantity:491},
+            {date:'2026-01-01',quantity:498},{date:'2026-01-05',quantity:2}];
+        const a=M.receiptSpend([order],()=>receipts);
+        const jan=M.orderPricing(price,500).orderAmount, total=M.orderPricing(price,991).orderAmount;
+        assert.equal(a.received,BigInt(total));
+        assert.equal(a.months.length,2);
+        assert.equal(a.months[1].amount,BigInt(jan));
+        assert.equal(a.months[0].amount,BigInt(total-jan));
+        assert.equal(a.received+a.pending,BigInt(order.orderAmount));
+        const c=M.receiptSpend([{...order,cancelledOn:'2026-03-01'}],()=>receipts);
+        assert.equal(c.pending,0n);assert.equal(c.pendingCount,0);assert.equal(c.received,a.received);
+        const full=M.receiptSpend([{...order,received:order.quantity}],()=>receipts.concat({date:'2026-03-02',quantity:10}));
+        assert.equal(full.pending,0n);assert.equal(full.received,BigInt(order.orderAmount));
+    }
+});
+
+test('Workspace 185: unknown dates and prices stay identifiable and cannot duplicate or inflate monthly amounts',()=>{
+    const M=MaintenanceStore;
+    const sample={quantity:5,received:3,...M.orderPricing(100,5)};
+    const rows=[sample,{quantity:5,received:2},{quantity:5,received:0,cancelledOn:'2026-01-01'}];
+    const spend=M.receiptSpend(rows,o=>o===sample?[{date:'2026-03-15',quantity:1}]:[]);
+    assert.deepEqual([spend.received,spend.missingReceived,spend.pending,spend.missingPending],[300n,1,200n,1]);
+    assert.deepEqual(Array.from(spend.months,b=>[b.month,b.amount,b.unknown]),[['2026-03',100n,0],['',200n,1]]);
+    const conflict=M.receiptSpend([sample],()=>[{date:'2026-03-01',quantity:5}]);
+    assert.equal(conflict.months[0].month,'');assert.equal(conflict.months[0].amount,300n);
+});
+
+test('Workspace 185: historical grades accept daily data and retain ordered actions after same-day updates',()=>{
+    const M=MaintenanceStore,d={};
+    M.recordSkillEvaluation(d,'社員','a','△','2026-03-01');
+    M.recordSkillEvaluation(d,'社員','b','○','2026-03-01',{before:'',action:'restore'});
+    M.recordSkillEvaluation(d,'社員','a','○','2026-03-01',{before:'△',action:'rate'});
+    M.recordSkillEvaluation(d,'社員','a','△','2026-03-01',{before:'○',action:'undo'});
+    assert.equal(d.skillEvaluationHistory.length,2);
+    const item=d.skillEvaluationHistory.at(-1);
+    assert.deepEqual(Array.from(item.ratingEdits,e=>[e.action,e.before,e.after]),[['rate','△','○'],['undo','○','△']]);
+    assert.ok(M.isSkillEvaluationChange(item));
+    assert.ok(!M.isSkillEvaluationChange({...item,ratingEdits:[{...item.ratingEdits[0],at:'invalid'}]}));
 });

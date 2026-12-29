@@ -3215,6 +3215,60 @@ class MaintenanceStore {
         } catch { return null; }
     }
 
+    static orderBalance(order, pricing = MaintenanceStore.orderExpense(order)) {
+        const received = Number(order.received || 0);
+        const pending = !order.cancelledOn && received < order.quantity;
+        if (!pricing) return { receivedAmount:received ? null : 0, outstanding:pending ? null : 0 };
+        const receivedAmount = MaintenanceStore.orderPricing(pricing.orderUnitPrice, received).orderAmount;
+        return { receivedAmount, outstanding:pending ? pricing.net - receivedAmount : 0 };
+    }
+
+    // Allocate each purchase by actual receipt month. Rounding the running
+    // quantity, then differencing, leaves no phantom yen after a split delivery.
+    static receiptSpend(orders, receiptsFor) {
+        const months = new Map();
+        const overall = { received:0n, pending:0n, receivedCount:0, pendingCount:0, missingReceived:0, missingPending:0 };
+        for (const order of orders) {
+            const pricing = MaintenanceStore.orderExpense(order);
+            const { receivedAmount, outstanding } = MaintenanceStore.orderBalance(order,pricing);
+            const received = Number(order.received || 0);
+            if (!order.cancelledOn && order.quantity > received) {
+                overall.pendingCount++;
+                if (outstanding == null) overall.missingPending++;
+                else overall.pending += BigInt(outstanding);
+            }
+            if (!received) continue;
+            overall.receivedCount++;
+            if (receivedAmount == null) overall.missingReceived++;
+            else overall.received += BigInt(receivedAmount);
+            let recorded = 0;
+            const split = new Map();
+            for (const move of receiptsFor(order)) {
+                const quantity = MaintenanceStore.receiptQuantity(move);
+                if (!(quantity > 0)) continue;
+                const date = MaintenanceStore.partStockMovementDay(move);
+                const bucket = MaintenanceStore.validOrderDay(date) ? date.slice(0,7) : '';
+                split.set(bucket, (split.get(bucket) || 0) + quantity);
+                recorded += quantity;
+            }
+            // A legacy opening balance has no evidence for a particular month.
+            if (recorded > received) { split.clear(); recorded = 0; }
+            if (recorded < received) split.set('', (split.get('') || 0) + received - recorded);
+            let cumulative = 0, booked = 0;
+            for (const [month, quantity] of [...split].sort(([a],[b]) => a.localeCompare(b))) {
+                if (!months.has(month)) months.set(month, { month, count:0, amount:0n, unknown:0 });
+                const group = months.get(month);
+                group.count++;
+                if (!pricing) { group.unknown++; continue; }
+                cumulative += quantity;
+                const total = MaintenanceStore.orderPricing(pricing.orderUnitPrice,cumulative).orderAmount;
+                group.amount += BigInt(total - booked);
+                booked = total;
+            }
+        }
+        return { ...overall, months:[...months.values()].sort((a,b) => b.month.localeCompare(a.month)) };
+    }
+
     static normalizePartOrders(dept, strict = false) {
         if (!dept) return;
         const orders = Array.isArray(dept.partOrders) ? dept.partOrders : [];
@@ -5172,15 +5226,36 @@ class MaintenanceStore {
     static isSkillEvaluationChange(entry) {
         if (typeof entry?.worker !== 'string' || !entry.worker || typeof entry.taskKey !== 'string' || !entry.taskKey
             || typeof entry.value !== 'string' || typeof entry.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(entry.date)) return false;
+        if (entry.ratingEdits != null) {
+            const grades = ['', '○', '◯', '〇', '△', '×', '✕'];
+            if (!Array.isArray(entry.ratingEdits) || !entry.ratingEdits.every(item =>
+                typeof item?.at === 'string' && Number.isFinite(Date.parse(item.at))
+                && grades.includes(item.before) && grades.includes(item.after)
+                && ['rate', 'undo', 'restore'].includes(item.action))) return false;
+        }
         const time = Date.parse(entry.date + 'T00:00:00Z');
         return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === entry.date;
     }
 
-    static recordSkillEvaluation(dept, worker, taskKey, value, date = MaintenanceStore.toLocalDateString()) {
+    // The graph still reads one end-of-day value. Retain each explicit action
+    // separately so a second click on the same day can be inspected and undone.
+    static recordSkillEvaluation(dept, worker, taskKey, value, date = MaintenanceStore.toLocalDateString(), edit = null) {
         const history = dept.skillEvaluationHistory ??= [];
-        const existing = history.find(entry => entry.worker === worker && entry.taskKey === taskKey && entry.date === date);
-        if (existing) existing.value = value;
-        else history.push({ worker, taskKey, date, value });
+        let day = history.find(entry => entry.worker === worker && entry.taskKey === taskKey && entry.date === date);
+        if (!day) {
+            day = { worker, taskKey, date, value };
+            history.push(day);
+        }
+        day.value = value;
+        if (edit) {
+            // Preserve the action order across different cells even when a bulk
+            // restore or a low-resolution clock gives the edits the same time.
+            if (history.at(-1) !== day) {
+                history.splice(history.indexOf(day), 1);
+                history.push(day);
+            }
+            (day.ratingEdits ??= []).push({ at: new Date().toISOString(), before: edit.before, after: value, action: edit.action });
+        }
     }
 
     static initializeSkillEvaluationHistory(dept, snapshotTime) {
@@ -5455,6 +5530,7 @@ class MaintenanceStore {
         MaintenanceStore.initializeSkillEvaluationHistory(data, this.data.settings?.lastSuccessfulSaveAt);
         const payload = {
             type: 'single_department_backup',
+            departmentId: deptId,
             departmentName: deptInfo ? deptInfo.name : '不明な部署',
             timestamp: new Date().toISOString(),
             data,

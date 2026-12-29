@@ -26,9 +26,6 @@
                 byTask.get(id).push(record);
             }
             history.push(record);
-            const facts = this.getWorkTimeRecordFacts(record);
-            if (facts.unknownTime) unknownTime++;
-            minutes += facts.minutes;
         }
         const newest = (a, b) => String(b.date || '').localeCompare(String(a.date || ''));
         history.sort(newest); guides.sort(newest);
@@ -46,14 +43,16 @@
         overdue.sort((a, b) => a.date.localeCompare(b.date));
         const groups = { actual: [], future: [], undated: [] };
         for (const h of history) {
-            if (!h.replacedParts?.length) continue;
-            const date = this.normalizeHistoryImportDate?.(h.date) ?? h.date;
-            const bucket = !date || !MaintenanceStore.validOrderDay(date) ? 'undated' : date > today ? 'future' : 'actual';
-            groups[bucket].push(h);
+            const { group } = this.historyDayForTotals(h.date, today);
+            groups[group].push(h);
+            if (group !== 'actual') continue;
+            const facts = this.getWorkTimeRecordFacts(h);
+            if (facts.unknownTime) unknownTime++;
+            minutes += facts.minutes;
         }
         return { machine, history, guides, parts: this.getEquipmentUsedParts(groups.actual),
             excludedParts: { future: this.getEquipmentUsedParts(groups.future), undated: this.getEquipmentUsedParts(groups.undated) },
-            minutes, unknownTime, upcoming, overdue };
+            timeRecords: groups, minutes, unknownTime, upcoming, overdue };
     };
 
     P.getEquipmentUsedParts = function (history) {
@@ -136,8 +135,18 @@
             node('p', `${this.getLineLabel(data.machine.lineNo || '')} / ${data.machine.model || '型式未登録'} / ${data.machine.category || '区分未設定'}`, root);
             const stats = node('div', null, root); stats.className = 'workspace-stats';
             button(stats, `対応履歴 ${data.history.length} 件`, () => this.openEquipmentChild(() => this.openEvidenceRecords(data.history, `${data.machine.name} の対応履歴`)));
-            button(stats, `作業時間 ${data.minutes.toLocaleString()} 分`, () => this.openEquipmentChild(() => this.openEvidenceRecords(data.history, `${data.machine.name} の作業時間`)));
-            node('p', `作業時間は1記録を1回加算した経過時間です。時間未入力・不正値 ${data.unknownTime} 件。`, root);
+            button(stats, `作業時間 ${data.minutes.toLocaleString()} 分`, () => this.openEquipmentChild(() => this.openEvidenceRecords(data.timeRecords.actual, `${data.machine.name} の作業時間（本日まで）`)));
+            node('p', `作業時間は本日までの ${data.timeRecords.actual.length} 件を対象に、1記録を1回加算します。時間未入力・不正値 ${data.unknownTime} 件。`, root);
+            for (const [key, label] of [['future', '未来日'], ['undated', '日付要確認']]) {
+                const group = data.timeRecords[key];
+                if (!group.length) continue;
+                const known = group.map(h => this.getWorkTimeRecordFacts(h)).filter(f => !f.unknownTime);
+                const total = known.reduce((n, f) => n + f.minutes, 0);
+                const duration = known.length ? `${total.toLocaleString()}分${known.length < group.length ? '（入力済み分）' : ''}` : '時間未入力';
+                const name = `${label}・作業時間の対象外 ${group.length}件　${duration}`;
+                const open = button(stats, name, () => this.openEquipmentChild(() => this.openEvidenceRecords(group, name)));
+                open.classList.add('equipment-time-excluded');
+            }
             const overdue = this.createEquipmentSection(root, 'overdue', '期限を過ぎた未完了予定', data.overdue.length, true);
             const overdueRows = node('div', null, overdue); overdueRows.className = 'equipment-overdue-rows';
             const overdueGroups = this.groupEquipmentOverdue(data.overdue);

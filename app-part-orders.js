@@ -23,7 +23,7 @@
     const orderReference = order => [orderNumber(order), systemNumberLabel(order)].filter(Boolean).join(' ／ ');
     P.partOrderReference = orderReference;
 
-    const yen = n => n == null ? '未入力' : n.toLocaleString('ja-JP', {maximumSignificantDigits:16}) + '円';
+    const yen = n => n == null ? '未入力' : n.toLocaleString('ja-JP', typeof n === 'bigint' ? {} : {maximumSignificantDigits:16}) + '円';
     function priceField(parent, part, quantity, order = null) {
         const unit = part.unit || '個';
         const group = element(parent, 'div', null, 'po-price-field');
@@ -56,7 +56,9 @@
         const pricing = MaintenanceStore.orderExpense(order);
         const message = pricing ? '発注単価 ' + yen(pricing.orderUnitPrice) + '／' + order.unit
             + '　発注額 ' + yen(pricing.orderAmount) + (order.cancelledOn ? '　取消後 ' + yen(pricing.net) : '') : '発注単価 未入力';
-        element(parent, 'span', message, 'po-order-price');
+        const balance = MaintenanceStore.orderBalance(order,pricing);
+        element(parent, 'span', message + (pricing ? '　入荷額 ' + yen(balance.receivedAmount)
+            + '　発注残額 ' + yen(balance.outstanding) : ''), 'po-order-price');
         if (Array.isArray(order.orderPriceHistory) && order.orderPriceHistory.length) {
             const log = element(parent, 'details', null, 'po-orderer-history');
             element(log, 'summary', '発注単価の変更履歴（' + order.orderPriceHistory.length + '件）');
@@ -1009,15 +1011,33 @@
         return counts;
     }
 
-    function createOrderSpend(parent, app) {
+    function createOrderSpend(parent, app, isCurrent) {
         const box = element(parent,'details',null,'po-amount-report');
         const heading = element(box,'summary');
         const toolbar = element(box,'div',null,'po-amount-choices');
         const tableWrap = element(box,'div',null,'po-amount-scroll');
         tableWrap.tabIndex = 0;
-        element(box, 'small', '表示中の注文を発注日で集計します。分納も1件。未入力の単価は金額に含めません。取消後は取り消した残数を除きます。');
-        let mode = 'month', entries = [];
-        const tabs = {month:'月別', supplier:'業者別', buyer:'社員別'};
+        const note = element(box,'small');
+        const missing = (amount,count,unknown) => count && count === unknown ? '—' : yen(amount);
+        const explain = (amount,count,unknown) => missing(amount,count,unknown)
+            + (unknown ? '（単価未入力 ' + unknown + '件を除く）' : '');
+        let mode = 'month', entries = [], receipts;
+        const tabs = {month:'月別', supplier:'業者別', buyer:'社員別', receipt:'入荷月別'};
+        const exportButton = button(box,'入荷月別をExcel出力',async () => {
+            if (exportButton.disabled || !isCurrent()) return;
+            const number = n => n <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(n) : String(n);
+            const value = (n,count,unknown) => count && count === unknown ? '' : number(n);
+            const rows = [['入荷月・集計','注文件数','入荷額(円)','発注残額(円)','単価未入力(件)']];
+            for (const group of receipts.months) rows.push([group.month || '入荷日不明',group.count,
+                value(group.amount,group.count,group.unknown),'',group.unknown]);
+            rows.push(['入荷済合計',receipts.receivedCount,value(receipts.received,receipts.receivedCount,receipts.missingReceived),'',receipts.missingReceived],
+                ['未入荷合計（取消分を除く）',receipts.pendingCount,'',value(receipts.pending,receipts.pendingCount,receipts.missingPending),receipts.missingPending]);
+            exportButton.disabled = true;
+            try { await app.exportPartsSheet('入荷月別金額',rows,[32,14,20,20,20]); }
+            catch (error) { app.showToast('Excel出力に失敗しました。' + error.message,'error'); }
+            finally { exportButton.disabled = false; }
+        }, 'secondary-btn po-receipt-export');
+        exportButton.hidden = true;
         const empty = label => ({label,count:0,unknown:0,original:0n,net:0n});
         const add = (group,order) => {
             group.count++;
@@ -1032,6 +1052,26 @@
         function draw() {
             tableWrap.replaceChildren();
             if (!entries.length || !box.open || box.hidden) return;
+            exportButton.hidden = mode !== 'receipt';
+            note.textContent = mode === 'receipt'
+                ? '表示中の注文を訂正後の入荷日で集計。発注月の絞り込みも有効です。同じ月の分納は注文ごとに1件。入荷日不明は別枠です。入荷額は発注時の単価で計算し、注文ごとの累計を円に丸めた差額を各月に配分します。発注残額は未入荷分のみです。'
+                : '表示中の注文を発注日で集計します。分納も1件。未入力の単価は金額に含めません。取消後は取り消した残数を除きます。';
+            if (mode === 'receipt') {
+                const table = element(tableWrap,'table',null,'po-receipt-months');
+                table.setAttribute('aria-label','入荷月別の金額');
+                const head = element(element(table,'thead'),'tr');
+                for (const title of ['入荷月','注文件数','入荷額','単価未入力']) element(head,'th',title).scope='col';
+                const body = element(table,'tbody');
+                for (const group of receipts.months) {
+                    const tr = element(body,'tr');
+                    element(tr,'th',group.month || '入荷日不明').scope='row';
+                    element(tr,'td',group.count + '件');
+                    element(tr,'td',missing(group.amount,group.count,group.unknown));
+                    element(tr,'td',group.unknown + '件');
+                }
+                if (!receipts.months.length) element(element(body,'tr'),'td','入荷済みの注文はありません。').colSpan=4;
+                return;
+            }
             const companies = mode === 'supplier' && app.getPartOrderCompanies(entries.map(e => e.order));
             const grouped = new Map();
             entries.forEach(({order}, i) => {
@@ -1064,13 +1104,17 @@
             tab.setAttribute('aria-pressed',String(mode === key));
         }
         box.ontoggle = draw;
-        return (items, schedule) => {
+        return (items, schedule, receiptsFor) => {
             entries = schedule ? [] : items;
             box.hidden = !entries.length;
             const total = entries.reduce((group,item) => add(group,item.order),empty('合計'));
+            receipts = MaintenanceStore.receiptSpend(entries.map(e => e.order), receiptsFor);
             heading.textContent = '発注金額　' + sum(total,'original')
                 + (total.net !== total.original ? ' ／ 取消後 ' + sum(total,'net') : '')
-                + (total.unknown ? ' ／ 単価未入力 ' + total.unknown + '件' : '') + '　月別・業者別・社員別';
+                + (total.unknown ? ' ／ 単価未入力 ' + total.unknown + '件' : '') + '　月別・業者別・社員別・入荷月別';
+            const balances = element(heading,'span',null,'po-spend-balance');
+            element(balances,'span','入荷額 ' + explain(receipts.received,receipts.receivedCount,receipts.missingReceived));
+            element(balances,'span','発注残額 ' + explain(receipts.pending,receipts.pendingCount,receipts.missingPending));
             draw();
         };
     }
@@ -1092,8 +1136,8 @@
         if (numbered) { rows[0].push('システム発注番号'); widths.push(26); }
         const priced = entries.some(({order}) => MaintenanceStore.orderExpense(order));
         if (priced) {
-            rows[0].push('発注単価(円)','発注額(円)','取消後の発注額(円)');
-            widths.push(18,18,22);
+            rows[0].push('入荷額(円)','発注残額(円)','発注単価(円)','発注額(円)','取消後の発注額(円)');
+            widths.push(18,18,18,18,22);
         }
         for (const { order, company, remaining, flags, label, plan } of entries) {
             rows.push([buyerLabel(buyerName(order)), orderNumber(order), order.date, order.name, order.model || '',
@@ -1109,7 +1153,9 @@
             if (numbered) rows.at(-1).push(order.systemOrderNumber || '');
             if (priced) {
                 const charge = MaintenanceStore.orderExpense(order);
-                rows.at(-1).push(charge?.orderUnitPrice ?? '未入力',charge?.orderAmount ?? '',charge?.net ?? '');
+                const balance = MaintenanceStore.orderBalance(order,charge);
+                rows.at(-1).push(balance.receivedAmount ?? '',balance.outstanding ?? '',
+                    charge?.orderUnitPrice ?? '未入力',charge?.orderAmount ?? '',charge?.net ?? '');
             }
         }
         return app.exportPartsSheet(bySupplier ? '仕入先別注文' : '社員別注文', rows, widths);
@@ -1539,7 +1585,7 @@
             refresh();
             table.scrollTop = 0;
         });
-        const spend = createOrderSpend(body,app);
+        const spend = createOrderSpend(body,app,current);
         const report = element(body, 'details', null, 'po-buyer-report');
         report.open = !window.matchMedia('(max-width: 740px)').matches;
         const toggle = element(report, 'summary');
@@ -1671,7 +1717,8 @@
                 return part ? { id: part.stockCardId, stock: MaintenanceStore.partStockBalance(part), shelf: String(part.shelf ?? '').trim(),
                     useLocation: part.useLocation, manufacturer: part.manufacturer } : null;
             });
-            return { today: MaintenanceStore.toLocalDateString(), orders, cards, ...grouping };
+            const receipts = (store.activeData.partStockMovements || []).filter(row => row?.source === 'part-order');
+            return { today: MaintenanceStore.toLocalDateString(), orders, cards, receipts, ...grouping };
         };
         const refresh = (notice = '', show = 20) => {
             if (!checkDepartment()) return;
@@ -1814,7 +1861,7 @@
                 && matchesOrder(entry.order, entry.text, terms));
             if (schedule) renderSchedule(scoped, selectedName());
             else renderOrders(scoped, selectedName());
-            spend(results, schedule);
+            spend(results, schedule, byReceipt);
             download.disabled = exporting || !results.length;
             list.replaceChildren();
             if (!results.length) element(list, 'p', schedule ? '条件に合う入荷予定はありません。' : '条件に合う注文はありません。');

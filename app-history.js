@@ -174,7 +174,7 @@
                     <div>
                         <span class="calendar-label ${late ? 'late' : 'plan'}">${type}${late ? '・期限切れ' : ''}</span>
                         <strong>${escape(task.content || '予定')}</strong>
-                        <small>${escape(this.calendarEquipmentLabel(task))}</small>
+                        <small>${escape(this.calendarTaskLabel(task))}</small>
                     </div>
                     <button type="button" class="primary-btn" data-task="${escape(task.id)}" data-machine="${escape(task.machineId)}" data-day="${escape(dateStr)}"
                         onclick="app.openCalendarDayEditor(() => app.openCompletionForm(this.dataset.task, this.dataset.day, '', this.dataset.machine))">完了を記録</button>
@@ -3469,6 +3469,19 @@
         return month >= 4 ? year : year - 1;
     }
 
+    // Inclusive local calendar dates. Share boundaries with the comparison panel.
+    rolling30DayRange(period, today = this.getLocalDateString()) {
+        const day = Date.parse(today + 'T00:00:00Z');
+        const ago = n => new Date(day - n * 86400000).toISOString().slice(0, 10);
+        return period === 'prev_30_days' ? [ago(59), ago(30)] : [ago(29), today];
+    }
+
+    historyDayForTotals(value, today) {
+        const day = this.normalizeHistoryImportDate?.(value) ?? value;
+        if (!day || !MaintenanceStore.validOrderDay(day)) return { day: '', group: 'undated' };
+        return { day, group: day > today ? 'future' : 'actual' };
+    }
+
     filterHistoryByPeriod(history, period, view = this.currentView || 'history') {
         if (view === 'worktime') period = this.validWorkTimePeriod?.(period) || period;
         if (!period || period === 'all') return history;
@@ -3503,15 +3516,9 @@
             const lastMonthStr = formatDate(lastMonthVal).substring(0, 7);
             return history.filter(h => h.date && (h.date.startsWith(curMonthStr) || h.date.startsWith(lastMonthStr)));
         }
-        if (period === 'last_30_days') {
-            const start = new Date(); start.setDate(start.getDate() - 30);
-            const startStr = formatDate(start);
-            return history.filter(h => h.date >= startStr && h.date <= todayStr);
-        }
-        if (period === 'prev_30_days') {
-            const date31 = new Date(); date31.setDate(date31.getDate() - 31);
-            const date60 = new Date(); date60.setDate(date60.getDate() - 60);
-            return history.filter(h => h.date >= formatDate(date60) && h.date <= formatDate(date31));
+        if (period === 'last_30_days' || period === 'prev_30_days') {
+            const [from, through] = this.rolling30DayRange(period, todayStr);
+            return history.filter(h => h.date >= from && h.date <= through && MaintenanceStore.validOrderDay(h.date));
         }
         if (period === 'fiscal_year') {
             const currentFY = this.getFiscalYear(todayStr);

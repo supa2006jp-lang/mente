@@ -442,6 +442,11 @@
                         ${preview.tipsPartialCount ? `<p>うち${preview.tipsPartialCount}件は保存済みの添付だけを含みます。</p>` : ''}
                         <button type="button" id="restore-only-tips-drafts" class="secondary-btn">TIPSの下書きだけを復元</button>
                     </div>` : ''}
+                    ${!preview.isInitialJson && !preview.isLegacyDepartment && preview.incomingCounts.skillEvaluations ? `
+                        <div class="admin-preview-note">
+                            <button type="button" class="secondary-btn" id="restore-only-skill-ratings">スキル評価だけを復元</button>
+                            <p>現在の部署の手入力評価を比較して、変更する項目を選べます。</p>
+                        </div>` : ''}
                     <div class="admin-import-diff">
                         ${departments.length ? '<b>全部署の合計</b>' : preview.isLegacyDepartment ? '<b>対象部署の件数</b>' : ''}
                         <div class="admin-import-diff-head">
@@ -461,6 +466,17 @@
                 </div>
             `;
             this.setupWorkspaceImport?.(content.querySelector('#workspace-import-settings'), preview);
+            const onlySkills = content.querySelector('#restore-only-skill-ratings');
+            if (onlySkills) onlySkills.onclick = async () => {
+                if (onlySkills.disabled || this._fullImportInProgress || this._draftImportInProgress) return;
+                onlySkills.disabled = true;
+                try {
+                    await this.previewSkillRestore(preview.jsonText, preview.fileName, () =>
+                        onlySkills.isConnected && document.getElementById('modal-container')?.dataset.modalType === 'full-import-preview'
+                        && this.pendingFullImportPreview === preview && !this._fullImportInProgress && !this._draftImportInProgress);
+                } catch (error) { alert(error.message); }
+                finally { onlySkills.disabled = false; }
+            };
             for (const onlyDrafts of content.querySelectorAll('#restore-only-edit-drafts, #restore-only-tips-drafts, #restore-only-stocktake-drafts')) {
                 onlyDrafts.onclick = async () => {
                     const tips = onlyDrafts.id === 'restore-only-tips-drafts';
