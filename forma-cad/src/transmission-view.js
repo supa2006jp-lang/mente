@@ -25,7 +25,21 @@ export async function render(scope){
  s.explain();
  const parts=await s.load();s.check();
  if(parts.length<2)throw Error('回転と連動する部品が必要です。先にソリッドを2つ作成してください。');
- const saved=savedProduction().drive,part=id=>parts.find(p=>p.id===id);
+ const sets=s.source.filter(f=>f.spec?.type==='spurGears'&&f.analysis?.gears?.drive);
+ const chosen=sets.find(f=>f.id===scope.detail?.pairId);
+ const stored=savedProduction().drive,part=id=>parts.find(p=>p.id===id);
+ const match=stored?.mode==='gear'?sets.find(({analysis:{gears:{drive}}})=>
+  drive.driver===stored.driver&&drive.follower===stored.follower):null;
+ const current=chosen||(scope.detail?.useStored?null:match);
+ const saved=current?.analysis.gears.drive||stored||sets.at(-1)?.analysis.gears.drive;
+ if(sets.length){
+  const list=select(sets.map(f=>[f.id,(s.source.indexOf(f)+1)+'　'+f.spec.teethA+' 歯 → '+f.spec.teethB+' 歯']),current?.id||sets.at(-1).id);
+  if(match&&current===match&&['teethA','teethB','axisA','axisB','centerA','centerB','reverse'].some(k=>String(stored[k])!==String(saved[k]))){
+   view.append(row(note('現在の歯車の軸と歯数を読み込みました。以前の連動条件と異なります。'),
+    button('以前の連動条件を使う',()=>scope.open('workshop',{tool:'drive',useStored:true}))));
+  }
+  view.append(row(field('作成した歯車',list),button('歯車の軸と歯数を読み込む',()=>scope.open('workshop',{tool:'drive',pairId:list.value}))));
+ }
  const data=saved&&part(saved.driver)&&part(saved.follower)?saved:null;
  if(saved&&!data)view.append(note('記録した部品がありません。部品を選び直してください。',true));
  const mode=select([['gear','歯車どうし'],['screw','ねじとスライド']],data?.mode);

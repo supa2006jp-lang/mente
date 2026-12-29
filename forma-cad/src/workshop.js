@@ -9,7 +9,14 @@ const groups=[
   ['guards','加工禁止領域','穴やヒンジの周囲を保護'],
   ['section','2画面表示','断面を見ながら編集'],
   ['frame','作業原点','頂点と辺から作図の向きを設定']]],
+ ['寸法・機構を設計',[
+  ['targetSize','目標寸法からの逆算','内寸や壁厚に合うよう工程の数値を調整'],
+  ['mates','関連部品の自動追従','軸と穴など複数の寸法の差を保つ'],
+  ['gears','歯車の自動生成','軸穴のある平歯車をペアで作成'],
+  ['gasket','パッキン・Oリング溝','平面に円形や角丸の溝を作成']]],
  ['組み立てを確認',[
+  ['flex','ロック爪・板ばねのたわみ','曲げたときの根元への負担を試算'],
+  ['pinch','配線の挟み込み検査','ふたの開閉を調べて逃げ加工を試す'],
   ['fit','印刷誤差とはめ合い','最小・最大のすき間を比較'],
   ['sequence','連動動作','複数の動きを順番に再生・検査'],
   ['stack','累積公差','重なる部品の許容差を合算'],
@@ -22,9 +29,17 @@ const groups=[
   ['embed','磁石・ナットの途中封入','空洞を作って停止する層を確認'],
   ['foot','第1層の広がり補正','底の輪郭を斜めに削る'],
   ['coverage','スライス後の形状消失チェック','実際の印刷経路と輪郭を重ねる'],
+  ['cost','印刷コストと多色印刷の節約','各色の材料費、色替えと排出量を集計'],
   ['runner','ランナー生成','小さな部品を番号付きの枠で連結']]]
 ];
 const loaders={
+ targetSize:()=>import('./size-target-view.js'),
+ mates:()=>import('./mate-view.js'),
+ gears:()=>import('./gear-view.js'),
+ gasket:()=>import('./gasket-view.js'),
+ flex:()=>import('./flexure-view.js'),
+ pinch:()=>import('./pinch-view.js'),
+ cost:()=>import('./slice-cost-view.js'),
  reference:()=>import('./reference-part-view.js'),
  coverage:()=>import('./whole-slice-view.js'),
  strength:()=>import('./layer-strength-view.js'),
@@ -37,7 +52,9 @@ const loaders={
  balance:()=>import('./balance-view.js'),split:()=>import('./plate-split-view.js'),
  foot:()=>import('./first-layer-view.js'),runner:()=>import('./sprue-view.js')
 };
-const instructions={reference:'externalPart',stack:'stackCheck',drive:'drivePair',route:'wireRoute',
+const instructions={
+ targetSize:'sizeGoal',mates:'mateFollow',gears:'gearPair',gasket:'gasketGroove',flex:'flexCheck',pinch:'wirePinch',cost:'sliceCost',
+ reference:'externalPart',stack:'stackCheck',drive:'drivePair',route:'wireRoute',
  strength:'layerRisk',embed:'insertPocket',coverage:'pathCheck'};
 export async function workshop(scope){
  const {detail,api,view,close,open}=scope;

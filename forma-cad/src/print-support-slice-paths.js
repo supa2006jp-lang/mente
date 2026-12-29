@@ -72,7 +72,7 @@ export function readSupportSliceLayers(gcode,objectId,lineWidth=.4,{index=true}=
   const extrusion=fields.E===undefined?0:eAbsolute?fields.E-e:fields.E;
   if(fields.E!==undefined)e=eAbsolute?fields.E:e+fields.E;
   if(extrusion>1e-7&&layer&&(!objectId||!object||object===objectId)&&Math.abs(dest.z-layer.z)<.015&&
-   !/^(?:custom|skirt|brim|wipe tower|purge)/.test(feature)){
+   !/^(?:custom|skirt|brim|wipe tower|prime tower|purge|flush)/.test(feature)){
    const normal=!/^support/.test(feature);
    const points=command==='G2'||command==='G3'?arcPoints(xyz,dest,fields,command==='G2'):[dest];
    let from=xyz;

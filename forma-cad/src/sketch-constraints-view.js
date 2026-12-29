@@ -35,7 +35,18 @@ export function createSketchConstraints({container,scene,getFeatures,getSelectio
  function lines(features){return features.filter(f=>!f.groupHidden&&(constraintVertices(f)?.length||1)<=256).flatMap(constraintEntities);}
  function change(operation){if(!session||session.busy)return;const before=session.next;try{const next=operation();for(const f of next)if(f.kind==='sketch')validateFeature(f);session.next=next;refresh();past.push(before);if(past.length>30)past.shift();future.length=0;$('error').textContent='';$('undo').disabled=false;$('redo').disabled=true;}catch(e){session.next=before;refresh();$('error').textContent=e.message;const s=session;reportConstraintProblem(e,{before,isCurrent:()=>session===s&&s.next===before,apply:next=>change(()=>next)});}}
  $('all-enabled').onchange=()=>{const enabled=$('all-enabled').checked;change(()=>setSketchConstraintEnabled(session.next,sketchConstraints(session.next).map(c=>c.id),enabled));};
- const freedom=installSketchFreedom({camera,canvas,switchLabel,getFeatures:()=>session?.next||getFeatures(),canUse,notify});
+ const freedom=installSketchFreedom({camera,canvas,switchLabel,getFeatures:()=>session?.next||getFeatures(),canUse,notify,
+  suggest:async()=>{
+   if(!canUse()||switchBusy||quick?.busy||session?.busy)return;
+   const editing=session,original=editing?.next||getFeatures(),selection=getSelection();
+   const current=()=>session===editing&&(editing?.next||getFeatures())===original;
+   try{
+    const {showSuggestions}=await import('./auto-constraints-view.js');
+    if(current()&&canUse())showSuggestions({original,selection,current,cancel:onCancelWork,
+     apply:(next,live)=>editing?change(()=>next):onApply(original,next,live,{direct:true})});
+   }catch(e){notify(e.message);}
+  }
+ } );
  function syncSwitch(){freedom.sync();const data=session?.next||getFeatures(),enabled=switchBusy?switchingTo:sketchConstraintsEnabled(data);const disabled=switchBusy||!!quick?.busy||!!session?.busy||!canUse()||!data.some(f=>f.kind==='sketch'),text='拘束 '+(enabled?'ON':'OFF'),title=enabled?'拘束を保って編集します。OFFにすると辺・頂点の番号と拘束マークも表示しません':'拘束はOFFです。設定は保持し、辺・頂点の番号と拘束マークを表示しません';if(switchInput.checked!==enabled)switchInput.checked=enabled;if(switchInput.disabled!==disabled)switchInput.disabled=disabled;if(switchText.textContent!==text)switchText.textContent=text;if(switchLabel.title!==title)switchLabel.title=title;}
  switchInput.onchange=async()=>{const enabled=switchInput.checked;if(session){interaction.cancelDrag(true);change(()=>setSketchConstraintsEnabled(session.next,enabled));return;}if(!canUse()||switchBusy){syncSwitch();return;}const original=getFeatures(),token=++revision;switchBusy=true;switchingTo=enabled;syncSwitch();try{const next=setSketchConstraintsEnabled(original,enabled);onStart?.();await onApply(original,next,()=>switchBusy&&revision===token&&getFeatures()===original&&canUse());notify('拘束を'+(enabled?'ON':'OFF')+'にしました'+(enabled?'':'。辺・頂点の細かい表示も非表示です'));}catch(error){notify(error.message);}finally{switchBusy=false;switchingTo=null;syncSwitch();}};
  for(const type of ['horizontal','vertical','equal','coincident','parallel','perpendicular','contact','midpoint','center'])$(type).onclick=()=>change(()=>addSketchConstraint(session.next,type,type==='coincident'?vertex('first'):edge('first'),type==='coincident'?vertex('second'):edge('second')));

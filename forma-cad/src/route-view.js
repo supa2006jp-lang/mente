@@ -9,6 +9,7 @@ import {applyProduction} from './production-apply.js';
 export async function render(scope){
  const {api,view,run,status}=scope,s=trialSession(scope);
  view.append(heading('配線・チューブの取り回し','始点と終点を指定し、選んだ部品を避けて通る経路を立体にします。'));
+ if(api.meshes().size>=2)view.append(row(button('作成済みの配線を挟み込み検査',()=>scope.open('workshop',{tool:'pinch'}))));
  s.explain();
  const parts=api.meshes().size?await s.load():[];s.check();
  const boxes=parts.map(partBounds),avoid=new Set(parts.map(p=>p.id)),picker=pickParts(parts,avoid,reset);

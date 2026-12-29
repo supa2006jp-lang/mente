@@ -18,7 +18,17 @@ export function organicView(host){
   const light=new T.DirectionalLight(0xfff8f1,power);light.position.set(...pos);scene.add(light);
  }
  let onRedraw;
- const draw=()=>{renderer.render(scene,camera);onRedraw?.();};
+ const views=[...host.querySelectorAll('[data-frame]')];
+ const orientation=()=>{
+  const v=camera.position.clone().sub(controls.target).normalize();
+  return v.z>.999999?'top':v.y<-.999999?'front':v.x>.999999?'side':'iso';
+ };
+ let displayed;
+ const draw=()=>{
+  const side=orientation();
+  if(side!==displayed){displayed=side;for(const b of views)b.setAttribute('aria-pressed',String(b.dataset.frame===side));}
+  renderer.render(scene,camera);onRedraw?.();
+ };
  controls.addEventListener('change',draw);
  let range=90,direction=[.78,-1.45,1.3],first=true;
  function resize(){
@@ -145,5 +155,5 @@ export function organicView(host){
   observer.disconnect();controls.dispose();clear(solids);clear(overlay);
   renderer.dispose();renderer.forceContextLoss();canvas.remove();
  }
- return {show,frame,previous,hit,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;}};
+ return {show,frame,orientation,previous,hit,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;}};
 }

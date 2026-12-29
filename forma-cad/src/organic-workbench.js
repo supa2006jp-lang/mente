@@ -1,5 +1,6 @@
 import {currentRow,rowsOf,isBranch,anchored,fixed} from './organic-edit.js';
 import {selection,presets} from './organic-studio.js';
+import {widthTools} from './organic-width-view.js';
 import {axes} from './organic-shapes.js';
 
 const safe=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -11,7 +12,7 @@ const toggle=(name,label,on)=>'<label class="og-check"><input type="checkbox" da
 const range=(name,label,v,min,max,step,unit)=>'<label class="og-slider"><span>'+label+'<output data-unit="'+unit+'" data-out="'+name+'">'+v+unit+'</output></span><input type="range" data-opt="'+name+'" value="'+safe(v)+'" min="'+min+'" max="'+max+'" step="'+step+'"></label>';
 const select=(k,label,value,items)=>'<label>'+label+'<select data-opt="'+k+'">'+items.map(([key,n])=>'<option value="'+safe(key)+'" '+(String(value)===String(key)?'selected':'')+'>'+safe(n)+'</option>').join('')+'</select></label>';
 const block=(title,html)=>'<section><b>'+title+'</b>'+html+'</section>';
-export const nav=()=>'<div class="og-nav" role="group" aria-label="造形の設定">'+['基本','変形','線と枝','仕上げ','保存'].map((n,i)=>'<button type="button" data-panel="'+['base','move','line','print','save'][i]+'">'+n+'</button>').join('')+'</div>';
+export const nav=()=>'<div class="og-nav" role="group" aria-label="造形の設定">'+['基本','変形','太さ','線と枝','仕上げ','保存'].map((n,i)=>'<button type="button" data-panel="'+['base','move','width','line','print','save'][i]+'">'+n+'</button>').join('')+'</div>';
 const xy=(name,values)=>group(values.map((v,i)=>textField(name+i,'XYZ'[i],Math.round(v*1000)/1000)).join(''));
 export function planeText(s){
  const n=s.plane?.normal||axes[0],offset=s.plane?.offset||0;
@@ -23,11 +24,15 @@ export function panelHTML(s,h,t,bodies){
  const info=a?'<div class="og-target">'+(line?isBranch(kind)?'枝 '+(+kind.slice(6)+1)+' の点':'制御点':'楕円体')+' '+(h.i+1)+' / '+list.length+
   (fixed(s,h)?'　固定中':'')+'<span data-pos></span></div>':'';
  const active=selection(t,h),lock=active.length&&active.every(c=>fixed(s,c));
+ if(t.panel==='width')return widthTools(s,h);
  if(t.panel==='move'){
   const n=s.plane?.normal||axes[0],plane=axes.findIndex(a=>a.every((v,i)=>v===n[i]));
   let options=a?block('点を動かす',info+group(button('axis','XYZ 軸',t.axis)+button('multi',t.multi?'複数選択 '+active.length:'複数選択',t.multi)+
    button('lock',lock?'固定を解除':'点を固定',!!lock,anchored(s,h)?'disabled':''))+
    note(t.multi?'動かす点を順に選び、どれかをドラッグします。':t.axis?'軸の丸をドラッグします。点線の軸は上下で操作します。':'Shift＋クリックでも点をまとめて選べます。')+
+   select('snap','点の移動と輪の吸着',t.snap,[[0,'自由'],...[.1,.5,1,5,10].map(x=>[x,x+' mm'])])+
+   note('Alt を押すと一時解除、Shift で 0.1 mm 刻みです。')+
+   (s.branches?.some(b=>b.anchor)?toggle('carry','つながった枝ごと動かす',t.carry):'')+
    range('soft','周囲も動かす範囲',t.soft,0,100,1,' mm')+note('0 で選択点のみ。固定した点で変形が止まります。')+
    (line&&list.length>=3?group(button('smooth','この線を自動整形')):'')+
    (isBranch(kind)?xy('coord',a.slice(0,3)):'')
@@ -44,11 +49,12 @@ export function panelHTML(s,h,t,bodies){
   const opts=line?list.map((_,i)=>[i,i+1]):[];
   const from=Math.min(t.from,opts.length-1),to=Math.min(t.to,opts.length-1);
   return block('線を描く',info+group(button('new','新しく描く')+(line?button('append','端に描き足す'):''))+
-   note(line?'先頭を選べば先頭側、ほかは末尾から伸ばします。':'新しく描くと今の形を置き換えます。')+
+   note('上面・正面・右面を選んで描けます。新しく描くと編集中の形を置き換えます。'+(line?'端を選ぶとその側へ伸ばします。':''))+
    (line?group(select('from','始点',from,opts)+select('to','終点',to,opts)+button('patch','区間を描き直す'))+note('両端を残して、指定した区間だけを描き直します。')+
    group(button('add','点を追加')+button('erase','点を削除')+(isBranch(kind)?button('prune','枝を削除'):'')):'')
    )+block('枝を作る',group(textField('diameter','根元の直径',t.diameter)+textField('length','長さ',t.length))+
    (bodies.length?select('body','生やす面',t.body,[['','編集中の形'],...bodies.map(b=>[b.id,b.name])]):'')+
+   (!t.body&&a?group(button('drawBranch','選択点から描く'))+note('選んだ点からひと筆で枝を追加します。枝の途中からも描けます。'):'')+
    group(button('sprout',t.grow?'面の選択を中止':'面から生やす',!!t.grow)+(!t.body&&a?button('branch','選択点から分岐'):''))+
    note(t.grow?'立体の表面をクリックしてください。Esc で中止できます。':t.body?'選んだ既存部品と枝で形を作り直します。':'表面を選ぶと、その面から垂直に生えます。')+toggle('autoBlend','根元を自動でなじませる',s.autoBlend!==false));
  }

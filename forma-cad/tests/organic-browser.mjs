@@ -39,6 +39,10 @@ async function save(){const event=page.waitForEvent('download');await page.locat
  const preset=k=>q('[data-preset="'+k+'"]').click();
  const commit=async()=>{await ready();await q('#organic-apply').click();await d.waitFor({state:'hidden',timeout:115000});};
  try{
+  if(process.argv.includes('--details')){
+   await (await import('./organic-details-browser.mjs')).organicDetails({page,assert,q,key,ready,preset,save,show,load,defaults});
+   assert.deepEqual(errors,[]);
+  }else{
   await show();await ready();
   await page.screenshot({path:'tmp/organic.png'});
   await gestures({page,assert,q,key,ready,preset,save,commit,show});
@@ -82,6 +86,7 @@ async function save(){const event=page.waitForEvent('download');await page.locat
   await page.keyboard.press('Escape');await d.waitFor({state:'hidden'});
   assert.deepEqual(errors,[]);
   console.log('PASS organic UI including audit, blend and narrow layout.');
+  }
  }catch(e){
   console.log('Dialog:',await d.innerText({timeout:1000}).catch(()=>'not open'));
   await page.screenshot({path:'tmp/organic-error.png',timeout:4500}).catch(()=>{});throw e;

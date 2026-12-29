@@ -98,7 +98,7 @@ export function checkPlateContours(parts,gcode,{width=.42,tolerance=.1,plateBoun
  let checked=0,total=0,missing=0,count=0,display=0;
  for(const [index,layer] of layers.entries()){
   if(index%12===0)progress?.({stage:'輪郭を照合　'+(index+1)+' / '+layers.length+' 層'});
-  const stripsHere=strips(layer.paths,tolerance),outline=[],red=[];
+  const stripsHere=strips(layer.paths,tolerance),outline=[],red=[],owners=[];let owner=0;
   const row={z:layer.z,mid:layer.mid,height:layer.height,number:index+1,absent:!!layer.absent,checked:0,missing:0,paths:stripsHere.draw};
   function emit(x,y,u,v){
    const dx=u-x,dy=v-y,len=Math.hypot(dx,dy);
@@ -111,15 +111,15 @@ export function checkPlateContours(parts,gcode,{width=.42,tolerance=.1,plateBoun
     const t=(i+.5)/n;
     if(i===n||stripsHere.has(x+t*dx,y+t*dy)){
      if(start!==-1){
-      red.push(x+dx*start/n,y+dy*start/n,x+dx*i/n,y+dy*i/n);
+      owners.push(owner);red.push(x+dx*start/n,y+dy*start/n,x+dx*i/n,y+dy*i/n);
       row.missing+=len*(i-start)/n;start=-1;
      }
     }else if(start===-1)start=i;
    }
   }
-  for(const add of sources)add(index,emit);
+  for(const add of sources){add(index,emit);owner++;}
   if((display+=outline.length+red.length+row.paths.length)>23000000)tooMuch();
-  row.outline=Float32Array.from(outline);row.red=Float32Array.from(red);
+  row.outline=Float32Array.from(outline);row.red=Float32Array.from(red);row.owners=Uint32Array.from(owners);
   if(row.checked)checked++;
   if(row.missing>.0001)missing++;
   total+=row.checked;rows.push(row);layer.paths=[];

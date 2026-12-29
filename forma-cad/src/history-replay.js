@@ -1,3 +1,4 @@
+import {followMates,checkMates} from './mate-dimensions.js';
 import {finishCadSteps} from './cad-steps.js';
 import {resolveSketchMirrorLinks} from './sketch-mirror-links.js';
 import {validateSolidBoundaryLinks,guardSolidBoundaryEdits} from './solid-boundary-link-data.js';
@@ -102,9 +103,12 @@ export function* replayHistorySteps(before,proposed,start,run,remap,resolveParti
  if(replacements.size!==repairs.length||
   repairs.some(entry=>!entry||!proposed.some(f=>f.id===entry.id&&f.spec?.type===entry.spec?.type)||
    !['fillet','chamfer','shell','reinforcementRibSupport','reinforcementRibLayout'].includes(entry.spec?.type)))throw Error('選び直す参照の工程が不正です');
+ const paired=followMates(proposed,before);
+ proposed=paired.next;start=Math.min(start,paired.start);
  validateSolidBoundaryLinks(proposed);
  guardSolidBoundaryEdits(proposed,before);
  proposed=solveSketchConstraints(proposed,{before});start=Math.min(start,earliestSketchChange(before,proposed));
+ checkMates(proposed);
  const next=copyHistoryForEdit(proposed),prefix=[],changed=new Set(),{prior,ordered}=alignHistory(before,next);
  let cursor=0;
  let reused=0,recalculated=0;const refreshedBoundaries=new Set();

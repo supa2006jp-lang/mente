@@ -1,4 +1,5 @@
 import {Vector3} from 'three';
+import {resizeSelection} from './organic-track.js';
 import {currentRow,rowsOf,partner,keyOf,changeRow,fixed,bindRoots,structural,isBranch,limit,rounded,firstHandle,anchored} from './organic-edit.js';
 import {onAxis,mirrorRow} from './organic-shapes.js';
 import {organicProfile} from './organic-profile.js';
@@ -6,7 +7,7 @@ const xyz=p=>new Vector3(...p);
 const distance=(a,b)=>xyz(a).distanceTo(xyz(b));
 const fmt=v=>Math.round(v*100)/100;
 export function initialize(){
- return {panel:'base',soft:0,axis:false,group:[],multi:false,ink:'new',compare:false,inspect:'none',angle:45,wall:1.2,from:0,to:2,diameter:9,length:23,body:'',file:0};
+ return {panel:'base',snap:0,carry:false,soft:0,axis:false,group:[],multi:false,ink:'new',compare:false,inspect:'none',angle:45,wall:1.2,from:0,to:2,diameter:9,length:23,body:'',file:0};
 }
 export function selection(tool,h){
  const all=[h,...tool.group].filter(Boolean);
@@ -27,9 +28,11 @@ export function deform(s,original,h,next,tool){
  const row=currentRow(original,h);
  if(fixed(original,h))return;
  const shift=xyz(next).sub(xyz(row));
- if(!shift.lengthSq()||next.slice(3).some((v,i)=>v!==row[i+3])){
-  changeRow(s,h,next);return;
+ if(next.slice(3).some((v,i)=>v!==row[i+3])){
+  resizeSelection(s,original,h,next[3],tool.group);return;
  }
+ // Re-evaluate even at zero displacement so dragging back to the start
+ // also restores the other selected points and any child branches.
  const weights=new Map();
  for(const c of selection(tool,h)){
   if(!currentRow(original,c)||fixed(original,c))continue;
@@ -54,6 +57,21 @@ export function deform(s,original,h,next,tool){
   const mate=partner(original,c);
   changeRow(s,c,[...xyz(v).addScaledVector(shift,w).toArray(),...v.slice(3)]);
   if(mate>=0)touched.add(c.kind+'.'+mate);
+ }
+ if(tool.carry){
+  // Apply the actual displacement once, in parent order. Mirrored anchors
+  // may have moved in the opposite direction. Explicit selections win.
+  (s.branches||[]).forEach((b,i)=>{
+   if(!b.anchor)return;
+   const delta=xyz(currentRow(s,b.anchor)).sub(xyz(currentRow(original,b.anchor)));
+   const kind='branch'+i;
+   for(let j=1;j<b.points.length;j++){
+    const c={kind,i:j};
+    if(fixed(s,c)||weights.has(keyOf(c)))continue;
+    const v=original.branches[i].points[j];
+    changeRow(s,c,[...xyz(v).add(delta).toArray(),v[3]]);
+   }
+  });
  }
  bindRoots(s);
 }
@@ -98,11 +116,25 @@ export function redraw(s,trace,tool,h){
   delete s.joint;delete s.floorZ;
   return {kind:'points',i:trace.length-1};
  }
+ if(tool.ink==='drawBranch'){
+  const p=currentRow(s,h);
+  if(!p||trace.length<2)throw Error('根元になる点を選び、そこからドラッグしてください。');
+  if(!(tool.diameter>=.5&&tool.diameter<=500))throw Error('枝の根元の直径を 0.5〜500 mm で指定してください。');
+  const b=s.branches??=[];
+  if(b.length>=8)throw Error('枝は8本までです。');
+  const lengths=[0];
+  for(let i=1;i<trace.length;i++)lengths.push(lengths.at(-1)+distance(trace[i],trace[i-1]));
+  if(lengths.at(-1)<.01)throw Error('少し長く描いてください。');
+  const points=trace.map((q,i)=>[...q.slice(0,3).map((v,k)=>rounded(v+p[k]-trace[0][k])),rounded(tool.diameter*(1-.38*lengths[i]/lengths.at(-1)))]);
+  b.push({points,anchor:{kind:h.kind,i:h.i}});s.autoBlend??=true;
+  validateNew(s);return {kind:'branch'+(b.length-1),i:points.length-1};
+ }
  if(!a?.length||trace.length<2)throw Error('描き足す中心線を選んでください。');
  const paired=s.symmetric&&kind==='points';
  const start=tool.ink==='patch'?Math.min(tool.from,tool.to):h?.i===0?0:a.length-1;
  const end=tool.ink==='patch'?Math.max(tool.from,tool.to):start;
  if(!a[start]||!a[end]||tool.ink==='patch'&&start===end)throw Error('描き直す区間の始点と終点を選んでください。');
+ if(start===0&&end===0&&anchored(s,{kind,i:0}))throw Error('枝の根元からは描き足せません。先端から伸ばしてください。');
  if(tool.ink==='patch'&&paired&&start<(a.length-1)/2&&end>(a.length-1)/2)throw Error('対称面をまたぐ描き直しは左右対称を一度オフにしてください。');
  const mate=paired&&a.some(p=>!onAxis(s,p));
  const out=[];
@@ -149,7 +181,7 @@ export function branch(s,tool,point,normal,anchor=null,external=''){
   s.branches=[];s.keep=false;s.autoBlend=true;
   return {kind:'points',i:2};
  }
- if(anchor&&isBranch(anchor.kind))anchor=null;
+ if(anchor&&!currentRow(s,anchor))throw Error('枝の根元になる点を選んでください。');
  const b=s.branches??=[];
  if(b.length>=8)throw Error('枝は8本までです。');
  b.push({points:pts,...(anchor?{anchor:{kind:anchor.kind,i:anchor.i}}:{})});
@@ -159,6 +191,7 @@ export function branch(s,tool,point,normal,anchor=null,external=''){
 }
 export function removeBranch(s,kind){
  if(!isBranch(kind))return;
+ if(s.branches.some(b=>b.anchor?.kind===kind))throw Error('子の枝が付いています。先に子の枝を削除してください。');
  structural(s,()=>s.branches.splice(+kind.slice(6),1));
  return firstHandle(s);
 }

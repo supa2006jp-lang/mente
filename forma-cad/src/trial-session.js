@@ -37,7 +37,7 @@ export function trialSession(scope){
  }
  const style=partStyles(source);
  const name=(id,i)=>api.meshes().has(id)?api.bodyName(id):partName(source,id,i);
- async function load({mass=false}={}){
+ async function load({mass=false,precise=false}={}){
   check();
   if(parts)return parts;
   if(!loading){
@@ -46,7 +46,7 @@ export function trialSession(scope){
     if(!api.meshes().size)throw Error('先にソリッドを作成するか、設計を開いてください。');
     status('組み立て位置の部品を読み込んでいます…');
     let items;
-    try{items=(await calculate({type:'trialParts',...(mass?{mass:true}:{})})).parts;}
+    try{items=(await calculate({type:'trialParts',...(mass?{mass:true}:precise?{precise:true}:{})})).parts;}
     catch(e){
      check(id);
      if(moved||mass||!/CAD形状データ|対象ボディ/.test(e.message))throw e;

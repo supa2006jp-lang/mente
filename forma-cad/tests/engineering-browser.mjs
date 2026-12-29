@@ -3,7 +3,7 @@ import path from 'node:path';
 import {findRegions} from '../src/regions.js';
 import {zipSync,strToU8} from 'three/addons/libs/fflate.module.js';
 
-export async function exerciseEngineering({scenario,load,desk,press,two,close,source,shot,command,open,apply,fileFor,reopen}){
+export async function exerciseEngineering({scenario,load,desk,press,two,close,source,shot,command,open,apply,fileFor,reopen,retrieve}){
  async function fork(p,features=two(),name='別の設計.forma.json'){
   await p.locator('#file').setInputFiles({name,mimeType:'application/json',buffer:Buffer.from(JSON.stringify({format:'forma-cad',version:1,features}))});
   await p.locator('#project-preview-tab').click();
@@ -11,9 +11,13 @@ export async function exerciseEngineering({scenario,load,desk,press,two,close,so
  }
  const tab=(p,key)=>p.locator('#project-tabs [data-tab-id="'+key+'"]');
  const bodies=(p,n)=>p.waitForFunction(n=>Number(document.querySelector('#body-count')?.textContent)===n,n);
+ await (await import('./iteration-browser.mjs')).exerciseIteration({scenario,load,desk,press,two,close,source,shot,command,open,apply,fileFor,reopen,fork,bodies,retrieve});
  await scenario('engineeringHelp',async p=>{
   await load(p,two());
-  const items={reference:'部品コピー・外部連動',stack:'累積公差',drive:'回転・直線の連動',
+  const items={
+   targetSize:'目標寸法からの逆算',mates:'関連部品の自動追従',gears:'歯車の自動生成',
+   gasket:'パッキン・Oリング溝',flex:'ロック爪・板ばねのたわみ',pinch:'配線の挟み込み検査',cost:'印刷コストと多色印刷の節約',
+   reference:'部品コピー・外部連動',stack:'累積公差',drive:'回転・直線の連動',
    route:'配線・チューブの取り回し',strength:'印刷方向と折れやすさ',embed:'磁石・ナットの途中封入',coverage:'スライス後の形状消失チェック'};
   const reader=p.locator('#forma-manual');
   for(const [key,title] of Object.entries(items)){
@@ -197,7 +201,12 @@ export async function exerciseEngineering({scenario,load,desk,press,two,close,so
   await d.getByLabel('出力距離 mm',{exact:true}).fill('2.5');
   assert.equal(await d.getByLabel('入力角 °',{exact:true}).inputValue(),'720');
   await press(d,'連動条件を保存');await shot(p,'drive');await close(p);
-  const {doc}=await fileFor(p);assert.equal(doc.production.drive.mode,'screw');
+  const {doc,data}=await fileFor(p);assert.equal(doc.production.drive.mode,'screw');
+  await reopen(p,data);const saved=await open(p,'drive');
+  await saved.getByLabel('出力距離 mm',{exact:true}).waitFor();
+  assert.equal(await saved.getByRole('combobox',{name:'連動方法'}).inputValue(),'screw');
+  await saved.getByLabel('入力角 °',{exact:true}).fill('720');
+  assert.equal(await saved.getByLabel('出力距離 mm',{exact:true}).inputValue(),'2.5');
  });
  await scenario('route',async p=>{
   await load(p,[{...source,width:26,height:30,depth:24}]);const d=await open(p,'route');

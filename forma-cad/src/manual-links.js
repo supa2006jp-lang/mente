@@ -1,6 +1,14 @@
 // Only the titles and bindings are needed to mount the help buttons.
 // tests/performance-tools.test.js verifies these against all manual pages.
 export const manualTitles={
+ "smartConstraint": "自動拘束の提案",
+ "sizeGoal": "目標寸法からの逆算",
+ "mateFollow": "関連部品の自動追従",
+ "gearPair": "歯車の自動生成",
+ "gasketGroove": "パッキン・Oリング溝",
+ "flexCheck": "ロック爪・板ばねのたわみ",
+ "wirePinch": "配線の挟み込み検査",
+ "sliceCost": "印刷コストと多色印刷の節約",
  "start": "はじめての板づくり",
  "choose": "部品・面・辺・点の選び方",
  "selectionAssist": "選択補助と5倍ルーペ",
@@ -200,7 +208,7 @@ export const manualTitles={
 };
 
 const aliases={
- designTabs:'project-tabs project-tab-plus project-tab-new project-preview-tab',
+ designTabs:'project-tabs project-tab-plus project-tab-new project-preview-tab project-tab-recovery project-restore-previous tab-recovery-dialog',
  externalPart:'project-file-parts project-tab-parts',
  organic:'organic-tool organic-dialog',
  sketchProjection:'sketch-projection-tool sketch-projection-dialog',

@@ -1,3 +1,4 @@
+import {strokeControls} from './stroke-repair-view.js';
 import {heading,card,button,row,field,input,select,stack,el,note} from './design-controls.js';
 import {measure,numbers,readings,details} from './workshop-ui.js';
 import {KernelClient} from './kernel-client.js';
@@ -95,6 +96,9 @@ export function render(scope){
    row(el('small','青　モデル輪郭　／　緑　印刷経路　／　赤　経路不足'),field('赤い範囲を拡大',zoom)),
    el('small','各層の中央で輪郭を最大 '+rounded(data.stride)+' mm 間隔で確認します。内部の充填、サポート、層の間だけに存在する形状は対象外です。角の丸まりや寸法補正も候補になります。'));
   draw(worst?.number||1);mark();
+  panel.append(row(button('このファイルの印刷費用を確認',()=>scope.open('workshop',{tool:'cost',file:file.files[0]}))));
+  if(data.missing)panel.append(strokeControls({scope,stage,data:{...data,plate:+plate.value},width:+width.value,worker:client,move:draw,
+   stamp:ticket,valid:k=>k===ticket,filename:file.files[0].name}));
  }
  file.onchange=()=>{clear();companion.hidden=true;original.value='';plate.replaceChildren(new Option('プレート 1',1));};
  for(const e of [plate,original,width,tol])e.onchange=clear;

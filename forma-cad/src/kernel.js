@@ -1,3 +1,6 @@
+import {inspectPinch} from './pinch-cad.js';
+import {makeGasket} from './gasket-solid.js';
+import {makeGears} from './gear-solid.js';
 import {surfaceRelief} from './surface-relief.js';
 import {ellipseInFrame,wholeEllipse} from './sketch-ellipse.js';
 import {minimumConnectedLayout} from './rib-layout-minimum.js';
@@ -723,6 +726,10 @@ function* computeOperation(features,spec,onProgress,context={}){
  if(['trialReview','trialFit','trialSample','trialParts','trialGap'].includes(spec.type)){
   return trialOperation(features,spec,onProgress,{build:kernelBodies,sameSource:(a,b)=>bodyTokens.has(a)&&bodyTokens.get(a)===bodyTokens.get(b)});
  }
+ if(spec.type==='cablePinch'){
+  const bodies=kernelBodies(features);
+  try{return inspectPinch(bodies,spec,onProgress);}finally{bodies.forEach(b=>b.delete());}
+ }
  if(spec.type==='motionSequence'){
   const bodies=kernelBodies(features);
   try{return inspectSequence(bodies,spec,onProgress);}finally{bodies.forEach(s=>s.delete());}
@@ -1001,6 +1008,8 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
   try{emit(p.id,copy,p.target,{ids:[p.target],transform:place,copyColor:true});}
   finally{copy.delete();}
  }
+ else if(p.type==='gasketGroove'){analysis={...analysis,gasket:makeGasket(base,p,emit)};}
+ else if(p.type==='spurGears'){analysis={...analysis,gears:makeGears(bodies,p,emit,onProgress)};}
  else if(p.type==='insertCavity'){
   const insert=insertCavity(base,p,emit);analysis={...analysis,insert};
  }

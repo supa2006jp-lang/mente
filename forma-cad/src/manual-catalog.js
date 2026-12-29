@@ -44,13 +44,21 @@ export {manualBindings,manualKey} from './manual-links.js';
 // Exact everyday phrases take priority over a partial title such as 保存した視点.
 const intentions={
  designTabs:'新規タブ 新しいタブで開く 複数ファイル タブを切り替える',
+ smartConstraint:'自動拘束 同心 等長 水平 垂直 拘束不足',
+ sizeGoal:'内寸を合わせる 外寸 肉厚を逆算',
+ mateFollow:'すき間を保つ 軸と穴の連動 すきま クリアランス',
+ gearPair:'歯車 インボリュート ギア ギヤ モジュール バックラッシ',
+ gasketGroove:'Ｏリング パッキン シール 溝',
+ flexCheck:'たわみ ひずみ 折れ ロック爪',
+ wirePinch:'挟み込み ケーブル 逃げ加工',
+ sliceCost:'材料費 価格 コスト 値段 廃棄量 フィラメント 排出',
  externalPart:'外部部品 参照部品 部品コピー 別タブからコピー 連動部品を更新',
  stackCheck:'公差の積み上げ 公差計算 最小すき間',
  drivePair:'歯車比 歯車どうし 送りねじ 回転と直線',
  wireRoute:'配線 チューブ 最小曲げ半径 ケーブル',
  layerRisk:'折れやすさ 積層方向 破断',
  insertPocket:'ナット封入 磁石封入 印刷を一時停止',
- pathCheck:'印刷経路 形状消失 スライス後 消えた爪',
+ pathCheck:'印刷経路 形状消失 スライス後 消えた爪 部分補強 細い文字',
 
  mirror:'この面でミラー 面と面の間隔 ミラーの間隔 すき間を空けてミラー 隙間を空けてミラー 離してミラー',
  speed:'重い 遅い 速度 処理時間 計算時間 高速化 キャッシュ 保存領域 計算結果の再利用 画面反映 中央値 基準 比較 速度低下 ズーム 回転 ドラッグ 描画',

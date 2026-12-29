@@ -5,7 +5,7 @@ export async function exerciseWorkshop({scenario,placedPair,load,desk,press,two,
  const commandButton=(d,key)=>d.locator('.dd-tool-grid [data-tool="'+key+'"]');
  async function verifyWorkshopCommands(d){
   const got=await d.locator('.dd-tool-grid [data-tool]').evaluateAll(buttons=>buttons.map(b=>b.dataset.tool));
-  const expected=['reference','restore','guards','section','frame','fit','sequence','stack','drive','route','balance','split','strength','embed','foot','coverage','runner'];
+  const expected=['reference','restore','guards','section','frame','fit','sequence','stack','drive','route','balance','split','strength','embed','foot','coverage','runner','targetSize','mates','gears','gasket','flex','pinch','cost'];
   assert.deepEqual(got.sort(),expected.sort());
  }
  async function open(p,key){
@@ -29,7 +29,7 @@ export async function exerciseWorkshop({scenario,placedPair,load,desk,press,two,
   await p.locator('#file').setInputFiles({name:'組立.forma.json',mimeType:'application/json',buffer:Buffer.from(data)});
   await confirmLoad(p);
  }
- await (await import('./engineering-browser.mjs')).exerciseEngineering({scenario,load,desk,press,two,close,source,shot,command,open,apply,fileFor,reopen});
+ await (await import('./engineering-browser.mjs')).exerciseEngineering({scenario,load,desk,press,two,close,source,shot,command,open,apply,fileFor,reopen,retrieve});
  await scenario('dualSection',async p=>{
   await load(p,two());
   const d=await desk(p,'workshop');

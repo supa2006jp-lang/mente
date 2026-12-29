@@ -1,7 +1,8 @@
+import {snapHandle} from './organic-track.js';
 import {side,planeOf,onPlane,axes} from './organic-shapes.js';
 import {keyOf,kinds,fixed,rowsOf,isBranch,anchored} from './organic-edit.js';
 import {Vector3} from 'three';
-import {organicProfile,pathSamples} from './organic-profile.js';
+import {pathSamples} from './organic-profile.js';
 import {currentRow,hitSpan,strokePoints,resized,rounded,limit} from './organic-edit.js';
 
 const dist=([x,y],[u,v])=>Math.hypot(x-u,y-v);
@@ -13,7 +14,27 @@ const line=(a,b,attr)=>'<line x1="'+a[0]+'" y1="'+a[1]+'" x2="'+b[0]+'" y2="'+b[
 const good=row=>row?.every(Number.isFinite);
 function pathRows(s){
  if(s.points.length<2||s.equations)return [];
- try{return organicProfile({...s,blobs:[],targets:[]}).path;}catch{return [];}
+ try{return pathSamples(s);}catch{return [];}
+}
+// Choose the closest clear place for the diameter label, even when many
+// projected control points share a small screen. No DOM reads while dragging.
+function diameterLabel([x,y],width,handles,w,h){
+ const top=h>170?48:5,bottom=h>170?h-69:h-27;
+ let result,score=Infinity;
+ for(const d of [29,55,85]){
+  for(const [dx,dy] of [[0,-1],[0,1],[1,0],[-1,0],[1,-1],[-1,-1],[1,1],[-1,1]]){
+   const cx=limit(x+dx*(width/2+d-13),width/2+4,w-width/2-4),cy=limit(y+d*dy,top+11,bottom+11);
+   let cost=Math.hypot(cx-x,cy-y);
+   if(Math.abs(cx-x)<width/2+9&&Math.abs(cy-y)<20)cost+=500;
+   for(const {p} of handles){
+    const a=Math.max(0,Math.abs(cx-p[0])-width/2),b=Math.max(0,Math.abs(cy-p[1])-11);
+    if(a*a+b*b<144)cost+=240;
+   }
+   if(cost<score){score=cost;result=[cx-width/2,cy-11];}
+   if(cost<=29)return result;
+  }
+ }
+ return result;
 }
 // Orthographic work planes. A drag changes the two in-plane coordinates only.
 export function editCanvas(view,api){
@@ -53,6 +74,10 @@ export function editCanvas(view,api){
   }
   if(draw){
    canvas.style.cursor='crosshair';
+   if(tool.ink==='drawBranch'){
+    const start=drag?.ink?.[0]||currentRow(s,sel);
+    if(start)content.push(circle(screen(start),7.5,'fill="#e77817" stroke="#fff" stroke-width="2.5" data-ink-origin=""'));
+   }
    if(drag?.ink)content.push('<polyline fill="none" stroke="#dd681a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" points="'+route(drag.ink.map(screen))+'"/>');
   }else{
    if(!drag)canvas.style.cursor='';
@@ -85,8 +110,8 @@ export function editCanvas(view,api){
      line(p,grip,'stroke="#ce5715" stroke-width="1.4" stroke-dasharray="3 3"'),
      circle(grip,7.5,'fill="#f58537" stroke="#fff" stroke-width="2.4" data-og-grip=""'));
     const txt=(a.kind==='blobs'?'X径 ':'径 ')+fmt(a.row[3])+' mm';
-    const tw=txt.length*7.1+16,l=limit(grip[0]-tw/2,6,w-tw-6),dy=grip[1]<70?17:-37;
-    content.push('<g transform="translate('+l+' '+limit(grip[1]+dy,4,h-28)+')"><rect width="'+tw+'" height="22" rx="6" fill="#71350f" opacity=".95"/><text x="'+tw/2+'" y="15" fill="#fff" text-anchor="middle" font-size="12" font-weight="600">'+txt+'</text></g>');
+    const tw=txt.length*7.1+16,[l,top]=diameterLabel(grip,tw,handles,w,h);
+    content.push('<g transform="translate('+l+' '+top+')"><rect width="'+tw+'" height="22" rx="6" fill="#71350f" opacity=".95"/><text x="'+tw/2+'" y="15" fill="#fff" text-anchor="middle" font-size="12" font-weight="600">'+txt+'</text></g>');
    }
    if(a&&tool.panel==='move'&&tool.axis&&!fixed(s,a)){
     const center=a.p,colors=['#ca3357','#228458','#236cc8'];
@@ -162,9 +187,9 @@ export function editCanvas(view,api){
   if(!draw&&!h)return;
   consume(e);controls.enabled=false;canvas.setPointerCapture(e.pointerId);
   if(draw){
-   const base=currentRow(s,sel),origin=controls.target.toArray();
-   origin[2]=base?.[2]??8;
-   const anchor=world(p,origin);
+   const base=currentRow(s,sel),origin=base?.slice(0,3)??controls.target.toArray();
+   if(!base)origin[2]=8;
+   const anchor=api.state().tool.ink==='drawBranch'&&base?origin:world(p,origin);
    drag={pointer:e.pointerId,ink:[anchor],base:anchor,diameter:base?.[3]||12,tolerance:Math.max(.04,3.5/scale())};
    api.begin(null);sync();return;
   }
@@ -195,7 +220,8 @@ export function editCanvas(view,api){
    v.splice(0,3,...row.slice(0,3));
    v[i]=rounded(row[i]+((p[0]-start[0])*drag.dir[0]+(p[1]-start[1])*drag.dir[1])/scale());
   }
-  api.move(sel,v);
+  const step=e.altKey?0:e.shiftKey?.1:api.state().tool.snap;
+  api.move(sel,snapHandle(row,v,step,drag.size));
  });
  on('pointerup',e=>end(e));
  on('pointercancel',e=>end(e,true));
@@ -215,8 +241,11 @@ export function editCanvas(view,api){
   const v=currentRow(s,target);
   if(!v)return;
   consume(e);if(fixed(s,target))return;
-  const delta=e.shiftKey?.1:Math.max(.5,Math.round(v[3]*.03*2)/2);
-  api.wheel(target,resized(v,v[3]-Math.sign(e.deltaY)*delta));
+  const step=e.altKey?0:e.shiftKey?.1:api.state().tool.snap;
+  const sign=Math.sign(e.deltaY);
+  const next=step?(sign>0?Math.ceil(v[3]/step-1e-8)-1:Math.floor(v[3]/step+1e-8)+1)*step:
+   v[3]-sign*Math.max(.5,Math.round(v[3]*.03*2)/2);
+  api.wheel(target,resized(v,step?Math.max(step,next):next));
  });
  view.watch(sync);
  return {sync,cancel:()=>end(null,true),dragging:()=>!!drag,dispose(){signals.abort();view.watch(null);svg.remove();}};

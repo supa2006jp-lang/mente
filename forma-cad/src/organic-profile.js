@@ -13,6 +13,16 @@ export function organicPreset(name){
   case 'grip':return {...common,points:[[-53,0,9,16],[-40,1,9,22],[-19,3,10,19],[0,4,10,24],[19,3,10,19],[40,1,9,22],[53,0,9,16]]};
   case 'body':return {...common,blend:7,blobs:[[-7,0,12,41,25,24],[13,0,18,24,24,23],[21,0,16,14,17,12]]};
   case 'u':return {...common,points:[[-30,-21,8,16],[-30,8,8,14],[-22,22,8,13],[0,24,8,10],[22,22,8,13],[30,8,8,14],[30,-21,8,16]]};
+  case 'coral':return {...common,blend:4,floorZ:0,autoBlend:true,
+   points:[[0,0,4,18],[-2,1,16,14],[1,2,26,12],[0,0,38,10],[4,-3,49,8],[2,-3,60,6]],
+   blobs:[[0,0,1,28,24,11]],
+   branches:[
+    {anchor:{kind:'points',i:1},points:[[-2,1,16,11],[-14,3,23,10],[-20,5,33,9],[-17,6,42,7],[-19,6,49,5.8]]},
+    {anchor:{kind:'branch0',i:2},points:[[-20,5,33,7.6],[-29,2,35,7],[-34,-2,41,6],[-33,-3,47,5.6]]},
+    {anchor:{kind:'points',i:2},points:[[1,2,26,10],[12,2,30,9],[21,0,35,8],[23,-4,44,7],[21,-6,51,5.8]]},
+    {anchor:{kind:'branch2',i:1},points:[[12,2,30,8],[21,9,25,7],[32,12,28,6.5],[34,11,35,5.6]]},
+    {anchor:{kind:'points',i:3},points:[[0,0,38,8],[-8,-6,45,7],[-10,-8,54,6],[-8,-7,58,5.4]]}
+   ]};
   case 'formula':return {...common,equations:['50*(t-0.5)','10*sin(2*pi*t)','8+5*t','6+8*sin(pi*t)']};
   case 'merge':return {...common,mode:'merge'};
   case 'sizes':return {type:'organic',mode:'sizes',sizes:[80,100,120],gap:6};
@@ -102,14 +112,19 @@ export function organicProfile(spec){
  const profile=profileFrames(path,spec.section,spec);
  const list=spec.branches??[],tracks=[];
  if(!Array.isArray(list)||list.length>8)throw Error('枝は8本までです。');
+ const resolved=[];
  for(const branch of list){
   if(!Array.isArray(branch?.points)||branch.points.length<2)throw Error('枝には2点以上必要です。');
   const pts=branch.points.slice();
   if(branch.anchor){
-   const {kind,i}=branch.anchor,root=kind==='points'?spec.points?.[i]:kind==='blobs'?blobs[i]:null;
+   // Only older branches may serve as parents, so there are no cycles.
+   const {kind,i}=branch.anchor;
+   const parent=typeof kind==='string'&&/^branch[0-7]$/.test(kind)?resolved[Number(kind.slice(6))]:null;
+   const root=kind==='points'?spec.points?.[i]:kind==='blobs'?blobs[i]:parent?.[i];
    if(!root||!Number.isInteger(i))throw Error('枝の根元を選び直してください。');
    pts[0]=[...root.slice(0,3),pts[0][3]];
   }
+  resolved.push(pts);
   const rows=pathSamples({points:pts,roundness:spec.roundness});
   const k=spec.autoBlend!==false?Math.min(rows[0][3]*.45,12):blend;
   const track={path:rows,profile:profileFrames(rows,spec.section),k};

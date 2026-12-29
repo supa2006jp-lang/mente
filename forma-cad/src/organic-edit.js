@@ -40,12 +40,16 @@ export function fixed(s,h){
 export function structural(s,fn){
  const locks=new Set(),links=[];
  for(const kind of kinds(s))rowsOf(s,kind).forEach((p,i)=>{if(s.locks?.includes(kind+'.'+i))locks.add(p);});
- for(const b of s.branches||[])if(b.anchor)links.push([b,currentRow(s,b.anchor)]);
+ for(const b of s.branches||[])if(b.anchor){
+  const parent=isBranch(b.anchor.kind)?s.branches[+b.anchor.kind.slice(6)]:null;
+  links.push([b,currentRow(s,b.anchor),parent]);
+ }
  const result=fn();
- for(const [b,p] of links)if(s.branches.includes(b)){
-  const i=rowsOf(s,b.anchor.kind).indexOf(p);
-  if(i<0)throw Error('この点から枝が出ています。先に枝を削除してください。');
-  b.anchor={kind:b.anchor.kind,i};
+ for(const [b,p,parent] of links)if(s.branches.includes(b)){
+  const kind=parent?'branch'+s.branches.indexOf(parent):b.anchor.kind;
+  const i=rowsOf(s,kind)?.indexOf(p)??-1;
+  if(i<0)throw Error('この点から枝が出ています。先に子の枝を削除してください。');
+  b.anchor={kind,i};
  }
  if(locks.size){
   s.locks=[];

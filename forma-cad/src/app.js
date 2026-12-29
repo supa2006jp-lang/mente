@@ -1,3 +1,5 @@
+import {cameraRecord} from './tab-recovery-store.js';
+import {checkMates,followMates} from './mate-dimensions.js';
 import {observeTimes,annotateTime} from './trial-time-view.js';
 import {rememberDuration,restoreTimes,savedTimes} from './trial-times.js';
 import {markGuardCheck,validateProtectedEdit} from './protected-edits.js';
@@ -744,7 +746,7 @@ function pressWheelEnter(focus){
  target.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter',code:'Enter',bubbles:true,cancelable:true}));
 }
 function confirmVisibleForm(){if(moveTool?.pickingReference)return false;const form=document.querySelector('dialog[open] form')||(sketchMoveTool?.active?$('sketch-move-panel'):moveTool?.active?$('move-panel'):holeActive?$('hole-panel'):stage==='extrusion'&&!pendingExtrude?$('extrude-distance'):stage==='sketch'&&!sketch?$('editor'):null);if(!form||!form.getClientRects().length)return false;const submit=[...form.querySelectorAll('button,input')].find(el=>el.type==='submit'&&!el.disabled);if(!submit)return false;form.requestSubmit(submit);return true;}
-let controls=new OrbitControls(camera,renderer.domElement);controls.zoomToCursor=true;controls.mouseButtons.LEFT=null;controls.mouseButtons.MIDDLE=THREE.MOUSE.PAN;controls.enableDamping=true;controls.dampingFactor=.12;controls.addEventListener('change',requestCameraRender);controls.target.set(0,0,12);controls.minDistance=2;controls.maxDistance=50000;controls.minZoom=.002;controls.maxZoom=10000;
+let controls=new OrbitControls(camera,renderer.domElement);controls.zoomToCursor=true;controls.mouseButtons.LEFT=null;controls.mouseButtons.MIDDLE=THREE.MOUSE.PAN;controls.enableDamping=true;controls.dampingFactor=.12;controls.addEventListener('change',requestCameraRender);controls.addEventListener('change',()=>projectTabs?.schedule());controls.target.set(0,0,12);controls.minDistance=2;controls.maxDistance=50000;controls.minZoom=.002;controls.maxZoom=10000;
 scene.add(new THREE.HemisphereLight(0xffffff,0x77756e,1.2));const key=new THREE.DirectionalLight(0xffffff,2.0);key.position.set(-100,-180,240);scene.add(key);const fill=new THREE.DirectionalLight(0xffffff,.3);fill.position.set(-100,40,60);scene.add(fill);
 let grid=cadGrid(10,100);grid.rotation.x=Math.PI/2;grid.position.z=-.05;scene.add(grid);
 const axisGroup=new THREE.Group();
@@ -1984,6 +1986,7 @@ async function checkDesignChange(after,values=namedDimensions,stillCurrent=()=>t
 }
 function setProject(next,{record=true,extruded=[],inheritConstraints=true,keepTextEditor=false,dimensions=namedDimensions,rules,progressive=false,opening=false,openingMeshes,openingBodies,displayStream}={}){
  const beforeProject=features,historyInput=opening?next:features;
+ if(record&&!opening)checkMates(next,features);
  if(record&&!opening&&hasGuards())validateProtectedEdit(features,next);
  // Synchronous primitive builds never pass through the kernel worker. Only
  // charge the current extrusion, and commit the sample after validation.
@@ -2000,7 +2003,14 @@ async function applyHistoryEdit({isCurrent=()=>true}={}){
  assertExtrusionReady();const original=features;let index=features.findIndex(f=>f.id===selected);if(index<0)return applyFeature();
  const f=current();validateFeature(f);let next=copyHistoryForEdit(features);next[index]=f;next=solveSketchConstraints(next,{before:original});index=Math.min(index,earliestSketchChange(original,next));
  $('apply').disabled=true;$('error').textContent='後続の工程を再計算しています…';
- try{const ready=f.kind==='extrusion'&&f.operation==='join'?await prepareExtrusionCommit(original,[f],{editingId:selected,input:original.slice(0,index),isCurrent}):extrusionResultCache.get(original,[f],selected);if(f.kind==='extrusion'&&f.operation==='join'&&!ready)return;if(ready)next[index]=ready.features[0];if(!(f.kind==='extrusion'&&f.operation==='join'))host.dataset.extrusionPreparedReused=String(!!ready);const result=ready?.projectFeatures?{features:ready.projectFeatures}:ready?(index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1,refreshStart:true}):{features:next}):next.slice(index).some(f=>f.solidBoundaryLink?.enabled||f.offsetLink||(f.kind==='cadop'&&f.spec)||(f.kind==='extrusion'&&(f.operation!=='new'||f.thinFloor||f.capHoles||f.holesOnly||f.barrier||f.untilSolid||f.overlapOnly||f.taperAngle||f.cadResult)))?await kernelClient.run(next,{type:'replay',before:original,start:index}):{features:replayHistory(original,next,index)};if(features!==original||!isCurrent())throw Error('計算中にモデルが変更されました。もう一度適用してください');await checkDesignChange(result.features,namedDimensions,isCurrent);setProject(result.features,{extruded:f.kind==='extrusion'?[f]:[]});selected=f.id;finishSketch(false);draftTouched=false;if(channelParameters(f))fillForm(features.find(item=>item.id===f.id));dropPreview();renderTree();syncFields();$('error').textContent='';if(f.kind==='extrusion'){finishExtrusionCommand(f);}else notify('スケッチ・立体・後続工程を更新しました');}finally{$('apply').disabled=stage==='model';syncExtrusionConfirm();}
+ try{
+  // A cached single extrusion can be correct for its own body but stale
+  // for an earlier or later dependent, even when the driver is last.
+  const coupled=followMates(next,original).start<next.length;
+  const ready=f.kind==='extrusion'&&f.operation==='join'?await prepareExtrusionCommit(original,[f],{editingId:selected,input:original.slice(0,index),isCurrent}):extrusionResultCache.get(original,[f],selected);if(f.kind==='extrusion'&&f.operation==='join'&&!ready)return;
+  if(ready&&!coupled)next[index]=ready.features[0];
+  if(coupled||!(f.kind==='extrusion'&&f.operation==='join'))host.dataset.extrusionPreparedReused=String(!!ready&&!coupled);
+  const result=coupled?await kernelClient.run(next,{type:'replay',before:original,start:index}):ready?.projectFeatures?{features:ready.projectFeatures}:ready?(index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1,refreshStart:true}):{features:next}):next.slice(index).some(f=>f.solidBoundaryLink?.enabled||f.offsetLink||(f.kind==='cadop'&&f.spec)||(f.kind==='extrusion'&&(f.operation!=='new'||f.thinFloor||f.capHoles||f.holesOnly||f.barrier||f.untilSolid||f.overlapOnly||f.taperAngle||f.cadResult)))?await kernelClient.run(next,{type:'replay',before:original,start:index}):{features:replayHistory(original,next,index)};if(features!==original||!isCurrent())throw Error('計算中にモデルが変更されました。もう一度適用してください');await checkDesignChange(result.features,namedDimensions,isCurrent);setProject(result.features,{extruded:f.kind==='extrusion'?[f]:[]});selected=f.id;finishSketch(false);draftTouched=false;if(channelParameters(f))fillForm(features.find(item=>item.id===f.id));dropPreview();renderTree();syncFields();$('error').textContent='';if(f.kind==='extrusion'){finishExtrusionCommand(f);}else notify('スケッチ・立体・後続工程を更新しました');}finally{$('apply').disabled=stage==='model';syncExtrusionConfirm();}
 }
 function autoCutEnabled(){return stage==='extrusion'&&!selected&&!pendingExtrude&&pendingOperation!=='cut'&&!extrusionManualOperation&&!gapFillControls.region&&!$('barrier').checked&&!$('until-solid').checked&&!$('overlap-only').checked&&!$('unextruded-only').checked&&meshes.size>0;}
 function needsAutoCut(){const distance=Math.abs(depthValue());return distance>=.1&&distance<=10000&&autoCutEnabled();}
@@ -2390,7 +2400,7 @@ function fitSelection(){
  const box=bodyDisplay?bodyDisplay.withDisplay(collect):collect(),enabled=controls.enabled,target=fitSelectionBox(camera,box,host.clientWidth,host.clientHeight);if(target)resetViewControls(target,enabled);
 }
 $('fit-selection').onclick=fitSelection;
-function resetViewControls(target,enabled=true){controls.dispose();controls=new OrbitControls(camera,renderer.domElement);controls.addEventListener('change',requestCameraRender);controls.zoomToCursor=true;controls.mouseButtons.LEFT=null;controls.mouseButtons.MIDDLE=THREE.MOUSE.PAN;controls.target.copy(target);controls.minDistance=2;controls.maxDistance=50000;controls.minZoom=.002;controls.maxZoom=10000;controls.update();controls.enableDamping=true;controls.dampingFactor=.12;controls.enabled=enabled&&!moveTool?.active;}
+function resetViewControls(target,enabled=true){controls.dispose();controls=new OrbitControls(camera,renderer.domElement);controls.addEventListener('change',requestCameraRender);controls.addEventListener('change',()=>projectTabs?.schedule());controls.zoomToCursor=true;controls.mouseButtons.LEFT=null;controls.mouseButtons.MIDDLE=THREE.MOUSE.PAN;controls.target.copy(target);controls.minDistance=2;controls.maxDistance=50000;controls.minZoom=.002;controls.maxZoom=10000;controls.update();controls.enableDamping=true;controls.dampingFactor=.12;controls.enabled=enabled&&!moveTool?.active;}
 function setView(v){if(!(sketch&&$('profile').value==='point'))finishSketch(false);const dist=camera.position.distanceTo(controls.target);let direction;camera.up.set(0,0,1);if(v==='top'){direction=new THREE.Vector3(0,0,1);camera.up.set(0,1,0);}else if(v==='front')direction=new THREE.Vector3(0,-1,0);else if(v==='right')direction=new THREE.Vector3(1,0,0);else direction=new THREE.Vector3(1,-1.3,1).normalize();const target=controls.target.clone();camera.position.copy(target).addScaledVector(direction,dist);resetViewControls(target);$('view-label').textContent={top:'上面',front:'正面',right:'右側面',iso:'平行投影'}[v];}
 let cubeOrbit=null;
 function setCubeView(direction,label){if(!(sketch&&$('profile').value==='point'))finishSketch(false);const target=controls.target.clone(),distance=camera.position.distanceTo(target);camera.up.set(0,0,1);if(Math.abs(direction.z)>.999)camera.up.set(0,direction.z>0?1:-1,0);camera.position.copy(target).addScaledVector(direction,distance);camera.lookAt(target);resetViewControls(target);$('view-label').textContent=label+'の視点';viewCube.update();}
@@ -8178,7 +8188,7 @@ function openOrganicTool(feature=null){
 }
 const organicButton=document.createElement('button');
 organicButton.id='organic-tool';organicButton.type='button';organicButton.textContent='有機造形';
-organicButton.title='線を描いて立体にし、点と輪をドラッグして曲がりや太さを調整します。左右対称・なめらか結合・はめ合い・サイズ展開・接触位置・干渉検査にも対応します。';
+organicButton.title='線に沿って立体を作り、枝を描き足したり太さをまとめて変えたりできます。左右対称・なめらか結合・スカルプトへの引き継ぎ・はめ合い・サイズ展開・接触位置・干渉検査にも対応します。';
 organicButton.dataset.overflowPriority='2';organicButton.onclick=()=>openOrganicTool();
 formButton.after(organicButton);
 $('cad-command').add(new Option('有機造形','organic'));
@@ -9153,14 +9163,14 @@ function tabsReady(){
 function tabInfo(){
  return {title:$('project-file-name').textContent,modified,features,revision:projectDocumentRevision};
 }
-function tabCapture(){
+function tabCapture(forRecovery=false){
  setWorkflowHiddenBodies([...hiddenBodies],{silent:true});
  const session=projectSessionFields(publicSculpt?.draft,{chat:!publicSculpt});
  return {...tabInfo(),name:projectFileName,libraryId:projectLibraryId,fileTarget:projectFileTarget,sourceAccess,compressed:projectFileCompressed,
   savedAt:projectSavedAt,loaded:projectLoaded,error:projectSaveError,downloaded:projectDownloaded,practice:practiceDocument,
   dimensions:namedDimensions,drawing:drawingController?.getState()||null,measurements:dimensionMeasure?.getState()||null,
-  settings:{...session,...savedTimes(features)},sculptDraft:publicSculpt?.draft,...revisionFields(),draft:projectDrafts?.checkpoint(),
-  past:past.slice(),future:future.slice(),selected:selectionBodyIds(),view:{eye:camera.position.clone(),up:camera.up.clone(),zoom:camera.zoom,target:controls.target.clone()}};
+  settings:{...session,...savedTimes(features)},sessionStamp:projectSessionRevision(),sculptDraft:publicSculpt?.draft,...revisionFields(),draft:projectDrafts?.checkpoint(),
+  past:forRecovery?[]:past.slice(),future:forRecovery?[]:future.slice(),selected:selectionBodyIds(),view:{eye:camera.position.clone(),up:camera.up.clone(),zoom:camera.zoom,target:controls.target.clone()}};
 }
 function displayTab(state){
  ++projectReadRevision;idleArchive?.cancel();
@@ -9189,6 +9199,19 @@ function displayTab(state){
 }
 queueMicrotask(()=>projectTabs=installProjectTabs({
  notify,ready:tabsReady,read:tabInfo,current:s=>s.revision===projectDocumentRevision&&s.features===features,prepare:prepareLegacyForUI,
+ stable:()=>!extrusionBusy&&!machiningBusy&&!projectSaving&&!projectFileTarget.busy,
+ watch:schedule=>window.addEventListener('forma-project-settings',schedule),
+ async unpack(row,doc){
+  const data=await readProjectDocument(doc),record=cameraRecord(row.view);
+  const vector=v=>new THREE.Vector3().fromArray(v);
+  const name=typeof row.name==='string'?row.name:'design.forma.json';
+  return {name,title:name,modified:!!row.modified,loaded:true,compressed:!!row.compressed,
+   features:data.next,dimensions:data.dimensions,settings:data.projectSessionData,sculptDraft:data.sculptDraft,
+   drawing:data.drawingData,measurements:data.measurementData,designRevision:data.designRevision,
+   fileTarget:makeProjectFileTarget(),sourceAccess:new Map(),past:[],future:[],
+   selected:Array.isArray(row.selected)?row.selected:[],
+   view:record?{eye:vector(record.eye),up:vector(record.up),target:vector(record.target),zoom:record.zoom}:null};
+ },
  capture:tabCapture,show:displayTab,parts:source=>designDesk.open('workshop',{tool:'reference',source})
 }));
 let designDesk;

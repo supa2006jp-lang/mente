@@ -3,7 +3,7 @@ import {sketchFreedom} from './sketch-freedom.js';
 const blue='#135d91',orange='#b94606',green='#087760';
 const pt=(x,y)=>x.toFixed(1)+' '+y.toFixed(1);
 
-export function installSketchFreedom({camera,canvas,switchLabel,getFeatures,canUse,notify}){
+export function installSketchFreedom({camera,canvas,switchLabel,getFeatures,canUse,notify,suggest}){
  const button=document.createElement('button'),overlay=document.createElement('div');
  button.type='button';button.id='sketch-freedom';button.textContent='拘束不足';
  button.title='固定された点と、まだ動ける点の方向を表示します。';
@@ -14,6 +14,9 @@ export function installSketchFreedom({camera,canvas,switchLabel,getFeatures,canU
  overlay.innerHTML='<svg width="100%" height="100%" aria-hidden="true" style="position:absolute;inset:0;pointer-events:none"></svg>'+
  '<div role="status" style="position:absolute;left:10px;top:72px;max-width:calc(100% - 24px);padding:6px 10px;line-height:1.6;font-size:12px;background:#fffffff2;color:#163e54;border:1px solid #aac5d1;border-radius:7px;box-shadow:0 1px 5px #071e3314"><b></b><br><span style="color:'+orange+'">橙 ↔ 動く</span>　<span style="color:'+blue+'">青 ◇ 一方向</span>　<span style="color:'+green+'">緑 ■ 固定</span></div>';
  canvas.parentElement.append(overlay);
+ const suggestButton=document.createElement('button');suggestButton.id='sketch-auto-constraints';suggestButton.type='button';
+ suggestButton.style.cssText='pointer-events:auto;display:block;margin-top:4px;padding:3px 8px;border-radius:6px;background:#006a79;color:#fff;border:0;font:inherit';
+ suggestButton.textContent='自動拘束を提案';suggestButton.onclick=suggest;overlay.lastChild.append(suggestButton);
  const svg=overlay.firstChild,summary=overlay.querySelector('b');
  let active=false,source,result,signature='',lastVisible;
  function mark(){

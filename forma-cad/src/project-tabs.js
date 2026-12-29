@@ -1,3 +1,4 @@
+import {installTabRecovery} from './tab-recovery.js';
 function button(text,id,title,action){
  const b=document.createElement('button');b.textContent=text;b.type='button';
  if(id)b.id=id;
@@ -39,7 +40,9 @@ export function installProjectTabs(api){
  const title=(info,p)=>!info.title||info.title==='無題のデザイン'||info.title==='design.forma.json'?'無題 '+p.key:info.title;
  const describe=p=>p===active?api.read():p.data;
  const others=()=>pages.filter(p=>p!==active).map(p=>({key:p.key,name:title(p.data,p),features:p.data.features,modified:p.data.modified}));
+ let recovery;
  function render(){
+  if(!busy)recovery?.schedule();
   const visible=pages.length>1;
   if(bar.hidden===visible)bar.hidden=!visible;
   if(!visible){last='';if(list.firstChild)list.replaceChildren();return;}
@@ -116,5 +119,30 @@ export function installProjectTabs(api){
    event.preventDefault();event.returnValue='';
   }
  });
- return {beginOpen,others,ownsDraft:id=>pages.some(p=>p!==active&&p.data?.draft?.id===id),render(){if(!busy)render();},get busy(){return busy;}};
+ async function restore({head,data}){
+  if(busy||!api.ready())throw Error('編集中の操作を終了してください。');
+  const before=api.read(),added=[];
+  busy=true;bar.setAttribute('aria-busy','true');
+  try{
+   // Validate the entire group before replacing an empty tab or appending.
+   for(const [i,row] of head.rows.entries()){
+    const state=await api.unpack(row,data[i]);
+    added.push({key:String(number+i+1),data:state});
+   }
+   const target=added[head.rows.findIndex(r=>r.key===head.active)]||added[0];
+   if(!target||!api.current(before)||!api.ready())throw Error('操作中に設計が変わりました。');
+   const state=api.capture();
+   const empty=pages.length===1&&!state.modified&&!state.loaded&&!state.features.length&&!state.sculptDraft&&!Object.keys(state.dimensions||{}).length;
+   try{api.show(target.data);}catch(e){api.show(state);throw e;}
+   if(empty)pages.length=0;else active.data=state;
+   pages.push(...added);number+=added.length;active=target;delete active.data;
+  }finally{busy=false;bar.removeAttribute('aria-busy');render();}
+ }
+ if(api.unpack)recovery=installTabRecovery({
+  anchor:link,notify:api.notify,restore,ready:()=>!busy&&api.ready(),watch:api.watch,
+  read:()=>busy||!api.stable()?null:{
+   active:active.key,items:pages.map(p=>({key:p.key,state:p===active?api.capture(true):p.data}))
+  }
+ });
+ return {schedule:()=>recovery?.schedule(),beginOpen,others,ownsDraft:id=>pages.some(p=>p!==active&&p.data?.draft?.id===id),render(){if(!busy)render();},get busy(){return busy;}};
 }
