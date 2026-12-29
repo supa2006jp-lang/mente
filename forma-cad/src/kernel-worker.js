@@ -103,6 +103,13 @@ self.onmessage=({data})=>{
   if(data.spec?.type==='stlAutoRepair'){self.postMessage({id:data.id,result:await autoRepairStl(data.spec.result,{onProgress:progress,policy:data.spec.policy,format:data.spec.format})});return;}
   if(data.spec?.type==='meshExtrusionProbe'){progress({stage:'ソリッドとの重なりを調べています'});self.postMessage({id:data.id,result:meshExtrusionProbe(data.spec)});return;}
   if(data.spec?.type==='meshCombinePreview'){progress({stage:'切り取り・交差の簡易形状を作成しています'});self.postMessage({id:data.id,result:meshCombinePreview(data.spec)});return;}
+  if(data.spec?.type==='wholeSlice'){
+   const {wholeSlice}=await import('./whole-slice.js');
+   const result=wholeSlice(data.spec,progress);
+   const buffers=(result.parts||[]).flatMap(p=>[p.vertices.buffer,p.triangles.buffer]);
+   for(const r of result.rows||[])buffers.push(r.paths.buffer,r.outline.buffer,r.red.buffer);
+   self.postMessage({id:data.id,result},buffers);return;
+  }
   if(data.spec?.type==='stlImportInspect'){
    stlSession=null;
    stlSession=inspectStlImport(data.spec,progress);

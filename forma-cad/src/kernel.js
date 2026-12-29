@@ -119,6 +119,8 @@ import {isFilletBodySuppressed} from './fillet-state.js';
 import {chamferSolid} from './solid-chamfer.js';
 import {cadMesh} from './cad-mesh.js';
 import {checkFitSurface} from './fit-series-shapes.js';
+import {insertCavity} from './embed-solid.js';
+import {buildCable} from './route-solid.js';
 import {makeSprues} from './sprue.js';
 import {compensateBed} from './first-layer.js';
 import {divideForBed} from './plate-split.js';
@@ -991,7 +993,21 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
  }
  return displayMesh||imageRelief?null:mesh;};let p=spec;try{
  if(['coilJoint','enclose','shell','fillet','chamfer','move','join','split','mirror','circular','rectangular'].includes(p.type)&&!base)throw Error('対象ボディを選択してください');
- if(p.type==='sprueFrame'){
+ if(p.type==='snapshotPart'){
+  // Source document lives only in the worker transaction. Keep one BREP
+  // with its volume colors, even when the source is grouped for movement.
+  if(!base||!p.id||bodies.has(p.id)||!Array.isArray(p.offset)||p.offset.length!==3||!p.offset.every(x=>Number.isFinite(x)&&Math.abs(x)<=10000))throw Error('元の部品と配置位置を確認してください。');
+  const place=shape=>shape.clone().translate(p.offset),copy=place(base);
+  try{emit(p.id,copy,p.target,{ids:[p.target],transform:place,copyColor:true});}
+  finally{copy.delete();}
+ }
+ else if(p.type==='insertCavity'){
+  const insert=insertCavity(base,p,emit);analysis={...analysis,insert};
+ }
+ else if(p.type==='cablePath'){
+  const cable=buildCable(bodies,p,emit);analysis={...analysis,cable};
+ }
+ else if(p.type==='sprueFrame'){
   const sprueFrame=makeSprues(bodies,p,emit,remove,onProgress);analysis={...analysis,sprueFrame};
  }
  else if(p.type==='bedCompensation'){

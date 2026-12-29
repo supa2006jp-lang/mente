@@ -51,7 +51,7 @@ export function readProduction(value){
 export const productionRevision=()=>revision;
 export const savedProduction=()=>structuredClone(records);
 export const hasGuards=()=>!!records.guards?.some(r=>r.enabled);
-export const productionFields=()=>records.guards||records.sequence||records.printed.length||records.numbers.length||records.guide||records.fit?{production:savedProduction()}:{};
+export const productionFields=()=>records.chain||records.drive||records.guards||records.sequence||records.printed.length||records.numbers.length||records.guide||records.fit?{production:savedProduction()}:{};
 export function restoreProduction(data){records=readProduction(data);revision++;}
 export function setProduction(update){
  const next=readProduction({...records,...update});

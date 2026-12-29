@@ -44,6 +44,15 @@ function dimensionGroup(d,index,paths,colors,geometry,inherited){
  return '<g '+target+(d.inspectionNo?' data-inspection="'+d.inspectionNo+'"':'')+(geometry.outside?' data-dimension-outside="true"':'')+(d.review?' data-dimension-review="true" stroke-dasharray="2 1"':'')+
   ' stroke="'+colors.line+'" stroke-width=".18" fill="none">'+paths+dimensionText(d,x,y,colors.text)+'</g>';
 }
+// Keep aligned labels and their placement intact. Only their measurement
+// axis is shared with horizontal/vertical dimensions on a straight edge.
+export function dimensionAxisKind(d){
+ if(d.kind!=='aligned'||!d.a||!d.b)return d.kind;
+ const dx=Math.abs(d.a[0]-d.b[0]),dy=Math.abs(d.a[1]-d.b[1]);
+ if(dx>1e-7&&dy<=1e-7)return 'horizontal';
+ if(dy>1e-7&&dx<=1e-7)return 'vertical';
+ return d.kind;
+}
 export function dimensionValue(d){
  if(d.view==='iso'&&d.modelA&&d.modelB)return Math.hypot(...d.modelB.map((value,axis)=>value-d.modelA[axis]));
  if(d.kind==='diameter')return d.radius*2;

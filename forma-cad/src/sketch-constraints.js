@@ -75,6 +75,7 @@ export function constraintPlacementPoints(features,c){
 export function placementMidpointRefs(features,first,second,type='midpoint'){
  const byId=new Map(features.map(f=>[f.id,f]));return [first,second].map((ref,i)=>{const f=byId.get(ref?.featureId),whole=type==='center'||ref?.whole||contactNative(f)||i===1&&(f?.profile==='rect'||f?.closed);return {featureId:ref?.featureId,index:whole?0:ref?.index,...(whole?{whole:true}:{})};});
 }
+export {equations as constraintEquations,solverVertices};
 function equations(c,byId,nodes){
  const cache=byId.constraintEdges||(byId.constraintEdges=new Map()),vertex=r=>nodes.get(key(r)),edge=r=>{if(!cache.has(r.featureId))cache.set(r.featureId,constraintEdges(byId.get(r.featureId)));return cache.get(r.featureId)[r.index].vertices.map(index=>({ref:{featureId:r.featureId,index},p:vertex({featureId:r.featureId,index})}));};
  if(['midpoint','center'].includes(c.type)){const a=midpointLocation(c.first,byId,nodes),b=midpointLocation(c.second,byId,nodes);return [0,1,2].map(axis=>({value:b.p.getComponent(axis)-a.p.getComponent(axis),terms:[...a.terms(axis).map(([node,g])=>[node,g.clone().negate()]),...b.terms(axis)]}));}

@@ -11,6 +11,7 @@ import {poseSequence,stopPositions} from './sequence-poses.js';
 export async function render(scope){
  const {view,api,status,run}=scope,s=trialSession(scope);
  view.append(heading('連動動作','動きを1つずつ登録します。前の工程が終わった姿勢から次の部品が動きます。'));
+ view.append(row(button('回転・直線を同時に連動',()=>scope.open('workshop',{tool:'drive'}))));
  s.explain();
  const parts=await s.load();s.check();
  if(parts.length<2)throw Error('動かす部品と、固定する部品が必要です。');

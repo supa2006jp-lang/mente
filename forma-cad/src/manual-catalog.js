@@ -13,6 +13,7 @@ import {ribsPages} from './manual-ribs.js';
 import {outputPages} from './manual-output.js';
 import {viewPages} from './manual-view.js';
 import {drawingPages} from './manual-drawing.js';
+import {engineeringPages} from './manual-engineering.js';
 import {projectPages} from './manual-project.js';
 import {commandSearchText} from './command-search.js';
 
@@ -34,6 +35,7 @@ export const manualGroups=[
  ['表示・測定・検査',viewPages],
  ['三面図・印刷用PDF',drawingPages],
  ['部品の管理・色・寸法',projectPages],
+ ['設計・印刷ツールとタブ',engineeringPages],
 ];
 export const manuals=Object.assign(Object.create(null),...manualGroups.map(([,pages])=>pages));
 export {manualBindings,manualKey} from './manual-links.js';
@@ -41,6 +43,15 @@ export {manualBindings,manualKey} from './manual-links.js';
 // A new user may know the result they want but not its CAD name.
 // Exact everyday phrases take priority over a partial title such as 保存した視点.
 const intentions={
+ designTabs:'新規タブ 新しいタブで開く 複数ファイル タブを切り替える',
+ externalPart:'外部部品 参照部品 部品コピー 別タブからコピー 連動部品を更新',
+ stackCheck:'公差の積み上げ 公差計算 最小すき間',
+ drivePair:'歯車比 歯車どうし 送りねじ 回転と直線',
+ wireRoute:'配線 チューブ 最小曲げ半径 ケーブル',
+ layerRisk:'折れやすさ 積層方向 破断',
+ insertPocket:'ナット封入 磁石封入 印刷を一時停止',
+ pathCheck:'印刷経路 形状消失 スライス後 消えた爪',
+
  mirror:'この面でミラー 面と面の間隔 ミラーの間隔 すき間を空けてミラー 隙間を空けてミラー 離してミラー',
  speed:'重い 遅い 速度 処理時間 計算時間 高速化 キャッシュ 保存領域 計算結果の再利用 画面反映 中央値 基準 比較 速度低下 ズーム 回転 ドラッグ 描画',
  selectionScope:'投げ縄 投げ縄で選択 四角で選択 この部品だけ選ぶ 部品固定 細い面に目印 薄い面 形でまとめて選ぶ 凸辺 凹辺 出っ張った角 へこんだ角 穴の入口 貫通穴の出口 座ぐりの段 止まり穴の底 隣の面 選択を広げる 選択を縮める 同じ形の面 等間隔 等間隔で選択 円周上の選択 1つおき ひとつおき 選択グループの修復',

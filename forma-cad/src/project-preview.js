@@ -150,6 +150,10 @@ export function createProjectLoadPreview({onOpen,onChoose}){
  const recovery=document.createElement('div');recovery.innerHTML='<label id="project-preview-support-row" hidden><input type="checkbox" id="project-preview-support-restore">失敗時のサポート設定も復元する</label><p id="project-preview-support-note" hidden>復元後も計算・確定・出力は自動実行しません。</p><p id="project-preview-support-error" hidden></p>';dialog.querySelector('#project-preview-details').after(recovery);
  document.body.append(dialog);const q=id=>dialog.querySelector('#'+id),image=q('project-preview-image'),empty=q('project-preview-empty');let pending=null;
  const status=document.createElement('p'),open=q('project-preview-open');
+ const tab=document.createElement('button');
+ tab.id='project-preview-tab';tab.type='button';tab.textContent='新しいタブで開く';
+ tab.title='現在の設計と元に戻す履歴を残します';open.before(tab);
+ tab.onclick=()=>{if(!pending||open.disabled)return;pending.item.newTab=true;open.click();};
  status.id='project-preview-status';status.setAttribute('role','status');status.hidden=true;
  q('project-preview-details').after(status);
  function clear(committing=false){
@@ -157,7 +161,7 @@ export function createProjectLoadPreview({onOpen,onChoose}){
   if(committing!==true)previous?.item.openingBodies?.dispose();
   previous?.controller?.abort();
   image.hidden=true;image.onerror=null;image.removeAttribute('src');
-  status.hidden=true;status.textContent='';open.disabled=false;
+  status.hidden=true;status.textContent='';tab.disabled=open.disabled=false;
  }
  function cancel(){clear();if(dialog.open)dialog.close();}
  function commit(){
@@ -181,7 +185,7 @@ export function createProjectLoadPreview({onOpen,onChoose}){
    if(entry.opening)commit();
   }catch(error){
    if(pending!==entry||!dialog.open)return;
-   entry.controller=null;open.disabled=true;
+   entry.controller=null;tab.disabled=open.disabled=true;
    status.textContent='読み込みできません。'+error.message;
   }
  }
@@ -192,7 +196,7 @@ export function createProjectLoadPreview({onOpen,onChoose}){
  open.onclick=()=>{
   if(!pending||open.disabled)return;
   if(pending.ready){commit();return;}
-  pending.opening=true;open.disabled=true;
+  pending.opening=true;tab.disabled=open.disabled=true;
   status.textContent='確認が終わり次第開きます。キャンセルすると現在の作業を続けられます。';
  };
  function show({prepareDisplay,...item}){

@@ -37,7 +37,8 @@ export async function showSculpt({snapshot,initialTarget,run,cancel,isCurrent,on
  function adjustable(){return timeline.at(-1)?.kind==='stroke'&&!!groups.at(-1)&&strokes.slice(-groups.at(-1)).every(s=>!isSculptStructural(s.brush)&&s.brush!=='transform_selection');}
  function amountView(){const amount=Math.round((strokes.at(-1)?.amount??1)*100);field('last-amount').value=amount;field('last-value').textContent=amount+'%';}
  function buttons(){
-  const busy=pending||!!paint,locked=busy||!!repair||conflict;d.dataset.busy=String(busy);for(const b of d.querySelectorAll('button,input,select'))b.disabled=locked;
+  const busy=pending||!!paint,locked=busy||!!repair||conflict;d.dataset.busy=String(busy);// Reading the manual does not modify the sculpt or interrupt a pending brush job.
+  for(const b of d.querySelectorAll('button,input,select'))b.disabled=locked&&!b.hasAttribute('data-manual');
   field('close').disabled=field('cancel').disabled=false;field('stop').disabled=!(busy&&!committing);field('retry').hidden=loaded||pending||conflict;field('retry').disabled=busy;
   field('apply').disabled=locked||!loaded||!strokes.some(s=>!isSculptMask(s.brush));field('undo').disabled=locked||!timeline.length;field('redo').disabled=locked||!timelineRedo.length;field('reset').disabled=locked||!loaded;
   target.disabled=detail.disabled=locked||!!strokes.length;field('draft-discard').disabled=busy;for(const b of d.querySelectorAll('[data-view],[data-fit]'))b.disabled=busy||!loaded;

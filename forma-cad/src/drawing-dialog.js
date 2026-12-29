@@ -28,6 +28,8 @@ import {canOverrideDrawingDimensionValue,defaultDrawingDimensionColor,drawingDim
 import {drawingDimensionBetween,drawingDimensionEndpoint,isLinearDimensionKind,replaceDrawingDimensionEndpoint} from './drawing-linear-dimensions.js';
 import {canSaveDrawingMaterial,createDrawingMaterialsStore,drawingMaterialKey,standardDrawingMaterials} from './drawing-materials.js';
 import {drawingCurves,angleDimension} from './drawing-curves.js';
+import {drawingDriver,planDrawingEdit,verifyDrawingEdit} from './drawing-drive.js';
+import {installDrawingDrive} from './drawing-drive-view.js';
 import {drawingSignature,readDrawingState} from './drawing-state.js';
 import {KernelClient} from './kernel-client.js';
 import {installDrawingPresets} from './drawing-presets.js';
@@ -86,7 +88,7 @@ function rememberDrawingColors(changes){
 }
 const colorInputs=(scope)=>colorFields.map(([,id,label])=>'<label>'+label+
  '<input type="color" id="drawing-'+scope+'-'+id+'-color"></label>').join('');
-export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyName=id=>id,getFeatures,getVisible,getSelected,getFrontFace=()=>null,download,exportPDF,exportPrintSet,canExportPrintSet=()=>false,onChange=()=>{}}){
+export function installDrawing({changeModel,getProjectName=()=>'',getMesh=()=>null,getBodyName=id=>id,getFeatures,getVisible,getSelected,getFrontFace=()=>null,download,exportPDF,exportPrintSet,canExportPrintSet=()=>false,onChange=()=>{}}){
  // Preserve an explicit part title and revision. Otherwise inherit the latest Save As name.
  const outputStem=page=>$('drawing-name').value.trim()?page.fileStem:drawingFileStem(getProjectName(),$('drawing-revision').value);
  const pdfPreview=installDrawingPDFPreview({download:exportDrawingPDF,onIssue:focusPDFIssue,onEdit:editPDFPage,
@@ -108,7 +110,7 @@ export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyNa
  </div>
  <div class="drawing-controls"><button id="drawing-center-add">中心マーク</button><button id="drawing-center-line">中心線（２点）</button><button id="drawing-centers-all">円の中心を一括表示</button><label>切断線<select id="drawing-section-orientation"><option value="vertical">縦</option><option value="horizontal">横</option>${cutModes}</select></label><button id="drawing-section-add">断面図を追加</button>${cutButtons}<label>詳細図の新規倍率 (倍)<input id="drawing-detail-factor" type="number" min="1" max="${maxDrawingScale}" step="${drawingScaleStep}" value="2"></label><button id="drawing-detail-add">拡大詳細図を追加</button><label><input id="drawing-snap" type="checkbox" checked>配置・寸法線の吸着（Altで解除）</label></div>
  <div id="drawing-extra-editor" class="drawing-controls" hidden><label>断面・詳細図<select id="drawing-extra-target"></select></label><button id="drawing-section-reverse">見る方向を反転</button>${cutAngleField}<label id="drawing-section-position-label">切断位置 (mm)<input id="drawing-section-position" type="number" step="any"></label><label id="drawing-detail-factor-label" hidden>選択した詳細図の倍率 (倍)<input id="drawing-detail-factor-edit" type="number" min="1" max="${maxDrawingScale}" step="${drawingScaleStep}"></label><button id="drawing-extra-delete">この図を削除</button><span>切断線は直接ドラッグ、図の配置は「配置をドラッグ」で変更できます</span></div>
- <div class="drawing-controls"><button id="drawing-undo" disabled>元に戻す</button><button id="drawing-redo" disabled>やり直す</button><span>寸法・コメントをクリックして編集（Ctrl+Z / Ctrl+Y）</span></div><div id="drawing-editor" hidden class="drawing-controls"><strong id="drawing-editor-title"></strong><label id="drawing-precision-label">小数点以下<select id="drawing-precision"><option value="auto">自動（最大３桁）</option>${[0,1,2,3,4,5,6].map(n=>`<option value="${n}">${n}桁</option>`).join('')}</select></label><label id="drawing-font-label">文字サイズ (mm)<input id="drawing-font" type="number" min="1.5" max="10" step="0.1"></label><button id="drawing-edit-comment">本文を編集</button><button id="drawing-delete-selection">選択項目を削除</button><button id="drawing-deselect">編集を終了</button></div><label class="drawing-comment-label">コメント<textarea id="drawing-comment" rows="2" maxlength="2000" placeholder="材質・加工の注意事項など（改行できます）"></textarea></label><p id="drawing-status" role="status"></p><div id="drawing-preview"></div><div class="drawing-actions"><span id="drawing-paper"></span><button id="drawing-svg" disabled>SVG保存</button><button id="drawing-pdf" disabled>PDF保存</button></div>`;
+ <div class="drawing-controls"><button id="drawing-undo" disabled>元に戻す</button><button id="drawing-redo" disabled>やり直す</button><span>クリックで注記を編集 ／ 寸法をダブルクリックで3Dモデルを変更</span></div><div id="drawing-editor" hidden class="drawing-controls"><strong id="drawing-editor-title"></strong><label id="drawing-precision-label">小数点以下<select id="drawing-precision"><option value="auto">自動（最大３桁）</option>${[0,1,2,3,4,5,6].map(n=>`<option value="${n}">${n}桁</option>`).join('')}</select></label><label id="drawing-font-label">文字サイズ (mm)<input id="drawing-font" type="number" min="1.5" max="10" step="0.1"></label><button id="drawing-edit-comment">本文を編集</button><button id="drawing-delete-selection">選択項目を削除</button><button id="drawing-deselect">編集を終了</button></div><label class="drawing-comment-label">コメント<textarea id="drawing-comment" rows="2" maxlength="2000" placeholder="材質・加工の注意事項など（改行できます）"></textarea></label><p id="drawing-status" role="status"></p><div id="drawing-preview"></div><div class="drawing-actions"><span id="drawing-paper"></span><button id="drawing-svg" disabled>SVG保存</button><button id="drawing-pdf" disabled>PDF保存</button></div>`;
  document.body.append(dialog);const $=id=>dialog.querySelector('#'+id);let saved=null,data=null,sheet=null,revision=0,features=[],visible=[],selected=[],dimensions=[],positions={},picking=null,source='',targets=[],overflow=false,drag=null,selection=null,commentSize=3.5,undo=[],redo=[],replaying=false,suppressClick=false,sections=[],details=[],markers=[],extraTarget='',action=null,busy=false,layoutKind='projection';
  const viewportHost=$('drawing-preview');viewportHost.tabIndex=0;viewportHost.setAttribute('aria-label','図面。ホイールで拡大、ホイール押し込みまたはSpace＋ドラッグで移動');
  const dimensionKindInput=$('drawing-dimension-kind'),dimensionHint=$('drawing-dimension-hint');
@@ -514,7 +516,7 @@ export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyNa
  // terminated on cancel, another request or a document change.
  function cancelProjection(){if(worker.pending.size)worker.reset();}
  let lastProjection=null;
- async function projectViews(token,parameters,{remember=false,force=false}={}){
+ async function projectViews(token,parameters,{remember=false,force=false,history=features}={}){
   const parts=threadPanel.current(targets);
   const spec={type:'orthographic',targets,...parameters};
   const reuseInfo={};
@@ -538,7 +540,7 @@ export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyNa
    if(token===revision&&dialog.open&&threadPanel.switchSlow(targets))worker.reset();
   },delay*1000):null;
   try{
-   const result=await worker.request({features,spec},300000,progress=>{
+   const result=await worker.request({features:history,spec},300000,progress=>{
     if(token!==revision||!dialog.open)return;
     if(progress.preview&&!data&&remember){
      try{showProgressView(viewportHost,progress.preview);}catch{ /* The final vector sheet is independent. */ }
@@ -1114,7 +1116,7 @@ export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyNa
   const leader=selection?.type==='leader'?leaders.find(note=>note.id===selection.id):null;
   if(selection?.type==='dimension'&&!d)selection=null;
   $('drawing-editor').hidden=!selection;
-  workshop.editor(d);
+  driveEditor?.sync(d);workshop.editor(d);
   if(!selection)return;
   const active=viewportHost.querySelector(leader?'[data-leader="'+selection.id+'"]':marker?'[data-marker="'+selection.id+'"]':
    point?'[data-dimension-point="'+selection.id+'"]':comment?'[data-comment="'+(selection.id==='comment'||!selection.id?'true':selection.id)+'"]':'[data-dimension="'+selection.index+'"]');
@@ -2030,7 +2032,7 @@ export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyNa
   $('drawing-svg').disabled=$('drawing-pdf').disabled=$('drawing-pdf-preview-open').disabled=true;
   overflowList.hidden=reviewList.hidden=conflictList.hidden=true;status(error.message);
  }}
- async function generate({refresh=false,targetsChanged=false,recordEdit=false,force=false}={}){
+ async function generate({refresh=false,targetsChanged=false,recordEdit=false,force=false,projected}={}){
   busy=true;const token=++revision;cancelProjection();threadPanel.start();data=null;sheet=null;overviewSheet=null;picking=null;action=null;selection=null;
   $('drawing-preview').replaceChildren();overflowList.hidden=reviewList.hidden=conflictList.hidden=true;$('drawing-svg').disabled=$('drawing-pdf').disabled=true;controls();
   targets=($('drawing-target').value==='selected'?selected:visible).slice();
@@ -2046,7 +2048,7 @@ export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyNa
     const view=holeSourceView(item.view);
     if(item.holeRef&&drawingProjectionNames.includes(view)&&!views.includes(view))views.push(view);
    }
-   const result=await projectViews(token,{sections,views,frontFrame,silhouettes:!!drawingBackgroundColor(backgrounds)},{remember:true,force});
+   const result=projected??await projectViews(token,{sections,views,frontFrame,silhouettes:!!drawingBackgroundColor(backgrounds)},{remember:true,force});
    if(token!==revision)return;
    data=result;
    if(holeTable&&!holeTable.originReview){
@@ -3612,6 +3614,30 @@ export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyNa
   showLinkedProjectionGuides(state);
  }
  const host=$('drawing-preview');
+ let modelRef;
+ const driveEditor=installDrawingDrive({
+  dialog,host,hit:dimensionHit,enabled:()=>!!(changeModel&&sheet&&!busy&&!action&&!picking&&!drag&&editingPage<0),
+  selection:()=>selection?.type==='dimension'?selection.index:undefined,
+  resolve:index=>drawingDriver({features,targets,frontFrame,data,d:dimensions[index]}),
+  async commit(driver,mm,current,progress){
+   const token=revision,original=modelRef,isCurrent=()=>current()&&token===revision;
+   const plan=planDrawingEdit(original,driver,mm);
+   let projected;
+   await changeModel({original,...plan,isCurrent,progress,async verify(history){
+    progress('変更後の図面で実測値を照合しています…');
+    const views=[...new Set([...requestedViews(options()),...Object.keys(data.views).filter(v=>v==='iso'||drawingProjectionNames.includes(v))])];
+    projected=await projectViews(token,{sections,views,frontFrame,silhouettes:!!drawingBackgroundColor(backgrounds)},{history});
+    verifyDrawingEdit(driver,mm,projected);
+   }});
+   modelRef=getFeatures();features=structuredClone(modelRef);visible=getVisible();
+   source=drawingSignature(features);lastProjection=null;undo=[];redo=[];
+   threadPanel.setup(features,visible);
+   if(await generate({refresh:true,projected})){
+    const review=dimensions.filter(d=>d.review).length;
+    status('3Dモデルを '+mm+' mm に変更しました。'+(review?'要確認の寸法 '+review+' 件。':'')+'取り消すときは三面図を閉じて「元に戻す」を押してください。');
+   }
+  },
+ });
  function retainViewPositions(layout,target,names){
   for(const name of names){const view=layout[name];if(view)target[name]=[view.x,view.y];}
  }
@@ -3925,7 +3951,7 @@ export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyNa
   if(dialog.open)return !!sheet;
   editingPage=-1;
   presets.reload();selection=null;frontFace=getFrontFace();
-  features=structuredClone(getFeatures());visible=getVisible();selected=getSelected().filter(id=>visible.includes(id));
+  modelRef=getFeatures();features=structuredClone(modelRef);visible=getVisible();selected=getSelected().filter(id=>visible.includes(id));
   source=drawingSignature(features);
   productionPanel.reset();workshop.reset();
   if(previousDrawing&&previousDrawing.source!==source)autoComparison=previousDrawing.snapshot;
@@ -3949,7 +3975,7 @@ export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyNa
   picking=null;action=null;selection=null;extraTarget='';suppressClick=false;$('drawing-layout-mode').checked=false;if(d)render(false);controls();$('drawing-preview').style.cursor='';$('drawing-preview').querySelector('[data-action-preview]')?.remove();
  }
  function cancel(){pdfPreview.close();if(!dialog.open&&!drag&&!picking&&!action&&!selection)return;clearTransient();++revision;busy=false;cancelProjection();$('drawing-generate').disabled=false;if(dialog.open)dialog.close();}
- return {cancel,escape:()=>dialog.open&&inlineScales.close(true),openForPDF:openDrawing,
+ return {cancel,escape:()=>dialog.open&&(driveEditor.cancel()||inlineScales.close(true)),openForPDF:openDrawing,
   async openForPrintSet(){if(await openDrawing())reviewPrintSet();},
   getState:()=>saved?structuredClone(saved):null,loadState:value=>{const parsed=readDrawingState(value);if(dialog.open)dialog.close();previousDrawing=autoComparison=null;saved=parsed;undo=[];redo=[];selection=null;data=null;sheet=null;overviewSheet=null;restore(saved);}};
 }

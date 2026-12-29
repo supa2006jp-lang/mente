@@ -5,7 +5,7 @@ import {captureDraft,plainDraft,snapshotChanges} from './draft-index.js';
 import {draftSource,planSeededDraft} from './draft-seed.js';
 import {PROJECT_MAX_BYTES} from './project-limits.js';
 
-export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
+export function installProjectDrafts({anchor,getSnapshot,restore,notify,inOtherTab=()=>false}){
  const store=createProjectLibraryStore({databaseName:'forma-cad-project-drafts-v1',drafts:true});
  let base=null,source=null;
  const button=document.createElement('button');
@@ -22,7 +22,7 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
  let id=crypto.randomUUID(),replaceId=null,latest=null,last=null,timer=null,queue=Promise.resolve(),restoring=null;
 
  async function refresh(){
-  const rows=(await store.list()).filter(row=>row.id!==id&&row.id!==replaceId).sort((a,b)=>b.savedAt-a.savedAt);
+  const rows=(await store.list()).filter(row=>row.id!==id&&row.id!==replaceId&&!inOtherTab(row.id)).sort((a,b)=>b.savedAt-a.savedAt);
   button.hidden=!rows.length;
   list.replaceChildren();
   for(const entry of rows){
@@ -108,7 +108,7 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
    }
    const older=(await store.list()).sort((a,b)=>b.savedAt-a.savedAt).slice(5);
    // A previous save may finish while the oldest draft is being opened.
-   for(const row of older)if(row.id!==replaceId&&row.id!==restoring&&row.id!==id)await store.remove(row.id);
+   for(const row of older)if(row.id!==replaceId&&row.id!==restoring&&row.id!==id&&!inOtherTab(row.id))await store.remove(row.id);
   }).catch(error=>{
    status.textContent='下書きを保存できません：'+error.message;
    if(last===generation){last=null;indicator.hidden=false;indicator.textContent='下書き保存失敗';indicator.title=error.message;}
@@ -172,5 +172,9 @@ export function installProjectDrafts({anchor,getSnapshot,restore,notify}){
  document.addEventListener('visibilitychange',()=>{if(document.hidden)flush();});
  window.addEventListener('pagehide',flush);
  refresh().catch(()=>{});
- return {observe,leave,saved,begin(seed,features){source=draftSource(seed,features);}};
+ return {observe,leave,saved,checkpoint:()=>({id,replaceId,source}),resume(state){
+  if(!state)return;
+  clearTimeout(timer);timer=null;last=null;latest=null;base=null;
+  ({id,replaceId,source}=state);queue.then(refresh).catch(()=>{});
+ },begin(seed,features){source=draftSource(seed,features);}};
 }

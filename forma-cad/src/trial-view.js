@@ -173,5 +173,16 @@ export function orbitStage(scope,{onPick,height=295,fitProjection=false,label='�
  const release=scope.onLeave(dispose);
  scope.onResume?.(resize);
  const pane=stack(holder,row(button('全体',()=>frame()),button('上',()=>frame('top')),button('下',()=>frame('bottom')),button('正面',()=>frame('front')),button('右',()=>frame('right')),el('small','ドラッグで回転・ホイールで拡大')));
- return {pane,show,dispose,setBox,canvas,frame,render,fadeContext,pose,poseMany};
+ let highlights=null;
+ function highlightSegments(points){
+  if(highlights){markers.remove(highlights);highlights.geometry.dispose();highlights.material.dispose();highlights=null;}
+  if(points?.length){
+   const geometry=new T.BufferGeometry();
+   geometry.setAttribute('position',new T.BufferAttribute(points,3));
+   highlights=new T.LineSegments(geometry,new T.LineBasicMaterial({color:0xe11620,depthTest:false,depthWrite:false,transparent:true}));
+   highlights.renderOrder=100;markers.add(highlights);
+  }
+  render();
+ }
+ return {pane,show,dispose,setBox,canvas,frame,render,fadeContext,pose,poseMany,highlightSegments};
 }

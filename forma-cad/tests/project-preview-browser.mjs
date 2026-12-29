@@ -28,7 +28,23 @@ try{
  // Explicit Open replaces data; cancel never does. Filename text cannot become markup.
  const one={...documentData,features:[documentData.features[0]]};await pick({...one,preview:saved.preview},'<img src=x onerror=alert(1)>.json');assert.equal(await p.locator('#project-preview-name img').count(),0);await p.locator('#project-preview-open').click();assert.equal(await p.locator('#body-count').textContent(),'1');
  // Esc during asynchronous file read prevents reopening the preview or changing the design.
- await p.evaluate(()=>{window.originalText=File.prototype.text;File.prototype.text=function(){return new Promise(resolve=>{window.finishRead=()=>resolve(window.originalText.call(this));});};});await p.locator('#file').setInputFiles({name:'delayed.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(saved))});await p.keyboard.press('Escape');await p.evaluate(()=>{window.finishRead();File.prototype.text=window.originalText;});await p.waitForFunction(()=>document.getElementById('file').value==='');assert.equal(await p.locator('#project-load-preview').isVisible(),false);assert.equal(await p.locator('#body-count').textContent(),'1');
+ // The File now goes to the document worker. Hold that exact decode until Esc.
+ await p.evaluate(()=>{
+  const post=Worker.prototype.postMessage;
+  Worker.prototype.postMessage=function(message,...rest){
+   if(message?.payload?.action==='decode'&&message.payload.text?.name==='delayed.json'){
+    Worker.prototype.postMessage=post;
+    window.finishRead=()=>post.call(this,message,...rest);return;
+   }
+   return post.call(this,message,...rest);
+  };
+ });
+ await p.locator('#file').setInputFiles({name:'delayed.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(saved))});
+ await p.waitForFunction(()=>!!window.finishRead);
+ await p.keyboard.press('Escape');await p.evaluate(()=>window.finishRead());
+ await p.waitForFunction(()=>document.getElementById('file').value==='');
+ assert.equal(await p.locator('#project-load-preview').isVisible(),false);
+ assert.equal(await p.locator('#body-count').textContent(),'1');
  await pick({format:'wrong',features:[]});assert.equal(await p.locator('#project-load-preview').isVisible(),false);assert.equal(await p.locator('#body-count').textContent(),'1');
  // Image capture failure still produces a usable project.
  await p.evaluate(()=>{window.originalToDataURL=HTMLCanvasElement.prototype.toDataURL;HTMLCanvasElement.prototype.toDataURL=function(){throw Error('test failure');};});const fallback=await save();assert.equal(fallback.preview,undefined);assert.equal(fallback.features.length,1);await p.evaluate(()=>HTMLCanvasElement.prototype.toDataURL=window.originalToDataURL);

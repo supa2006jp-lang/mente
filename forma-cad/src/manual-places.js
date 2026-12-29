@@ -2,6 +2,16 @@
 // | for UI variants. @ = workshop field, : = action, ~ = local data-id.
 // "entry" goes to a command without invoking it; "scene" is a viewport pick.
 const places={
+ designTabs:'project-preview-tab|load project-tab-new|project-tab-plus project-tabs save-overwrite|save',
+ externalPart:'=取り込み方法 =取り込む部品 preview =連動元を選ぶ|here',
+ stackCheck:'=符号 =個数 here =計算条件を保存',
+ drivePair:'=連動方法 =入力部品 =再生 =連動条件を保存',
+ wireRoute:'=外径 preview =経路を計算 =比較して立体を追加',
+ layerRisk:'preview =6方向を比較 here =この向きで印刷配置を確認',
+ insertPocket:'=封入物 =底厚 =空洞を確認 here',
+ pathCheck:'=スライス済み3MF =対象プレート =次の候補|here',
+ organic:'organic-tool|here preview preview =作成',
+ sketchProjection:'projection-target projection-edge|projection-face projection-apply',
  selectionScope:'selection-thin|selection-scope-lock|selection-assist-open selection-lasso|selection-box-mode|selection-assist-open selection-more|selection-assist-open selection-more|selection-assist-open selection-run|selection-step|selection-more|selection-assist-open selection-groups|selection-assist-open',
  selectionAssist:'scene scene selection-through|selection-assist-open|scene [data-related=outer]|[data-related=equal-size]|solid-actions|scene [data-related=start-path]|solid-actions|scene undo-selection|selection-assist-open|scene',
  selectionTools:'selection-continuous|selection-brush|selection-assist-open selection-session|selection-assist-open selection-mirror|selection-assist-open selection-related|selection-same|selection-assist-open selection-list|selection-groups|selection-assist-open selection-preferences|selection-assist-open',

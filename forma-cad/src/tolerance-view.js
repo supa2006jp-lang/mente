@@ -15,6 +15,7 @@ export function describeBand(config){
 export function render(scope){
  const {view,open,api}=scope;
  view.append(heading('印刷誤差とはめ合い','穴が小さく、軸が太くなる場合と、その逆の両方を確認します。'));
+ view.append(row(button('複数部品の累積公差',()=>open('workshop',{tool:'stack'}))));
  const mode=select([['diameter','穴と軸（直径の差）'],['distance','向かい合う面のすき間']]);
  const a=measure('穴の直径 mm',4.3,.001),b=measure('軸の直径 mm',4,.001);
  const gap=measure('すき間 mm',.25),errorA=measure('穴の誤差 ±mm',.1,0),errorB=measure('軸の誤差 ±mm',.1,0);

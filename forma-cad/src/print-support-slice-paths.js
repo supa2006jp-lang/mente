@@ -27,7 +27,7 @@ function arcPoints(from,to,fields,clockwise){
  });
 }
 
-export function readSupportSliceLayers(gcode,objectId,lineWidth=.4){
+export function readSupportSliceLayers(gcode,objectId,lineWidth=.4,{index=true}={}){
  const layers=new Map(),pathBounds=[[Infinity,Infinity],[-Infinity,-Infinity]];
  const outerWidths=new Map(),heights=new Map();
  let xyz={x:0,y:0,z:0},e=0,xyAbsolute=true,eAbsolute=true,layer,object,feature='custom',width=lineWidth,hasWidth=false,paths=0;
@@ -42,7 +42,9 @@ export function readSupportSliceLayers(gcode,objectId,lineWidth=.4){
     layer=layers.get(height);continue;
    }
    const h=layerHeight.exec(line);
-   if(h&&layer){layer.height=Number(h[1]);continue;}
+   // Later HEIGHT records can describe a bridge extrusion in this same
+   // layer. Its bead thickness must not move the section plane.
+   if(h&&layer){layer.height??=Number(h[1]);continue;}
    const w=pathWidth.exec(line);
    if(w){const n=Number(w[1]);if(n>=.08&&n<=3){width=n;hasWidth=true;}continue;}
    const kind=/^;\s*FEATURE:\s*(.*)/i.exec(line);
@@ -79,7 +81,8 @@ export function readSupportSliceLayers(gcode,objectId,lineWidth=.4){
     if(length>.0001){
      if(++paths>1_600_000)throw Error('積層経路が多すぎます。確認するプレートを分けて書き出してください');
      const path={ax:from.x,ay:from.y,bx:to.x,by:to.y,width,normal,widthKnown:hasWidth};
-     layer.paths.push(path);indexSupportPath(layer.cells,path);
+     if(![from.x,from.y,to.x,to.y].every(n=>Number.isFinite(n)&&Math.abs(n)<1e6))throw Error('印刷経路の座標を確認してください。');
+     layer.paths.push(path);if(index)indexSupportPath(layer.cells,path);
      if(hasWidth&&feature==='outer wall'){
       const rounded=Number(width.toFixed(3));
       outerWidths.set(rounded,(outerWidths.get(rounded)||0)+length);

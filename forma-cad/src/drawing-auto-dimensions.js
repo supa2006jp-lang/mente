@@ -1,5 +1,5 @@
 import {drawingCurves} from './drawing-curves.js';
-import {dimensionValue,isCircularDimensionKind} from './drawing-dimensions.js';
+import {dimensionAxisKind,dimensionValue,isCircularDimensionKind} from './drawing-dimensions.js';
 import {circlePatternDimensions,dimensionAxisGraph} from './drawing-feature-dimensions.js';
 import {arrangeDrawingDimensions} from './drawing-dimension-layout.js';
 import {drawingProjectionNames,drawingProjections,defaultDrawingViewOrder,drawingProjectedFrame,drawingIsometricOutline} from './drawing-view-preferences.js';
@@ -65,8 +65,9 @@ function key(d){
   const {id,bodyId,end}=d.threadRef;
   return JSON.stringify([d.view,d.kind,d.threadRim,id,bodyId,end]);
  }
- const values=isCircularDimensionKind(d.kind)?[...d.center,d.radius]:d.kind==='horizontal'?[d.a[0],d.b[0]].sort((a,b)=>a-b):d.kind==='vertical'?[d.a[1],d.b[1]].sort((a,b)=>a-b):[...d.a,...d.b];
- return [d.view,d.kind,...values.map(round)].join(',');
+ const kind=dimensionAxisKind(d);
+ const values=isCircularDimensionKind(kind)?[...d.center,d.radius]:kind==='horizontal'?[d.a[0],d.b[0]].sort((a,b)=>a-b):kind==='vertical'?[d.a[1],d.b[1]].sort((a,b)=>a-b):[...d.a,...d.b];
+ return [d.view,kind,...values.map(round)].join(',');
 }
 function diameterGroup(d,centers){
  const center=centers.find(p=>p.every((n,i)=>close(n,d.center[i])))??centers[0];

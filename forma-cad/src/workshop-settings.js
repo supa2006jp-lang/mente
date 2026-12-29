@@ -1,3 +1,4 @@
+import {assemblyDefinitions} from './assembly-values.js';
 const scalar=v=>Number.isFinite(v)&&Math.abs(v)<=100000;
 const vector=v=>Array.isArray(v)&&v.length===3&&v.every(scalar);
 const name=s=>typeof s==='string'&&s.length>0&&s.length<=512&&!/[\x00-\x1f]/.test(s);
@@ -22,5 +23,5 @@ export function readSequence(rows=[]){
 }
 export function readWorkshop(data){
  const guards=readGuards(data.guards),sequence=readSequence(data.sequence);
- return {...(guards.length?{guards}:{}),...(sequence.length?{sequence}:{})};
+ return {...assemblyDefinitions(data),...(guards.length?{guards}:{}),...(sequence.length?{sequence}:{})};
 }

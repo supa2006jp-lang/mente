@@ -44,6 +44,7 @@ export async function posePane(scope){
  let printing=detail?.print!==false,revision=0,layout=null;
  const assembly=button('組立状態',()=>switchTo(false)),print=button('印刷配置',()=>switchTo(true));
  assembly.dataset.pose='assembly';print.dataset.pose='print';
+ if(detail?.preferred&&ids.size===1&&printOrientations.some(([up])=>up===detail.preferred))overrides[ids.values().next().value]=detail.preferred;
  const chosen=()=>items.filter(p=>ids.has(p.id));
  const controls=outputControls(scope,session,()=>{
   const v=revision;

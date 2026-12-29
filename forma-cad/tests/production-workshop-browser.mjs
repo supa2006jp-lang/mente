@@ -3,6 +3,11 @@ import {unzipSync} from 'three/addons/libs/fflate.module.js';
 
 export async function exerciseWorkshop({scenario,placedPair,load,desk,press,two,close,source,shot,retrieve,verifyOutput,confirmLoad,command}){
  const commandButton=(d,key)=>d.locator('.dd-tool-grid [data-tool="'+key+'"]');
+ async function verifyWorkshopCommands(d){
+  const got=await d.locator('.dd-tool-grid [data-tool]').evaluateAll(buttons=>buttons.map(b=>b.dataset.tool));
+  const expected=['reference','restore','guards','section','frame','fit','sequence','stack','drive','route','balance','split','strength','embed','foot','coverage','runner'];
+  assert.deepEqual(got.sort(),expected.sort());
+ }
  async function open(p,key){
   const d=await desk(p,'workshop');
   await commandButton(d,key).click();await d.locator('.dd-view h3').waitFor();return d;
@@ -24,11 +29,12 @@ export async function exerciseWorkshop({scenario,placedPair,load,desk,press,two,
   await p.locator('#file').setInputFiles({name:'組立.forma.json',mimeType:'application/json',buffer:Buffer.from(data)});
   await confirmLoad(p);
  }
+ await (await import('./engineering-browser.mjs')).exerciseEngineering({scenario,load,desk,press,two,close,source,shot,command,open,apply,fileFor,reopen});
  await scenario('dualSection',async p=>{
   await load(p,two());
   const d=await desk(p,'workshop');
   await commandButton(d,'section').waitFor();
-  assert.equal(await d.locator('[data-tool]').count(),10);await shot(p,'workshop');
+  await verifyWorkshopCommands(d);await shot(p,'workshop');
   await commandButton(d,'section').click();await d.waitFor({state:'hidden'});
   const pane=p.locator('#live-section'),off=pane.getByLabel('断面位置 mm');
   await p.waitForFunction(()=>+document.querySelector('#live-section input[type=number]')?.value>0);
@@ -100,7 +106,7 @@ export async function exerciseWorkshop({scenario,placedPair,load,desk,press,two,
  await scenario('workshopMobile',async p=>{
   await load(p,two());const d=await desk(p,'workshop');
   await commandButton(d,'runner').waitFor();
-  assert.equal(await d.locator('[data-tool]').count(),10);
+  await verifyWorkshopCommands(d);
   assert(await d.evaluate(e=>e.scrollWidth<=e.clientWidth+1));await shot(p,'workshopMobile');
   await commandButton(d,'section').click();await p.locator('.dual-viewport.stacked').waitFor();
   await p.locator('#live-section .cs-readout').getByText(/ホイール/).waitFor();
