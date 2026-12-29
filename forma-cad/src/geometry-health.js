@@ -75,8 +75,17 @@ export function inspectShapeHealth(shape,{id,before=null,bodies=new Map(),spec={
    }finally{vertex?.delete();p?.delete();q?.delete();query.delete();}
   }
   for(const [otherId,other]of bodies){
+   // The full swept tool includes the initial moving body. Its clearance
+   // has already been checked; a second extrema query against cylindrical
+   // fragments can fail on otherwise valid trimmed toroidal surfaces.
+   if(spec.type==='motionRelief'&&spec.sourceBody===otherId&&spec.clearance>limit+.001)continue;
    if(otherId===id||other===shape)continue;const otherBox=bounds(other);if(gapBounds(box,otherBox)>limit)continue;if(!available(budget,'queries'))break;
-   const distance=R.measureDistanceBetween(shape,other);if(!Number.isFinite(distance)||isContactDistance(distance)||distance>limit)continue;
+   let distance;
+   try{distance=R.measureDistanceBetween(shape,other);}catch(error){
+    if(typeof WebAssembly.Exception!=='function'||!(error instanceof WebAssembly.Exception)||spec.type!=='motionRelief'||otherId!==spec.sourceBody)throw error;
+    budget.partial=true;continue;
+   }
+   if(!Number.isFinite(distance)||isContactDistance(distance)||distance>limit)continue;
    if(before&&!detailed&&Math.abs(R.measureDistanceBetween(before,other)-distance)<=P.contact)continue;
    add('micro-gap',{otherId,size:distance,bounds:[center(box),center(otherBox)].reduce((b,p)=>[p.map((v,i)=>Math.min(v,b[0][i])),p.map((v,i)=>Math.max(v,b[1][i]))],[[Infinity,Infinity,Infinity],[-Infinity,-Infinity,-Infinity]])});
   }

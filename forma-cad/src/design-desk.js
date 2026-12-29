@@ -42,12 +42,14 @@ export function installDesignDesk(api){
  else (document.querySelector('.workspace-tabs')||document.body).prepend(trigger);
  const panel=el('dialog');panel.id='design-desk';panel.setAttribute('aria-labelledby','design-desk-title');
  const title=el('h2','制作');title.id='design-desk-title';
- const caption=el('span','','dd-caption'),nav=el('nav',null,'dd-nav'),view=el('div',null,'dd-view'),message=el('div','','dd-status');
+ const caption=el('span','','dd-caption'),nav=el('nav',null,'dd-nav'),slot=el('div',null,'dd-slot'),message=el('div','','dd-status');
  nav.setAttribute('aria-label','制作メニュー');message.setAttribute('role','status');
- panel.append(group('dd-header',title,caption,button('閉じる',()=>panel.close())),group('dd-main',nav,view),message);
+ const back=button('← 戻る',()=>move(-1)),forward=button('進む →',()=>move(1));
+ back.title='前の制作画面に戻る（Alt＋左）';forward.title='次の制作画面に進む（Alt＋右）';
+ panel.append(group('dd-topbar',title,caption,group('dd-history',back,forward),group('dd-header',button('閉じる',()=>panel.close()))),group('dd-main',nav,slot),message);
  document.body.append(panel);
- let current='',epoch=0;
- const disposers=new Set();
+ let current='',index=-1,active=null;
+ const history=[];
  const entries=new Map();
  function register(id,label,render){
   const tab=button(label,()=>open(id));tab.dataset.key=id;tab.prepend(menuIcon(id));
@@ -55,31 +57,99 @@ export function installDesignDesk(api){
  }
  function status(text,error=false){message.textContent=text||'';message.dataset.error=String(error);}
  function close(){panel.close();}
- function invalidate(){epoch++;for(const dispose of disposers)dispose();disposers.clear();}
- function open(id=current||entries.keys().next().value,detail){
-  const item=entries.get(id);if(!item)return;
-  invalidate();current=id;status('');
+ // Keep the actual form and orbit camera for recent pages. A document
+ // change, in-flight command, or closing the desk discards live resources.
+ function drop(page){
+  if(!page)return;
+  page.alive=false;
+  for(const dispose of page.disposers)dispose();
+  page.disposers.clear();page.entry.cached=null;
+ }
+ function pause(){
+  if(!active)return;
+  const p=active;active=null;
+  p.entry.top=p.view.scrollTop;
+  p.message=[message.textContent,message.dataset.error==='true'];
+  if(!p.ready||p.entry.id==='jobs'||(p.busy&&p.entry.id!=='limits'))drop(p);
+  else for(const fn of p.suspend)fn();
+ }
+ function clear(){
+  active=null;
+  for(const entry of history)drop(entry.cached);
+  history.length=0;index=-1;slot.replaceChildren();
+ }
+ function move(offset){
+  const i=index+offset;
+  if(i<0||i>=history.length)return;
+  pause();index=i;display(history[i]);
+ }
+ function open(id=current||entries.keys().next().value,detail,refresh=false){
+  if(!entries.has(id))return;
+  if(!panel.open)clear();
+  pause();
+  if(refresh||history[index]?.id===id&&!detail){drop(history[index]?.cached);index--;}
+  for(const e of history.splice(index+1))drop(e.cached);
+  history.push({id,detail});
+  if(history.length>10)drop(history.shift().cached);
+  index=history.length-1;
+  display(history[index]);
+ }
+ function display(entry){
+  const {id,detail}=entry,item=entries.get(id);current=id;
+  back.disabled=index<=0;forward.disabled=index>=history.length-1;
   for(const [key,{tab}] of entries)tab.setAttribute('aria-current',String(key===id));
   caption.textContent=api.name();
-  view.replaceChildren();view.scrollTop=0;
   if(!panel.open)panel.showModal();
   item.tab.scrollIntoView({block:'nearest',inline:'nearest'});
-  const ticket=epoch,alive=()=>ticket===epoch&&panel.open;
+  const saved=entry.cached;
+  if(saved&&saved.features===api.features()&&saved.documentId===api.documentId()&&saved.profile===JSON.stringify(api.profile())&&!saved.stale){
+   active=saved;slot.replaceChildren(saved.view);saved.view.scrollTop=entry.top||0;
+   status(...saved.message);
+   for(const fn of saved.resume)fn();
+   return;
+  }
+  drop(saved);
+  const view=el('div',null,'dd-view');
+  slot.replaceChildren(view);status('');
+  const page={view,entry,alive:true,busy:0,ready:false,features:api.features(),documentId:api.documentId(),stale:false,
+   profile:JSON.stringify(api.profile()),disposers:new Set(),suspend:new Set(),resume:new Set()};
+  entry.cached=active=page;
+  const alive=()=>page.alive&&active===page&&panel.open;
   const scope={api,view,open,close,detail,alive,status:(...args)=>{if(alive())status(...args);},
-   onLeave:fn=>{disposers.add(fn);return ()=>disposers.delete(fn);},
+   onLeave:fn=>{page.disposers.add(fn);return ()=>page.disposers.delete(fn);},
+   onSuspend:fn=>page.suspend.add(fn),onResume:fn=>page.resume.add(fn),
    async run(b,task){
     if(b?.disabled||!alive())return;
     if(b)b.disabled=true;
-    status('');
+    page.busy++;status('');
     try{await task();}catch(error){if(alive())status(error.message||String(error),true);}
-    finally{if(b)b.disabled=false;}
+    finally{page.busy--;if(b)b.disabled=false;}
    }
   };
-  Promise.resolve().then(()=>alive()&&item.render(scope)).catch(error=>scope.status(error.message,true));
+  Promise.resolve().then(()=>alive()&&item.render(scope)).then(()=>{
+   if(!alive())return;
+   page.ready=true;view.scrollTop=entry.top||0;
+  }).catch(error=>scope.status(error.message,true));
  }
- panel.addEventListener('close',()=>{if(!panel.open)invalidate();});
- panel.addEventListener('keydown',e=>e.stopPropagation());
- const desk={api,register,open,close,trigger,refresh(id){if(panel.open&&id===current)open(id);}};
+ // Keep independent drafts alive. Only screens that display a changed
+ // record need to rebuild the next time they are visited.
+ function invalidate(ids){
+  for(const entry of history)if(entry.cached&&entry.cached!==active&&ids.includes(entry.id))entry.cached.stale=true;
+ }
+ window.addEventListener('forma-revision-recorded',()=>invalidate(['history','exchange','package','backup']));
+ window.addEventListener('forma-production-updated',e=>{
+  const keys=e.detail||['numbers','printed','guide','fit'];
+  invalidate(['package','backup',...(keys.includes('printed')||keys.includes('numbers')?['exchange']:[]),
+   ...(keys.includes('guide')||keys.includes('numbers')?['guide']:[]),...(keys.includes('fit')?['sample']:[])]);
+ });
+ panel.addEventListener('close',()=>{if(!panel.open)clear();});
+ panel.addEventListener('keydown',e=>{
+  e.stopPropagation();
+  if(e.altKey&&['ArrowLeft','ArrowRight'].includes(e.key)){
+   e.preventDefault();move(e.key==='ArrowLeft'?-1:1);
+  }
+ });
+ const desk={api,register,open,close,trigger,refresh(id){if(panel.open&&id===current)open(id,undefined,true);}};
  installDesignHistory(desk);
  const subview=(id,title,load)=>register(id,title,async scope=>{
   const fn=await load();if(scope.alive())return fn(scope);
@@ -100,6 +170,8 @@ export function installDesignDesk(api){
  installDesignRescue(desk);
  installLearning(desk);
  register('assembly','組み立て検査',async scope=>{
+  if(scope.detail?.relief){const {reliefPane}=await import('./motion-relief-view.js');if(scope.alive())return reliefPane(scope);return;}
+  if(scope.detail?.gap){const {gapPane}=await import('./production-gap-view.js');if(scope.alive())return gapPane(scope);return;}
   const {renderAssembly}=await import('./design-assembly.js');
   if(scope.alive())renderAssembly(scope);
  });

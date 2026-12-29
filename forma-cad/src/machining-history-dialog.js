@@ -41,12 +41,13 @@ export function createMachiningHistoryDialog({getFeatures,replay,commit,showPrev
   revision++;change=preview=null;
   cancel();clearPreview();
  });
- el('apply').onclick=()=>{
+ el('apply').onclick=async()=>{
   if(!preview||!change)return;
   try{
    if(getFeatures()!==change.before)throw Error('モデルが変更されました。工程を選び直してください');
    clearPreview();
-   commit(preview,change.off);
+   const original=change.before;
+   await commit(preview,change.off,()=>dialog.open&&getFeatures()===original);
    dialog.close();
   }catch(error){el('status').textContent=error.message;}
  };

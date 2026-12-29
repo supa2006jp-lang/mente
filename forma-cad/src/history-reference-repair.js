@@ -1,3 +1,4 @@
+import {bestReplacement,unambiguousBatch} from './reference-batch.js';
 import {ribReferenceSlots,setRibReference} from './reinforcement-rib-follow-references.js';
 import * as THREE from 'three';
 import {subscribeKernelActivity,KernelClient} from './kernel-client.js';
@@ -15,7 +16,7 @@ export function installHistoryReferenceRepair({scene,host,canvas,camera,meshes,g
  document.body.append(offer);
  const dialog=document.createElement('dialog');dialog.id='history-reference-repair';
  dialog.style.cssText='position:fixed;margin:0;right:14px;top:18%;width:min(350px,90vw);max-height:65vh;overflow:auto;z-index:250;padding:16px;background:#f3faff;color:#183d50;border:1px solid #80a0b8;border-radius:10px';
- dialog.innerHTML='<strong data-repair="title"></strong><p>赤は切れた参照、緑は選び直した位置、青は引き継ぐ参照です。</p><div data-repair="slots"></div><div data-repair="candidates"></div><p data-repair="status" role="status"></p><button type="button" data-repair="preview">後続工程を再計算してプレビュー</button><button type="button" data-repair="apply" disabled>変更を適用</button><button type="button" data-repair="cancel">キャンセル</button>';
+ dialog.innerHTML='<strong data-repair="title"></strong><p>赤は切れた参照、緑は選び直した位置、青は引き継ぐ参照です。</p><div data-repair="slots"></div><button type="button" data-repair="batch">候補をまとめて選んで後続工程も確認</button><div data-repair="batch-log"></div><div data-repair="candidates"></div><p data-repair="status" role="status"></p><button type="button" data-repair="preview">後続工程を再計算してプレビュー</button><button type="button" data-repair="apply" disabled>変更を適用</button><button type="button" data-repair="cancel">キャンセル</button>';
  document.body.append(dialog);
  const q=name=>dialog.querySelector('[data-repair="'+name+'"]');
  let pending=null,state=null,group=null,markers=null,pickables=[],hidden=[],slots=[],active=0,version=0,busy=false,proposedResult=null,down=null;
@@ -49,6 +50,7 @@ export function installHistoryReferenceRepair({scene,host,canvas,camera,meshes,g
  }
  const needsSelection=slot=>!slot.kept&&!slot.replacement;
  function controls(){
+  q('batch').disabled=busy||!!pending||!!proposedResult;
   q('preview').disabled=busy||!!pending||slots.some(needsSelection);
   q('apply').disabled=busy||!proposedResult;
   for(const button of q('slots').querySelectorAll('button'))button.disabled=busy||button.dataset.kept==='true';
@@ -58,6 +60,7 @@ export function installHistoryReferenceRepair({scene,host,canvas,camera,meshes,g
   q('slots').replaceChildren(...slots.map((slot,i)=>{
    const button=document.createElement('button');button.type='button';
    button.textContent=(i+1)+' '+(slot.kind==='edge'?'辺':'面')+(slot.kept?' を引き継ぎ':slot.replacement?' ✓':' を選択');
+   if(slot.suggested)button.textContent+=' 候補';
    button.dataset.kept=String(!!slot.kept);
    button.setAttribute('aria-pressed',String(i===active));
    button.onclick=()=>{active=i;proposedResult=null;display(state.prefix,true);slotList();};return button;
@@ -170,12 +173,16 @@ export function installHistoryReferenceRepair({scene,host,canvas,camera,meshes,g
   if(!record||getFeatures()!==record.original){offer.hidden=true;return;}
   if(state)close();
   onStart();state=record;pending=null;offer.hidden=true;proposedResult=null;
+  q('batch-log').replaceChildren();
+  beginRecord();
+ };
+ function beginRecord(){
   const spec=state.spec,faceMode=spec.type==='reinforcementRibSupport'||spec.type==='shell'||!!spec.face;
   const references=spec.type==='reinforcementRibSupport'?ribReferenceSlots(spec).map(s=>s.ref):spec.type==='shell'?spec.faces:spec.face?[spec.face]:spec.edges?.length?spec.edges:[{bodyId:spec.target,point:spec.edgePoint}];
   slots=references.map((reference,i)=>({kind:faceMode?'face':'edge',bodyId:reference.bodyId||spec.target,original:reference,kept:state.retained?.[i],replacement:null}));
   active=slots.findIndex(needsSelection);q('title').textContent=(state.index+1)+'工程目 '+(state.features[state.index].name||spec.type);
   q('status').textContent='引き継ぎ '+slots.filter(slot=>slot.kept).length+' 件 ／ 選び直し '+slots.filter(needsSelection).length+' 件';
-  try{try{originalGeometry();}catch{}display(state.prefix,true);slotList();dialog.show();}
+  try{try{originalGeometry();}catch{}display(state.prefix,true);slotList();if(!dialog.open)dialog.show();}
   catch(error){close();notify(error.message);}
  };
  function pick(event){
@@ -201,6 +208,7 @@ export function installHistoryReferenceRepair({scene,host,canvas,camera,meshes,g
   replaceReference(point.toArray(),normal?.toArray());
  }
  function replaceReference(point,normal){
+  slots[active].suggested=false;
   slots[active].replacement={bodyId:slots[active].bodyId,point,...(normal?{normal}: {})};
   proposedResult=null;const next=slots.findIndex(needsSelection);if(next>=0)active=next;
   q('status').textContent=next<0?'参照を選びました。再計算して結果を確認してください。':'次の参照を選んでください。';
@@ -215,7 +223,32 @@ export function installHistoryReferenceRepair({scene,host,canvas,camera,meshes,g
   const start=down;down=null;event.preventDefault();event.stopImmediatePropagation();
   if(Math.hypot(event.clientX-start.x,event.clientY-start.y)<=5)pick(event);
  },true);
- q('preview').onclick=async()=>{
+ function fillSuggestions(){
+  const recommendations=unambiguousBatch(slots,slot=>{
+   const object=pickables.find(o=>o.userData.bodyId===slot.bodyId);
+   if(!object)return null;
+   const ref=slot.original,normal=state.spec.face?basisFor(ref).n:undefined;
+   const candidates=slot.kind==='edge'?nearbyRepairEdges(object.geometry,ref,slot.highlight):
+    nearbyRepairFaces(object.geometry,ref,{normal,planarOnly:!!state.spec.face});
+   return bestReplacement(slot,candidates,normal?.toArray());
+  });
+  for(const [i,candidate] of recommendations.entries()){
+   if(candidate){slots[i].replacement=candidate;slots[i].suggested=true;}
+  }
+  const count=recommendations.filter(Boolean).length;
+  const next=slots.findIndex(needsSelection);
+  if(next>=0)active=next;
+  slotList();showMarkers();renderCandidates();
+  if(next>=0)q('status').textContent=count+' 件の候補を選択しました。方向が合わない・候補が複数ある '+slots.filter(needsSelection).length+' 件を手動で選んでください。';
+  return next<0;
+ }
+ q('preview').onclick=()=>preview(false);
+ q('batch').onclick=async()=>{
+  if(!valid()||busy||proposedResult)return;
+  try{if(fillSuggestions())await preview(true);}
+  catch(error){if(valid())q('status').textContent=error.message||'候補を確認できません。手動で選んでください。';}
+ };
+ async function preview(batch){
   if(!valid()||busy||slots.some(needsSelection))return;
   const current=++version,spec=structuredClone(state.spec),selected=slots.flatMap(slot=>slot.kept||[slot.replacement]);
   if(spec.type==='reinforcementRibSupport')ribReferenceSlots(spec).forEach((slot,i)=>setRibReference(spec,slot,selected[i]));
@@ -226,26 +259,49 @@ export function installHistoryReferenceRepair({scene,host,canvas,camera,meshes,g
    const v=n.clone().cross(u);
    spec.face={plane:'CUSTOM',bodyId:ref.bodyId,frame:{u:u.toArray(),v:v.toArray(),n:n.toArray()},offset:n.dot(new THREE.Vector3(...ref.point))};
   }else{spec.edges=selected;delete spec.edgePoint;}
-  const repairs=[...(state.repairs||[]).filter(entry=>entry.id!==state.features[state.index].id),{id:state.features[state.index].id,spec}];
+  const repairs=[...(state.repairs||[]).filter(entry=>entry.id!==state.features[state.index].id),{id:state.features[state.index].id,spec,count:slots.filter(s=>!s.kept).length,points:slots.filter(s=>!s.kept).map(s=>s.replacement.point)}];
+  if(repairs.length>32){q('status').textContent='一度に選び直せる工程は32件です。変更を分けてください。';return;}
   showCandidate(null);busy=true;proposedResult=null;controls();q('status').textContent='後続工程を再計算しています…';
+  const summary=q('batch-log');
+  summary.replaceChildren(...repairs.map(r=>{
+   const item=state.features.find(f=>f.id===r.id),line=document.createElement('p');
+   line.textContent=(state.features.indexOf(item)+1)+'工程目　'+(item?.name||r.spec.type)+'　'+(r.count||1)+' 件';
+   if(r.points?.length){
+    const detail=document.createElement('details'),heading=document.createElement('summary');
+    heading.textContent='選び直した位置（X, Y, Z mm）';detail.append(heading);
+    for(const point of r.points){
+     const value=document.createElement('div');
+     value.textContent=point.map(v=>Math.round(v*1000)/1000).join(', ');detail.append(value);
+    }
+    line.append(detail);
+   }
+   return line;
+  }));
   try{
    const result=await kernel.run(state.features,{...state.replay,repairs});
    if(current!==version||!valid())return;
    proposedResult=result.features;display(result.features,false);
-   q('status').textContent='後続工程の再計算が完了しました。形を確認して適用してください。';
+   q('status').textContent=repairs.length+' 工程の再計算が完了しました。形を確認して適用してください。';
   }catch(error){
    if(current!==version||!valid())return;
    q('status').textContent=error.message;
    if(error.referenceRepair){
-    pending={...state,index:error.featureIndex,...error.referenceRepair,repairs};
+    const record={...state,index:error.featureIndex,...error.referenceRepair,repairs};
+    if(batch&&record.index>state.index&&repairs.length<32){
+     state=record;busy=false;beginRecord();
+     if(valid()&&fillSuggestions())return preview(true);
+     return;
+    }
+    pending=record;
     offer.hidden=false;q('status').textContent+=' 次の工程の参照も選び直せます。';
     offer.textContent='次の工程の参照を選び直す';q('status').after(offer);
    }
   }finally{if(current===version){busy=false;controls();}}
  };
- q('apply').onclick=()=>{
+ q('apply').onclick=async()=>{
   if(!valid()||busy||!proposedResult)return;
-  try{onApply(proposedResult,state.original,state.replay.repairDimensions);close();notify('参照を選び直して後続工程を更新しました');}
+  const ticket=version,ready=proposedResult;
+  try{await onApply(ready,state.original,state.replay.repairDimensions,()=>valid()&&ticket===version&&ready===proposedResult);close();notify('参照を選び直して後続工程を更新しました');}
   catch(error){q('status').textContent=error.message;}
  };
  subscribeKernelActivity(event=>{

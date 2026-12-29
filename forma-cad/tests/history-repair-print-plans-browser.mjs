@@ -25,7 +25,7 @@ const server=http.createServer(async(req,res)=>{
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const browser=await chromium.launch({channel:'msedge',headless:true,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
 const page=await browser.newPage({viewport:{width:1900,height:1200},acceptDownloads:true}),errors=[];
-page.setDefaultTimeout(30000);page.on('pageerror',error=>errors.push(error.message));
+page.setDefaultTimeout(30000);page.on('pageerror',error=>errors.push(error.stack||error.message));
 page.on('dialog',dialog=>dialog.accept(dialog.defaultValue()));
 const host=page.locator('#canvas-host');
 async function load(features){
@@ -72,10 +72,31 @@ try{
  await page.locator('#redo').click();
  assert.equal((await save()).features[0].profile,'circle');
 
+ // Ambiguous candidates require manual selection. An unambiguous pair
+ // can be repaired, inspected and undone in a single edit.
+ const both={...shell,thickness:2,faces:[...shell.faces,{bodyId:'block',point:[2,-3,0],normal:[0,0,-1]}]};
+ await load([body,{id:'shell',kind:'cadop',name:'上下を開くシェル',spec:both,...runOperation([body],both)}]);
+ await page.locator('#features .row-label').first().click();
+ await page.locator('#profile').selectOption('circle');
+ await page.locator('#diameter').fill('20');
+ await page.locator('#history-reference-repair-open').click();
+ await page.locator('[data-repair=batch]').click();
+ await page.waitForFunction(()=>!document.querySelector('[data-repair=apply]').disabled);
+ assert.match(await page.locator('[data-repair=batch-log]').innerText(),/2 件/);
+ await page.locator('[data-repair=apply]').click();
+ await page.waitForFunction(()=>!document.querySelector('#history-reference-repair').open);
+ const updated=await save();
+ assert.equal(updated.features[0].profile,'circle');
+ assert.deepEqual(updated.features[1].spec.faces.map(r=>r.normal[2]).sort(),[-1,1]);
+ await page.locator('#undo').click();
+ assert.equal((await save()).features[0].profile,'rect');
+ console.log('PASS simultaneous shell references and undo');
+
  const parts=Array.from({length:4},(_,i)=>({...defaults,id:'part-'+i,kind:'extrusion',name:'部品'+(i+1),width:110,height:100,depth:10,x:i*200,y:200,z:20}));
  await load(parts);const before=await save();
  await page.locator('#print-layout-tool').click();
- await page.waitForFunction(()=>!document.querySelector('#print-layout-apply').disabled);
+ await page.locator('#print-layout-apply:enabled').waitFor();
+ await page.locator('#print-layout-dialog button').filter({hasText:/詳細/}).first().click();
  assert.equal(await page.locator('#print-layout-plate option').count(),4);
  await page.locator('[data-print-compare=part-0]').click();
  await page.waitForFunction(()=>document.querySelectorAll('#print-layout-orientation-candidates button').length===6);
@@ -127,14 +148,14 @@ try{
  assert.equal(saved.features.at(-1).spec.orientations['part-0'],'z-');
  assert.equal(saved.features.at(-1).spec.placementOverrides.find(row=>row.id==='part-0').locked,true);
  await load(saved.features);await page.locator('#print-layout-tool').click();
- await page.waitForFunction(()=>!document.querySelector('#print-layout-apply').disabled);
+ await page.locator('#print-layout-apply:enabled').waitFor();
  assert.equal(await page.locator('[data-print-orientation=part-0]').inputValue(),'z-');
  assert.equal(await page.locator('[data-print-lock=part-0]').getAttribute('aria-pressed'),'true');
  assert.ok(JSON.parse(await host.getAttribute('data-print-layout')).placements[0].min.every((value,i)=>Math.abs(value-moved.min[i])<1e-10));
  await page.locator('#print-layout-cancel').click();
  assert.deepEqual((await save()).features,saved.features);
  await page.locator('#print-layout-tool').click();
- await page.waitForFunction(()=>!document.querySelector('#print-layout-apply-model').disabled);
+ await page.locator('#print-layout-apply-model:enabled').waitFor();
  await page.locator('#print-layout-plate').selectOption('1');
  const active=JSON.parse(await host.getAttribute('data-print-layout'));
  await page.locator('#print-layout-apply-model').click();

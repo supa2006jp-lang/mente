@@ -1,8 +1,9 @@
 import {el,button,field,select,input,row,stack,note,table,card,heading} from './design-controls.js';
 import {versions,activeRevision,revisionLabel} from './design-revisions.js';
-import {assemblySource,defaultExchange,exchangedRows,partName,rounded} from './trial-core.js';
+import {assemblySource,defaultExchange,exchangedRows,rounded} from './trial-core.js';
 import {trialSession,legend,partStyles} from './trial-session.js';
 import {orbitStage} from './trial-view.js';
+import {inventoryPanel,editionInfo} from './trial-inventory.js';
 import {outputControls} from './trial-export.js';
 
 const stateLabel={added:'追加',removed:'削除',same:'同じ',appearance:'色の変更',changed:'形状・位置の変更',unknown:'差分未確認'};
@@ -26,9 +27,10 @@ export async function reviewPane(scope){
  const stop=button('中止',()=>{session.cancel();epoch++;reset();status('比較を中止しました。');});
  let epoch=0,stage,external;
  const area=stack(),from=el('small');
- const reset=()=>{if(stage){stage.dispose();session.cancel();}stage=null;area.replaceChildren();stop.hidden=true;compare.disabled=!external&&!entries.length;choose.disabled=false;version.disabled=!entries.length;};
+ const reset=()=>{if(stage){stage.dispose();session.cancel();}stage=null;area.replaceChildren();stop.hidden=true;inventory.root.inert=false;compare.disabled=!external&&!entries.length;choose.disabled=false;version.disabled=!entries.length;};
+ const inventory=inventoryPanel({...scope,session},entries,reference,version,start);
  reset();
- view.append(row(version,compare,choose,stop,upload),from,area);
+ view.append(row(version,compare,choose,stop,upload),from,inventory.root,area);
  session.explain();
  function explain(){
   const entry=entries.find(v=>v.id===version.value);
@@ -38,37 +40,45 @@ export async function reviewPane(scope){
  version.onchange=()=>{epoch++;external=null;reset();explain();status('');};
  upload.onchange=()=>{if(upload.files?.[0]){external=upload.files[0];upload.value='';explain();start();}};
  explain();
- async function start(){
+ async function start(useInventory=false){
   reset();
-  const current=++epoch;
+  const current=++epoch;compare.disabled=false;inventory.root.inert=true;
   await run(compare,async()=>{
    stop.hidden=false;choose.disabled=version.disabled=true;
    try{
     status('比較元の版を開いています…');
-    const file=external||await versions.read(version.value);
-    if(!file)throw Error('比較元の設計ファイルがありません。');
-    const reference=await api.readRevision(file);
+    let prior,origin,source,style;
+    if(useInventory){
+     prior=await inventory.read();
+     source={editions:prior.editions};origin=prior.origin;style=prior.signatures;
+    }else{
+     const file=external||await versions.read(version.value);
+     if(!file)throw Error('比較元の設計ファイルがありません。');
+     prior=assemblySource(await api.readRevision(file));
+     source={previous:prior.source};style=partStyles(prior.source).signature;
+     origin=external?{file:external.name}:{id:version.value,number:entries.find(e=>e.id===version.value)?.number};
+    }
     if(current!==epoch||!session.current())return;
-    const prior=assemblySource(reference);
-    const {rows,parts}=await session.calculate({type:'trialReview',previous:prior.source});
+    const {rows,parts}=await session.calculate({type:'trialReview',...source});
     if(current!==epoch||!session.current())return;
-    const compared=exchangedRows(rows,partStyles(prior.source).signature,session.style.signature);
-    const ctx={scope,session,rows:compared,previous:prior.source,parts,area,
-     origin:external?{file:external.name}:{id:version.value,number:entries.find(e=>e.id===version.value)?.number},
+    const compared=exchangedRows(rows,style,session.style.signature);
+    const {names,colors}=useInventory?prior:editionInfo(prior.source,origin,rows.filter(r=>r.state!=='added').map(r=>r.id));
+    const ctx={scope,session,rows:compared,...source,parts,area,origin,names,colors,
      valid:()=>current===epoch&&session.current()};
+    if(useInventory)area.append(note('印刷済みの組み合わせと比較中です。未登録の部品は「追加」として表示します。'));
     if(prior.earlier)area.append(note('旧版は印刷配置の後に加工があります。組立位置がそろっているか確認してください。',true));
     stage=reviewResult(ctx);status('');
    }catch(err){if(current===epoch)throw err;}
-   finally{if(current===epoch){stop.hidden=true;choose.disabled=false;version.disabled=!entries.length;}}
+   finally{if(current===epoch){inventory.root.inert=false;stop.hidden=true;choose.disabled=false;version.disabled=!entries.length;}}
   });
  }
  if(detail?.id&&e)await start();
 }
 
 function reviewResult(ctx){
- const {scope,session,rows,previous,parts,area,valid}=ctx,{api,run,status}=scope;
+ const {scope,session,rows,previous,editions,parts,area,valid}=ctx,{api,run,status}=scope;
  const ids=new Set(defaultExchange(rows)),checks=new Map();
- const oldNames=new Map(rows.filter(r=>r.state!=='added').map((r,i)=>[r.id,partName(previous,r.id,i)]));
+ const oldNames=ctx.names;
  const names=new Map(rows.map((r,i)=>[r.id,r.state==='removed'?oldNames.get(r.id):session.name(r.id,i)]));
  let revision=0,mode='delta';
  const count=el('strong','', 'dd-grow'),result=stack(),targets=stack(),matchBox=stack();
@@ -176,7 +186,7 @@ function reviewResult(ctx){
   const partners=partner.value?[partner.value]:retained().map(([id])=>id);
   stopFit.hidden=false;status('新しい交換品を旧部品と照合中…');
   let report;
-  try{report=await session.calculate({type:'trialFit',previous,targets:[...ids],partners,matches,gapMin:+lo.value,gapMax:+hi.value});}
+  try{report=await session.calculate({type:'trialFit',previous,editions,targets:[...ids],partners,matches,gapMin:+lo.value,gapMax:+hi.value});}
   catch(e){if(valid()&&token===revision)throw e;return;}
   if(!valid()||token!==revision)return;
   mixed=report.parts;choice.options[4].disabled=false;choice.value='fit';draw(true);status('');
@@ -185,7 +195,13 @@ function reviewResult(ctx){
    el('span',fitLabel[r.state]+(r.overlap>1e-7?' '+rounded(r.overlap)+' mm³':''),'dd-pill '+(r.state==='within'?'good':r.state==='collision'?'bad':'warn'))
   ]));
   const seen=stack(output);seen.classList.add('dd-scroll');
-  result.append(row(button('重ねた形を見る',()=>{choice.value='fit';draw(true);viewer.pane.scrollIntoView({block:'center'});})),note('上の表示に新旧部品を重ねました。'+(report.far?'離れた '+report.far+' 組は精密検査から除外しました。':'')),seen);
+  const mixedSample=button('新旧部品からテスト片',()=>{
+   if(!valid()||token!==revision)return;
+   scope.open('sample',{ids:[...ids,...partners],prior:{previous,editions,retained:partners,names:ctx.names,colors:ctx.colors,origin:ctx.origin,targets:[...ids,...partners]}});
+  },'primary');
+  const gap=button('新旧の面を色分け',()=>scope.open('assembly',{gap:true,min:+lo.value,max:+hi.value,
+   prior:{previous,editions,retained:partners,names:new Map([...ctx.names].filter(([id])=>partners.includes(id))),targets:[...ids,...partners]}}));
+  result.append(row(mixedSample,gap,button('重ねた形を見る',()=>{choice.value='fit';draw(true);viewer.pane.scrollIntoView({block:'center'});})),note('上の表示に新旧部品を重ねました。'+(report.far?'離れた '+report.far+' 組は精密検査から除外しました。':'')),seen);
  }
  return viewer;
 }

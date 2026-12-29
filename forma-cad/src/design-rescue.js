@@ -5,39 +5,49 @@ import {designCompute} from './design-compute.js';
 import {el,button} from './design-controls.js';
 
 const round=x=>Math.round(x*1000)/1000;
-export async function testedLimit(failed,probe,current=()=>true){
- // Look for a successful interval first. A failing CAD operation need not
- // be monotone, so report only a value that was actually built and checked.
+export const notMeasured=Symbol('not measured');
+export async function searchInterval(failed,probe,current=()=>true,checkpoint=null){
+ // A timeout proves nothing about geometry. Keep both bounds unchanged and
+ // retry the same unresolved value on the next, longer inspection.
  if(!Number.isFinite(failed)||failed<=.001)return null;
- let best=null,upper=failed;
+ let {best=null,upper=failed,checked=0}=checkpoint||{};
+ const next=()=>round(((best?.value||0)+upper)*.5);
+ const done=v=>v<.001||v<=best?.value||v>=upper||best&&upper-best.value<=.02;
  for(let i=0;i<10&&current();i++){
-  const value=round(best?(best.value+upper)*.5:upper*.5);
-  if(value<.001||value<=best?.value||value>=upper||best&&upper-best.value<=.02)break;
+  const value=next();
+  if(done(value))break;
   const result=await probe(value);
   if(!current())return null;
+  if(result===notMeasured)return {best,upper,checked,paused:true,unverified:value};
+  checked++;
   if(result)best={value,result};
   else upper=value;
  }
- return current()?best:null;
+ return current()?{best,upper,checked,paused:!done(next()),unverified:next()}:null;
 }
-
-async function verify(context,key,signal,report){
- const client=new KernelClient(),end=Date.now()+9500;
+export async function testedLimit(failed,probe,current=()=>true){
+ return (await searchInterval(failed,probe,current))?.best||null;
+}
+async function verify(context,key,signal,report,checkpoint,attempt,pause){
+ const client=new KernelClient(),end=Date.now()+Math.min(120000,14000*(2**attempt));
  const current=()=>!signal.aborted&&context.isCurrent();
  const cancel=()=>client.reset();
  signal.addEventListener('abort',cancel,{once:true});
  try{
-  return await testedLimit(context.spec[key],async value=>{
-   if(end-Date.now()<200)return false;
+  return await searchInterval(context.spec[key],async value=>{
+   if(pause()||end-Date.now()<500)return notMeasured;
    const operation={...context.spec,[key]:value};delete operation.partialMode;
    report(value);
    try{
-    const result=await client.run(context.features,{type:'machiningValueTrial',operation},{timeout:Math.min(2600,end-Date.now()),signal});
+    const result=await client.run(context.features,{type:'machiningValueTrial',operation},{timeout:Math.min(60000,4500*(3**attempt),end-Date.now()),signal});
     const reports=result.analysis?.geometryHealth?.rows||[];
     if(result.outputs?.length&&result.outputs.every(o=>o.brep&&o.shapeMetrics?.solids>0&&reports.some(row=>row.id===o.id&&row.valid)))return result;
-   }catch(error){if(signal.aborted)throw error;}
+   }catch(error){
+    if(signal.aborted)throw error;
+    if(['timeout','trial-time','cancelled'].includes(error.code)||/時間上限|長引いて|時間切れ|タイムアウト/.test(error.message))return notMeasured;
+   }
    return false;
-  },current);
+  },current,checkpoint);
  }finally{signal.removeEventListener('abort',cancel);client.reset();}
 }
 
@@ -116,8 +126,9 @@ export function installDesignRescue(desk){
  }
  function show(type,failure){
   clear();
-  if(!dialog.open||type!==get('cad-command')||!failure||['cancelled','timeout','preview-manual','preview-timeout-cached'].includes(failure.code))return;
-  const key=trialDimension(type);
+  if(!dialog.open||type!==get('cad-command')||!failure||['cancelled','preview-manual'].includes(failure.code))return;
+  const key=trialDimension(type),timedOut=['timeout','preview-timeout-cached','trial-time'].includes(failure.code);
+  if(!key&&timedOut)return;
   if(!key){alternatives(type,cad);return;}
   const input=byId('cad-'+key);
   if(!input||!input.validity.valid||!input.value||Number(input.value)<=0)return;
@@ -125,19 +136,35 @@ export function installDesignRescue(desk){
   timer=setTimeout(async()=>{
    const context=api.trial(type,input,{[key]:Number(input.value)});
    if(!context||!context.isCurrent()||signal.aborted)return;
-   const progress=el('span','加工できる寸法を検査中…');
-   cad.replaceChildren(progress,button('停止',clear));cad.hidden=false;
-   try{
-    const candidate=await designCompute.run(()=>verify(context,key,signal,value=>{progress.textContent=value+' mm の形状を検査中…';}),{signal,latest:context.isCurrent});
-    if(signal.aborted||!context.isCurrent())return;
-    const message=candidate?'検査を通った最大の候補　'+candidate.value+' mm':'試した範囲では有効な寸法を確認できませんでした。';
-    cad.replaceChildren(el('strong',message));
-    if(candidate)cad.append(button('この値でプレビュー',()=>{
-     if(context.isCurrent())context.choose(candidate);
-     else api.notify('対象か寸法が変わりました。候補を探し直してください。');
-     clear();
-    }));
-   }catch{if(!signal.aborted)clear();}
+   let attempt=0,checkpoint;
+   const search=async()=>{
+    if(signal.aborted||!context.isCurrent()){clear();return;}
+    let paused=false;
+    const progress=el('span','加工できる寸法を検査中…');
+    const pause=button('一時停止',()=>{
+     paused=true;pause.disabled=true;progress.textContent='今の検査が終わったら停止します。';
+    });
+    cad.replaceChildren(progress,pause,button('中止',clear));cad.hidden=false;
+    try{
+     checkpoint=await designCompute.run(()=>verify(context,key,signal,value=>{
+      progress.textContent=value+' mm の形状を検査中…'+(checkpoint?.best?'　確認済み '+checkpoint.best.value+' mm':'');
+     },checkpoint,attempt++,()=>paused),{signal,latest:context.isCurrent});
+     if(signal.aborted||!context.isCurrent())return;
+     const candidate=checkpoint?.best;
+     const message=candidate?'検査を通った最大の候補　'+candidate.value+' mm':checkpoint?.paused?'検査を一時停止しました。':'試した範囲では有効な寸法を確認できませんでした。';
+     cad.replaceChildren(el('strong',message));
+     if(checkpoint?.paused)cad.append(el('span',checkpoint.unverified+' mm は未確認です。'),button('続きから探す',search));
+     if(candidate)cad.append(button('この値でプレビュー',()=>{
+      if(context.isCurrent())context.choose(candidate);
+      else api.notify('対象か寸法が変わりました。候補を探し直してください。');
+      clear();
+     }));
+    }catch(error){if(!signal.aborted)cad.replaceChildren(el('span',error.message||'探索を中止しました。'),button('続きから探す',search));}
+   };
+   if(timedOut){
+    cad.replaceChildren(el('span','計算が時間内に終わりませんでした。小さい寸法から順に試せます。'),button('加工できる寸法を探す',search));
+    cad.hidden=false;
+   }else await search();
   },520);
  }
  dialog.addEventListener('close',clear);

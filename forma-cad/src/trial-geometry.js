@@ -1,5 +1,7 @@
 // Run on the CAD worker. The output describes a review, never a history edit.
 import * as R from 'replicad';
+import {gapMap} from './production-gap.js';
+import {seriesSamples,engraveTrial} from './fit-series-shapes.js';
 import {cadMesh} from './cad-mesh.js';
 import {serializeCadShape} from './cad-serialization.js';
 
@@ -116,7 +118,7 @@ export function mixedFit(before,after,{targets,partners,matches=[],gapMin=0,gapM
  return {rows,parts,far};
 }
 
-export function cutSamples(bodies,{targets,center,size},progress){
+export function cutSamples(bodies,{targets,center,size,stamp},progress,optional=false){
  const valid=a=>Array.isArray(a)&&a.length===3&&a.every(n=>Number.isFinite(n)&&Math.abs(n)<=100000);
  if(!valid(center)||!valid(size)||size.some(n=>n<.1||n>10000)||
     !Array.isArray(targets)||!targets.length||targets.some(id=>!bodies.has(id))||new Set(targets).size!==targets.length)
@@ -127,8 +129,8 @@ export function cutSamples(bodies,{targets,center,size},progress){
  try{
   for(const [i,id] of targets.entries()){
    progress?.({stage:'元の部品から試験片を切り出しています',current:i+1,total:targets.length});
-   const original=bodies.get(id);
-   if(separate(solidBounds(original),limits)){skipped.push(id);continue;}
+   const original=bodies.get(id),bounds=solidBounds(original);
+   if(separate(bounds,limits)){skipped.push(id);continue;}
    const cut=original.intersect(tool);
    try{
     if(!(volume(cut)>volumeEpsilon)){skipped.push(id);continue;}
@@ -137,25 +139,59 @@ export function cutSamples(bodies,{targets,center,size},progress){
      if(!solids.length)throw Error('切り出した形状が立体になっていません。');
      for(const [j,shape] of solids.entries()){
       if(volume(shape)<=volumeEpsilon)continue;
-      const part=visiblePiece(shape,id+'-sample-'+j,'sample',true);
-      parts.push({...part,source:id,index:j,brep:serializeCadShape(shape)});
+      const stamped=stamp?engraveTrial(shape,stamp,limits,bounds,original):null;
+      try{
+       const body=stamped||shape,part=visiblePiece(body,id+'-sample-'+j,'sample',true);
+       parts.push({...part,source:id,index:j,marked:!!stamped,brep:serializeCadShape(body)});
+      }finally{stamped?.delete();}
      }
     }finally{solids.forEach(s=>s.delete());}
    }finally{cut.delete();}
   }
  }finally{tool.delete();}
- if(!parts.length)throw Error('箱の中に部品がありません。モデル上で切り出す場所をクリックしてください。');
+ if(!optional&&!parts.length)throw Error('箱の中に部品がありません。モデル上で切り出す場所をクリックしてください。');
  return {parts,skipped,limits};
 }
 
+// Compose only the nominated IDs. Shapes belong to exactly one map so
+// dropping a temporary revision never invalidates the mixed assembly.
+export function priorBodies(spec,build){
+ if(!spec.editions){
+  if(!Array.isArray(spec.previous))throw Error('比較する版がありません。');
+  return build(spec.previous);
+ }
+ const before=new Map();
+ try{
+  for(const {ids,source} of spec.editions){
+   const all=build(source);
+   try{
+    for(const id of ids){
+     if(before.has(id)||!all.has(id))throw Error('印刷時の版に対応する部品がありません。版を選び直してください。');
+     before.set(id,all.get(id));all.delete(id);
+    }
+   }finally{all.forEach(s=>s.delete());}
+  }
+  return before;
+ }catch(e){before.forEach(s=>s.delete());throw e;}
+}
 export function trialOperation(features,spec,onProgress,{build,sameSource}){
- const current=build(features);
+ const current=build(spec.revisionCheck?spec.previous:features);
  let before;
  try{
+  if(spec.revisionCheck)return {ids:[...current.keys()]};
+  if(spec.retained?.length){
+   before=priorBodies(spec,build);
+   for(const id of spec.retained){
+    if(!before.has(id))throw Error('指定した旧部品を読み込めません。');
+    current.get(id)?.delete();current.set(id,before.get(id));before.delete(id);
+   }
+  }
+  if(spec.type==='trialGap')return gapMap(current,spec,onProgress);
+  if(spec.type==='trialSample'&&spec.series)return seriesSamples(current,spec,onProgress,cutSamples);
   if(spec.type==='trialSample')return cutSamples(current,spec,onProgress);
   if(spec.type==='trialParts')return {parts:[...current].filter(([id])=>!spec.targets||spec.targets.includes(id)).map(([id,shape])=>visiblePiece(shape,id,'part',!!spec.precise))};
-  if(!Array.isArray(spec.previous))throw Error('比較する版がありません。');
-  before=build(spec.previous);
+  if(before)throw Error('旧部品の切り出し条件を確認してください。');
+  before=priorBodies(spec,build);
   return spec.type==='trialReview'?modelReview(before,current,onProgress,sameSource):mixedFit(before,current,spec,onProgress);
  }finally{
   current.forEach(s=>s.delete());

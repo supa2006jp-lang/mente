@@ -21,6 +21,20 @@ export function selectedCadFaces(base,selections){
  return [...chosen].map(i=>faces[i].clone());
  }finally{faces.forEach(face=>face.delete());}
 }
+// A closed spherical face has two poles and no boundary to close the
+// offset slab. Only replace an entire, verified one-face ball. Ball studs
+// and sockets keep their trimmed edges on the ordinary offset path.
+function fullBall(source,face,distance){
+ const faces=source.faces;
+ try{if(faces.length!==1)return null;}finally{faces.forEach(f=>f.delete());}
+ const surface=face.surface,sphere=surface.wrapped.Sphere(),center=sphere.Location();
+ try{
+  const r=sphere.Radius(),volume=4*Math.PI*r**3/3;
+  if(!(volume>0)||Math.abs(R.measureVolume(source)-volume)>volume*1e-7)return null;
+  if(r+distance<=.0001)throw Error('球の半径がなくなります。補正量を小さくしてください。');
+  return R.makeSphere(r+distance).translate([center.X(),center.Y(),center.Z()]);
+ }finally{center.delete();sphere.delete();surface.delete();}
+}
 export function pullFaces(base,selections,distance){
  if(!Number.isFinite(distance)||Math.abs(distance)<.001||Math.abs(distance)>1000)throw Error('プル距離は絶対値0.001〜1000 mmで指定してください');
  // Slabs on an inner periodic wall share its exact cylindrical boundary.
@@ -30,6 +44,10 @@ export function pullFaces(base,selections,distance){
  const source=R.deserializeShape(base.serialize()).asShape3D(),oc=R.getOC(),tools=[];let faces=[],result;
  try{
   faces=selectedCadFaces(source,selections);
+  if(faces.length===1&&faces[0].geomType==='SPHERE'){
+   const ball=fullBall(source,faces[0],distance);
+   if(ball)return ball;
+  }
   for(const face of faces){
    const builder=new oc.BRepOffsetAPI_MakeThickSolid();let tool;
    try{

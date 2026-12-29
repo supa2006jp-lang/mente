@@ -90,7 +90,7 @@ function meshItems(api){
 export function renderAssembly({api,view,status,run,alive,onLeave,close,open}){
  const source=api.features(),items=meshItems(api),ids=items.map(o=>o.id),name=id=>api.bodyName(id)||id;
  view.append(heading('組み立てを確認','非表示を含む全ボディを現在の組み付け位置で調べます。印刷用に並べ替えている場合は、先に組み付け位置へ戻してください。'));
- if(open&&items.length)view.append(row(button('組立説明書を作る',()=>open('guide')),button('旧部品との互換性を確認',()=>open('exchange'))));
+ if(open&&items.length)view.append(row(...(items.length>1?[button('面のすき間を色分け',()=>open('assembly',{gap:true}))]:[]),button('組立説明書を作る',()=>open('guide')),button('旧部品との互換性を確認',()=>open('exchange'))));
  const warnings=retentionWarnings(source,new Set(ids),api.profile());
  if(warnings.length)view.append(note(warnings.join('\n'),true));
  if(items.length<2||items.length>250){view.append(note('組み立て検査には2〜250個のボディが必要です。'));return;}
@@ -161,7 +161,7 @@ export function renderAssembly({api,view,status,run,alive,onLeave,close,open}){
   finally{client.reset();fields.forEach(f=>f.disabled=false);stop.hidden=true;}
  }),'primary');
  view.append(card(field('動かす部品',target),row(field('差し込み方向',direction),field('組立後の回転 (°)',angle)),
-  field('工具・指の直径 (mm)',diameter),help,row(check,stop)),result);
+  field('工具・指の直径 (mm)',diameter),help,row(check,stop,...(open?[button('可動範囲の逃げ加工',()=>open('assembly',{relief:true,target:target.value}))]:[]))),result);
  if(retention.length)view.append(card(el('h4','抜け止めと爪の掛かり'),table(['工程','確認箇所','掛かり'],retention),
   el('small','接合を作成した時点の寸法です。後から削った箇所や、印刷後のたわみや保持力は実物で確認してください。')));
  const orderText=order.steps.map((s,i)=>(i+1)+'. '+name(s.id)+(i===0&&!order.unresolved.length?' を置く':'　'+s.direction+' 側から')).join('\n');

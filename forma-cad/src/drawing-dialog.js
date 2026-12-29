@@ -1,3 +1,4 @@
+import {productionTitle} from './production-records.js';
 import {assetUrl} from './asset-url.js';
 import {installDrawingWorkshop,appendDrawingReports,numberInspectionDimensions,workshopGuide} from './drawing-workshop.js';
 import {reversedCutWindow} from './drawing-window.js';
@@ -325,7 +326,7 @@ export function installDrawing({getProjectName=()=>'',getMesh=()=>null,getBodyNa
   if(kind==='aligned'&&sheet?.layout.iso&&data?.views.iso?.dimensionVertices?.length>1)views.push('iso');
   return views;
  }
- const status=t=>{if(!drag?.moved)$('drawing-status').textContent=t;},options=()=>({viewSelection,viewPriority:$('drawing-view-priority').value,isoMode:$('drawing-iso-mode').value,layout:layoutKind,paper:$('drawing-paper-size').value,orientation:$('drawing-orientation').value,frame:$('drawing-frame').checked,name:$('drawing-name').value,...($('drawing-revision').value?{revision:$('drawing-revision').value}:{}),material:$('drawing-material').value,date:$('drawing-date').value,commentSize,positions,sections,details,markers,
+ const status=t=>{if(!drag?.moved)$('drawing-status').textContent=t;},options=()=>({viewSelection,viewPriority:$('drawing-view-priority').value,isoMode:$('drawing-iso-mode').value,layout:layoutKind,paper:$('drawing-paper-size').value,orientation:$('drawing-orientation').value,frame:$('drawing-frame').checked,name:productionTitle(targets||[],$('drawing-name').value),...($('drawing-revision').value?{revision:$('drawing-revision').value}:{}),material:$('drawing-material').value,date:$('drawing-date').value,commentSize,positions,sections,details,markers,
   ...threadPanel.options(),
   ...(inspection?{inspection}:{}),...(revisions.length?{revisions}:{}),
   ...(pinnedComparison?{comparison:pinnedComparison}:{}),

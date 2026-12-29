@@ -7,7 +7,7 @@ const V=p=>new THREE.Vector3(...p),xyz=p=>[p.X(),p.Y(),p.Z()];
 // gp_Cone/gp_Torus are not bound by the bundled OC runtime. Evaluate three
 // equally spaced points on an exact circular iso-curve instead. Its centroid
 // lies on the surface axis, also after arbitrary body transformations.
-function circularSurfaceAxis(face){
+export function circularSurfaceAxis(face){
  const surface=face.surface,{vMin,vMax}=face.UVBounds,v=face.geomType==='SPHERE'?0:(vMin+vMax)/2,points=[];
  try{
   for(const u of [0,2*Math.PI/3,4*Math.PI/3]){const point=surface.wrapped.Value(u,v);try{points.push(V(xyz(point)));}finally{point.delete();}}
@@ -43,7 +43,7 @@ function advancingFace(face,origin,axis){
  }
  return false;
 }
-function partitionFaces(body,planes){
+export function partitionFaces(body,planes){
  if(!planes.length)return body.faces;
  const oc=R.getOC(),builder=new oc.BRepAlgoAPI_Splitter(),argumentsList=new oc.NCollection_List_TopoDS_Shape(),tools=new oc.NCollection_List_TopoDS_Shape(),owned=[],source=body.faces,faces=[];let accepted=false;
  try{

@@ -26,6 +26,7 @@ export function trialSession(scope){
  }
  function cancel(){serial++;loading=null;client.reset();}
  onLeave(cancel);
+ scope.onSuspend?.(()=>{if(!client.pending.size)client.reset();});
  async function calculate(spec){
   const id=serial;
   check(id);

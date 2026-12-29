@@ -33,8 +33,8 @@ function buildBed(size){
  const grid=new T.BufferGeometry();grid.setAttribute('position',new T.Float32BufferAttribute(vertices,3));
  group.add(new T.LineSegments(grid,new T.LineBasicMaterial({color:0xb3cdd5})),linesOf(new T.PlaneGeometry(w,d),0x6f9aa9));return group;
 }
-const direction={iso:[1,-1.55,1.1],front:[0,-1,0],right:[1,0,0],top:[0,0,1]};
-export function orbitStage(scope,{onPick,height=295,label='部品の3Dプレビュー'}={}){
+const direction={iso:[1,-1.55,1.1],front:[0,-1,0],right:[1,0,0],top:[0,0,1],bottom:[0,0,-1]};
+export function orbitStage(scope,{onPick,height=295,fitProjection=false,label='部品の3Dプレビュー'}={}){
  const canvas=el('canvas'),holder=el('div',null,'dd-orbit');
  holder.style.height=height+'px';holder.append(canvas);canvas.setAttribute('aria-label',label);
  const renderer=new T.WebGLRenderer({canvas,antialias:true,alpha:false});
@@ -47,7 +47,16 @@ export function orbitStage(scope,{onPick,height=295,label='部品の3Dプレビ�
  const bounds=new T.Box3(),center=new T.Vector3();
  let range=70,stopped=false,start,index=0,seen=[],width=0,depth=0,box=null;
  const ray=new T.Raycaster();
- function render(){if(!stopped&&holder.isConnected)renderer.render(scene,camera);}
+ const tags=[];
+ function render(){
+  if(stopped||!holder.isConnected)return;
+  renderer.render(scene,camera);
+  for(const {anchor,tag} of tags){
+   const p=anchor.clone().project(camera);
+   tag.hidden=Math.abs(p.z)>1;
+   tag.style.left=((p.x+1)*50)+'%';tag.style.top=((1-p.y)*50)+'%';
+  }
+ }
  function resize(){
   if(stopped||!holder.clientWidth||!holder.clientHeight)return;
   const w=holder.clientWidth,h=holder.clientHeight;
@@ -63,8 +72,20 @@ export function orbitStage(scope,{onPick,height=295,label='部品の3Dプレビ�
   bounds.getCenter(center);controls.target.copy(center);
   camera.position.fromArray(direction[view]).normalize().multiplyScalar(range*2).add(center);
   camera.near=range/1000;camera.far=range*20;camera.zoom=1;
-  camera.up.set(0,view==='top'?1:0,view==='top'?0:1);camera.lookAt(center);
-  resize();controls.update();render();
+  const vertical=['top','bottom'].includes(view);camera.up.set(0,vertical?1:0,vertical?0:1);camera.lookAt(center);
+  resize();controls.update();
+  if(fitProjection&&width&&depth){
+   // The diagonal of a flat plate leaves large margins. Measure the
+   // projected box in this view once, retaining user zoom on later edits.
+   camera.updateMatrixWorld();
+   const p=new T.Vector3();let extent=0;
+   for(let i=0;i<8;i++){
+    p.set(i&1?bounds.min.x:bounds.max.x,i&2?bounds.min.y:bounds.max.y,i&4?bounds.min.z:bounds.max.z).project(camera);
+    extent=Math.max(extent,Math.abs(p.x),Math.abs(p.y));
+   }
+   camera.zoom=Math.min(1.8,Math.max(1,.79/extent));camera.updateProjectionMatrix();
+  }
+  render();
  }
  function setBox(region){
   if(box){markers.remove(box);box.geometry.dispose();box.material.dispose();box=null;}
@@ -75,19 +96,38 @@ export function orbitStage(scope,{onPick,height=295,label='部品の3Dプレビ�
   render();
  }
  function show(parts,{bed,fit=true,fade=.14}={}){
+  for(const item of tags)item.tag.remove();tags.length=0;
   destroyTree(objects);seen=[];index=0;bounds.makeEmpty();setBox(null);
   if(bed)objects.add(buildBed(bed));
   for(const part of parts){
    const g=bufferOf(part);
    const opacity=part.opacity??(part.layer==='context'?fade:1);
-   const material=new T.MeshStandardMaterial({color:part.tint??colors[part.layer]??diagramColor(index++),
+   const material=part.flatColor?new T.MeshBasicMaterial({color:part.tint,side:T.DoubleSide}):new T.MeshStandardMaterial({color:part.tint??colors[part.layer]??diagramColor(index++),
     metalness:0,roughness:.82,transparent:opacity<1,opacity,depthWrite:opacity===1,side:T.DoubleSide,flatShading:true});
    const m=new T.Mesh(g,material);m.userData.id=part.id;m.userData.context=part.layer==='context';m.userData.pickable=part.pickable!==false;
    if(part.layer==='removed'){material.polygonOffset=true;material.polygonOffsetUnits=-2;material.polygonOffsetFactor=-1;}
+   if(part.outline&&g.index.count<=300000){
+    const edges=new T.LineSegments(new T.EdgesGeometry(g,22),
+     new T.LineBasicMaterial({color:0x163d4b,transparent:true,opacity:.74,depthWrite:false}));
+    edges.renderOrder=1;m.add(edges);
+   }
+   if(bed&&part.code&&/^[A-E]$/.test(part.code)){
+    const tag=el('b',part.code,'dd-sample-tag'),bounds=new T.Box3().setFromObject(m);
+    const anchor=bounds.getCenter(new T.Vector3());anchor.z=bounds.max.z;
+    tag.title=part.name;holder.append(tag);tags.push({anchor,tag});
+   }
    objects.add(m);if(opacity>.01&&m.userData.pickable)seen.push(m);
   }
   bounds.setFromObject(objects);
   if(fit&&!bounds.isEmpty())frame();else render();
+ }
+ function pose(id,matrix){
+  const m=objects.children.find(x=>x.isMesh&&x.userData.id===id);
+  if(!m)return;
+  m.matrixAutoUpdate=false;
+  if(matrix)m.matrix.copy(matrix);else m.matrix.identity();
+  m.matrixWorldNeedsUpdate=true;bounds.setFromObject(objects);
+  render();
  }
  function fadeContext(fade){
   seen=[];
@@ -107,7 +147,7 @@ export function orbitStage(scope,{onPick,height=295,label='部品の3Dプレビ�
   const r=canvas.getBoundingClientRect();
   ray.setFromCamera({x:2*(e.clientX-r.left)/r.width-1,y:1-2*(e.clientY-r.top)/r.height},camera);
   const hit=ray.intersectObjects(seen,false)[0];
-  if(hit)onPick(hit.object.userData.id,hit.point.toArray(),hit.face.normal.toArray());
+  if(hit)onPick(hit.object.userData.id,hit.point.toArray(),hit.face.normal.toArray(),hit.faceIndex);
  }
  if(onPick){
   canvas.style.cursor='crosshair';
@@ -121,6 +161,7 @@ export function orbitStage(scope,{onPick,height=295,label='部品の3Dプレビ�
   destroyTree(scene);renderer.dispose();renderer.forceContextLoss();
  }
  const release=scope.onLeave(dispose);
- const pane=stack(holder,row(button('全体',()=>frame()),button('上',()=>frame('top')),button('正面',()=>frame('front')),button('右',()=>frame('right')),el('small','ドラッグで回転・ホイールで拡大')));
- return {pane,show,dispose,setBox,canvas,frame,render,fadeContext};
+ scope.onResume?.(resize);
+ const pane=stack(holder,row(button('全体',()=>frame()),button('上',()=>frame('top')),button('下',()=>frame('bottom')),button('正面',()=>frame('front')),button('右',()=>frame('right')),el('small','ドラッグで回転・ホイールで拡大')));
+ return {pane,show,dispose,setBox,canvas,frame,render,fadeContext,pose};
 }

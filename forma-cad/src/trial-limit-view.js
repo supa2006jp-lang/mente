@@ -13,7 +13,7 @@ export function renderLimits(scope,monitor){
  const readings=stack(),editor=stack(),add=button('監視する寸法を追加',()=>edit(),'primary');
  const dims=Object.keys(JSON.parse(api.dimensions()));
  if(!dims.length&&!api.meshes().size)add.disabled=true;
- view.append(heading('重要寸法の監視','設計を変更すると登録した場所を再測定します。許容範囲を外れたり、測る場所が見つからなくなったときはお知らせします。'),
+ view.append(heading('重要寸法の監視','登録した場所を再測定します。寸法の編集時は、範囲を外れる値や測れなくなる位置を確定前にお知らせします。'),
   row(add,button('今すぐ再検査',monitor.refresh)),editor,readings);
  session.explain();
  function display({readings:rows,busy}){
@@ -38,9 +38,11 @@ export function renderLimits(scope,monitor){
   }
  }
  onLeave(monitor.subscribe(display));
- let stage,turn=0;
+ let stage,turn=0,resumeSetup=null;
+ scope.onSuspend?.(()=>{if(session.client.pending.size){turn++;session.cancel();}});
+ scope.onResume?.(()=>{if(resumeSetup)run(null,resumeSetup);});
  function end(){
-  turn++;stage?.dispose();stage=null;editor.replaceChildren();add.hidden=false;
+  turn++;resumeSetup=null;stage?.dispose();stage=null;editor.replaceChildren();add.hidden=false;
  }
  function edit(rule){
   end();add.hidden=true;
@@ -91,6 +93,7 @@ export function renderLimits(scope,monitor){
   editor.replaceChildren(editorCard);
   async function setup(change=false){
    const id=++turn,is=k=>k===kind.value;
+   resumeSetup=()=>setup(false);
    if(change){point=normal=undefined;hasEdited=false;limits(null);}
    status('');stage?.dispose();stage=null;pick.replaceChildren();
    second.hidden=!is('gap');dimension.hidden=!is('named');who.hidden=is('named');
@@ -118,6 +121,7 @@ export function renderLimits(scope,monitor){
    }
    if(is('gap')&&!hasEdited){min.value=String(api.profile().clearance);max.value='';}
    if(is('named')&&!hasEdited)limits(JSON.parse(api.dimensions())[named.value]);
+   if(id===turn)resumeSetup=null;
   }
   for(const c of [kind,target,named])c.onchange=()=>run(null,()=>setup(true));
   run(null,()=>setup());editor.scrollIntoView({block:'nearest'});

@@ -2,6 +2,7 @@ import {Zip,ZipPassThrough,ZipDeflate} from 'three/addons/libs/fflate.module.js'
 import {KernelClient} from './kernel-client.js';
 import {packColor3mfAsync} from './color-3mf.js';
 import {groupRibExportParts} from './rib-layout-export.js';
+import {savedCode,productionTitle} from './production-records.js';
 import {partReport,partReportCsv} from './parts-report.js';
 import {drawingSheet} from './drawing-sheet.js';
 import {revisionName,revisionLabel,versions,recordRevision} from './design-revisions.js';
@@ -82,7 +83,7 @@ export async function createDesignPackage(scope,{comment,includeDrawing,signal})
    const {data,colorCount}=await packColor3mfAsync(g.parts,{asBlob:true,printProfile:profile,isCurrent:current,background:true});
    check();models.push({data,colorCount,suffix:groups.length>1?'-plate-'+(i+1):''});
   }
-  const records=parts.map(partStats);
+  const records=parts.map(p=>({...partStats(p),id:p.group?.id||p.id}));
   const csv=partReportCsv(partReport(records,source));
   let projection;
   if(includeDrawing){
@@ -96,10 +97,19 @@ export async function createDesignPackage(scope,{comment,includeDrawing,signal})
   const version=revisionLabel(item.number),base=revisionName(item.name,item.number),doc=await versions.read(item.id);
   check();
   const entries=[[base+'.forma.json',doc],[base+'.stl',stl],...models.map(m=>[base+m.suffix+'.3mf',m.data])];
-  if(projection)entries.push([base+'-三面図.svg',automaticSheet(projection,item.name,version)]);
+  const numbered=targets.filter(savedCode);
+  const partNumbers=[];
+  for(const [i,id] of numbered.entries()){
+   const code=savedCode(id),file=base+'-'+code+'.stl';
+   status('番号付きSTL　'+(i+1)+' / '+numbered.length);
+   const data=targets.length===1?stl:await api.checkedStl(source,[id],current,worker);
+   check();entries.push([file,data]);
+   partNumbers.push({id,code,name:api.bodyName(id),file});
+  }
+  if(projection)entries.push([base+'-三面図.svg',automaticSheet(projection,productionTitle(targets,item.name),version)]);
   entries.push([base+'-部品表.csv',csv]);
   const manifest={format:'forma-design-package',version:1,project:item.project,id:item.id,revision:version,comment:item.comment,
-   savedAt:new Date(item.time).toISOString(),units:'mm',printProfile:profile,targets,files:entries.map(([file,data])=>({file,bytes:new Blob([data]).size})),
+   savedAt:new Date(item.time).toISOString(),units:'mm',printProfile:profile,targets,partNumbers,files:entries.map(([file,data])=>({file,bytes:new Blob([data]).size})),
    plates:models.map(({colorCount},i)=>({number:i+1,colors:colorCount,parts:groups[i].parts.length}))};
   entries.push([base+'-manifest.json',JSON.stringify(manifest,null,2)]);
   status('5 / 5　'+version+' をZIPにまとめています…');

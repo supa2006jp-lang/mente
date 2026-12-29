@@ -1,3 +1,4 @@
+import {savedCode,codedName} from './production-records.js';
 import {printPlacementMatrix} from './print-layout.js';
 import {button,select,field,row,el,stack} from './design-controls.js';
 import {placedParts,cleanName,printPlans,transformPart,partBounds} from './trial-core.js';
@@ -36,7 +37,8 @@ export async function makeTrialOutput(scope,session,data,format,signal){
  const plan=color?data.layout||printPlans(parts,profile.bed,data.sample?null:session.plan):null;
  for(const [i,p] of parts.entries()){
   check();status('出力形状を検査中　'+(i+1)+' / '+parts.length+'　'+p.name);
-  const label=String(i+1).padStart(2,'0')+'-'+cleanName(p.name);
+  const code=savedCode(p.source||p.id);
+  const label=code?cleanName(codedName(p.source||p.id,p.name))+'-'+String(i+1).padStart(2,'0'):String(i+1).padStart(2,'0')+'-'+cleanName(p.name);
   if(stl){
    const bytes=await (data.sample?api.sampleStl(p,current,session.client):api.checkedStl(original,[p.id],current,session.client));
    check();entries.push([label+'.stl',bytes]);
@@ -44,7 +46,7 @@ export async function makeTrialOutput(scope,session,data,format,signal){
   if(color){
    if(data.sample){
     const {prepareColor3mfParts}=await import('./color-3mf-parts.js');
-    const sample={id:p.id,name:p.name,vertices:p.vertices,triangles:p.triangles,color:p.color};
+    const sample={id:p.id,name:codedName(p.source||p.id,p.name),vertices:p.vertices,triangles:p.triangles,color:p.color};
     materials.push(...await prepareColor3mfParts([sample],{isCurrent:current}));
    }else{
     // Repair each part separately so a touching neighbour cannot become an
@@ -55,7 +57,7 @@ export async function makeTrialOutput(scope,session,data,format,signal){
    }
    check();
   }
-  files.push({id:p.id,source:p.source||p.id,name:p.name,stl:stl?label+'.stl':undefined});
+  files.push({id:p.id,partNumber:code||undefined,source:p.source||p.id,name:p.name,...(p.code?{candidate:p.code,mm:p.value,marked:p.marked}:{}),stl:stl?label+'.stl':undefined});
  }
  if(color){
   const {packColor3mfAsync}=await import('./color-3mf.js');

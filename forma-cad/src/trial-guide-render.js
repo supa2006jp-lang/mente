@@ -150,8 +150,8 @@ export function guideRenderer(parts){
    if(step.index){const {from,to}=shot(step);arrow(c,from,to);}
    const left=712,y=cy-119;
    panel(c,left,y-14,14,79,color(step.index),6);
-   type(c,step.ja,left+34,y+4,39,792,740);
-   type(c,step.en,left+34,y+53,29,794,650,TEAL);
+   type(c,(step.code?step.code+'　':'')+step.ja,left+34,y+4,39,792,740);
+   type(c,(step.code?step.code+'   ':'')+step.en,left+34,y+53,29,794,650,TEAL);
    textPair(c,step.instructions[0],left,y+117,30,874,INK,620);
    textPair(c,step.instructions[1],left,y+199,26,874,MUTED);
    path(c,[[72,top+rowH],[1608,top+rowH]],2,RULE);

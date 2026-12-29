@@ -215,6 +215,12 @@ try{
  await scenario('rescue',async p=>{
   await load(p);
   await p.click('#direct-fillet');await p.fill('#cad-radius','80');
+  const inspection=p.locator('#tools-dialog .design-rescue');
+  await inspection.getByText('一時停止',{exact:true}).click();
+  await inspection.getByText('続きから探す',{exact:true}).waitFor({timeout:30000});
+  assert.match(await inspection.innerText(),/未確認です/);
+  assert.equal(await p.locator('#cad-radius').inputValue(),'80');
+  await inspection.getByText('続きから探す',{exact:true}).click();
   const accept=p.getByText('この値でプレビュー',{exact:true});
   await accept.waitFor({timeout:45000});
   assert.equal(await p.locator('#cad-radius').inputValue(),'80');

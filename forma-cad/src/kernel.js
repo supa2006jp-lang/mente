@@ -116,6 +116,8 @@ import {drawingThreadEntries,drawingThreadShaftEntries} from './drawing-thread-g
 import {isFilletBodySuppressed} from './fillet-state.js';
 import {chamferSolid} from './solid-chamfer.js';
 import {cadMesh} from './cad-mesh.js';
+import {checkFitSurface} from './fit-series-shapes.js';
+import {motionRelief} from './motion-relief.js';
 import {trialOperation} from './trial-geometry.js';
 import {measureRules} from './trial-metrology.js';
 import {makeTSlotFrame} from './t-slot-frame-cad.js';
@@ -708,7 +710,7 @@ function* computeOperation(features,spec,onProgress,context={}){
   const bodies=kernelBodies(features);
   try{return measureRules(bodies,spec);}finally{bodies.forEach(s=>s.delete());}
  }
- if(['trialReview','trialFit','trialSample','trialParts'].includes(spec.type)){
+ if(['trialReview','trialFit','trialSample','trialParts','trialGap'].includes(spec.type)){
   return trialOperation(features,spec,onProgress,{build:kernelBodies,sameSource:(a,b)=>bodyTokens.has(a)&&bodyTokens.get(a)===bodyTokens.get(b)});
  }
  if(spec.type==='assemblyRoute'){
@@ -1285,13 +1287,18 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
  const source=p.copySource,adjusted=p.copyDistance?allThreadPullSpec(source.spec,-p.copyDistance):source.spec,result=regeneratedThread(source,adjusted),copyBodies=kernelBodies([{kind:'cadop',...result}]);let shape;
  try{shape=featureSolid(p.copyFeature,copyBodies);emit(p.target,shape);}finally{shape?.delete();for(const body of copyBodies.values())body.delete();}
  }
+ else if(p.type==='motionRelief'){
+  const {body,info}=motionRelief(bodies,p,(solid,plan)=>repeatedBodyRevolution(features,solid,plan,onProgress),onProgress);
+  try{emit(p.target,body);analysis={...analysis,motionRelief:info};}finally{body.delete();}
+ }
  else if(p.type==='pull'){
   if(!Number.isFinite(p.distance)||Math.abs(p.distance)<.001)throw Error('プル距離は0.001 mm以上の絶対値で指定してください');
   const selected=p.faces||[],ids=p.allThreadFaces?[p.target]:[...new Set(selected.map(f=>f.bodyId))];
   if(!ids.length)throw Error('プルする面を選択してください');
   for(const id of ids){
    const body=bodies.get(id),faces=selected.filter(f=>f.bodyId===id);if(!body)throw Error('選択ボディがありません');
-   const source=threadSource(features,id);
+   if(p.trialFit)checkFitSurface(body,faces[0],p.trialFit.mode);
+   const source=p.trialFit?null:threadSource(features,id);
    if(p.allThreadFaces&&!source)throw Error('編集可能なねじがあるボディを選択してください');
    const updated=source?(p.allThreadFaces?allThreadPullSpec(source.spec,p.distance):source.spec.type==='copiedThread'?null:threadPullSpec(kernelBodies(source.features).get(id),body,faces,source.spec,p.distance)):null;
    if(updated){const result=regeneratedThread(source,updated);for(const output of result.outputs)outputs.push({...output,threadSource:{...source,spec:updated}});}
