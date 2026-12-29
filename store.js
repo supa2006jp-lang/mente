@@ -4372,7 +4372,8 @@ class MaintenanceStore {
         const duplicate = () => { throw Error('変更先の名前は他の名簿・記録・評価にあります。別の人の記録と混ざらないよう変更を中止しました。'); };
         if ([...(d.deletedWorkers || []), ...(d.archivedWorkers || [])].some(n => exact(n, from)))
             throw Error('変更元は除外または削除された作業者です。作業者の設定を確認してください。');
-        const maps = [d.shiftNotebookMemberTypes, d.skillEvaluations, d.outlookAssist?.draftsByWorker].filter(Boolean);
+        const maps = [d.shiftNotebookMemberTypes, d.skillEvaluations, d.outlookAssist?.draftsByWorker,
+            d.outlookAssist?.draftPagesByWorker, d.outlookAssist?.draftPageIndexByWorker].filter(Boolean);
         if (maps.some(m => Object.keys(m).some(k => exact(k, to))) || (d.deletedWorkers || []).includes(to)
             || (d.archivedWorkers || []).includes(to)) duplicate();
         const edits = [], changes = [], counts = new Map();
@@ -4408,8 +4409,17 @@ class MaintenanceStore {
         }
         field('Outlook入力補助',d.outlookAssist,'selectedWorker');
         for (const [label, map] of [['社員区分',d.shiftNotebookMemberTypes], ['スキル評価',d.skillEvaluations],
-            ['入力補助の下書き',d.outlookAssist?.draftsByWorker]]) {
+            ['入力補助の下書き',d.outlookAssist?.draftsByWorker],
+            ['入力補助のページ',d.outlookAssist?.draftPagesByWorker],
+            ['入力補助の表示位置',d.outlookAssist?.draftPageIndexByWorker]]) {
             if (map && Object.hasOwn(map,from)) add(label,map[from],()=>{map[to]=map[from];delete map[from];});
+        }
+        const flags = d.outlookAssist?.copyStatus || {};
+        for (const key of Object.keys(flags)) {
+            if (key !== from && !(key.startsWith(from + '::') && /^(?:\d+|page_[\w-]+)$/.test(key.slice(from.length + 2)))) continue;
+            const target = to + key.slice(from.length);
+            if (Object.hasOwn(flags, target)) duplicate();
+            add('入力補助のコピー状況', [key,flags[key]], () => { flags[target] = flags[key]; delete flags[key]; });
         }
         for (const order of d.partOrders || []) {
             if (exact(order.orderedBy,to)) duplicate();

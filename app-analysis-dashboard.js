@@ -641,7 +641,7 @@
                 </div>
             `;
             const link = contactsById.link(master);
-            if (link.contact || link.mismatch) this.appendPartSupplierDetails(card.querySelector('.pi-card-bottom'), link);
+            if (link.contact || link.mismatch) this.appendPartSupplierDetails(card.querySelector('.pi-card-bottom'), link, master);
             if (master) this.appendPartOrderAction(card.querySelector('.pi-part-operations'), master, incoming);
             container.appendChild(card);
         });

@@ -1182,3 +1182,40 @@ button.calendar-delivery:focus-visible { outline: 2px solid var(--delivery-accen
 
 .po-performance-list :is(.po-initial-delay,.po-initial-due) { display:block; padding:.32rem .5rem; margin-top:.3rem; background:#eaf3fa; color:#174572; border-radius:.35rem; }
 .po-performance-list .po-initial-delay { color:#8a340b; background:#fff0da; font-weight:700; }
+
+/* Parts to Outlook. A mail draft never submits a purchase or changes stock. */
+#part-outlook-draft {
+    box-sizing: border-box; width: min(42rem, 95vw); max-height: 92dvh;
+    background: var(--surface); padding-block: 0; overflow: auto; overscroll-behavior: contain;
+}
+#part-outlook-draft header, #part-outlook-draft .part-supplier-actions {
+    position: sticky; background: var(--surface); padding-block: .8rem; z-index: 1;
+}
+#part-outlook-draft header { top: 0; border-bottom: 1px solid var(--border); }
+#part-outlook-draft .part-supplier-actions { bottom: 0; justify-content: flex-end; margin-top: .65rem; }
+#part-outlook-draft .po-mail-fields {
+    display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: .8rem; padding: .9rem;
+    border-radius: .7rem; background: #eaf4ff; color: #123d69;
+}
+#part-outlook-draft .po-mail-fields label { min-width: 0; margin: 0; font-weight: 750; font-size: .9rem; }
+#part-outlook-draft :is(select,input,textarea) {
+    width: 100%; min-width: 0; box-sizing: border-box; font: inherit; padding: .55rem;
+    background: #fff; color: #142e49; border: 1px solid #91b2cf; border-radius: .45rem;
+}
+#part-outlook-draft .po-mail-feedback { font-size: .9rem; line-height: 1.55; }
+#part-outlook-draft .po-mail-target { color: #075f4b; font-weight: 700; overflow-wrap:anywhere; }
+#part-outlook-draft .po-mail-subject { display: block; overflow-wrap:anywhere; margin-bottom:.45rem; }
+#part-outlook-draft textarea { resize: vertical; height: min(19rem, 35dvh); min-height: 8rem; line-height: 1.6; }
+#part-supplier-directory button.po-mail-action, .part-supplier-disclosure button.po-mail-action, button.po-mail-action {
+    color: #134e86; border-color: #94bae7; background: #edf6ff; font-weight: 700;
+    font-size: .83rem; white-space: normal; min-width: 0; padding: .45rem .65rem;
+}
+.part-supplier-disclosure button.po-mail-action, #part-supplier-directory li button.po-mail-action { margin: .3rem 0 .1rem .3rem; }
+#part-outlook-draft :focus-visible, button.po-mail-action:focus-visible { outline: 3px solid #2673d1; outline-offset: 2px; }
+@media(max-width: 580px) {
+    #part-outlook-draft { padding-inline: .8rem; }
+    #part-outlook-draft .po-mail-fields { grid-template-columns: minmax(0, 1fr); gap: .55rem; padding:.65rem; }
+    #part-outlook-draft .primary-btn { width: 100%; }
+    #po-inquiry .part-supplier-actions { flex-wrap: wrap; }
+    #part-supplier-directory li button.po-mail-action { margin-left: 0; }
+}

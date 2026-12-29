@@ -1,5 +1,5 @@
 // The app shell is safe to cache. User records stay in IndexedDB/localStorage.
-const APP_BUILD = '20261229-maintenance189';
+const APP_BUILD = '20261230-maintenance190';
 const CACHE_NAME = 'maintenance-next-static-' + APP_BUILD;
 const CACHE_PREFIX = 'maintenance-next-static-';
 const SHELL_FILES = [
@@ -10,14 +10,14 @@ const SHELL_FILES = [
     './app-five-s-management.js?v=20261229-maintenance189',
     './app-unified-search.js?v=20261229-maintenance189',
     './app-photo-export.js?v=20261115-workspace6',
-    './workspace-improvements.css?v=20261229-maintenance189',
+    './workspace-improvements.css?v=20261230-maintenance190',
     './',
     './index.html',
     './assets/vendor/fontsource/inter/5.2.6/index.css',
     './assets/vendor/fontsource/noto-sans-jp/5.2.6/index.css',
     './all.min.css?v=6.5.1-embedded3',
     './style.css?v=20261226-maintenance167',
-    './part-orders.css?v=20261229-maintenance189',
+    './part-orders.css?v=20261230-maintenance190',
     './part-inventory.css?v=20261217-maintenance142',
     './docs/parts-inventory.html',
     './assets/view-guide-analysis.svg',
@@ -39,7 +39,7 @@ const SHELL_FILES = [
     './assets/vendor/kuromoji/0.1.2/kuromoji.js',
     './assets/vendor/kuroshiro/1.2.0/kuroshiro.min.js',
     './assets/vendor/kuroshiro-analyzer-kuromoji/1.1.0/kuroshiro-analyzer-kuromoji.min.js',
-    './store.js?v=20261229-maintenance189',
+    './store.js?v=20261230-maintenance190',
     './app.js?v=20261229-maintenance186',
     './app-storage-protection.js?v=20261214-maintenance104',
     './app-settings.js?v=20261213-maintenance89',
@@ -53,11 +53,11 @@ const SHELL_FILES = [
     './app-machines.js?v=20261227-maintenance177',
     './app-maintenance-forms.js?v=20261229-maintenance188',
     './app-history.js?v=20261229-maintenance187',
-    './app-analysis-dashboard.js?v=20261229-maintenance189',
+    './app-analysis-dashboard.js?v=20261230-maintenance190',
     './app-ranking-guides.js?v=20261229-maintenance184',
     './app-tips.js?v=20261229-maintenance189',
     './app-skills.js?v=20261229-maintenance189',
-    './app-outlook-assist.js?v=20261114-fix123',
+    './app-outlook-assist.js?v=20261230-maintenance190',
     './app-worktime.js?v=20261229-maintenance187',
     './app-archives.js?v=20261213-maintenance95',
     './app-hard-delete.js?v=20261229-maintenance186',
@@ -65,8 +65,8 @@ const SHELL_FILES = [
     './app-recovery.js?v=20261229-maintenance186',
     './app-recovery-diagnostics.js?v=20261214-maintenance104',
     './app-csv.js?v=20261229-maintenance184',
-    './app-parts-catalog.js?v=20261229-maintenance188',
-    './app-part-orders.js?v=20261229-maintenance189',
+    './app-parts-catalog.js?v=20261230-maintenance190',
+    './app-part-orders.js?v=20261230-maintenance190',
     './app-part-inventory.js?v=20261229-maintenance189',
     './app-import-input.js?v=20261205-maintenance61',
     './app-import-undo.js?v=20261213-maintenance89',

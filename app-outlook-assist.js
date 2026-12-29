@@ -21,7 +21,7 @@
         copyCc: 'CC\u30b3\u30d4\u30fc',
         copyBcc: 'BCC\u30b3\u30d4\u30fc',
         to: '\u5b9b\u5148',
-        recipientDelimiterHelp: '\u5b9b\u5148\u30fb\u4eba\u540d\u306e\u533a\u5207\u308a\u306f\u300c;\u300d\u307e\u305f\u306f\u300c,\u300d\u3092\u4f7f\u3063\u3066\u304f\u3060\u3055\u3044\u3002\u30b9\u30da\u30fc\u30b9\u533a\u5207\u308a\u306f\u4f7f\u308f\u306a\u3044\u3067\u304f\u3060\u3055\u3044\u3002',
+        recipientDelimiterHelp: '名前付きの宛先や複数行をまとめて貼り付けできます。BCCは全文コピーに含まれません。',
         unregisteredAddress: '\u672a\u767b\u9332',
         addressBook: '\u5b9b\u5148\u7ba1\u7406',
         addressSelect: '\u5b9b\u5148\u9078\u629e',
@@ -212,7 +212,6 @@
         exportCopyStatus: '\u30b3\u30d4\u30fc\u72b6\u614b',
         exportTemplates: '\u30c6\u30f3\u30d7\u30ec\u30fc\u30c8',
         exportAddressBook: '\u5b9b\u5148\u5e33',
-        importOverwriteChoice: '\u5165\u529b\u524d\u306b\u73fe\u5728\u306e\u4e0b\u66f8\u304d\u3092\u3069\u3046\u3057\u307e\u3059\u304b\uff1f\n1: \u4e0a\u66f8\u304d\n2: \u30d0\u30c3\u30af\u30a2\u30c3\u30d7\u3057\u3066\u4e0a\u66f8\u304d\n3: \u30ad\u30e3\u30f3\u30bb\u30eb',
         draftBackedUp: '\u73fe\u5728\u306e\u4e0b\u66f8\u304d\u3092\u30d0\u30c3\u30af\u30a2\u30c3\u30d7\u3057\u307e\u3057\u305f',
         colorFilter: '\u8272\u30d5\u30a3\u30eb\u30bf\u30fc',
         colorAll: '\u5168\u8272',
@@ -319,6 +318,7 @@
             data.outlookAssist.personalExportOptions = { draft: true, copyStatus: true, templates: false, addressBook: false };
         }
         data.outlookAssist.personalExportOptions = {
+            scope: data.outlookAssist.personalExportOptions.scope === 'all' ? 'all' : 'current',
             draft: data.outlookAssist.personalExportOptions.draft !== false,
             copyStatus: data.outlookAssist.personalExportOptions.copyStatus !== false,
             templates: !!data.outlookAssist.personalExportOptions.templates,
@@ -351,6 +351,25 @@
         return data.outlookAssist;
     }
 
+    const MAIL_FIELDS = ['to', 'cc', 'bcc', 'subject', 'body'];
+    const RECIPIENT_FIELDS = ['to', 'cc', 'bcc'];
+
+    function newOutlookPageId() {
+        return 'page_' + (globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`);
+    }
+
+    function pageStatusKey(worker, page) {
+        return `${worker}::${page.pageId}`;
+    }
+
+    function pageHistoryKey(worker, page) {
+        return JSON.stringify([store.data.currentDepartmentId, worker, page.pageId]);
+    }
+
+    function normalizeCopyStatus(value) {
+        return Object.fromEntries(MAIL_FIELDS.map(field => [field, value?.[field] === true]));
+    }
+
     function createEmptyDraft() {
         return { pageTitle: '', pageTitleLocked: false, pageColor: '', to: '', cc: '', bcc: '', subject: '', body: '', wrapAt: DEFAULT_WRAP_AT, autoWrap: true, insertLabel: TXT.machine };
     }
@@ -359,6 +378,7 @@
         const source = value && typeof value === 'object' ? value : {};
         return {
             ...createEmptyDraft(),
+            pageId: /^page_[a-zA-Z0-9_-]{1,80}$/.test(source.pageId) ? source.pageId : '',
             pageTitle: String(source.pageTitle || ''),
             pageTitleLocked: !!source.pageTitleLocked,
             pageColor: normalizeOutlookAssistTemplateColor(source.pageColor || ''),
@@ -371,6 +391,7 @@
             insertLabel: String(source.insertLabel || TXT.machine),
             wrapAt: Math.max(10, Math.min(120, Number(source.wrapAt) || DEFAULT_WRAP_AT)),
             autoWrap: source.autoWrap !== false,
+            mergeWrap: !!source.mergeWrap,
             updatedAt: source.updatedAt || new Date().toISOString()
         };
     }
@@ -398,18 +419,22 @@
     }
 
     function wrapParagraph(paragraph, limit) {
-        const chars = Array.from(paragraph);
-        if (!Number.isFinite(limit) || limit < 10 || chars.length <= limit) return paragraph;
+        if (paragraph.length <= limit) return paragraph;
+        // A URL, mail address, model number or variable stays intact even when it exceeds the line width.
+        const chunks = paragraph.match(/(?:https?|ftp):\/\/[^\s<>"「」、。]+|www\.[^\s<>"「」、。]+|\{(?:差し込み1|日付|date)\}|[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[^\s<>"「」、。]+|[a-z0-9]+(?:[-_.:/+#%~][a-z0-9]+)*|./giu) || [];
         const lines = [];
-        let line = '';
-        chars.forEach(char => {
-            line += char;
-            if (Array.from(line).length >= limit) {
-                lines.push(line.trimEnd());
+        let line = '', used = 0;
+        for (const chunk of chunks) {
+            const size = Array.from(chunk).length;
+            if (used && used + size > limit) {
+                if (line.trimEnd()) lines.push(line.trimEnd());
                 line = '';
+                used = 0;
             }
-        });
-        if (line) lines.push(line.trimEnd());
+            line += chunk;
+            used += size;
+        }
+        if (line.trimEnd()) lines.push(line.trimEnd());
         return lines.join('\n');
     }
 
@@ -427,6 +452,14 @@
 
     function getFieldValue(id) {
         return document.getElementById(id)?.value || '';
+    }
+
+    function looksLikeOutlookEmail(value) {
+        const parts = String(value || '').trim().split('@');
+        if (parts.length !== 2 || !parts[0] || !parts[1]) return false;
+        const [local, domain] = parts;
+        if (/[\s<>;:,，；、"()]/u.test(value) || /^\.|\.$|\.\./.test(local)) return false;
+        return domain.split('.').every(label => /^[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?$/u.test(label));
     }
 
     function normalizeOutlookAssistGroups(value) {
@@ -448,18 +481,17 @@
     }
 
     function wrapTextByMergingNextLine(text, limit = DEFAULT_WRAP_AT) {
-        const width = Math.max(10, Number(limit) || DEFAULT_WRAP_AT);
-        const lines = String(text || '').split('\n');
-        for (let i = 0; i < lines.length; i += 1) {
-            while (lines[i].length > width) {
-                const overflow = lines[i].slice(width);
-                lines[i] = lines[i].slice(0, width);
-                if (i + 1 >= lines.length) lines.push(overflow);
-                else lines[i + 1] = overflow + lines[i + 1];
-                i += 1;
-            }
+        const lines = normalizePlainText(text).split('\n');
+        const result = [];
+        let tail = '';
+        for (const line of lines) {
+            const gap = tail && /^[\w/]/.test(line) && /[\w/]/.test(tail) ? ' ' : '';
+            const pieces = wrapParagraph(tail + gap + line, limit).split('\n');
+            tail = pieces.length > 1 ? pieces.pop() : '';
+            for (const piece of pieces) result.push(piece);
         }
-        return lines.join('\n');
+        if (tail) result.push(tail);
+        return result.join('\n');
     }
 
     function setTextareaValuePreservingCursor(textarea, nextValue, transformPrefix) {
@@ -482,19 +514,17 @@
         getOutlookAssistCopyStatusKey(worker = this.getOutlookAssistState().selectedWorker || '') {
             const key = String(worker || '').trim();
             if (!key) return '';
-            return `${key}::${this.getOutlookAssistDraftPageIndex(key)}`;
+            const pages = this.getOutlookAssistDraftPages(key);
+            return pageStatusKey(key, pages[this.getOutlookAssistState().draftPageIndexByWorker[key]]);
         },
 
         getOutlookAssistCopyStatus(worker = this.getOutlookAssistState().selectedWorker || '') {
             const state = this.getOutlookAssistState();
             const key = this.getOutlookAssistCopyStatusKey(worker);
-            const pageIndex = this.getOutlookAssistDraftPageIndex(worker);
-            if (!state.copyStatus[key] || typeof state.copyStatus[key] !== 'object') {
-                state.copyStatus[key] = pageIndex === 0 && state.copyStatus[worker] && typeof state.copyStatus[worker] === 'object'
-                    ? { ...state.copyStatus[worker] }
-                    : {};
-            }
-            return state.copyStatus[key];
+            const editor = this._outlookAssistTemplateSession;
+            if (editor?.state === state && editor.worker === worker) return editor.flags;
+            if (!key) return {};
+            return state.copyStatus[key] ||= {};
         },
 
         getNextOutlookAssistTemplateOrder() {
@@ -562,13 +592,13 @@
         },
 
         getOutlookAssistVariableMap(overrides = {}) {
-            const draft = this.getCurrentOutlookAssistDraft();
             const now = new Date();
-            const m = String(now.getMonth() + 1).padStart(2, '0');
-            const d = String(now.getDate()).padStart(2, '0');
+            const value = overrides.machineName ?? this.getCurrentOutlookAssistDraft().machineName ?? '';
+            const date = formatOutlookAssistDateSafe(now.getMonth() + 1, now.getDate());
             return {
-                [TXT.varDate]: `${m}/${d}`,
-                [TXT.varMachine]: overrides.machineName ?? draft.machineName ?? ''
+                [TXT.varDate]: date,
+                '{date}': date,
+                [TXT.varMachine]: String(value).trim() ? value : TXT.varMachine
             };
         },
 
@@ -579,11 +609,44 @@
 
         getOutlookAssistMissingInsertWarning(draft = this.getCurrentOutlookAssistDraft()) {
             const hasToken = ['to', 'cc', 'bcc', 'subject', 'body'].some(field => String(draft[field] || '').includes(TXT.varMachine));
-            return hasToken && !String(draft.machineName || '').trim() ? TXT.missingInsert1 : '';
+            return hasToken && !String(draft.machineName || '').trim()
+                ? `「${draft.insertLabel || TXT.machine}」を入力してください。件名や本文に反映されます。` : '';
+        },
+
+        parseOutlookAssistNameEmailEntries(value) {
+            // Split outside quoted display names. Scan every segment, including text between <addresses>.
+            const parts = [];
+            let quoted = false, token = '';
+            const source = String(value || '').replace(/＜/g, '<').replace(/＞/g, '>');
+            for (const char of source) {
+                if (char === '"' && !token.endsWith('\\')) quoted = !quoted;
+                if (/[\n\r]/.test(char) || (!quoted && /[,;，；、]/.test(char))) {
+                    parts.push(token.trim());
+                    token = '';
+                    quoted = false;
+                } else token += char;
+            }
+            parts.push(token.trim());
+            const entries = [];
+            const push = (name, address = '') => {
+                const displayName = name.trim().replace(/^"(.*)"$/, '$1');
+                const email = address.trim().replace(/^mailto:/i, '').replace(/＠/g, '@');
+                if (displayName || email) entries.push({ displayName, email });
+            };
+            for (const part of parts) {
+                let last = 0;
+                for (const match of part.matchAll(/<([^<>]*)>|[^\s<>@＠]*[@＠][^\s<>]*/gu)) {
+                    const name = part.slice(last, match.index).trim();
+                    push(name, match[1] ?? match[0]);
+                    last = match.index + match[0].length;
+                }
+                push(part.slice(last));
+            }
+            return entries;
         },
 
         splitOutlookAssistRecipients(value) {
-            return String(value || '').split(/[;,]+/).map(item => item.trim()).filter(Boolean);
+            return this.parseOutlookAssistNameEmailEntries(value).map(entry => entry.email || entry.displayName);
         },
 
         getOutlookAssistRecipientDisplay(value) {
@@ -607,7 +670,7 @@
                 const fullName = MaintenanceApp.toHalfWidthLower(this.getOutlookAssistContactName(contact));
                 return familyName === normalized || fullName === normalized;
             });
-            return byName.length === 1 ? byName[0].email : text;
+            return byName.length === 1 && byName[0].email ? byName[0].email : text;
         },
 
         normalizeOutlookAssistRecipientItems(items) {
@@ -636,7 +699,8 @@
             return `<div class="outlook-recipient-chip-row">${items.map((item, index) => {
                 const contact = contactByEmail.get(String(item || '').toLowerCase());
                 const label = contact ? (contact.familyName || this.getOutlookAssistContactName(contact)) : item;
-                return `<span class="outlook-recipient-chip ${contact ? '' : 'unregistered'}"><b>${this.escapeHtml(label)}</b><button type="button" onclick="app.removeOutlookAssistRecipientChip('${this.escapeJs(field)}', ${index})"><i class="fa-solid fa-xmark"></i></button></span>`;
+                const needsCheck = !looksLikeOutlookEmail(item) && !item.includes(TXT.varMachine);
+                return `<span title="${this.escapeHtml(item)}" class="outlook-recipient-chip ${contact ? '' : 'unregistered'} ${needsCheck ? 'invalid' : ''}"><b>${needsCheck ? '要確認　' : ''}${this.escapeHtml(label)}</b><button type="button" aria-label="${this.escapeHtml(label)}を外す" onclick="app.removeOutlookAssistRecipientChip('${field}', ${index})"><i class="fa-solid fa-xmark"></i></button></span>`;
             }).join('')}</div>`;
         },
 
@@ -667,40 +731,60 @@
             input.value = this.splitOutlookAssistRecipients(current).length ? '' : current;
         },
 
-        onOutlookAssistRecipientInput(field) {
+        readOutlookAssistRecipientField(field, previous) {
             const input = document.getElementById(`outlook-assist-${field}`);
-            if (!input) return;
-            const hasBase = this.splitOutlookAssistRecipients(input.dataset.baseRecipients || '').length > 0;
-            if (hasBase) {
-                this.renderOutlookAssistPreview();
-                this.renderOutlookAssistAssistPanels();
-                return;
-            }
-            this.saveOutlookAssistDraftFromForm();
+            if (!input) return previous[field] || '';
+            const base = input.dataset.baseRecipients ?? previous[field] ?? '';
+            if (!input.value.trim()) return base;
+            return this.normalizeOutlookAssistRecipientItems([
+                ...this.splitOutlookAssistRecipients(base),
+                ...this.splitOutlookAssistRecipients(input.value)
+            ]).join('; ');
+        },
+
+        onOutlookAssistRecipientInput(field) {
+            if (RECIPIENT_FIELDS.includes(field)) this.saveOutlookAssistDraftFromForm();
         },
 
         blurOutlookAssistRecipientField(field) {
             this.commitOutlookAssistRecipientField(field, true);
         },
 
+        getOutlookAssistRecipientPlan(draft = this.getCurrentOutlookAssistDraft()) {
+            const groups = {};
+            const invalid = [];
+            const counts = new Map();
+            for (const field of RECIPIENT_FIELDS) {
+                const applied = this.applyOutlookAssistVariables(draft[field], { machineName: draft.machineName || '' });
+                const items = this.splitOutlookAssistRecipients(applied);
+                groups[field] = this.normalizeOutlookAssistRecipientItems(items);
+                for (const item of groups[field]) {
+                    const key = MaintenanceApp.toHalfWidthLower(item);
+                    if (!looksLikeOutlookEmail(item)) invalid.push(item);
+                    counts.set(key, (counts.get(key) || 0) + 1);
+                }
+            }
+            const conflicts = groups.bcc.filter(item => counts.get(MaintenanceApp.toHalfWidthLower(item)) > 1);
+            return { groups, invalid, conflicts, duplicate: Array.from(counts.values()).some(n => n > 1) };
+        },
+
         getOutlookAssistRecipientIssues(draft = this.getCurrentOutlookAssistDraft()) {
-            const to = this.splitOutlookAssistRecipients(this.applyOutlookAssistVariables(draft.to || ''));
-            const cc = this.splitOutlookAssistRecipients(this.applyOutlookAssistVariables(draft.cc || ''));
-            const bcc = this.splitOutlookAssistRecipients(this.applyOutlookAssistVariables(draft.bcc || ''));
-            const all = [...to, ...cc, ...bcc].map(item => item.toLowerCase());
+            const { groups, invalid, conflicts, duplicate } = this.getOutlookAssistRecipientPlan(draft);
             const issues = [];
-            if (!to.length) issues.push(TXT.toMissing);
-            if (to.length > 1) issues.push(TXT.manyTo);
-            if (all.some((item, index) => all.indexOf(item) !== index)) issues.push(TXT.duplicateAddress);
+            if (!groups.to.length) issues.push(TXT.toMissing);
+            if (groups.to.length > 1) issues.push(TXT.manyTo);
+            if (duplicate) issues.push(TXT.duplicateAddress);
+            if (conflicts.length) issues.push('宛先・CCとBCCに同じアドレスがあります。どちらか一方から外してください。');
+            if (invalid.length) issues.push(`形式または名前を確認してください（${invalid.length}件） ${invalid.join('、')}`);
             return issues;
         },
 
         getOutlookAssistRecipientCheckHtml(draft = this.getCurrentOutlookAssistDraft()) {
             const issues = this.getOutlookAssistRecipientIssues(draft);
             return `
-                <div id="outlook-recipient-check" class="outlook-recipient-check ${issues.length ? 'warn' : 'ok'}" ${issues.length ? '' : 'hidden'}>
-                    <b><i class="fa-solid ${issues.length ? 'fa-triangle-exclamation' : 'fa-circle-check'}"></i>${TXT.recipientCheck}</b>
-                    <span>${issues.length ? issues.map(item => this.escapeHtml(item)).join(' / ') : TXT.noRecipientIssues}</span>
+                <div id="outlook-recipient-check" role="status" class="outlook-recipient-check ${issues.length ? 'warn' : 'ok'}" ${issues.length ? '' : 'hidden'}>
+                    <b><i class="fa-solid fa-triangle-exclamation"></i>${TXT.recipientCheck}</b>
+                    ${issues.map(item => `<span>${this.escapeHtml(item)}</span>`).join('')}
                 </div>
             `;
         },
@@ -1066,11 +1150,8 @@
         },
 
         applyOutlookAssistVariables(text, overrides = {}) {
-            let output = String(text ?? '');
-            Object.entries(this.getOutlookAssistVariableMap(overrides)).forEach(([token, value]) => {
-                output = output.split(token).join(value);
-            });
-            return output;
+            const map = this.getOutlookAssistVariableMap(overrides);
+            return String(text ?? '').replace(/\{(?:差し込み1|日付|date)\}/gi, token => map[token.toLowerCase()] ?? token);
         },
 
         getOutlookAssistCategoryOptions(selected = 'request', includeAll = false) {
@@ -1107,6 +1188,11 @@
         renderOutlookAssist() {
             const state = this.getOutlookAssistState();
             const workers = this.getOutlookAssistSelectableWorkers();
+            const editor = this._outlookAssistTemplateSession;
+            if (editor && (editor.state !== state || editor.worker !== state.selectedWorker ||
+                !workers.includes(editor.worker) || !this.getOutlookAssistEditingTemplate())) {
+                this.restoreOutlookAssistDraftAfterTemplateEdit();
+            }
             if (!state.selectedWorker || !workers.includes(state.selectedWorker)) state.selectedWorker = workers[0] || '';
             this.renderOutlookAssistWorkers();
             this.renderOutlookAssistComposer();
@@ -1143,6 +1229,11 @@
 
         selectOutlookAssistWorker(name) {
             const state = this.getOutlookAssistState();
+            if (this._outlookAssistImporting || this._outlookAssistEditingTemplateId) {
+                this.showToast('取り込みやテンプレートの編集を終了してから社員を切り替えてください。', 'warning');
+                return;
+            }
+            if (!this.getOutlookAssistSelectableWorkers().includes(name)) return;
             state.selectedWorker = String(name || '').trim();
             this.getOutlookAssistDraftPages(state.selectedWorker);
             store.save();
@@ -1153,12 +1244,23 @@
             const state = this.getOutlookAssistState();
             const key = String(worker || '').trim();
             if (!key) return [createEmptyDraft()];
-            let pages = state.draftPagesByWorker[key];
-            if (!Array.isArray(pages) || !pages.length) {
-                pages = [normalizeOutlookAssistDraftRecord(state.draftsByWorker[key] || createEmptyDraft())];
-            } else {
-                pages = pages.map(page => normalizeOutlookAssistDraftRecord(page));
-            }
+            const existing = state.draftPagesByWorker[key];
+            const source = Array.isArray(existing) && existing.length ? existing : [state.draftsByWorker[key]];
+            const ids = new Set();
+            const pages = source.map((value, index) => {
+                const page = normalizeOutlookAssistDraftRecord(value);
+                if (!page.pageId || ids.has(page.pageId)) {
+                    // Move the legacy, position-based flags before the first reorder.
+                    const oldKey = `${key}::${index}`;
+                    const flags = state.copyStatus[oldKey] ?? (index === 0 ? state.copyStatus[key] : null);
+                    page.pageId = newOutlookPageId();
+                    if (flags) state.copyStatus[pageStatusKey(key, page)] = normalizeCopyStatus(flags);
+                    delete state.copyStatus[oldKey];
+                    if (index === 0) delete state.copyStatus[key];
+                }
+                ids.add(page.pageId);
+                return page;
+            });
             state.draftPagesByWorker[key] = pages;
             let index = Number(state.draftPageIndexByWorker[key]);
             if (!Number.isFinite(index)) index = 0;
@@ -1179,13 +1281,25 @@
             const worker = state.selectedWorker || '';
             if (!worker) return null;
             const pages = this.getOutlookAssistDraftPages(worker);
-            const index = this.getOutlookAssistDraftPageIndex(worker);
+            const index = state.draftPageIndexByWorker[worker];
+            const session = this._outlookAssistTemplateSession;
+            const editing = session?.state === state && session.worker === worker;
+            const previous = editing ? session.draft : pages[index];
             const record = normalizeOutlookAssistDraftRecord({
                 ...nextDraft,
+                pageId: previous.pageId,
                 updatedAt: nextDraft?.updatedAt || new Date().toISOString()
             });
+            const flags = editing ? session.flags : state.copyStatus[pageStatusKey(worker, previous)];
+            if (flags) MAIL_FIELDS.forEach(field => {
+                if (previous[field] !== record[field] ||
+                    (previous.machineName !== record.machineName && record[field].includes(TXT.varMachine))) flags[field] = false;
+            });
+            if (editing) {
+                session.draft = record;
+                return record;
+            }
             pages[index] = record;
-            state.draftPagesByWorker[worker] = pages;
             state.draftsByWorker[worker] = record;
             return record;
         },
@@ -1266,11 +1380,7 @@
 
         getOutlookAssistDraftPageCopySummary(page = {}, index = 0, worker = this.getOutlookAssistState().selectedWorker || '') {
             const state = this.getOutlookAssistState();
-            const workerKey = String(worker || '').trim();
-            const statusKey = workerKey ? `${workerKey}::${Math.max(0, Number(index) || 0)}` : '';
-            const status = statusKey && state.copyStatus?.[statusKey]
-                ? state.copyStatus[statusKey]
-                : (index === 0 && workerKey && state.copyStatus?.[workerKey] ? state.copyStatus[workerKey] : {});
+            const status = state.copyStatus[pageStatusKey(worker, page)] || {};
             const targets = [
                 ['to', TXT.to, true],
                 ['cc', 'CC', !!String(page.cc || '').trim()],
@@ -1400,7 +1510,9 @@
             if (!confirm(TXT.draftPageDeleteAsk)) return;
             const currentIndex = Math.max(0, Math.min(pages.length - 1, Number(state.draftPageIndexByWorker[worker]) || 0));
             const index = targetIndex === null ? currentIndex : Math.max(0, Math.min(pages.length - 1, Number(targetIndex) || 0));
-            pages.splice(index, 1);
+            const [removed] = pages.splice(index, 1);
+            delete state.copyStatus[pageStatusKey(worker, removed)];
+            delete this._outlookAssistBodyHistoryByWorker?.[pageHistoryKey(worker, removed)];
             let nextIndex = currentIndex;
             if (index === currentIndex) nextIndex = Math.max(0, Math.min(pages.length - 1, index - 1));
             else if (index < currentIndex) nextIndex = Math.max(0, currentIndex - 1);
@@ -1425,6 +1537,7 @@
             const baseTitle = current.pageTitle || current.subject || '';
             const copied = normalizeOutlookAssistDraftRecord({
                 ...current,
+                pageId: newOutlookPageId(),
                 pageTitle: this.getUniqueOutlookAssistDraftPageTitle(baseTitle, pages),
                 updatedAt: new Date().toISOString()
             });
@@ -1440,6 +1553,8 @@
             const state = this.getOutlookAssistState();
             const worker = state.selectedWorker || '';
             if (!worker) return createEmptyDraft();
+            const editor = this._outlookAssistTemplateSession;
+            if (editor?.state === state && editor.worker === worker) return editor.draft;
             const pages = this.getOutlookAssistDraftPages(worker);
             const draft = pages[this.getOutlookAssistDraftPageIndex(worker)] || createEmptyDraft();
             if (!draft.wrapAt) draft.wrapAt = DEFAULT_WRAP_AT;
@@ -1492,6 +1607,9 @@
             const draftPageTextColor = getReadableTextColor(draftPageColor);
             const pageControlsDisabled = editingTemplate ? 'disabled' : '';
             const pageControlsTitle = editingTemplate ? '\u30c6\u30f3\u30d7\u30ec\u30fc\u30c8\u7de8\u96c6\u4e2d\u306f\u4e0b\u66f8\u304d\u30da\u30fc\u30b8\u3092\u5207\u308a\u66ff\u3048\u3067\u304d\u307e\u305b\u3093' : '';
+            container.dataset.draftPageId = draft.pageId;
+            container.dataset.draftWorker = worker;
+            container.dataset.draftDepartment = store.data.currentDepartmentId;
             container.innerHTML = `
                 <div class="outlook-compose-card ${bodyTopCollapsed ? 'body-focus' : ''} ${editingTemplate ? 'template-editing' : ''} ${draftPageColor ? 'has-page-color' : ''}" style="${draftPageColor ? `--outlook-page-color:${this.escapeHtml(draftPageColor)};--outlook-page-text:${this.escapeHtml(draftPageTextColor)}` : ''}">
                     <div class="outlook-compose-top">
@@ -1517,11 +1635,17 @@
                             <button type="button" class="secondary-btn" onclick="document.getElementById('outlook-personal-import-file')?.click()"><i class="fa-solid fa-file-import"></i> ${TXT.importPersonal}</button>
                             <input id="outlook-personal-import-file" type="file" accept="application/json,.json" hidden onchange="app.importOutlookAssistPersonalDataFromFile(this.files?.[0]); this.value = '';">
                             <button type="button" class="secondary-btn" onclick="app.clearOutlookAssistDraft()"><i class="fa-solid fa-eraser"></i> ${TXT.clear}</button>
-                            <button type="button" class="primary-btn outlook-copy-btn" onclick="app.copyOutlookAssistAll()"><i class="fa-regular fa-copy"></i> ${TXT.copyAll}</button>
+                            <button type="button" class="primary-btn outlook-copy-btn" title="宛先・CC・件名・本文をコピーします。BCCは別にコピーしてください。" onclick="app.copyOutlookAssistAll()"><i class="fa-regular fa-copy"></i> ${TXT.copyAll}<small id="outlook-bcc-note" ${draft.bcc ? '' : 'hidden'}>（BCC除外）</small></button>
                         </div>
                     </div>
                     <div class="outlook-personal-io-options">
                         <span>${TXT.exportPersonal}</span>
+                        <label class="outlook-export-scope">下書きの範囲
+                            <select id="outlook-export-scope" onchange="app.setOutlookAssistPersonalExportOption('scope', this.value)" ${state.personalExportOptions.draft ? '' : 'disabled'}>
+                                <option value="current">現在のページ</option>
+                                <option value="all" ${state.personalExportOptions.scope === 'all' ? 'selected' : ''}>全ページ（${draftPages.length}件）</option>
+                            </select>
+                        </label>
                         <label><input type="checkbox" id="outlook-export-draft" ${state.personalExportOptions.draft ? 'checked' : ''} onchange="app.setOutlookAssistPersonalExportOption('draft', this.checked)"> ${TXT.exportDraft}</label>
                         <label><input type="checkbox" id="outlook-export-copy-status" ${state.personalExportOptions.copyStatus ? 'checked' : ''} onchange="app.setOutlookAssistPersonalExportOption('copyStatus', this.checked)"> ${TXT.exportCopyStatus}</label>
                         <label><input type="checkbox" id="outlook-export-templates" ${state.personalExportOptions.templates ? 'checked' : ''} onchange="app.setOutlookAssistPersonalExportOption('templates', this.checked)"> ${TXT.exportTemplates}</label>
@@ -1541,7 +1665,8 @@
                                 <button type="button" onclick="app.insertOutlookAssistVariableToField('subject', '${TXT.varMachine}')">${TXT.varMachine}</button>
                             </div>
                             ${this.getOutlookAssistSubjectPresetsHtml()}
-                            <label><span>${insertLabel}</span><input id="outlook-assist-machine" value="${this.escapeHtml(draft.machineName || '')}" oninput="app.saveOutlookAssistDraftFromForm()"></label>
+            <label class="outlook-insert-field"><span>${insertLabel}</span><input id="outlook-assist-machine" value="${this.escapeHtml(draft.machineName || '')}" aria-describedby="outlook-assist-warning" oninput="app.saveOutlookAssistDraftFromForm()"></label>
+                            <div id="outlook-insert-feedback" role="status" hidden></div>
                         </div>
                         <div class="outlook-body-toolbar">
                             <button type="button" class="secondary-btn outlook-body-focus-toggle ${bodyTopCollapsed ? 'active' : ''}" onclick="app.toggleOutlookAssistBodyTop()"><i class="fa-solid ${bodyTopCollapsed ? 'fa-compress' : 'fa-expand'}"></i> ${bodyTopCollapsed ? TXT.expandBodyTop : TXT.collapseBodyTop}</button>
@@ -1553,11 +1678,14 @@
                             <button type="button" class="secondary-btn" onclick="app.applyOutlookAssistWrap(true)"><i class="fa-solid fa-align-left"></i> ${TXT.wrapNow}</button>
                             <button type="button" class="secondary-btn" onclick="app.unwrapOutlookAssistBody()"><i class="fa-solid fa-arrow-rotate-left"></i> ${TXT.unwrapNow}</button>
                             <button type="button" class="secondary-btn" onclick="app.removeOutlookAssistBlankLines()"><i class="fa-solid fa-compress-lines"></i> ${TXT.removeBlankLines}</button>
-                            <button type="button" class="secondary-btn outlook-copy-btn" onclick="app.copyOutlookAssistField('to')"><i class="fa-regular fa-copy"></i> ${TXT.copyTo}</button>
-                            <button type="button" class="secondary-btn outlook-copy-btn" onclick="app.copyOutlookAssistField('cc')"><i class="fa-regular fa-copy"></i> ${TXT.copyCc}</button>
-                            <button type="button" class="secondary-btn outlook-copy-btn" onclick="app.copyOutlookAssistField('bcc')"><i class="fa-regular fa-copy"></i> ${TXT.copyBcc}</button>
-                            <button type="button" class="secondary-btn outlook-copy-btn" onclick="app.copyOutlookAssistField('subject')"><i class="fa-regular fa-copy"></i> ${TXT.copySubject}</button>
-                            <button type="button" class="secondary-btn outlook-copy-btn" onclick="app.copyOutlookAssistField('body')"><i class="fa-regular fa-copy"></i> ${TXT.copyBody}</button>
+                            ${MAIL_FIELDS.map((field, index) => `<button type="button" class="secondary-btn outlook-copy-btn" data-mail-copy="${field}" onclick="app.copyOutlookAssistField('${field}')"><i class="fa-regular fa-copy"></i> ${[TXT.copyTo, TXT.copyCc, TXT.copyBcc, TXT.copySubject, TXT.copyBody][index]}</button>`).join('')}
+                            <label id="outlook-assist-date-format-safe" class="outlook-date-format-control">
+                                <i class="fa-solid fa-calendar-day"></i><span>日付形式</span>
+                                <select aria-label="差し込む日付の形式" onchange="app.setOutlookAssistDateFormat(this.value)">
+                                    ${[['slash', '7/4'], ['jp', '7月4日'], ['weekday', '7/4(火)']].map(([value, label]) =>
+                                        `<option value="${value}" ${getOutlookAssistDateFormatSafe() === value ? 'selected' : ''}>${label}</option>`).join('')}
+                                </select>
+                            </label>
                         </div>
                         ${this.getOutlookAssistRecipientCheckHtml(draft)}
                         <div class="outlook-variable-bar">
@@ -1613,6 +1741,7 @@
             this.syncOutlookAssistBodyHistory(draft.body || '');
             this.updateOutlookAssistBodyHistoryButtons();
             this.renderOutlookAssistPreview();
+            this.renderOutlookAssistCopyChecklist();
         },
 
         getOutlookAssistTemplateListHtml(templates, query = '', category = 'all', colorFilter = 'all', showColorPresets = false, compactCards = false) {
@@ -1701,7 +1830,9 @@
         setOutlookAssistPersonalExportOption(key, checked) {
             const state = this.getOutlookAssistState();
             if (!state.personalExportOptions || typeof state.personalExportOptions !== 'object') state.personalExportOptions = {};
-            state.personalExportOptions[key] = !!checked;
+            if (key === 'scope') state.personalExportOptions.scope = checked === 'all' ? 'all' : 'current';
+            else state.personalExportOptions[key] = !!checked;
+            if (key === 'draft') document.getElementById('outlook-export-scope').disabled = !checked;
             store.save();
         },
 
@@ -1753,6 +1884,21 @@
             if (target) target.innerHTML = this.getOutlookAssistTemplateTitleWarningHtml();
         },
 
+        setOutlookAssistDateFormat(format) {
+            if (!['slash', 'jp', 'weekday'].includes(format)) return;
+            saveOutlookAssistDateFormatForWorkerSafe(format);
+            const state = this.getOutlookAssistState();
+            const worker = state.selectedWorker;
+            for (const page of this.getOutlookAssistDraftPages(worker)) {
+                const flags = state.copyStatus[pageStatusKey(worker, page)];
+                if (flags) MAIL_FIELDS.forEach(field => {
+                    if (/\{(?:日付|date)\}/i.test(page[field])) flags[field] = false;
+                });
+            }
+            this.renderOutlookAssistPreview();
+            this.renderOutlookAssistCopyChecklist();
+            store.save();
+        },
         renderOutlookAssistPreview() {
             const preview = document.getElementById('outlook-copy-preview-text');
             const warning = document.getElementById('outlook-assist-warning');
@@ -1763,12 +1909,39 @@
                 warning.hidden = !warningText;
                 warning.textContent = warningText;
             }
-            if (preview) preview.textContent = this.buildOutlookAssistCopyText();
+            const machine = document.getElementById('outlook-assist-machine');
+            machine?.setAttribute('aria-invalid', String(!!warningText));
+            const feedback = document.getElementById('outlook-insert-feedback');
+            if (feedback) {
+                const fields = MAIL_FIELDS.filter(field => draft[field].includes(TXT.varMachine));
+                feedback.hidden = !fields.length;
+                feedback.classList.toggle('missing', !!warningText);
+                const labels = { to: '宛先', cc: 'CC', bcc: 'BCC', subject: '件名', body: '本文' };
+                feedback.textContent = warningText || `${fields.map(field => labels[field]).join('・')}に「${draft.machineName}」を差し込みます。`;
+            }
+            if (preview) {
+                const previewText = this.buildOutlookAssistCopyText();
+                preview.textContent = previewText;
+                if (warningText) {
+                    preview.innerHTML = previewText.split(TXT.varMachine)
+                        .map(text => this.escapeHtml(text)).join(`<mark>${TXT.varMachine}</mark>`);
+                }
+            }
         },
 
         renderOutlookAssistCopyChecklist() {
-            const current = document.querySelector('.outlook-copy-checklist');
-            if (current) current.outerHTML = this.getOutlookAssistCopyChecklistHtml();
+            const status = this.getOutlookAssistCopyStatus();
+            const draft = this.getCurrentOutlookAssistDraft();
+            const note = document.getElementById('outlook-bcc-note');
+            if (note) note.hidden = !draft.bcc.trim();
+            document.querySelectorAll('#outlook-assist-main [data-mail-copy]').forEach(button => {
+                const field = button.dataset.mailCopy;
+                const done = !!draft[field].trim() && !!status[field];
+                button.classList.toggle('is-copied', done);
+                button.querySelector('i').className = done ? 'fa-solid fa-check' : 'fa-regular fa-copy';
+                button.title = done ? 'コピー済み。もう一度コピーできます。' : 'この項目をコピーします。';
+                button.setAttribute('aria-label', button.textContent.trim() + (done ? '（コピー済み）' : ''));
+            });
         },
 
         renderOutlookAssistAssistPanels() {
@@ -1786,13 +1959,18 @@
                 if (!el || el.dataset.plainPasteReady) return;
                 el.dataset.plainPasteReady = 'true';
                 el.addEventListener('paste', event => this.pastePlainTextIntoInput(event));
+                if (id !== 'outlook-assist-subject') {
+                    const field = id.slice('outlook-assist-'.length);
+                    el.dataset.baseRecipients = this.getCurrentOutlookAssistDraft()[field] || '';
+                }
             });
         },
 
         pastePlainTextIntoInput(event) {
             event.preventDefault();
-            const text = normalizePlainText(event.clipboardData?.getData('text/plain') || '').replace(/\n+/g, ' ');
             const el = event.currentTarget;
+            const text = normalizePlainText(event.clipboardData?.getData('text/plain') || '')
+                .replace(/\n+/g, el.id === 'outlook-assist-subject' ? ' ' : '; ');
             const start = el.selectionStart ?? el.value.length;
             const end = el.selectionEnd ?? el.value.length;
             el.value = el.value.slice(0, start) + text + el.value.slice(end);
@@ -1844,7 +2022,7 @@
             const worker = state.selectedWorker || '';
             if (!worker) return null;
             if (!this._outlookAssistBodyHistoryByWorker) this._outlookAssistBodyHistoryByWorker = {};
-            const key = `${worker}::${this.getOutlookAssistDraftPageIndex(worker)}`;
+            const key = pageHistoryKey(worker, this.getCurrentOutlookAssistDraft());
             if (!this._outlookAssistBodyHistoryByWorker[key]) {
                 this._outlookAssistBodyHistoryByWorker[key] = {
                     undo: [],
@@ -2156,8 +2334,11 @@
         saveOutlookAssistDraftFromForm() {
             const state = this.getOutlookAssistState();
             const worker = state.selectedWorker;
-            if (!worker) return;
+            if (!worker || this._outlookAssistImporting) return false;
             const previous = this.getCurrentOutlookAssistDraft();
+            const form = document.getElementById('outlook-assist-main')?.dataset;
+            if (!form || form.draftWorker !== worker || form.draftPageId !== previous.pageId ||
+                form.draftDepartment !== String(store.data.currentDepartmentId)) return false;
             const pageTitleInput = normalizePlainText(getFieldValue('outlook-assist-page-title')).replace(/\n+/g, ' ').trim();
             const subjectInput = normalizePlainText(getFieldValue('outlook-assist-subject')).replace(/\n+/g, ' ');
             const pageTitleLocked = !!document.getElementById('outlook-assist-page-title-lock')?.checked;
@@ -2169,25 +2350,20 @@
                 pageTitle: shouldAutoPageTitle ? subjectInput.trim() : pageTitleInput,
                 pageTitleLocked,
                 pageColor: pageColorInput === '#ffffff' ? '' : pageColorInput,
-                to: normalizePlainText(getFieldValue('outlook-assist-to')).replace(/\n+/g, ' '),
-                cc: normalizePlainText(getFieldValue('outlook-assist-cc')).replace(/\n+/g, ' '),
-                bcc: normalizePlainText(getFieldValue('outlook-assist-bcc')).replace(/\n+/g, ' '),
+                to: this.readOutlookAssistRecipientField('to', previous),
+                cc: this.readOutlookAssistRecipientField('cc', previous),
+                bcc: this.readOutlookAssistRecipientField('bcc', previous),
                 subject: subjectInput,
                 machineName: normalizePlainText(getFieldValue('outlook-assist-machine')).replace(/\n+/g, ' '),
                 insertLabel: this.getOutlookAssistInsertLabel(),
                 body: normalizePlainText(getFieldValue('outlook-assist-body')),
                 wrapAt: Math.max(10, Math.min(120, Number(getFieldValue('outlook-assist-wrap-at')) || DEFAULT_WRAP_AT)),
                 autoWrap: !!document.getElementById('outlook-assist-auto-wrap')?.checked,
+                mergeWrap: !!document.getElementById('outlook-assist-merge-wrap')?.checked,
                 updatedAt: new Date().toISOString()
             };
-            const status = this.getOutlookAssistCopyStatus(worker);
-            ['to', 'cc', 'bcc', 'subject', 'body'].forEach(field => {
-                if (String(previous[field] || '') !== String(nextDraft[field] || '')) status[field] = false;
-            });
-            if (String(previous.machineName || '') !== String(nextDraft.machineName || '')) {
-                ['to', 'cc', 'bcc', 'subject', 'body'].forEach(field => {
-                    if (`${previous[field] || ''}\n${nextDraft[field] || ''}`.includes(TXT.varMachine)) status[field] = false;
-                });
+            if (shouldAutoPageTitle && pageTitleInput !== nextDraft.pageTitle) {
+                document.getElementById('outlook-assist-page-title').value = nextDraft.pageTitle;
             }
             this.setCurrentOutlookAssistDraft(nextDraft);
             clearTimeout(this._outlookAssistSaveTimer);
@@ -2198,58 +2374,120 @@
                 store.save();
                 this.renderOutlookAssistWorkers();
             }, 250);
+            return true;
         },
 
-        buildOutlookAssistCopyText() {
-            const draft = this.getCurrentOutlookAssistDraft();
+        getOutlookAssistCopyValues(draft = this.getCurrentOutlookAssistDraft(), plan = this.getOutlookAssistRecipientPlan(draft)) {
+            const apply = text => this.applyOutlookAssistVariables(text, { machineName: draft.machineName });
+            const body = apply(draft.body);
+            return {
+                to: plan.groups.to.join('; '),
+                cc: plan.groups.cc.join('; '),
+                bcc: plan.groups.bcc.join('; '),
+                subject: apply(draft.subject),
+                body: draft.autoWrap && body !== draft.body ? wrapText(body, draft.wrapAt) : body
+            };
+        },
+
+        buildOutlookAssistCopyText(values = this.getOutlookAssistCopyValues()) {
+            // BCC is a separate private transfer. Never concatenate it into pasteable mail text.
             return [
-                draft.to ? `${TXT.mailTo}${this.applyOutlookAssistVariables(draft.to)}` : '',
-                draft.cc ? `${TXT.mailCc}${this.applyOutlookAssistVariables(draft.cc)}` : '',
-                draft.bcc ? `${TXT.mailBcc}${this.applyOutlookAssistVariables(draft.bcc)}` : '',
-                draft.subject ? `${TXT.mailSubject}${this.applyOutlookAssistVariables(draft.subject)}` : '',
-                draft.body ? `\n${this.applyOutlookAssistVariables(draft.body)}` : ''
+                values.to ? TXT.mailTo + values.to : '',
+                values.cc ? TXT.mailCc + values.cc : '',
+                values.subject ? TXT.mailSubject + values.subject : '',
+                values.body ? '\n' + values.body : ''
             ].filter(Boolean).join('\n');
         },
 
-        async copyOutlookAssistText(text, label = '\u30b3\u30d4\u30fc') {
+        async copyOutlookAssistText(text) {
+            if (!text?.trim()) return false;
             try {
-                await navigator.clipboard.writeText(text || '');
-            } catch (_) {
+                await navigator.clipboard.writeText(text);
+                return true;
+            } catch {
                 const temp = document.createElement('textarea');
-                temp.value = text || '';
-                temp.style.position = 'fixed';
-                temp.style.left = '-9999px';
-                document.body.appendChild(temp);
-                temp.select();
-                document.execCommand('copy');
-                temp.remove();
+                const previous = document.activeElement;
+                try {
+                    temp.value = text;
+                    temp.readOnly = true;
+                    temp.style.cssText = 'position:fixed;left:-9999px;top:0';
+                    document.body.appendChild(temp);
+                    temp.select();
+                    return document.execCommand('copy') === true;
+                } catch {
+                    return false;
+                } finally {
+                    temp.remove();
+                    if (previous?.isConnected && document.activeElement !== previous) previous.focus({ preventScroll: true });
+                }
             }
-            this.showToast(`${label}${TXT.copied}`, 'success');
         },
 
         copyOutlookAssistAll() {
-            this.saveOutlookAssistDraftFromForm();
-            const issues = this.getOutlookAssistRecipientIssues();
-            if (issues.length && !confirm(`${TXT.copyWithRecipientIssues}\n${issues.join('\n')}`)) return;
-            this.recordOutlookAssistInsertHistory(this.getCurrentOutlookAssistDraft().machineName);
-            const status = this.getOutlookAssistCopyStatus();
-            ['to', 'cc', 'bcc', 'subject', 'body'].forEach(field => { status[field] = true; });
-            store.save();
-            this.renderOutlookAssistCopyChecklist();
-            this.renderOutlookAssistAssistPanels();
-            this.copyOutlookAssistText(this.buildOutlookAssistCopyText(), TXT.copyAll);
+            return this.copyOutlookAssistField('all');
         },
 
-        copyOutlookAssistField(field) {
-            this.saveOutlookAssistDraftFromForm();
+        async copyOutlookAssistField(field) {
+            const all = field === 'all';
+            if ((!all && !MAIL_FIELDS.includes(field)) || !this.saveOutlookAssistDraftFromForm()) return false;
+            const state = this.getOutlookAssistState();
+            const worker = state.selectedWorker;
             const draft = this.getCurrentOutlookAssistDraft();
-            this.recordOutlookAssistInsertHistory(draft.machineName);
-            const labelMap = { to: TXT.copyTo, cc: TXT.copyCc, bcc: TXT.copyBcc, subject: TXT.copySubject, body: TXT.copyBody };
-            this.getOutlookAssistCopyStatus()[field] = true;
-            store.save();
-            this.renderOutlookAssistCopyChecklist();
-            this.renderOutlookAssistAssistPanels();
-            this.copyOutlookAssistText(this.applyOutlookAssistVariables(draft[field] || ''), labelMap[field] || '\u30b3\u30d4\u30fc');
+            const plan = this.getOutlookAssistRecipientPlan(draft);
+            const requested = all ? ['to', 'cc', 'subject', 'body'] : [field];
+            if (!draft.machineName.trim() && requested.some(k => draft[k].includes(TXT.varMachine))) {
+                this.showToast(this.getOutlookAssistMissingInsertWarning(draft), 'warning');
+                if (state.bodyTopCollapsed) this.toggleOutlookAssistBodyTop();
+                document.getElementById('outlook-assist-machine')?.focus();
+                return false;
+            }
+            if (all || RECIPIENT_FIELDS.includes(field)) {
+                if (plan.conflicts.length) {
+                    this.showToast('BCCと宛先・CCが重複しています。どちらか一方から外してください。', 'warning');
+                    return false;
+                }
+                const invalid = requested.some(k => plan.groups[k]?.some(item => !looksLikeOutlookEmail(item)));
+                if (invalid && !confirm('形式が不正なアドレスか、宛先帳で確認できない名前があります。そのままコピーしますか？')) return false;
+                if (all && (!plan.groups.to.length || plan.groups.to.length > 1 || plan.duplicate)) {
+                    const issues = this.getOutlookAssistRecipientIssues(draft);
+                    if (!confirm(TXT.copyWithRecipientIssues + '\n' + issues.join('\n'))) return false;
+                }
+            }
+            const values = this.getOutlookAssistCopyValues(draft, plan);
+            const text = all ? this.buildOutlookAssistCopyText(values) : values[field];
+            if (!text.trim()) {
+                this.showToast('コピーする内容がありません。', 'warning');
+                return false;
+            }
+            const copied = await this.copyOutlookAssistText(text);
+            if (!copied) {
+                this.showToast('コピーできませんでした。ブラウザーの許可を確認し、再試行してください。', 'error');
+                return false;
+            }
+            // Clipboard permission can resolve after a page switch, edit, or deletion.
+            if (state === this.getOutlookAssistState()) {
+                const session = this._outlookAssistTemplateSession;
+                const editing = session?.draft?.pageId === draft.pageId;
+                const page = editing ? session.draft : state.draftPagesByWorker[worker]?.find(p => p.pageId === draft.pageId);
+                if (page) {
+                    const flags = editing ? session.flags : (state.copyStatus[pageStatusKey(worker, page)] ||= {});
+                    for (const key of requested) {
+                        if (values[key] && page[key] === draft[key] &&
+                            (!draft[key].includes(TXT.varMachine) || page.machineName === draft.machineName)) flags[key] = true;
+                    }
+                    this.recordOutlookAssistInsertHistory(draft.machineName);
+                    this.renderOutlookAssistCopyChecklist();
+                    this.renderOutlookAssistAssistPanels();
+                    try { await store.save(); }
+                    catch {
+                        this.showToast('コピーはできましたが、コピー状態を保存できませんでした。', 'warning');
+                        return true;
+                    }
+                }
+            }
+            const labels = { all: '全文', to: '宛先', cc: 'CC', bcc: 'BCC', subject: '件名', body: '本文' };
+            this.showToast(`${labels[field]}をコピーしました${all && values.bcc ? '（BCCは別にコピーしてください）' : ''}`, 'success');
+            return true;
         },
 
         applyOutlookAssistInsertHistory(value) {
@@ -2437,6 +2675,7 @@
             const note = normalizePlainText(document.getElementById('outlook-address-note')?.value || '').trim();
             if (!familyName) return this.showToast(TXT.familyRequired, 'warning');
             if (!email) return this.showToast(TXT.emailRequired, 'warning');
+            if (!looksLikeOutlookEmail(email)) return this.showToast('メールアドレスの形式を確認してください。', 'warning');
             if (groupText.split(/[,\u3001;\n]+/).map(item => item.trim()).filter(Boolean).length > 7) return this.showToast(TXT.groupLimit, 'warning');
             const editingId = this._outlookAssistEditingRecipientContactId || '';
             const duplicate = state.recipientContacts.find(contact => contact.id !== editingId && contact.email.toLowerCase() === email.toLowerCase());
@@ -2476,28 +2715,20 @@
         },
 
         appendOutlookAssistEmailsToField(field, emails) {
-            const targetId = field === 'cc' ? 'outlook-assist-cc' : (field === 'bcc' ? 'outlook-assist-bcc' : 'outlook-assist-to');
-            const input = document.getElementById(targetId);
-            if (!input) return;
-            const current = this.splitOutlookAssistRecipients(input.value);
-            const lower = new Set(current.map(item => item.toLowerCase()));
-            emails.filter(Boolean).forEach(email => {
-                if (!lower.has(email.toLowerCase())) {
-                    current.push(email);
-                    lower.add(email.toLowerCase());
-                }
-            });
-            input.value = current.join('; ');
+            if (!RECIPIENT_FIELDS.includes(field)) return;
             this.saveOutlookAssistDraftFromForm();
-            input.focus();
+            const draft = this.getCurrentOutlookAssistDraft();
+            const additions = (Array.isArray(emails) ? emails : [emails])
+                .flatMap(item => this.splitOutlookAssistRecipients(typeof item === 'string' ? item : item?.email || item?.value));
+            const items = this.normalizeOutlookAssistRecipientItems([...this.splitOutlookAssistRecipients(draft[field]), ...additions]);
+            this.setCurrentOutlookAssistDraft({ ...draft, [field]: items.join('; '), updatedAt: new Date().toISOString() });
+            store.save();
+            this.renderOutlookAssist();
         },
-
         addOutlookAssistRecipientContactToField(id, field = this._outlookAssistAddressBookTarget || 'to') {
             const contact = this.getOutlookAssistState().recipientContacts.find(item => item.id === id);
             if (!contact) return;
-            this.focusOutlookAssistRecipientField(field);
             this.appendOutlookAssistEmailsToField(field, [contact.email]);
-            this.blurOutlookAssistRecipientField(field);
             this.showToast(TXT.inserted, 'success');
         },
 
@@ -2511,9 +2742,7 @@
                 })
                 .map(contact => contact.email);
             if (!emails.length) return this.showToast(TXT.noContact, 'warning');
-            this.focusOutlookAssistRecipientField(field);
             this.appendOutlookAssistEmailsToField(field, emails);
-            this.blurOutlookAssistRecipientField(field);
             this.showToast(TXT.inserted, 'success');
         },
 
@@ -2526,7 +2755,7 @@
                 this.clearOutlookAssistTemplateEditMode();
                 return;
             }
-            if (this._outlookAssistEditingTemplateId && this._outlookAssistTemplateEditDraftBackup) {
+            if (this._outlookAssistTemplateSession) {
                 const currentEditing = this.getOutlookAssistEditingTemplate();
                 if (currentEditing && this.hasOutlookAssistTemplateEditChanges(currentEditing)) {
                     const saveAndSwitch = confirm('\u7de8\u96c6\u4e2d\u306e\u30c6\u30f3\u30d7\u30ec\u30fc\u30c8\u306b\u5909\u66f4\u304c\u3042\u308a\u307e\u3059\u3002\n\u4fdd\u5b58\u3057\u3066\u304b\u3089\u5225\u306e\u30c6\u30f3\u30d7\u30ec\u30fc\u30c8\u3092\u7de8\u96c6\u3057\u307e\u3059\u304b\uff1f');
@@ -2541,15 +2770,10 @@
             } else {
                 this.saveOutlookAssistDraftFromForm();
             }
-            const draftIndex = this.getOutlookAssistDraftPageIndex(worker);
-            this._outlookAssistTemplateEditDraftBackup = {
-                worker,
-                index: draftIndex,
-                draft: normalizeOutlookAssistDraftRecord(this.getCurrentOutlookAssistDraft())
-            };
+            // Template edits stay outside persisted drafts, including during autosaves and reloads.
             this._outlookAssistEditingTemplateId = id;
-            this.setCurrentOutlookAssistDraft({
-                ...this.getCurrentOutlookAssistDraft(),
+            const draft = normalizeOutlookAssistDraftRecord({
+                pageId: newOutlookPageId(),
                 to: template.to || '',
                 cc: template.cc || '',
                 bcc: template.bcc || '',
@@ -2562,25 +2786,17 @@
                 mergeWrap: false,
                 updatedAt: new Date().toISOString()
             });
-            const status = this.getOutlookAssistCopyStatus(worker);
-            ['to', 'cc', 'bcc', 'subject', 'body'].forEach(field => { status[field] = false; });
-            store.save();
+            this._outlookAssistTemplateSession = { worker, state, draft, flags: {}, historyKey: pageHistoryKey(worker, draft) };
             this.renderOutlookAssist();
             setTimeout(() => document.getElementById('outlook-template-title')?.focus(), 0);
             this.showToast(TXT.editLoaded, 'success');
         },
 
         restoreOutlookAssistDraftAfterTemplateEdit() {
-            const backup = this._outlookAssistTemplateEditDraftBackup;
-            this._outlookAssistTemplateEditDraftBackup = null;
-            if (!backup?.worker || !backup?.draft) return;
-            const state = this.getOutlookAssistState();
-            const pages = this.getOutlookAssistDraftPages(backup.worker);
-            const index = Math.max(0, Math.min(pages.length - 1, Number(backup.index) || 0));
-            pages[index] = normalizeOutlookAssistDraftRecord(backup.draft);
-            state.draftPagesByWorker[backup.worker] = pages;
-            state.draftPageIndexByWorker[backup.worker] = index;
-            state.draftsByWorker[backup.worker] = pages[index];
+            const session = this._outlookAssistTemplateSession;
+            if (session) delete this._outlookAssistBodyHistoryByWorker?.[session.historyKey];
+            this._outlookAssistTemplateSession = null;
+            this._outlookAssistEditingTemplateId = '';
         },
 
         clearOutlookAssistTemplateEditMode(options = {}) {
@@ -2724,6 +2940,7 @@
         },
 
         applyOutlookAssistTemplate(id) {
+            if (this._outlookAssistTemplateSession) return this.showToast('先にテンプレート編集を終了してください。', 'warning');
             const template = this.getOutlookAssistState().templates.find(t => t.id === id);
             if (!template) return;
             const state = this.getOutlookAssistState();
@@ -2744,7 +2961,8 @@
             const current = this.getCurrentOutlookAssistDraft();
             const machineName = template.machineName || current.machineName || '';
             const previewSubject = this.applyOutlookAssistVariables(template.subject || '', { machineName });
-            const previewBody = wrapText(this.applyOutlookAssistVariables(template.body || '', { machineName }), template.wrapAt || current.wrapAt || DEFAULT_WRAP_AT).slice(0, 120);
+            const resolved = this.applyOutlookAssistVariables(template.body || '', { machineName });
+            const previewBody = (current.autoWrap === false ? resolved : wrapText(resolved, template.wrapAt || current.wrapAt || DEFAULT_WRAP_AT)).slice(0, 120);
             const modal = document.createElement('div');
             modal.id = 'outlook-template-apply-choice';
             modal.innerHTML = `
@@ -2773,6 +2991,7 @@
         },
 
         applyOutlookAssistTemplateToTarget(id, target = 'current') {
+            if (this._outlookAssistTemplateSession) return;
             const template = this.getOutlookAssistState().templates.find(t => t.id === id);
             if (!template) return;
             this.closeOutlookAssistTemplateApplyChoice();
@@ -2791,10 +3010,11 @@
                 to: template.to || '',
                 cc: template.cc || '',
                 bcc: template.bcc || '',
-                subject: this.applyOutlookAssistVariables(template.subject || '', { machineName }),
+                subject: template.subject || '',
                 machineName,
                 insertLabel,
-                body: wrapText(this.applyOutlookAssistVariables(template.body || '', { machineName }), template.wrapAt || current.wrapAt || DEFAULT_WRAP_AT),
+                body: current.autoWrap === false ? (template.body || '')
+                    : wrapText(template.body || '', template.wrapAt || current.wrapAt || DEFAULT_WRAP_AT),
                 wrapAt: template.wrapAt || current.wrapAt || DEFAULT_WRAP_AT,
                 autoWrap: current.autoWrap !== false,
                 mergeWrap: !!current.mergeWrap,
@@ -2805,6 +3025,7 @@
                 const index = this.getOutlookAssistDraftPageIndex(worker);
                 pages.splice(index + 1, 0, {
                     ...appliedDraft,
+                    pageId: newOutlookPageId(),
                     pageTitle: this.getUniqueOutlookAssistDraftPageTitleExact(template.title || appliedDraft.pageTitle || appliedDraft.subject, pages) || (template.title || '')
                 });
                 state.draftPagesByWorker[worker] = pages;
@@ -2828,7 +3049,8 @@
             const template = state.templates[index];
             if (!confirm(`${TXT.templateDeleteAskA}${template.title || TXT.unnamed}${TXT.templateDeleteAskB}`)) return;
             state.templates.splice(index, 1);
-            if (this._outlookAssistEditingTemplateId === id) this._outlookAssistEditingTemplateId = '';
+            const editing = this._outlookAssistEditingTemplateId === id;
+            if (editing) this.restoreOutlookAssistDraftAfterTemplateEdit();
             this._outlookAssistDeletedTemplate = { template, index };
             clearTimeout(this._outlookAssistDeleteUndoTimer);
             this._outlookAssistDeleteUndoTimer = setTimeout(() => {
@@ -2836,7 +3058,8 @@
                 this.renderOutlookAssistTemplates();
             }, 8000);
             store.save();
-            this.renderOutlookAssistTemplates();
+            if (editing) this.renderOutlookAssist();
+            else this.renderOutlookAssistTemplates();
             this.showToast(TXT.templateDeleted, 'info');
         },
 
@@ -2853,83 +3076,187 @@
             this.showToast(TXT.restored, 'success');
         },
 
-        exportOutlookAssistPersonalData() {
-            this.saveOutlookAssistDraftFromForm();
-            const state = this.getOutlookAssistState();
-            const worker = state.selectedWorker || '';
-            if (!worker) return this.showToast(TXT.personalImportNoWorker, 'warning');
-            const includeDraft = document.getElementById('outlook-export-draft')?.checked !== false;
-            const includeCopyStatus = document.getElementById('outlook-export-copy-status')?.checked !== false;
-            const includeTemplates = !!document.getElementById('outlook-export-templates')?.checked;
-            const includeAddressBook = !!document.getElementById('outlook-export-address-book')?.checked;
-            state.personalExportOptions = {
-                draft: includeDraft,
-                copyStatus: includeCopyStatus,
-                templates: includeTemplates,
-                addressBook: includeAddressBook
-            };
-            const payload = {
-                type: 'outlook_assist_personal_backup',
-                version: 1,
-                exportedAt: new Date().toISOString(),
-                worker,
-                includes: { draft: includeDraft, copyStatus: includeCopyStatus, templates: includeTemplates, addressBook: includeAddressBook }
-            };
-            if (includeDraft) payload.draft = normalizeOutlookAssistDraftRecord(this.getCurrentOutlookAssistDraft());
-            if (includeCopyStatus) payload.copyStatus = { ...this.getOutlookAssistCopyStatus(worker) };
-            if (includeTemplates) payload.templates = JSON.parse(JSON.stringify(state.templates || []));
-            if (includeAddressBook) {
-                payload.recipientContacts = JSON.parse(JSON.stringify(state.recipientContacts || []));
-                payload.recipientSets = JSON.parse(JSON.stringify(state.recipientSets || []));
-                payload.recipientGroupUpdatedAt = { ...(state.recipientGroupUpdatedAt || {}) };
-                payload.recipientGroupColors = { ...(state.recipientGroupColors || {}) };
+        async addPartOutlookDraft(worker, message, isCurrent) {
+            if (this._outlookAssistImporting || this._outlookAssistEditingTemplateId) {
+                throw Error('Outlook入力補助の個人入力やテンプレート編集を終了してください。');
             }
-            const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
-            const url = URL.createObjectURL(blob);
-            const anchor = document.createElement('a');
-            anchor.href = url;
-            anchor.download = `outlook_assist_${sanitizeOutlookAssistFileName(worker)}_${this.getLocalDateString()}.json`;
-            document.body.appendChild(anchor);
-            anchor.click();
-            document.body.removeChild(anchor);
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
-            this.showToast(TXT.personalExported, 'success');
-        },
-
-        importOutlookAssistPersonalDataFromFile(file) {
-            if (!file) return;
-            const reader = new FileReader();
-            reader.onload = () => {
-                try {
-                    this.importOutlookAssistPersonalData(String(reader.result || ''));
-                } catch (error) {
-                    this.showToast(TXT.personalImportInvalid, 'warning');
+            const department = store.activeData;
+            const check = () => {
+                if (department !== store.activeData || !isCurrent() || !this.getOutlookAssistSelectableWorkers().includes(worker)) {
+                    throw Error('部署・社員・部品・注文・仕入先のいずれかが変わりました。最新の一覧から選び直してください。');
                 }
             };
-            reader.onerror = () => this.showToast(TXT.personalImportInvalid, 'warning');
-            reader.readAsText(file, 'utf-8');
+            check();
+            await store.runAtomicSaveBatch(() => {
+                check();
+                const state = this.getOutlookAssistState();
+                const hasDrafts = !!state.draftPagesByWorker[worker]?.length || !!state.draftsByWorker[worker];
+                const pages = hasDrafts ? this.getOutlookAssistDraftPages(worker) : (state.draftPagesByWorker[worker] = []);
+                const draft = normalizeOutlookAssistDraftRecord({
+                    pageId: newOutlookPageId(),
+                    pageTitle: this.getUniqueOutlookAssistDraftPageTitleExact(message.subject, pages),
+                    to: message.to,
+                    subject: message.subject,
+                    body: message.body,
+                    autoWrap: false
+                });
+                const index = pages.length;
+                pages[index] = draft;
+                state.draftPageIndexByWorker[worker] = index;
+                state.draftsByWorker[worker] = draft;
+                state.selectedWorker = worker;
+            });
+            this._outlookAssistShowDraftPageList = false;
+            this._outlookAssistAddressBookOpen = false;
+        },
+        buildOutlookAssistPersonalPayload(worker, options) {
+            const state = this.getOutlookAssistState();
+            const pages = this.getOutlookAssistDraftPages(worker);
+            const index = state.draftPageIndexByWorker[worker];
+            const flags = page => normalizeCopyStatus(state.copyStatus[pageStatusKey(worker, page)]);
+            const all = options.draft && options.scope === 'all';
+            const payload = {
+                type: 'outlook_assist_personal_backup',
+                version: 2,
+                exportedAt: new Date().toISOString(),
+                worker,
+                includes: { ...options, scope: all ? 'all' : 'current' }
+            };
+            if (all) {
+                payload.draftPages = pages.map(normalizeOutlookAssistDraftRecord);
+                payload.draftPageIndex = index;
+                if (options.copyStatus) payload.copyStatuses = pages.map(flags);
+            } else {
+                if (options.draft) payload.draft = normalizeOutlookAssistDraftRecord(pages[index]);
+                if (options.copyStatus) payload.copyStatus = flags(pages[index]);
+            }
+            if (options.templates) payload.templates = state.templates;
+            if (options.addressBook) {
+                for (const key of ['recipientContacts', 'recipientSets', 'recipientGroupUpdatedAt', 'recipientGroupColors']) {
+                    payload[key] = state[key];
+                }
+            }
+            return payload;
         },
 
-        getOutlookAssistPersonalImportPreviewLines(payload, targetWorker) {
-            const includes = [];
-            if (payload.draft) includes.push(TXT.exportDraft);
-            if (payload.copyStatus) includes.push(TXT.exportCopyStatus);
-            if (Array.isArray(payload.templates)) includes.push(`${TXT.exportTemplates}:${payload.templates.length}`);
-            if (Array.isArray(payload.recipientContacts) || Array.isArray(payload.recipientSets)) includes.push(TXT.exportAddressBook);
-            const draft = payload.draft ? normalizeOutlookAssistDraftRecord(payload.draft) : null;
-            const body = draft ? normalizePlainText(draft.body || '').slice(0, 50) : '';
-            return [
-                TXT.importPreviewTitle,
-                `${TXT.previewWorker}: ${targetWorker}`,
-                `${TXT.previewIncludes}: ${includes.join(', ') || '-'}`,
-                `${TXT.to}: ${draft?.to || '-'}`,
-                `${TXT.subject}: ${draft?.subject || '-'}`,
-                `${TXT.previewBody}: ${body || TXT.previewNoBody}`,
-                '',
-                TXT.importProceed
-            ];
+        downloadOutlookAssistPersonalData(payload, backup = false) {
+            const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+            const anchor = document.createElement('a');
+            const suffix = payload.draftPages ? '_全ページ' : '';
+            const stamp = backup ? new Date().toISOString().replace(/[:.]/g, '-') : this.getLocalDateString();
+            anchor.href = URL.createObjectURL(blob);
+            anchor.download = `outlook_assist_${backup ? 'backup_' : ''}${sanitizeOutlookAssistFileName(payload.worker)}${suffix}_${stamp}.json`;
+            document.body.appendChild(anchor);
+            try { anchor.click(); } finally {
+                anchor.remove();
+                setTimeout(() => URL.revokeObjectURL(anchor.href), 1000);
+            }
         },
 
+        exportOutlookAssistPersonalData() {
+            if (this._outlookAssistEditingTemplateId) return this.showToast('テンプレートの編集を終了してから個人出力してください。', 'warning');
+            if (!this.saveOutlookAssistDraftFromForm()) return;
+            const state = this.getOutlookAssistState();
+            const worker = state.selectedWorker;
+            const options = {
+                draft: !!document.getElementById('outlook-export-draft')?.checked,
+                copyStatus: !!document.getElementById('outlook-export-copy-status')?.checked,
+                templates: !!document.getElementById('outlook-export-templates')?.checked,
+                addressBook: !!document.getElementById('outlook-export-address-book')?.checked,
+                scope: document.getElementById('outlook-export-scope')?.value === 'all' ? 'all' : 'current'
+            };
+            if (!options.draft && !options.copyStatus && !options.templates && !options.addressBook) {
+                return this.showToast('出力する項目を選んでください。', 'warning');
+            }
+            state.personalExportOptions = options;
+            const payload = this.buildOutlookAssistPersonalPayload(worker, options);
+            this.downloadOutlookAssistPersonalData(payload);
+            this.showToast(TXT.personalExported + (payload.draftPages ? `（全${payload.draftPages.length}ページ）` : ''), 'success');
+        },
+
+        async importOutlookAssistPersonalDataFromFile(file) {
+            if (!file) return;
+            const source = this.getOutlookAssistState();
+            const selected = source.selectedWorker;
+            const pageId = this.getCurrentOutlookAssistDraft().pageId;
+            try {
+                const text = await file.text();
+                if (source !== this.getOutlookAssistState() || selected !== source.selectedWorker ||
+                    pageId !== this.getCurrentOutlookAssistDraft().pageId) {
+                    return this.showToast('取り込み先が変わりました。ファイルを選び直してください。', 'warning');
+                }
+                return this.importOutlookAssistPersonalData(text);
+            } catch {
+                this.showToast(TXT.personalImportInvalid, 'warning');
+            }
+        },
+
+        readOutlookAssistPersonalData(jsonText) {
+            const payload = JSON.parse(String(jsonText).replace(/^\uFEFF/, ''));
+            const object = value => value && typeof value === 'object' && !Array.isArray(value);
+            const validDraft = item => object(item) && MAIL_FIELDS.some(k => typeof item[k] === 'string') &&
+                [...MAIL_FIELDS, 'pageTitle', 'machineName', 'insertLabel'].every(k => item[k] == null || typeof item[k] === 'string');
+            const validFlags = value => object(value) && MAIL_FIELDS.every(k => value[k] == null || typeof value[k] === 'boolean');
+            const fail = () => { throw new Error(TXT.personalImportInvalid); };
+            if (payload?.type !== 'outlook_assist_personal_backup' || ![1, 2].includes(payload.version ?? 1)) fail();
+            for (const key of ['templates', 'recipientContacts', 'recipientSets']) {
+                if (key in payload && (!Array.isArray(payload[key]) || !payload[key].every(object))) fail();
+            }
+            if ('draftPages' in payload) {
+                if (!Array.isArray(payload.draftPages) || !payload.draftPages.length || !payload.draftPages.every(validDraft) ||
+                    'draft' in payload || 'copyStatus' in payload || !Number.isInteger(payload.draftPageIndex) ||
+                    payload.draftPageIndex < 0 || payload.draftPageIndex >= payload.draftPages.length) fail();
+                if ('copyStatuses' in payload && (!Array.isArray(payload.copyStatuses) ||
+                    payload.copyStatuses.length !== payload.draftPages.length || !payload.copyStatuses.every(validFlags))) fail();
+            } else {
+                if (payload.includes?.scope === 'all' || 'copyStatuses' in payload || ('draft' in payload && !validDraft(payload.draft)) ||
+                    ('copyStatus' in payload && !validFlags(payload.copyStatus))) fail();
+            }
+            if (!payload.draft && !payload.draftPages && !payload.copyStatus && !payload.templates && !payload.recipientContacts && !payload.recipientSets) fail();
+            return payload;
+        },
+
+        confirmOutlookAssistPersonalImport(payload, targetWorker, currentPages, currentIndex) {
+            const incoming = payload.draftPages || (payload.draft ? [payload.draft] : []);
+            const extras = [];
+            if (payload.copyStatus || payload.copyStatuses) extras.push(TXT.exportCopyStatus);
+            if (payload.templates) extras.push(`テンプレート ${payload.templates.length}件`);
+            if (payload.recipientContacts || payload.recipientSets) extras.push(this.getOutlookAssistAddressBookImportDiff(payload).slice(0, -2).join('　'));
+            const dialog = document.createElement('dialog');
+            dialog.className = 'outlook-import-preview';
+            dialog.setAttribute('aria-labelledby', 'outlook-import-title');
+            const name = value => this.escapeHtml(String(value || ''));
+            const all = !!payload.draftPages;
+            const destination = all ? `全${currentPages.length}ページ` : `${currentIndex + 1}ページ目「${currentPages[currentIndex].pageTitle || currentPages[currentIndex].subject || TXT.noDraft}」`;
+            dialog.innerHTML = `
+                <form method="dialog">
+                    <h3 id="outlook-import-title">個人入力の確認</h3>
+                    <p>ファイルの社員　${name(payload.worker || '指定なし')}<br>取り込み先　<strong>${name(targetWorker)}</strong></p>
+                    ${payload.worker !== targetWorker ? '<p class="outlook-import-caution">同じ名前の基幹社員が見つかりません。取り込み先をご確認ください。</p>' : ''}
+                    ${incoming.length ? `<b>${all ? '全ページ' : '下書き'}（${incoming.length}件）</b>
+                    <ol>${incoming.map((page, i) => `<li>${i === payload.draftPageIndex ? '<strong>表示中　</strong>' : ''}${name(page.pageTitle || page.subject || TXT.noDraft)}
+                        <small>宛先　${name(page.to || '未入力')}　件名　${name(page.subject || '未入力')}</small>
+                        <small>${name(page.body?.slice(0, 80) || TXT.previewNoBody)}</small></li>`).join('')}</ol>` : ''}
+                    ${extras.length ? `<p>${name(extras.join('　'))}</p>` : ''}
+                    ${payload.templates || payload.recipientContacts || payload.recipientSets ? '<p>共有のテンプレートや宛先は、同じ名前やメールアドレスの登録を更新します。</p>' : ''}
+                    ${incoming.length ? `<p class="outlook-import-caution">上書きすると、${name(targetWorker)} の${name(destination)}が入れ替わります。</p>
+                    <label><input type="checkbox" checked id="outlook-import-backup"> 上書き前に現在の全ページをファイルに保存</label>` : ''}
+                    <div class="outlook-import-actions">
+                        <button class="secondary-btn" value="cancel" autofocus>キャンセル</button>
+                        ${incoming.length ? `<button class="secondary-btn" value="replace">${all ? '全ページを上書き' : 'このページを上書き'}</button>
+                        <button class="primary-btn" value="append">新しいページとして追加</button>` : '<button class="primary-btn" value="merge">取り込む</button>'}
+                    </div>
+                </form>`;
+            document.body.appendChild(dialog);
+            return new Promise(resolve => {
+                dialog.addEventListener('close', () => {
+                    const backup = dialog.querySelector('#outlook-import-backup')?.checked;
+                    dialog.remove();
+                    resolve({ action: dialog.returnValue, backup });
+                }, { once: true });
+                dialog.showModal();
+            });
+        },
         getOutlookAssistAddressBookImportDiff(payload) {
             const state = this.getOutlookAssistState();
             const existingEmails = new Set((state.recipientContacts || []).map(contact => String(contact.email || '').toLowerCase()).filter(Boolean));
@@ -2966,85 +3293,94 @@
             ];
         },
 
-        importOutlookAssistPersonalData(jsonText) {
-            const payload = JSON.parse(jsonText);
-            if (!payload || payload.type !== 'outlook_assist_personal_backup') {
+        async importOutlookAssistPersonalData(jsonText) {
+            if (this._outlookAssistImporting) return false;
+            if (this._outlookAssistEditingTemplateId) {
+                this.showToast('テンプレートの編集を終了してから個人入力してください。', 'warning');
+                return false;
+            }
+            let payload;
+            try { payload = this.readOutlookAssistPersonalData(jsonText); }
+            catch {
                 this.showToast(TXT.personalImportInvalid, 'warning');
-                return;
+                return false;
             }
             const state = this.getOutlookAssistState();
-            const fileWorker = String(payload.worker || '').trim();
-            const selectedWorker = state.selectedWorker || '';
-            const workers = this.getOutlookAssistCoreWorkers();
-            let targetWorker = fileWorker && workers.includes(fileWorker) ? fileWorker : selectedWorker;
-            if (!targetWorker) {
+            const selected = state.selectedWorker;
+            const worker = String(payload.worker || '').trim();
+            const target = this.getOutlookAssistSelectableWorkers().includes(worker) ? worker : selected;
+            if (!target) {
                 this.showToast(TXT.personalImportNoWorker, 'warning');
-                return;
+                return false;
             }
-            if (fileWorker && fileWorker !== targetWorker) {
-                const message = workers.includes(fileWorker)
-                    ? `${TXT.personalImportMismatchA}${fileWorker}${TXT.personalImportMismatchB}${targetWorker}${TXT.personalImportMismatchC}`
-                    : TXT.personalImportMissingWorker;
-                if (!confirm(message)) return;
-            }
-            if (!confirm(this.getOutlookAssistPersonalImportPreviewLines(payload, targetWorker).join('\n'))) return;
-            const hasAddressBookImport = Array.isArray(payload.recipientContacts) || Array.isArray(payload.recipientSets);
-            if (hasAddressBookImport && !confirm(this.getOutlookAssistAddressBookImportDiff(payload).join('\n'))) return;
-            state.selectedWorker = targetWorker;
-            if (payload.draft) {
-                const choice = prompt(TXT.importOverwriteChoice, '1');
-                if (choice === '3' || choice === null) return;
-                if (choice === '2') {
-                    this.exportOutlookAssistPersonalBackupForWorker(targetWorker);
-                    this.showToast(TXT.draftBackedUp, 'success');
-                }
-                state.draftsByWorker[targetWorker] = {
-                    ...normalizeOutlookAssistDraftRecord(payload.draft),
-                    updatedAt: new Date().toISOString()
+            const current = this.getOutlookAssistDraftPages(target);
+            const index = state.draftPageIndexByWorker[target];
+            const incoming = payload.draftPages || (payload.draft ? [payload.draft] : []);
+            const sourcePage = this.getCurrentOutlookAssistDraft().pageId;
+            const main = document.getElementById('outlook-assist-main');
+            this._outlookAssistImporting = true;
+            try {
+                const { action, backup } = await this.confirmOutlookAssistPersonalImport(payload, target, current, index);
+                if (incoming.length ? !['replace', 'append'].includes(action) : action !== 'merge') return false;
+                const replacing = action === 'replace';
+                if (replacing && !confirm(`「${target}」の${payload.draftPages ? '全ページ' : (index + 1) + 'ページ目'}を上書きしますか？`)) return false;
+                const checkDestination = () => {
+                    if (state !== this.getOutlookAssistState() || state.selectedWorker !== selected ||
+                        this.getCurrentOutlookAssistDraft().pageId !== sourcePage ||
+                        !this.getOutlookAssistSelectableWorkers().includes(target) ||
+                        state.draftPageIndexByWorker[target] !== index ||
+                        JSON.stringify(current) !== JSON.stringify(this.getOutlookAssistDraftPages(target))) {
+                        throw new Error('取り込み先が変わりました。');
+                    }
                 };
-                const pages = this.getOutlookAssistDraftPages(targetWorker);
-                const index = this.getOutlookAssistDraftPageIndex(targetWorker);
-                pages[index] = state.draftsByWorker[targetWorker];
-                state.draftPagesByWorker[targetWorker] = pages;
+                checkDestination();
+                if (replacing && backup) this.exportOutlookAssistPersonalBackupForWorker(target);
+                if (main) main.inert = true;
+                clearTimeout(this._outlookAssistSaveTimer);
+                const replaced = !replacing ? [] : payload.draftPages ? current : [current[index]];
+                await store.runAtomicSaveBatch(() => {
+                    checkDestination();
+                    if (incoming.length) {
+                        const pages = current.slice();
+                        const added = incoming.map((page, i) => {
+                            const draft = normalizeOutlookAssistDraftRecord({ ...page, pageId: newOutlookPageId() });
+                            state.copyStatus[pageStatusKey(target, draft)] = normalizeCopyStatus(payload.copyStatuses?.[i] ?? payload.copyStatus);
+                            return draft;
+                        });
+                        for (const page of replaced) delete state.copyStatus[pageStatusKey(target, page)];
+                        const start = !replacing ? pages.length : payload.draftPages ? 0 : index;
+                        const result = [...pages.slice(0, start), ...added, ...pages.slice(start + replaced.length)];
+                        const activeIndex = start + (payload.draftPages ? payload.draftPageIndex : 0);
+                        state.draftPagesByWorker[target] = result;
+                        state.draftPageIndexByWorker[target] = activeIndex;
+                        state.draftsByWorker[target] = result[activeIndex];
+                    } else if (payload.copyStatus) {
+                        state.copyStatus[pageStatusKey(target, current[index])] = normalizeCopyStatus(payload.copyStatus);
+                    }
+                    if (payload.templates) this.mergeOutlookAssistImportedTemplates(payload.templates);
+                    if (payload.recipientContacts || payload.recipientSets) this.importOutlookAssistAddressBookPayload(payload);
+                    state.selectedWorker = target;
+                });
+                for (const page of replaced) delete this._outlookAssistBodyHistoryByWorker?.[pageHistoryKey(target, page)];
+                this._outlookAssistShowDraftPageList = false;
+                this.renderOutlookAssist();
+                this.showToast(`${target}　${TXT.personalImported}${incoming.length ? '（' + incoming.length + 'ページ）' : ''}`, 'success');
+                return true;
+            } catch {
+                this.renderOutlookAssist();
+                this.showToast('個人入力を完了できませんでした。取り込み先と保存状態を確認してください。', 'error');
+                return false;
+            } finally {
+                this._outlookAssistImporting = false;
+                if (main) main.inert = false;
             }
-            if (payload.copyStatus) {
-                const copyStatusKey = this.getOutlookAssistCopyStatusKey(targetWorker);
-                if (!state.copyStatus[copyStatusKey] || typeof state.copyStatus[copyStatusKey] !== 'object') state.copyStatus[copyStatusKey] = {};
-                state.copyStatus[copyStatusKey] = {
-                    to: !!payload.copyStatus?.to,
-                    cc: !!payload.copyStatus?.cc,
-                    bcc: !!payload.copyStatus?.bcc,
-                    subject: !!payload.copyStatus?.subject,
-                    body: !!payload.copyStatus?.body
-                };
-            }
-            if (Array.isArray(payload.templates)) this.mergeOutlookAssistImportedTemplates(payload.templates);
-            if (hasAddressBookImport) this.importOutlookAssistAddressBookPayload(payload);
-            store.save();
-            this.renderOutlookAssist();
-            this.showToast(TXT.personalImported, 'success');
         },
 
         exportOutlookAssistPersonalBackupForWorker(worker) {
-            const state = this.getOutlookAssistState();
-            const payload = {
-                type: 'outlook_assist_personal_backup',
-                version: 1,
-                exportedAt: new Date().toISOString(),
-                worker,
-                includes: { draft: true, copyStatus: true, templates: false, addressBook: false },
-                draft: normalizeOutlookAssistDraftRecord(state.draftsByWorker[worker] || {}),
-                copyStatus: { ...(state.copyStatus?.[worker] || {}) }
-            };
-            const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
-            const url = URL.createObjectURL(blob);
-            const anchor = document.createElement('a');
-            anchor.href = url;
-            anchor.download = `outlook_assist_backup_${sanitizeOutlookAssistFileName(worker)}_${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
-            document.body.appendChild(anchor);
-            anchor.click();
-            document.body.removeChild(anchor);
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            const payload = this.buildOutlookAssistPersonalPayload(worker, {
+                draft: true, copyStatus: true, templates: false, addressBook: false, scope: 'all'
+            });
+            this.downloadOutlookAssistPersonalData(payload, true);
         },
 
         mergeOutlookAssistImportedTemplates(templates = []) {
@@ -3121,117 +3457,39 @@
                     state.recipientGroupColors[groupName] = normalizeOutlookAssistTemplateColor(color);
                 });
             }
-            this.showToast(TXT.addressBookImported, 'success');
         },
 
         clearOutlookAssistDraft() {
             const state = this.getOutlookAssistState();
             const worker = state.selectedWorker;
-            if (!worker) return;
-            if (!confirm(`${worker}${TXT.draftClearAsk}`)) return;
+            if (!worker || !confirm(`${worker}${TXT.draftClearAsk}`)) return;
             this.setCurrentOutlookAssistDraft(createEmptyDraft());
+            if (this._outlookAssistTemplateSession) this._outlookAssistTemplateSession.flags = {};
+            else state.copyStatus[this.getOutlookAssistCopyStatusKey(worker)] = {};
             store.save();
             this.renderOutlookAssist();
         }
     });
 
-    const originalSaveOutlookAssistDraftFromForm = MaintenanceApp.prototype.saveOutlookAssistDraftFromForm;
-    MaintenanceApp.prototype.saveOutlookAssistDraftFromForm = function (...args) {
-        const state = this.getOutlookAssistState();
-        const worker = state.selectedWorker || '';
-        const previousMergeWrap = !!state.draftsByWorker?.[worker]?.mergeWrap;
-        const previousRecipients = worker && state.draftsByWorker?.[worker] ? {
-            to: state.draftsByWorker[worker].to || '',
-            cc: state.draftsByWorker[worker].cc || '',
-            bcc: state.draftsByWorker[worker].bcc || ''
-        } : {};
-        const restoredRecipientInputs = [];
-        ['to', 'cc', 'bcc'].forEach(field => {
-            const input = document.getElementById(`outlook-assist-${field}`);
-            const base = input?.dataset.baseRecipients || previousRecipients[field] || '';
-            const hasBase = this.splitOutlookAssistRecipients(base).length > 0;
-            if (input && hasBase && !String(input.value || '').trim()) {
-                restoredRecipientInputs.push({ input, value: input.value });
-                input.value = base;
-            }
-        });
-        const checkbox = document.getElementById('outlook-assist-merge-wrap');
-        const currentMergeWrap = checkbox ? !!checkbox.checked : previousMergeWrap;
-        const result = originalSaveOutlookAssistDraftFromForm.apply(this, args);
-        restoredRecipientInputs.forEach(item => { item.input.value = item.value; });
-        if (worker && state.draftsByWorker?.[worker]) {
-            state.draftsByWorker[worker].mergeWrap = currentMergeWrap;
-            ['to', 'cc', 'bcc'].forEach(field => {
-                const input = document.getElementById(`outlook-assist-${field}`);
-                const hadRecipients = this.splitOutlookAssistRecipients(previousRecipients[field] || '').length > 0;
-                if (input && hadRecipients && !String(input.value || '').trim()) {
-                    state.draftsByWorker[worker][field] = previousRecipients[field] || '';
-                }
-            });
-    }
-    return result;
-};
-
-MaintenanceApp.prototype.resolveOutlookAssistRecipientItem = function (value) {
-    const text = String(value || '').trim();
-    if (!text) return '';
-    const normalized = MaintenanceApp.toHalfWidthLower(text);
-    const contacts = this.getOutlookAssistState().recipientContacts || [];
-    const emailMatch = contacts.find(contact => MaintenanceApp.toHalfWidthLower(contact.email || '') === normalized);
-    if (emailMatch?.email) return emailMatch.email;
-    const nameMatches = contacts.filter(contact => {
-        const familyName = MaintenanceApp.toHalfWidthLower(contact.familyName || '');
-        const fullName = MaintenanceApp.toHalfWidthLower(this.getOutlookAssistContactName(contact));
-        return familyName === normalized || fullName === normalized;
-    });
-    return nameMatches.length === 1 && nameMatches[0].email ? nameMatches[0].email : text;
-};
-
-MaintenanceApp.prototype.normalizeOutlookAssistRecipientItems = function (items) {
-    const unique = [];
-    const seen = new Set();
-    (items || []).forEach(item => {
-        const resolved = this.resolveOutlookAssistRecipientItem(item);
-        const key = MaintenanceApp.toHalfWidthLower(resolved);
-        if (!key || seen.has(key)) return;
-        seen.add(key);
-        unique.push(resolved);
-    });
-    return unique;
-};
-
-MaintenanceApp.prototype.commitOutlookAssistRecipientField = function (field, shouldRender = true) {
-    const input = document.getElementById(`outlook-assist-${field}`);
-    if (!input) return;
-    const state = this.getOutlookAssistState();
-    const worker = state.selectedWorker || '';
-    if (!worker) return;
-    const draft = this.getCurrentOutlookAssistDraft();
-    const base = input.dataset.baseRecipients || draft[field] || '';
-    const added = input.value || '';
-    const unique = this.normalizeOutlookAssistRecipientItems([
-        ...this.splitOutlookAssistRecipients(base),
-        ...this.splitOutlookAssistRecipients(added)
-    ]);
-    this.setCurrentOutlookAssistDraft({
-        ...draft,
-        [field]: unique.join('; '),
-        updatedAt: new Date().toISOString()
-    });
-    store.save();
-    input.value = '';
-    input.dataset.baseRecipients = unique.join('; ');
-    if (shouldRender) {
-        this.renderOutlookAssist();
-        return;
-    }
-    this.renderOutlookAssistPreview();
-    this.renderOutlookAssistCopyChecklist();
-    this.renderOutlookAssistAssistPanels();
-};
+    MaintenanceApp.prototype.commitOutlookAssistRecipientField = function (field) {
+        if (!RECIPIENT_FIELDS.includes(field)) return;
+        const input = document.getElementById(`outlook-assist-${field}`);
+        if (!input || !this.saveOutlookAssistDraftFromForm()) return;
+        const draft = this.getCurrentOutlookAssistDraft();
+        const value = this.normalizeOutlookAssistRecipientItems(this.splitOutlookAssistRecipients(draft[field])).join('; ');
+        if (value !== draft[field]) this.setCurrentOutlookAssistDraft({ ...draft, [field]: value });
+        input.value = '';
+        input.dataset.baseRecipients = value;
+        // Keep the next click target and keyboard focus intact on blur.
+        input.parentElement.querySelector('.outlook-recipient-chip-row')?.remove();
+        input.insertAdjacentHTML('beforebegin', this.getOutlookAssistRecipientChipsHtml(field, value));
+        this.renderOutlookAssistPreview();
+        this.renderOutlookAssistCopyChecklist();
+        this.renderOutlookAssistAssistPanels();
+    };
 
 MaintenanceApp.prototype.handleOutlookAssistRecipientKeydown = function (event, field) {
-    if (event.key !== 'Enter') return;
+        if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     this.commitOutlookAssistRecipientField(field, true);
 };
@@ -3243,22 +3501,6 @@ document.addEventListener('keydown', event => {
     if (!input || !outlookApp?.handleOutlookAssistRecipientKeydown) return;
     const field = input.id.replace('outlook-assist-', '');
     outlookApp.handleOutlookAssistRecipientKeydown(event, field);
-});
-
-const removeOutlookAssistRecipientDelimiterHelp = () => {
-    const targetText = '\u5b9b\u5148\u30fb\u4eba\u540d\u306e\u533a\u5207\u308a\u306f\u300c;\u300d\u307e\u305f\u306f\u300c,\u300d\u3092\u4f7f\u3063\u3066\u304f\u3060\u3055\u3044\u3002\u30b9\u30da\u30fc\u30b9\u533a\u5207\u308a\u306f\u4f7f\u308f\u306a\u3044\u3067\u304f\u3060\u3055\u3044\u3002';
-    document.querySelectorAll('p, small, .outlook-recipient-help').forEach(element => {
-        const text = String(element.textContent || '').trim();
-        if (text === targetText || (element.classList.contains('outlook-recipient-help') && text.includes(targetText))) {
-            element.remove();
-        }
-    });
-};
-
-document.addEventListener('DOMContentLoaded', removeOutlookAssistRecipientDelimiterHelp);
-new MutationObserver(removeOutlookAssistRecipientDelimiterHelp).observe(document.documentElement, {
-    childList: true,
-    subtree: true
 });
 
 const outlookAssistRecipientChipStyle = document.createElement('style');
@@ -3394,162 +3636,6 @@ new MutationObserver(enhanceOutlookAssistGroupColorControls).observe(document.do
     subtree: true
 });
 
-MaintenanceApp.prototype.appendOutlookAssistEmailsToField = function (field, emails) {
-    if (!['to', 'cc', 'bcc'].includes(field)) return;
-    if (typeof this.saveOutlookAssistDraftFromForm === 'function') {
-        this.saveOutlookAssistDraftFromForm();
-    }
-    const state = this.getOutlookAssistState();
-    const worker = state.selectedWorker || '';
-    if (!worker) return;
-    const draft = this.getCurrentOutlookAssistDraft();
-    const input = document.getElementById(`outlook-assist-${field}`);
-    const pendingItems = input ? [
-        ...this.splitOutlookAssistRecipients(input.dataset.baseRecipients || ''),
-        ...this.splitOutlookAssistRecipients(input.value || '')
-    ] : [];
-    const addedItems = (Array.isArray(emails) ? emails : this.splitOutlookAssistRecipients(emails))
-        .map(item => {
-            if (typeof item === 'string') return item;
-            return item?.email || item?.value || '';
-        })
-        .filter(Boolean);
-    const normalize = this.normalizeOutlookAssistRecipientItems
-        ? items => this.normalizeOutlookAssistRecipientItems(items)
-        : items => {
-            const unique = [];
-            const seen = new Set();
-            (items || []).forEach(item => {
-                const key = String(item || '').trim().toLowerCase();
-                if (!key || seen.has(key)) return;
-                seen.add(key);
-                unique.push(String(item || '').trim());
-            });
-            return unique;
-        };
-    const merged = normalize([
-        ...this.splitOutlookAssistRecipients(draft[field] || ''),
-        ...pendingItems,
-        ...addedItems
-    ]);
-    this.setCurrentOutlookAssistDraft({
-        ...draft,
-        [field]: merged.join('; '),
-        updatedAt: new Date().toISOString()
-    });
-    store.save();
-    if (input) {
-        input.value = '';
-        input.dataset.baseRecipients = merged.join('; ');
-    }
-    this.renderOutlookAssist();
-};
-
-document.addEventListener('pointerdown', event => {
-    const button = event.target?.closest?.('.outlook-recipient-select');
-    if (!button) return;
-    const outlookApp = window.app || (typeof app !== 'undefined' ? app : null);
-    if (!outlookApp?.openOutlookAssistRecipientPicker) return;
-    const onclick = String(button.getAttribute('onclick') || '');
-    const match = onclick.match(/openOutlookAssistRecipientPicker\('([^']+)'\)/);
-    const field = match?.[1];
-    if (!['to', 'cc', 'bcc'].includes(field)) return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-    outlookApp.openOutlookAssistRecipientPicker(field);
-}, true);
-
-MaintenanceApp.prototype.parseOutlookAssistNameEmailEntries = function (value) {
-    const text = String(value || '').replace(/\r\n?/g, '\n');
-    const entries = [];
-    const nameEmailPattern = /([^<>\n;,]+?)\s*<\s*([^<>\s;,]+@[^<>\s;,]+)\s*>/g;
-    let match;
-    let lastIndex = 0;
-    while ((match = nameEmailPattern.exec(text)) !== null) {
-        entries.push({
-            displayName: String(match[1] || '').trim(),
-            email: String(match[2] || '').trim()
-        });
-        lastIndex = nameEmailPattern.lastIndex;
-    }
-    const remainder = text.slice(lastIndex);
-    remainder.split(/[;,\n]+/).map(item => item.trim()).filter(Boolean).forEach(item => {
-        const emailMatch = item.match(/[^\s<>;,]+@[^\s<>;,]+/);
-        if (emailMatch) {
-            entries.push({
-                displayName: item.replace(emailMatch[0], '').replace(/[<>]/g, '').trim(),
-                email: emailMatch[0].trim()
-            });
-        } else {
-            entries.push({
-                displayName: item,
-                email: ''
-            });
-        }
-    });
-    return entries;
-};
-
-MaintenanceApp.prototype.splitOutlookAssistRecipients = function (value) {
-    const text = String(value || '').trim();
-    if (!text) return [];
-    const parsed = this.parseOutlookAssistNameEmailEntries(text);
-    if (parsed.some(entry => entry.email)) {
-        return parsed.map(entry => entry.email || entry.displayName).filter(Boolean);
-    }
-    return text.split(/[;,\n]+/).map(item => item.trim()).filter(Boolean);
-};
-
-MaintenanceApp.prototype.bulkRegisterOutlookAssistNameEmailGroup = function () {
-    const groupName = prompt('登録するグループ名を入力してください');
-    if (!groupName) return;
-    const pasted = prompt('Outlookからコピーした「名前 <メールアドレス>」を貼り付けてください。複数件まとめて貼り付けできます。');
-    if (!pasted) return;
-    const entries = this.parseOutlookAssistNameEmailEntries(pasted).filter(entry => entry.email);
-    if (!entries.length) {
-        alert('メールアドレスを読み取れませんでした。例: 山田 太郎 <taro@example.com>');
-        return;
-    }
-    const state = this.getOutlookAssistState();
-    const contacts = state.recipientContacts || [];
-    const group = String(groupName || '').trim();
-    entries.forEach(entry => {
-        const emailKey = MaintenanceApp.toHalfWidthLower(entry.email);
-        const existing = contacts.find(contact => MaintenanceApp.toHalfWidthLower(contact.email || '') === emailKey);
-        const nameParts = String(entry.displayName || '').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
-        const familyName = nameParts[0] || entry.displayName || entry.email;
-        const givenName = nameParts.slice(1).join(' ');
-        if (existing) {
-            existing.familyName = existing.familyName || familyName;
-            existing.givenName = existing.givenName || givenName;
-            const groups = Array.isArray(existing.groups)
-                ? existing.groups
-                : String(existing.group || '').split(/[;,、\n]+/).map(item => item.trim()).filter(Boolean);
-            if (!groups.includes(group) && groups.length < 7) groups.push(group);
-            existing.groups = groups;
-            existing.group = groups.join(', ');
-            existing.updatedAt = new Date().toISOString();
-            return;
-        }
-        contacts.push({
-            id: `contact-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-            familyName,
-            givenName,
-            email: entry.email,
-            groups: [group],
-            group,
-            note: '',
-            updatedAt: new Date().toISOString()
-        });
-    });
-    state.recipientContacts = contacts;
-    store.save();
-    alert(`${entries.length}件を「${group}」に登録しました。`);
-    if (typeof this.renderOutlookAssist === 'function') {
-        this.renderOutlookAssist();
-    }
-};
-
 const enhanceOutlookAssistBulkNameEmailImport = () => {
     const outlookApp = window.app || (typeof app !== 'undefined' ? app : null);
     if (!outlookApp?.bulkRegisterOutlookAssistNameEmailGroup) return;
@@ -3595,105 +3681,6 @@ new MutationObserver(enhanceOutlookAssistBulkNameEmailImport).observe(document.d
     childList: true,
     subtree: true
 });
-
-const OUTLOOK_ASSIST_DATE_FORMAT_KEY = 'outlookAssistDateFormat';
-const getOutlookAssistDateFormat = () => localStorage.getItem(OUTLOOK_ASSIST_DATE_FORMAT_KEY) || 'slash';
-const formatOutlookAssistDateByPreference = (month, day) => {
-    const m = Number(month);
-    const d = Number(day);
-    const format = getOutlookAssistDateFormat();
-    if (!m || !d) return `${month}/${day}`;
-    if (format === 'jp') return `${m}月${d}日`;
-    if (format === 'weekday') {
-        const now = new Date();
-        const date = new Date(now.getFullYear(), m - 1, d);
-        const weekdays = ['日', '月', '火', '水', '木', '金', '土'];
-        return `${m}/${d}(${weekdays[date.getDay()]})`;
-    }
-    return `${m}/${d}`;
-};
-const normalizeOutlookAssistPreferredDateText = value => String(value || '')
-    .replace(/\b(0?[1-9]|1[0-2])\/(0?[1-9]|[12]\d|3[01])(?:\([日月火水木金土]\))?\b/g, (_, month, day) => formatOutlookAssistDateByPreference(month, day))
-    .replace(/\b(0?[1-9]|1[0-2])月(0?[1-9]|[12]\d|3[01])日\b/g, (_, month, day) => formatOutlookAssistDateByPreference(month, day));
-
-const normalizeOutlookAssistPreferredDateNow = () => {
-    return;
-    document.querySelectorAll('input, textarea').forEach(field => {
-        const id = String(field.id || '');
-        const area = field.closest?.('[data-view="outlook-assist"], .outlook-assist, [class*="outlook"]');
-        if (!id.includes('outlook-assist') && !area) return;
-        const current = field.value;
-        const normalized = normalizeOutlookAssistPreferredDateText(current);
-        if (current !== normalized) field.value = normalized;
-    });
-    document.querySelectorAll('[class*="outlook"], [id*="outlook"]').forEach(element => {
-        if (element.children.length || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(element.tagName)) return;
-        const current = element.textContent;
-        const normalized = normalizeOutlookAssistPreferredDateText(current);
-        if (current !== normalized) element.textContent = normalized;
-    });
-};
-
-const getOutlookAssistRecipientDuplicateSummary = outlookApp => {
-    if (!outlookApp?.getCurrentOutlookAssistDraft || !outlookApp?.splitOutlookAssistRecipients) return [];
-    const draft = outlookApp.getCurrentOutlookAssistDraft();
-    const labels = { to: '宛先', cc: 'CC', bcc: 'BCC' };
-    const contacts = outlookApp.getOutlookAssistState?.().recipientContacts || [];
-    const contactByEmail = new Map(contacts.map(contact => [MaintenanceApp.toHalfWidthLower(contact.email || ''), contact]));
-    const bucket = new Map();
-    ['to', 'cc', 'bcc'].forEach(field => {
-        outlookApp.splitOutlookAssistRecipients(draft[field] || '').forEach(item => {
-            const key = MaintenanceApp.toHalfWidthLower(item);
-            if (!key) return;
-            const contact = contactByEmail.get(key);
-            const name = contact ? (contact.familyName || outlookApp.getOutlookAssistContactName(contact)) : item;
-            if (!bucket.has(key)) bucket.set(key, { name, fields: [] });
-            bucket.get(key).fields.push(labels[field]);
-        });
-    });
-    return [...bucket.values()].filter(item => new Set(item.fields).size > 1 || item.fields.length > 1);
-};
-
-const enhanceOutlookAssistDuplicateWarning = () => {
-    const outlookApp = window.app || (typeof app !== 'undefined' ? app : null);
-    if (!outlookApp) return;
-    const copyButton = [...document.querySelectorAll('button')].find(button => String(button.textContent || '').includes('全文コピー'));
-    const anchor = copyButton?.closest?.('[class*="outlook"]') || copyButton?.parentElement;
-    if (!anchor) return;
-    let panel = document.getElementById('outlook-assist-duplicate-detail');
-    const duplicates = getOutlookAssistRecipientDuplicateSummary(outlookApp);
-    if (!duplicates.length) {
-        panel?.remove();
-        return;
-    }
-    if (!panel) {
-        panel = document.createElement('div');
-        panel.id = 'outlook-assist-duplicate-detail';
-        anchor.insertAdjacentElement('afterend', panel);
-    }
-    panel.innerHTML = `<strong><i class="fa-solid fa-triangle-exclamation"></i> 宛先重複</strong>${duplicates.map(item => `<span>${item.name}: ${[...new Set(item.fields)].join(' / ')}</span>`).join('')}`;
-};
-
-const enhanceOutlookAssistDateFormatControl = () => {
-    const insertArea = [...document.querySelectorAll('button')].find(button => String(button.textContent || '').includes('本文を大きく'))?.parentElement;
-    if (!insertArea || insertArea.querySelector('.outlook-date-format-control')) return;
-    const control = document.createElement('label');
-    control.className = 'outlook-date-format-control';
-    control.innerHTML = `<i class="fa-solid fa-calendar-day"></i><select aria-label="日付形式">
-        <option value="slash">7/14</option>
-        <option value="jp">7月14日</option>
-        <option value="weekday">7/14(火)</option>
-    </select>`;
-    const select = control.querySelector('select');
-    select.value = getOutlookAssistDateFormat();
-    select.addEventListener('change', event => {
-        localStorage.setItem(OUTLOOK_ASSIST_DATE_FORMAT_KEY, event.target.value);
-        normalizeOutlookAssistPreferredDateNow();
-        const outlookApp = window.app || (typeof app !== 'undefined' ? app : null);
-        outlookApp?.renderOutlookAssistPreview?.();
-    });
-    insertArea.appendChild(control);
-};
 
 MaintenanceApp.prototype.openOutlookAssistBulkNameEmailImportDialog = function () {
     document.getElementById('outlook-bulk-name-email-modal')?.remove();
@@ -3913,37 +3900,6 @@ outlookAssistEnhancementStyle.textContent = `
 `;
 document.head.appendChild(outlookAssistEnhancementStyle);
 
-const runOutlookAssistEnhancements = () => {
-    return;
-    enhanceOutlookAssistDuplicateWarning();
-    enhanceOutlookAssistDateFormatControl();
-    enhanceOutlookAssistChecklistToggle();
-    enhanceOutlookAssistTemplateSearch();
-    normalizeOutlookAssistPreferredDateNow();
-};
-
-document.addEventListener('DOMContentLoaded', runOutlookAssistEnhancements);
-document.addEventListener('input', () => setTimeout(runOutlookAssistEnhancements, 0), true);
-document.addEventListener('click', event => {
-    if (event.target?.closest?.('button, input, textarea, select, a, label')) return;
-    setTimeout(runOutlookAssistEnhancements, 0);
-}, true);
-new MutationObserver(runOutlookAssistEnhancements).observe(document.documentElement, {
-    childList: true,
-    subtree: true
-});
-
-try {
-    if (navigator.clipboard?.writeText && !navigator.clipboard.writeText.outlookAssistPreferredDateNormalized) {
-        const previousWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
-        const preferredWriteText = text => previousWriteText(normalizeOutlookAssistPreferredDateText(text));
-        preferredWriteText.outlookAssistPreferredDateNormalized = true;
-        navigator.clipboard.writeText = preferredWriteText;
-    }
-} catch (error) {
-    // Clipboard methods may be read-only in some browser contexts.
-}
-
 const outlookAssistChecklistRecoveryStyle = document.createElement('style');
 outlookAssistChecklistRecoveryStyle.textContent = `
     .outlook-checklist-collapsed > *:not(.outlook-checklist-toggle) {
@@ -3968,25 +3924,7 @@ outlookAssistChecklistRecoveryStyle.textContent = `
 `;
 document.head.appendChild(outlookAssistChecklistRecoveryStyle);
 
-const recoverOutlookAssistChecklistLayout = () => {
-    return;
-    document.querySelectorAll('#outlook-bulk-name-email-modal:not(.is-open)').forEach(modal => modal.remove());
-    document.querySelectorAll('.outlook-checklist-toggle').forEach(button => button.remove());
-    document.querySelectorAll('.outlook-checklist-collapsed').forEach(element => {
-        element.classList.remove('outlook-checklist-collapsed');
-    });
-};
-
-document.addEventListener('DOMContentLoaded', recoverOutlookAssistChecklistLayout);
-new MutationObserver(recoverOutlookAssistChecklistLayout).observe(document.documentElement, {
-    childList: true,
-    subtree: true
-});
-
-var outlookAssistDateFormatSafeKey = 'outlookAssistDateFormat';
-var getOutlookAssistDateFormatSafe = function () {
-    return localStorage.getItem(outlookAssistDateFormatSafeKey) || 'slash';
-};
+const outlookAssistDateFormatSafeKey = 'outlookAssistDateFormat';
 var formatOutlookAssistDateSafe = function (month, day) {
     var m = Number(month);
     var d = Number(day);
@@ -4001,142 +3939,6 @@ var formatOutlookAssistDateSafe = function (month, day) {
     }
     return m + '/' + d;
 };
-var normalizeOutlookAssistDateSafeText = function (value) {
-    return String(value || '')
-        .replace(/\b(0?[1-9]|1[0-2])\/([12]\d|3[01]|0?[1-9])(?:\([日月火水木金土]\))*/g, function (_, month, day) {
-            return formatOutlookAssistDateSafe(month, day);
-        })
-        .replace(/\b(0?[1-9]|1[0-2])月([12]\d|3[01]|0?[1-9])日\b/g, function (_, month, day) {
-            return formatOutlookAssistDateSafe(month, day);
-        });
-};
-var normalizeOutlookAssistDateSafeFields = function () {
-    document.querySelectorAll('input, textarea').forEach(function (field) {
-        var id = String(field.id || '');
-        var area = field.closest?.('[data-view="outlook-assist"], .outlook-assist, [class*="outlook"]');
-        if (!id.includes('outlook-assist') && !area) return;
-        var current = field.value;
-        var normalized = normalizeOutlookAssistDateSafeText(current);
-        if (current !== normalized) field.value = normalized;
-    });
-    document.querySelectorAll('[class*="outlook"], [id*="outlook"]').forEach(function (element) {
-        if (element.children.length || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(element.tagName)) return;
-        var current = element.textContent;
-        var normalized = normalizeOutlookAssistDateSafeText(current);
-        if (current !== normalized) element.textContent = normalized;
-    });
-};
-var installOutlookAssistDateFormatControlSafe = function () {
-    if (document.getElementById('outlook-assist-date-format-safe')) return;
-    var anchor = [...document.querySelectorAll('button')].find(function (button) {
-        return String(button.textContent || '').includes('本文を大きく');
-    }) || [...document.querySelectorAll('button')].find(function (button) {
-        return String(button.textContent || '').includes('本文コピー');
-    });
-    var area = anchor?.parentElement;
-    if (!area) return;
-    var label = document.createElement('label');
-    label.id = 'outlook-assist-date-format-safe';
-    label.className = 'outlook-date-format-control';
-    label.innerHTML = '<i class="fa-solid fa-calendar-day"></i><span>日付形式</span><select aria-label="日付形式"><option value="slash">7/4</option><option value="jp">7月4日</option><option value="weekday">7/4(火)</option></select>';
-    var select = label.querySelector('select');
-    select.value = getOutlookAssistDateFormatSafe();
-    select.addEventListener('change', function (event) {
-        localStorage.setItem(outlookAssistDateFormatSafeKey, event.target.value);
-        normalizeOutlookAssistDateSafeFields();
-        var outlookApp = window.app || (typeof app !== 'undefined' ? app : null);
-        outlookApp?.renderOutlookAssistPreview?.();
-    });
-    area.appendChild(label);
-};
-var refreshOutlookAssistDateFeatureSafe = function () {
-    installOutlookAssistDateFormatControlSafe();
-    normalizeOutlookAssistDateSafeFields();
-};
-document.addEventListener('DOMContentLoaded', function () {
-    setTimeout(refreshOutlookAssistDateFeatureSafe, 0);
-});
-document.addEventListener('click', function (event) {
-    var text = String(event.target?.textContent || '');
-    if (text.includes('{日付}') || event.target?.closest?.('#outlook-assist-date-format-safe')) {
-        setTimeout(refreshOutlookAssistDateFeatureSafe, 0);
-    }
-}, true);
-if (MaintenanceApp?.prototype?.renderOutlookAssist && !MaintenanceApp.prototype.renderOutlookAssist.outlookDateSafeControl) {
-    var originalRenderOutlookAssistForDateSafe = MaintenanceApp.prototype.renderOutlookAssist;
-    var renderOutlookAssistWithDateSafe = function () {
-        var result = originalRenderOutlookAssistForDateSafe.apply(this, arguments);
-        setTimeout(refreshOutlookAssistDateFeatureSafe, 0);
-        return result;
-    };
-    renderOutlookAssistWithDateSafe.outlookDateSafeControl = true;
-    MaintenanceApp.prototype.renderOutlookAssist = renderOutlookAssistWithDateSafe;
-}
-if (MaintenanceApp?.prototype?.renderOutlookAssistPreview && !MaintenanceApp.prototype.renderOutlookAssistPreview.outlookDateSafeControl) {
-    var originalRenderOutlookAssistPreviewForDateSafe = MaintenanceApp.prototype.renderOutlookAssistPreview;
-    var renderOutlookAssistPreviewWithDateSafe = function () {
-        var result = originalRenderOutlookAssistPreviewForDateSafe.apply(this, arguments);
-        setTimeout(normalizeOutlookAssistDateSafeFields, 0);
-        return result;
-    };
-    renderOutlookAssistPreviewWithDateSafe.outlookDateSafeControl = true;
-    MaintenanceApp.prototype.renderOutlookAssistPreview = renderOutlookAssistPreviewWithDateSafe;
-}
-
-var getOutlookAssistTodayInsertTextSafe = function () {
-    var now = new Date();
-    return formatOutlookAssistDateSafe(now.getMonth() + 1, now.getDate());
-};
-
-var replaceOutlookAssistDateTokenAtSourceSafe = function (value) {
-    return String(value || '')
-        .replace(/\{日付\}/g, getOutlookAssistTodayInsertTextSafe())
-        .replace(/\{date\}/gi, getOutlookAssistTodayInsertTextSafe());
-};
-
-[
-    'replaceOutlookAssistTokens',
-    'applyOutlookAssistMergeValues',
-    'getOutlookAssistCopyText',
-    'getOutlookAssistPreviewText',
-    'buildOutlookAssistCopyText',
-    'buildOutlookAssistPreviewText'
-].forEach(function (methodName) {
-    var original = MaintenanceApp?.prototype?.[methodName];
-    if (typeof original !== 'function' || original.outlookDateSourceIntegrated) return;
-    var wrapped = function () {
-        var args = Array.from(arguments).map(function (arg) {
-            return typeof arg === 'string' ? replaceOutlookAssistDateTokenAtSourceSafe(arg) : arg;
-        });
-        var result = original.apply(this, args);
-        return typeof result === 'string'
-            ? normalizeOutlookAssistDateSafeText(replaceOutlookAssistDateTokenAtSourceSafe(result))
-            : result;
-    };
-    wrapped.outlookDateSourceIntegrated = true;
-    MaintenanceApp.prototype[methodName] = wrapped;
-});
-
-var integrateOutlookAssistDateTokenButtonsSafe = function () {
-    document.addEventListener('click', function (event) {
-        var button = event.target?.closest?.('button');
-        if (!button || String(button.textContent || '').trim() !== '{日付}') return;
-        setTimeout(function () {
-            var active = document.activeElement;
-            if (active && ['INPUT', 'TEXTAREA'].includes(active.tagName)) {
-                active.value = replaceOutlookAssistDateTokenAtSourceSafe(active.value);
-            }
-            var outlookApp = window.app || (typeof app !== 'undefined' ? app : null);
-            outlookApp?.renderOutlookAssistPreview?.();
-        }, 0);
-    }, true);
-};
-
-if (!window.outlookAssistDateTokenButtonsIntegrated) {
-    window.outlookAssistDateTokenButtonsIntegrated = true;
-    integrateOutlookAssistDateTokenButtonsSafe();
-}
-
 var getOutlookAssistDuplicateRecipientsSafe = function (outlookApp) {
     if (!outlookApp?.getCurrentOutlookAssistDraft || !outlookApp?.splitOutlookAssistRecipients) return [];
     var draft = outlookApp.getCurrentOutlookAssistDraft();
@@ -4237,8 +4039,7 @@ document.head.appendChild(outlookAssistDuplicateWarningSafeStyle);
 
 var OUTLOOK_ASSIST_DATE_FORMAT_BY_WORKER_KEY = 'outlookAssistDateFormatByWorker';
 var getOutlookAssistSelectedWorkerForDateSafe = function () {
-    var outlookApp = window.app || (typeof app !== 'undefined' ? app : null);
-    return outlookApp?.getOutlookAssistState?.().selectedWorker || '';
+    return store.activeData?.outlookAssist?.selectedWorker || '';
 };
 var getOutlookAssistDateFormatMapSafe = function () {
     try {
@@ -4254,11 +4055,12 @@ var saveOutlookAssistDateFormatForWorkerSafe = function (format) {
     localStorage.setItem(OUTLOOK_ASSIST_DATE_FORMAT_BY_WORKER_KEY, JSON.stringify(map));
     localStorage.setItem(outlookAssistDateFormatSafeKey, format);
 };
-getOutlookAssistDateFormatSafe = function () {
-    var worker = getOutlookAssistSelectedWorkerForDateSafe();
-    var map = getOutlookAssistDateFormatMapSafe();
-    return (worker && map[worker]) || localStorage.getItem(outlookAssistDateFormatSafeKey) || 'slash';
-};
+function getOutlookAssistDateFormatSafe() {
+    const worker = getOutlookAssistSelectedWorkerForDateSafe();
+    const map = getOutlookAssistDateFormatMapSafe();
+    try { return (worker && map[worker]) || localStorage.getItem(outlookAssistDateFormatSafeKey) || 'slash'; }
+    catch { return 'slash'; }
+}
 
 var openOutlookAssistBulkTextExpandSafe = function (sourceTextarea) {
     if (!sourceTextarea) return;
@@ -4340,15 +4142,16 @@ var installOutlookAssistInlineBulkPanelSafe = function () {
     `;
     area.insertAdjacentElement('afterend', panel);
     var renderPreview = function () {
-        var entries = outlookApp.parseOutlookAssistNameEmailEntries(panel.querySelector('#outlook-inline-bulk-text').value).filter(function (entry) {
-            return entry.email;
-        });
-        panel.querySelector('#outlook-inline-bulk-preview-list').innerHTML = entries.length
-            ? entries.map(function (entry) {
-                return '<div><b>' + outlookApp.escapeHtml(entry.displayName || entry.email) + '</b><span>' + outlookApp.escapeHtml(entry.email) + '</span></div>';
-            }).join('')
-            : 'メールアドレスを読み取れませんでした。';
-        return entries;
+        const entries = outlookApp.parseOutlookAssistNameEmailEntries(panel.querySelector('#outlook-inline-bulk-text').value);
+        const invalid = entries.filter(entry => !looksLikeOutlookEmail(entry.email));
+        const preview = panel.querySelector('#outlook-inline-bulk-preview-list');
+        const count = `読み取り ${entries.length}件　要確認 ${invalid.length}件`;
+        preview.innerHTML = entries.length ? `<strong>${count}</strong>` + entries.map(entry => {
+            const valid = looksLikeOutlookEmail(entry.email);
+            return `<div class="${valid ? '' : 'outlook-invalid-address'}"><b>${valid ? '' : '要確認　'}${outlookApp.escapeHtml(entry.displayName || entry.email)}</b><span>${outlookApp.escapeHtml(entry.email)}</span></div>`;
+        }).join('') : 'メールアドレスを読み取れませんでした。';
+        if (invalid.length) preview.insertAdjacentHTML('beforeend', '<p>要確認の行を修正してから登録してください。</p>');
+        return invalid.length ? [] : entries;
     };
     panel.querySelector('.outlook-inline-bulk-close').addEventListener('click', function () {
         panel.hidden = true;
@@ -4592,75 +4395,6 @@ outlookAssistInlineBulkPanelStyle.textContent = `
 `;
 document.head.appendChild(outlookAssistInlineBulkPanelStyle);
 
-if (!window.outlookAssistDateFormatSelectPerWorkerIntegrated) {
-    window.outlookAssistDateFormatSelectPerWorkerIntegrated = true;
-    document.addEventListener('change', function (event) {
-        var select = event.target?.closest?.('#outlook-assist-date-format-safe select');
-        if (!select) return;
-        saveOutlookAssistDateFormatForWorkerSafe(select.value);
-    }, true);
-}
-
-var showOutlookAssistCopyDoneSafe = function (label) {
-    var notice = document.getElementById('outlook-assist-copy-done-safe');
-    if (!notice) {
-        notice = document.createElement('div');
-        notice.id = 'outlook-assist-copy-done-safe';
-        document.body.appendChild(notice);
-    }
-    notice.textContent = label + 'をコピーしました';
-    notice.classList.add('is-visible');
-    clearTimeout(notice._hideTimer);
-    notice._hideTimer = setTimeout(function () {
-        notice.classList.remove('is-visible');
-    }, 1400);
-};
-
-document.addEventListener('click', function (event) {
-    var button = event.target?.closest?.('button');
-    if (!button) return;
-    var text = String(button.textContent || '').replace(/\s+/g, '');
-    var label = '';
-    if (text.includes('全文コピー')) label = '全文';
-    else if (text.includes('本文コピー')) label = '本文';
-    else if (text.includes('件名コピー')) label = '件名';
-    else if (text.includes('宛先コピー')) label = '宛先';
-    else if (text.includes('CCコピー')) label = 'CC';
-    else if (text.includes('BCCコピー')) label = 'BCC';
-    if (!label) return;
-    setTimeout(function () {
-        showOutlookAssistCopyDoneSafe(label);
-    }, 80);
-}, true);
-
-var outlookAssistCopyDoneSafeStyle = document.createElement('style');
-outlookAssistCopyDoneSafeStyle.textContent = `
-    #outlook-assist-copy-done-safe {
-        position: fixed;
-        right: 24px;
-        bottom: 24px;
-        z-index: 99999;
-        transform: translateY(12px);
-        opacity: 0;
-        pointer-events: none;
-        padding: 12px 16px;
-        border-radius: 999px;
-        background: #10b981;
-        color: #ffffff;
-        font-weight: 900;
-        box-shadow: 0 14px 32px rgba(16, 185, 129, 0.28);
-        transition: opacity 0.16s ease, transform 0.16s ease;
-    }
-    #outlook-assist-copy-done-safe.is-visible {
-        opacity: 1;
-        transform: translateY(0);
-    }
-    #outlook-assist-date-format-safe span {
-        font-weight: 900;
-        white-space: nowrap;
-    }
-`;
-document.head.appendChild(outlookAssistCopyDoneSafeStyle);
 
 document.addEventListener('keydown', function (event) {
     if (event.key !== 'Escape') return;
@@ -4675,186 +4409,4 @@ document.addEventListener('keydown', function (event) {
     }
 }, true);
 
-const normalizeOutlookAssistShortDateText = value => String(value || '').replace(/\b(0?[1-9]|1[0-2])\/(0?[1-9]|[12]\d|3[01])\b/g, (_, month, day) => {
-    return `${Number(month)}/${Number(day)}`;
-});
-
-const normalizeOutlookAssistShortDateFields = () => {
-    document.querySelectorAll('input[id^="outlook-assist-"], textarea[id^="outlook-assist-"]').forEach(field => {
-        const current = field.value;
-        const normalized = normalizeOutlookAssistShortDateText(current);
-        if (current !== normalized) field.value = normalized;
-    });
-};
-
-document.addEventListener('DOMContentLoaded', normalizeOutlookAssistShortDateFields);
-new MutationObserver(normalizeOutlookAssistShortDateFields).observe(document.documentElement, {
-    childList: true,
-    subtree: true
-});
-
-try {
-    if (navigator.clipboard?.writeText && !navigator.clipboard.writeText.outlookAssistShortDateNormalized) {
-        const originalOutlookAssistClipboardWriteText = navigator.clipboard.writeText.bind(navigator.clipboard);
-        const normalizedWriteText = text => originalOutlookAssistClipboardWriteText(normalizeOutlookAssistShortDateText(text));
-        normalizedWriteText.outlookAssistShortDateNormalized = true;
-        navigator.clipboard.writeText = normalizedWriteText;
-    }
-} catch (error) {
-    // Some browsers do not allow replacing clipboard methods.
-}
-
-const normalizeOutlookAssistShortDateFieldsNow = () => {
-    return;
-    const active = document.activeElement;
-    document.querySelectorAll('input, textarea').forEach(field => {
-        const id = String(field.id || '');
-        const area = field.closest?.('[data-view="outlook-assist"], .outlook-assist, [class*="outlook"]');
-        if (!id.includes('outlook-assist') && !area) return;
-        const current = field.value;
-        const normalized = normalizeOutlookAssistShortDateText(current);
-        if (current === normalized) return;
-        const start = field.selectionStart;
-        const end = field.selectionEnd;
-        field.value = normalized;
-        if (field === active && typeof start === 'number' && typeof end === 'number') {
-            const diff = current.length - normalized.length;
-            field.setSelectionRange(Math.max(0, start - diff), Math.max(0, end - diff));
-        }
-    });
-    document.querySelectorAll('[class*="outlook"], [id*="outlook"]').forEach(element => {
-        if (element.children.length || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(element.tagName)) return;
-        const current = element.textContent;
-        const normalized = normalizeOutlookAssistShortDateText(current);
-        if (current !== normalized) element.textContent = normalized;
-    });
-};
-
-document.addEventListener('click', () => setTimeout(normalizeOutlookAssistShortDateFieldsNow, 0), true);
-document.addEventListener('input', () => setTimeout(normalizeOutlookAssistShortDateFieldsNow, 0), true);
-document.addEventListener('keyup', () => setTimeout(normalizeOutlookAssistShortDateFieldsNow, 0), true);
-document.addEventListener('focusout', normalizeOutlookAssistShortDateFieldsNow, true);
-setInterval(normalizeOutlookAssistShortDateFieldsNow, 800);
-
-if (document.execCommand && !document.execCommand.outlookAssistShortDateNormalized) {
-    const originalOutlookAssistExecCommand = document.execCommand.bind(document);
-    const normalizedExecCommand = (command, showUi, value) => {
-        normalizeOutlookAssistShortDateFieldsNow();
-        return originalOutlookAssistExecCommand(command, showUi, value);
-    };
-    normalizedExecCommand.outlookAssistShortDateNormalized = true;
-    document.execCommand = normalizedExecCommand;
-}
-
-[
-    'getOutlookAssistTokenValue',
-    'resolveOutlookAssistToken',
-    'replaceOutlookAssistTokens',
-    'applyOutlookAssistMergeValues',
-    'getOutlookAssistCopyText',
-    'getOutlookAssistPreviewText'
-].forEach(methodName => {
-    const original = MaintenanceApp.prototype[methodName];
-    if (typeof original !== 'function' || original.outlookAssistShortDateNormalized) return;
-    const wrapped = function (...args) {
-        return normalizeOutlookAssistShortDateText(original.apply(this, args));
-    };
-    wrapped.outlookAssistShortDateNormalized = true;
-    MaintenanceApp.prototype[methodName] = wrapped;
-});
-
-const getOutlookAssistRecipientDedupeKey = (outlookApp, item) => {
-    const resolved = outlookApp?.resolveOutlookAssistRecipientItem
-        ? outlookApp.resolveOutlookAssistRecipientItem(item)
-        : String(item || '').trim();
-    const text = String(resolved || item || '').trim();
-    const email = text.match(/[^\s<>;,]+@[^\s<>;,]+/)?.[0] || '';
-    if (email) return `email:${MaintenanceApp.toHalfWidthLower(email)}`;
-    const name = MaintenanceApp.toHalfWidthLower(text);
-    return name ? `name:${name}` : '';
-};
-
-const dedupeOutlookAssistRecipientList = (outlookApp, value, seenKeys = new Set()) => {
-    const result = [];
-    const changedSource = String(value || '');
-    (outlookApp?.splitOutlookAssistRecipients?.(value) || []).forEach(item => {
-        const resolved = outlookApp.resolveOutlookAssistRecipientItem(item);
-        const key = getOutlookAssistRecipientDedupeKey(outlookApp, resolved || item);
-        if (!key || seenKeys.has(key)) return;
-        seenKeys.add(key);
-        result.push(resolved || item);
-    });
-    return {
-        value: result.join('; '),
-        changed: changedSource.trim() !== result.join('; ').trim()
-    };
-};
-
-const dedupeOutlookAssistCurrentDraftRecipients = (outlookApp, render = false) => {
-    if (!outlookApp?.getOutlookAssistState || !outlookApp?.getCurrentOutlookAssistDraft) return false;
-    const state = outlookApp.getOutlookAssistState();
-    const worker = state.selectedWorker || '';
-    if (!worker) return false;
-    const draft = outlookApp.getCurrentOutlookAssistDraft();
-    const seen = new Set();
-    const next = {};
-    const changedFields = [];
-    ['to', 'cc', 'bcc'].forEach(field => {
-        const normalized = dedupeOutlookAssistRecipientList(outlookApp, draft[field] || '', seen);
-        next[field] = normalized.value;
-        if (String(draft[field] || '').trim() !== normalized.value.trim()) changedFields.push(field);
-    });
-    if (!changedFields.length) return false;
-    const status = outlookApp.getOutlookAssistCopyStatus(worker);
-    changedFields.forEach(field => { status[field] = false; });
-    outlookApp.setCurrentOutlookAssistDraft({
-        ...draft,
-        ...next,
-        updatedAt: new Date().toISOString()
-    });
-    store.save();
-    if (render) {
-        outlookApp.renderOutlookAssist();
-    } else {
-        outlookApp.renderOutlookAssistPreview?.();
-        outlookApp.renderOutlookAssistCopyChecklist?.();
-        outlookApp.renderOutlookAssistAssistPanels?.();
-        outlookApp.renderOutlookAssistWorkers?.();
-    }
-    return true;
-};
-
-[
-    'copyOutlookAssistAll',
-    'copyOutlookAssistField'
-].forEach(methodName => {
-    const original = MaintenanceApp.prototype[methodName];
-    if (typeof original !== 'function' || original.outlookRecipientDedupeBeforeWrapped) return;
-    const wrapped = function (...args) {
-        dedupeOutlookAssistCurrentDraftRecipients(this, false);
-        return original.apply(this, args);
-    };
-    wrapped.outlookRecipientDedupeBeforeWrapped = true;
-    MaintenanceApp.prototype[methodName] = wrapped;
-});
-
-[
-    'saveOutlookAssistDraftFromForm',
-    'commitOutlookAssistRecipientField',
-    'applyOutlookAssistRecipientSet',
-    'addOutlookAssistRecipientContactToField',
-    'addOutlookAssistRecipientGroupToField',
-    'removeOutlookAssistRecipientChip'
-].forEach(methodName => {
-    const original = MaintenanceApp.prototype[methodName];
-    if (typeof original !== 'function' || original.outlookRecipientDedupeAfterWrapped) return;
-    const wrapped = function (...args) {
-        const result = original.apply(this, args);
-        const needsFullRender = ['commitOutlookAssistRecipientField', 'applyOutlookAssistRecipientSet', 'addOutlookAssistRecipientContactToField', 'addOutlookAssistRecipientGroupToField', 'removeOutlookAssistRecipientChip'].includes(methodName);
-        dedupeOutlookAssistCurrentDraftRecipients(this, needsFullRender);
-        return result;
-    };
-    wrapped.outlookRecipientDedupeAfterWrapped = true;
-    MaintenanceApp.prototype[methodName] = wrapped;
-});
 })();

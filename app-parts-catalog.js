@@ -803,7 +803,7 @@
         setTimeout(() => URL.revokeObjectURL(link.href), 1000);
     };
 
-    P.appendPartSupplierDetails = function (card, { contact, mismatch, issue }) {
+    P.appendPartSupplierDetails = function (card, { contact, mismatch, issue }, part) {
         if (mismatch) {
             node('p', card, issue + '。部品の編集画面で連絡先を選び直してください。').className = 'po-danger';
             return;
@@ -825,6 +825,15 @@
             }
             this.openPartSupplierDirectory({ selectedId: contact.id });
         };
+        if (part) {
+            const quote = node('button', details, '見積依頼メール');
+            quote.type = 'button';
+            quote.className = 'secondary-btn po-mail-action';
+            quote.onclick = event => {
+                event.stopPropagation();
+                this.openPartOutlookDraft({ part, contactId: contact.id, departmentId });
+            };
+        }
     };
 
     function fillSupplierSelect(select, contacts) {
@@ -1510,6 +1519,11 @@
                                 ? '（全窓口合計）' : '')
                             + (need ? ' ／ ' + (gap.incoming ? '追加必要 ' : '要発注 ') + quantity(gap.required)
                                 + (need.warning ? '（' + need.warning + '）' : '') : '')).className = need ? 'po-reorder-need' : 'po-vendor-stock';
+                const quote = action(item, '見積依頼メール', () => {
+                    if (current()) this.openPartOutlookDraft({ part, contactId: id, departmentId });
+                });
+                quote.classList.add('po-mail-action');
+                quote.setAttribute('aria-label', name + 'の見積依頼メール');
                     }
                     if (!orderQuery.trim() && (scope === 'reorder' || terms.length)) {
                         const orders = linked.querySelector('.po-vendor-orders');

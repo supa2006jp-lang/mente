@@ -858,6 +858,9 @@
         if (pending) {
             button(buttons, '入荷処理', () => open('receive'), 'primary-btn');
             button(buttons, '予定日変更', () => open('reschedule'));
+            button(buttons, '納期確認メール', () => app.openPartOutlookDraft({
+                departmentId, orders: [order]
+            }), 'secondary-btn po-mail-action');
         }
         if (canCorrect) button(buttons, '入荷訂正・取消', () => open('correct'));
         if (allowReassign) {
@@ -1609,7 +1612,188 @@
 
     // Preview first. Only the selected company's visible installments go in
     // the message. No buyer names, shelf numbers, stock levels or contact data.
-    function previewInquiry(company, rows, isCurrent, audience) {
+    // Recheck both the physical part and the original order. Never address a supplier
+    // using the current part's contact when the purchase was made elsewhere.
+    function partMailSource(app, { part, contactId, orders, rows, departmentId }) {
+        if (store.data.currentDepartmentId !== departmentId) throw Error('部署を確認して一覧を開き直してください。');
+        const data = store.activeData;
+        const directory = app.getPartSupplierIndex();
+        const stale = () => { throw Error('部品・注文・業者情報が変わりました。最新の一覧から選び直してください。'); };
+        if (part) {
+            const cards = MaintenanceStore.indexPartCards(data.partsMaster);
+            const key = cards.key(part.name, part.model);
+            const live = cards.exact.get(key);
+            if (!live || cards.duplicates.has(key) || store.isPartRetired(part.name, part.model) ||
+                live.stockCardId !== part.stockCardId || String(live.supplierContactId) !== String(contactId)) stale();
+            const linked = directory.link(live);
+            if (!linked.contact || linked.mismatch) stale();
+            const pending = store.getOpenPartOrders(live.name, live.model);
+            const gap = MaintenanceStore.partReorderGap(live, pending);
+            return {
+                part: live, company: linked.contact.name, contacts: [linked.contact],
+                suggested: linked.issue === '担当者要確認' ? null : linked.contact,
+                quantity: gap?.required > 0 ? gap.required : 1
+            };
+        }
+        const originals = orders || [...new Map(rows.map(({ entry }) => [entry.order.id, entry.order])).values()];
+        const byId = new Map((data.partOrders || []).map(o => [o.id, o]));
+        const target = orderActionTarget();
+        const pending = originals.map(order => {
+            const live = byId.get(order.id);
+            if (!live || !target(live) || JSON.stringify(live) !== JSON.stringify(order) ||
+                !MaintenanceStore.partDeliveryPlan(live).length) stale();
+            return live;
+        });
+        const groups = app.getPartOrderCompanies(pending);
+        if (!pending.length || groups.some(g => !g.canConfirm || g.key !== groups[0].key)) {
+            throw Error('発注時の仕入先を特定できません。業者一覧と注文の紐付けを確認してください。');
+        }
+        const contacts = (data.partSuppliers || []).filter(c => directory.valid(c) && directory.resolve(c.name) === groups[0].key);
+        const matches = contacts.filter(c => pending.every(o => o.supplierContactId
+            ? String(o.supplierContactId) === String(c.id)
+            : o.email ? o.email.toLowerCase() === c.email?.toLowerCase() : o.contact && o.contact === c.contact));
+        const suggested = matches.length === 1 ? matches[0] : null;
+        const changed = suggested && pending.some(o => (o.email && o.email !== suggested.email) || (o.contact && o.contact !== suggested.contact));
+        const deliveries = rows
+            ? rows.map(({ entry, dueDate, quantity }) => {
+                const order = byId.get(entry.order.id);
+                if (!MaintenanceStore.partDeliveryPlan(order).some(item =>
+                    item.dueDate === dueDate && item.quantity === quantity)) stale();
+                return { order, dueDate, quantity };
+            })
+            : pending.flatMap(order => MaintenanceStore.partDeliveryPlan(order).map(item => ({ ...item, order })));
+        return { company: groups[0].label, contacts, suggested: changed ? null : suggested, pending, deliveries };
+    }
+
+    function partMailMessage(source, contact, worker, quantity, dueDate) {
+        const quote = !!source.part;
+        const name = quote ? partLabel(source.part) : partLabel(source.pending[0]);
+        const extra = !quote && source.pending.length > 1 ? ` ほか${source.pending.length - 1}件` : '';
+        const reference = !quote && source.pending.length === 1 ? systemNumberLabel(source.pending[0]) : '';
+        const subject = [quote ? '【見積依頼】' : '【納期確認】', name + extra, reference].filter(Boolean).join(' ');
+        const person = String(contact?.contact || '').trim().replace(/様$/, '') || 'ご担当者';
+        const lines = quote
+            ? ['・' + name, '　数量　' + amount(quantity, source.part.unit || '個'), '　希望納期　' + displayDate(dueDate)]
+            : source.deliveries.flatMap(({ order, dueDate, quantity }) => [
+                '・' + partLabel(order) + '　未入荷 ' + amount(quantity, order.unit),
+                '　入荷予定　' + displayDate(dueDate) + '　発注日　' + displayDate(order.date),
+                '　' + (systemNumberLabel(order) || '当方管理番号 ' + orderNumber(order))
+            ]);
+        const body = [
+            source.company, person + '様', '', 'いつもお世話になっております。',
+            quote ? '下記部品のお見積りと納入可能日をお知らせいただけますでしょうか。'
+                : '下記の未入荷分について、現在の納入予定日をお知らせいただけますでしょうか。',
+            '', ...lines, '', 'お手数をおかけしますが、よろしくお願いいたします。'
+        ];
+        if (worker) body.push('', worker);
+        return { to: String(contact?.email || '').trim(), subject, body: body.join('\n') };
+    }
+
+    P.openPartOutlookDraft = async function (request) {
+        if (document.getElementById('part-outlook-draft')) return;
+        const dialog = element(document.body, 'dialog', null, 'part-catalog-dialog po-mail-dialog');
+        dialog.id = 'part-outlook-draft';
+        dialog.setAttribute('aria-labelledby', 'part-outlook-title');
+        const quote = !!request.part;
+        const head = element(dialog, 'header');
+        element(head, 'h2', quote ? '見積依頼の下書き' : '納期確認の下書き').id = 'part-outlook-title';
+        const close = button(head, '閉じる', () => dialog.close());
+        const status = element(dialog, 'p', '宛先と社員を確認しています。', 'po-mail-feedback');
+        status.setAttribute('role', 'status');
+        dialog.addEventListener('close', () => dialog.remove(), { once: true });
+        dialog.showModal();
+        let busy = false;
+        dialog.oncancel = e => { if (busy) e.preventDefault(); };
+        const warn = error => {
+            status.classList.add('po-danger');
+            status.textContent = error.message || '下書きの作成に失敗しました。';
+        };
+        try {
+            await window.maintenanceLazyFeatures?.loadNotebook();
+            if (!dialog.open) return;
+            const source = partMailSource(this, request);
+            const snapshot = this.partInventorySnapshot();
+            const current = () => dialog.open && store.data.currentDepartmentId === request.departmentId &&
+                snapshot === this.partInventorySnapshot();
+            const form = element(dialog, 'form');
+            const fields = element(form, 'div', null, 'po-mail-fields');
+            const person = element(element(fields, 'label', '下書きを追加する社員'), 'select');
+            person.name = 'worker';
+            const workers = this.getOutlookAssistSelectableWorkers();
+            for (const worker of workers) person.add(new Option(worker, worker));
+            const buyers = new Set(source.pending?.map(order => order.orderedBy));
+            const previous = this.getOutlookAssistState().selectedWorker;
+            const buyer = buyers.size === 1 && source.pending[0].orderedBy;
+            person.value = [buyer, previous, ...workers].find(name => workers.includes(name));
+            const address = element(element(fields, 'label', '仕入先の担当者'), 'select');
+            address.name = 'address';
+            address.required = true;
+            address.add(new Option('担当者を選択してください', ''));
+            source.contacts.forEach((c, i) => address.add(new Option([c.name, c.contact || '代表窓口', c.email || 'メール未登録'].join(' ／ '), String(i))));
+            address.add(new Option('宛先を空欄にして後で入力', 'manual'));
+            if (source.suggested) address.value = String(source.contacts.indexOf(source.suggested));
+            let quantity, dueDate;
+            if (quote) {
+                quantity = element(element(fields, 'label', '見積数量（' + (source.part.unit || '個') + '）'), 'input');
+                Object.assign(quantity, { name:'quantity', type:'number', min:'1', step:'1', required:true, value:String(source.quantity) });
+                dueDate = element(element(fields, 'label', '希望納期（任意）'), 'input');
+                Object.assign(dueDate, { type:'date', name:'dueDate' });
+            }
+            const recipient = element(form, 'p', '', 'po-mail-target');
+            const subject = element(form, 'strong', '', 'po-mail-subject');
+            const preview = element(form, 'textarea');
+            preview.readOnly = true;
+            preview.setAttribute('aria-label', 'メール本文のプレビュー');
+            const bar = element(form, 'div', null, 'part-supplier-actions');
+            const submit = element(bar, 'button', 'Outlook入力補助に追加', 'primary-btn');
+            submit.type = 'submit';
+            const refresh = () => {
+                const contact = source.contacts[address.value];
+                const signer = this.getOutlookAssistCoreWorkers().includes(person.value) ? person.value : '';
+                const message = partMailMessage(source, contact, signer, quantity?.valueAsNumber || 0, dueDate?.value || '');
+                const emails = this.splitOutlookAssistRecipients(message.to);
+                const valid = !message.to || (emails.length === 1 && !this.getOutlookAssistRecipientPlan({to: message.to}).invalid.length);
+                address.setCustomValidity(valid ? '' : 'メールアドレスを確認し、宛先を空欄にして後で入力を選んでください。');
+                recipient.textContent = '宛先　' + (message.to || '未入力');
+                subject.textContent = '件名　' + message.subject;
+                preview.value = message.body;
+                status.classList.toggle('po-danger', !address.value || !message.to || !valid);
+                status.textContent = !address.value ? '発注時と現在の担当者が異なるか、担当者が未確定です。宛先を選んでください。'
+                    : !valid ? 'メールアドレスを確認してください。空欄にして後から入力できます。'
+                    : !message.to ? '宛先は下書きの作成後に入力してください。自動送信はしません。'
+                    : '新しいページに追加します。メール送信や発注・在庫の変更は行いません。';
+                return message;
+            };
+            form.oninput = refresh;
+            form.onchange = refresh;
+            refresh();
+            form.onsubmit = async event => {
+                event.preventDefault();
+                if (busy) return;
+                const message = refresh();
+                if (!form.reportValidity() || (quantity && !Number.isSafeInteger(quantity.valueAsNumber))) return;
+                busy = close.disabled = submit.disabled = true;
+                fields.inert = true;
+                try {
+                    await this.addPartOutlookDraft(person.value, message, current);
+                } catch (error) {
+                    busy = close.disabled = submit.disabled = fields.inert = false;
+                    return warn(error);
+                }
+                dialog.close();
+                for (const id of ['po-inquiry', 'part-orderers', 'part-supplier-directory']) {
+                    const origin = document.getElementById(id);
+                    if (origin?.open) origin.close();
+                }
+                if (document.getElementById('modal-container')?.dataset.modalType === 'low-stock-parts' &&
+                    !document.getElementById('modal-overlay')?.classList.contains('hidden')) this.closeModal();
+                this.switchView('outlookAssist', { force: true });
+                this.showToast(person.value + ' の下書きに追加しました。' + (message.to ? '' : '宛先を入力してください。'), 'success');
+            };
+        } catch (error) { warn(error); }
+    };
+
+    function previewInquiry(app, company, rows, isCurrent, audience) {
         if (document.getElementById('po-inquiry')) return;
         const dialog = element(document.body, 'dialog', null, 'part-catalog-dialog');
         dialog.id = 'po-inquiry';
@@ -1643,6 +1827,10 @@
                 content.focus(); content.select();
             } finally { copy.disabled = false; }
         }, 'primary-btn');
+        button(bar, 'Outlook入力補助で開く', () => {
+            if (!isCurrent()) return dialog.close();
+            app.openPartOutlookDraft({ rows, departmentId: store.data.currentDepartmentId });
+        }, 'secondary-btn po-mail-action');
         dialog.onclose = () => dialog.remove();
         dialog.showModal();
     }
@@ -1766,7 +1954,7 @@
         });
         const inquiry = button(bar, '納期確認文', () => {
             if (!inquiry.disabled && !inquiry.hidden && current()) {
-                previewInquiry(groups.label(selectedName()), results, current, audience);
+                previewInquiry(app, groups.label(selectedName()), results, current, audience);
             }
         });
         inquiry.title = '登録済みの仕入先を1社選んで、表示中の未入荷分の確認文を作成';
@@ -3110,6 +3298,9 @@
                         button(buttons, '入荷処理', () => this.openPartOrderDialog(part, 'receive', order, departmentId, filter, target), 'primary-btn');
                         button(buttons, '予定日変更', () => this.openPartOrderDialog(part, 'reschedule', order, departmentId, filter, target));
                         button(buttons, '残数取消', () => this.openPartOrderDialog(part, 'cancel', order, departmentId, filter));
+                        button(buttons, '納期確認メール', () => this.openPartOutlookDraft({
+                            departmentId, orders: [order]
+                        }), 'secondary-btn po-mail-action');
                     }
                     if (filter === 'today') continue;
                     if (row.orders.length && row.orders.some(o => {
@@ -3121,6 +3312,12 @@
                         if (snapshot !== this.partInventorySnapshot()) return refreshList('在庫・注文・仕入先が変わりました。最新の一覧で選び直してください。', true);
                         this.openPartOrderDialog(part, 'place', null, departmentId, filter);
                     }, row.orders.length ? 'secondary-btn po-place-more' : 'secondary-btn po-place-first');
+                    const quoteContact = suppliers.link(part).contact;
+                    if (quoteContact && (!row.orders.length || row.orders.some(o => sameDestination(o, quoteContact)))) {
+                        button(state, '見積依頼メール', () => this.openPartOutlookDraft({
+                            part, contactId: quoteContact.id, departmentId
+                        }), 'secondary-btn po-mail-action');
+                    }
                 }
             }
             if (closed.length) {

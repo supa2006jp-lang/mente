@@ -4333,3 +4333,104 @@ button.rate-open, #cost-labor-rate-box button.rate-open {
 .five-s-reissue .primary-btn:disabled { color:#485970; background:#e1e6ec; border-color:#adb9c8; box-shadow:none; cursor:not-allowed; }
 .five-s-reissue small { flex-basis:100%; font-weight:700; }
 .five-s-reissue small:empty { display:none; }
+
+/* Outlook personal drafts. Keep the preview and actions readable at high zoom. */
+.outlook-import-preview {
+    box-sizing: border-box;
+    width: min(38rem, 94vw);
+    max-height: 90dvh;
+    margin: auto;
+    padding: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border: 1px solid #94b6da;
+    border-radius: 1rem;
+    background: var(--surface);
+    color: var(--text-main);
+    box-shadow: 0 16px 45px #13294336;
+}
+.outlook-import-preview::backdrop { background: rgb(15 32 55 / 48%); }
+.outlook-import-preview form { padding: 1.05rem 1.25rem 0; line-height: 1.6; overflow-wrap: anywhere; }
+.outlook-import-preview h3 { color: #154675; font-size: 1.12rem; }
+.outlook-import-preview p { margin: .7rem 0; }
+.outlook-import-preview ol {
+    max-height: 32dvh;
+    padding: 0 .85rem 0 2.25rem;
+    margin: .5rem 0;
+    overflow: auto;
+    background: #eef6ff;
+    color: #153f67;
+    border: 1px solid #b5d2ef;
+    border-radius: .65rem;
+}
+.outlook-import-preview li { padding: .45rem 0; font-weight: 750; }
+.outlook-import-preview li + li { border-top: 1px solid #bed3e9; }
+.outlook-import-preview small { display: block; color: #334b66; font-weight: 500; }
+.outlook-import-preview label { display:flex; align-items: baseline; gap: .42rem; font-size: .88rem; }
+.outlook-import-preview label input { width: 1rem; height: 1rem; flex-shrink: 0; align-self: center; }
+.outlook-import-caution, #outlook-insert-feedback.missing, #outlook-inline-bulk-preview-list .outlook-invalid-address {
+    background: #fff1df;
+    border-left: .26rem solid #db691b;
+    padding: .5rem .7rem;
+    color: #893407;
+    font-weight: 700;
+}
+.outlook-import-actions {
+    position: sticky; bottom: 0;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: .45rem;
+    margin-top: .9rem;
+    padding: .75rem 0;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+}
+.outlook-import-actions button { min-width: 0; padding-inline: .7rem; font-size: .84rem; }
+.outlook-import-actions button[value="replace"] { color: #a23417; border-color: #de947f; }
+.outlook-personal-io-options .outlook-export-scope { background: #e0efff; border-color: #b1cff0; color: #164373; }
+#outlook-export-scope { font: inherit; color: inherit; min-width: 0; background: transparent; border: 0; }
+#outlook-assist-main .outlook-recipient-check[hidden], #outlook-assist-main [hidden]#outlook-insert-feedback { display: none; }
+#outlook-assist-main .outlook-copy-btn.is-copied { color: #005445 !important; background: #d7f8ee !important; border-color: #39a589 !important; box-shadow: none; }
+#outlook-assist-main .outlook-recipient-chip.invalid { border-color: #d95d49 !important; color: #8c2417 !important; background: #fff2ed !important; }
+#outlook-assist-machine[aria-invalid="true"] { background: #fff5dc; border: 2px solid #cb5919; }
+#outlook-insert-feedback {
+    background: #e2f6ec; color: #075f4b; font-size: .81rem;
+    padding: .3rem .7rem; overflow-wrap: anywhere;
+}
+#outlook-copy-preview-text { overflow-wrap: anywhere; }
+#outlook-copy-preview-text mark { background: #ffe098; color: #7a3204; font-weight: bold; }
+#outlook-recipient-check span { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 540px) {
+    .outlook-import-preview form { padding-inline: .8rem; }
+    .outlook-import-actions button { flex: 1 1 auto; }
+    .outlook-import-actions .primary-btn { flex-basis: 100%; }
+}
+#view-outlookAssist .outlook-assist-shell { height: auto; flex: none; grid-auto-rows: max-content; align-items: start; }
+#outlook-assist-main { align-items: start; }
+#view-outlookAssist .outlook-assist-people { max-height: max(18rem, calc(100dvh - 10rem)); }
+#outlook-assist-main .outlook-compose-top { flex-wrap: wrap; gap: .4rem; justify-content: flex-start; }
+#outlook-assist-main .outlook-compose-actions { display: contents; }
+#outlook-assist-main .outlook-compose-title-area { max-width: 100%; flex: 0 1 auto; }
+#outlook-assist-main .outlook-compose-worker-name {
+    max-width: 100%; min-width: 0; overflow-wrap: anywhere; font-size: .98rem; color: #963908;
+    border-color: #ed934d; padding-inline: .68rem; box-shadow: none;
+}
+#outlook-assist-main .outlook-draft-page-switcher { min-width: 0; max-width: 100%; flex: 1 1 min(100%, 29rem); }
+#outlook-assist-main .outlook-page-color-presets { box-sizing: border-box; max-width: 100%; min-width: 0; flex-wrap: wrap; border-radius: 1rem; }
+#outlook-assist-main .outlook-compose-top .outlook-copy-btn { margin-left: auto; }
+#outlook-assist-main .outlook-recipient-chip { max-width: min(13rem,100%); }
+#outlook-assist-main .outlook-recipient-entry { min-width: 0; }
+#outlook-assist-main .outlook-template-panel { min-width: 0; }
+#outlook-assist-main .outlook-template-filter { flex-wrap: wrap; }
+#outlook-assist-main .outlook-template-filter > * { min-width: 0; max-width: 100%; }
+#outlook-assist-main .outlook-date-format-control { display: inline-flex; padding-inline: .55rem; }
+#outlook-assist-main .outlook-copy-btn:not(.is-copied) { background: #04765e !important; border-color: #026e56 !important; }
+#outlook-assist-main .outlook-copy-btn:focus-visible, .outlook-import-preview :focus-visible { outline: 3px solid #155bbd; outline-offset: 2px; }
+@media(max-width:1100px) {
+    #view-outlookAssist .outlook-assist-people { min-height: 12rem; max-height: 14rem; overflow: hidden; }
+    #view-outlookAssist .outlook-assist-shell, #outlook-assist-main { grid-template-columns: minmax(0,1fr); }
+    #view-outlookAssist .outlook-assist-worker-list { display: flex; max-width: 100%; min-height: 5.5rem; overflow: auto; }
+    #view-outlookAssist .outlook-assist-worker { min-width: 0; flex: 0 0 min(13.5rem,80%); }
+    #outlook-assist-main .outlook-personal-io-options { margin: 0; padding-inline: .6rem; }
+}
