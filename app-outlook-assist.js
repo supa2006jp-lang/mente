@@ -335,6 +335,8 @@
         if (!data.outlookAssist.recipientGroupColors || typeof data.outlookAssist.recipientGroupColors !== 'object') data.outlookAssist.recipientGroupColors = {};
         if (!data.outlookAssist.insertHistoryByWorker || typeof data.outlookAssist.insertHistoryByWorker !== 'object' ||
             Array.isArray(data.outlookAssist.insertHistoryByWorker)) data.outlookAssist.insertHistoryByWorker = {};
+        if (!data.outlookAssist.dateFormatByWorker || typeof data.outlookAssist.dateFormatByWorker !== 'object' ||
+            Array.isArray(data.outlookAssist.dateFormatByWorker)) data.outlookAssist.dateFormatByWorker = {};
         // Legacy history has no reliable author. Leave it intact but never suggest it to another person.
         if (!Array.isArray(data.outlookAssist.subjectPresets)) data.outlookAssist.subjectPresets = [...DEFAULT_SUBJECT_PRESETS];
         if (!Array.isArray(data.outlookAssist.quickPhrases)) {
@@ -394,9 +396,36 @@
     const EXTRA_INSERTS = INSERTS.slice(1);
     const INSERT_KEYS = INSERTS.flatMap(slot => [slot.value, slot.label]);
     const insertName = (draft, slot) => String(draft[slot.label] || '').trim() || slot.fallback;
-    const insertUsed = (draft, slot, fields = MAIL_FIELDS) => fields.some(k => String(draft[k] || '').includes(slot.token));
+    // Only normalize the placeholder, never a model number, address or the rest of the mail.
+    const insertPattern = /[{｛][ \t　]*差し込み[^{}｛｝\r\n]*[}｝]/gu;
+    function normalizeInsertToken(token) {
+        const match = token.match(/^[{｛][ \t　]*差し込み[ \t　]*([1-5１-５])[ \t　]*[}｝]$/u);
+        return match ? '{差し込み' + match[1].normalize('NFKC') + '}' : token;
+    }
+    function normalizedInserts(value) {
+        return String(value || '').replace(insertPattern, normalizeInsertToken);
+    }
+    const insertUsed = (draft, slot, fields = MAIL_FIELDS) =>
+        fields.some(k => normalizedInserts(draft[k]).includes(slot.token));
     const changedInsert = (a, b, field) => INSERTS.some(slot =>
-        a[slot.value] !== b[slot.value] && (!field || String(b[field] || '').includes(slot.token)));
+        a[slot.value] !== b[slot.value] && (!field || normalizedInserts(b[field]).includes(slot.token)));
+    function unknownOutlookInsert(draft, fields) {
+        for (const field of fields) {
+            const text = field === 'body' ? originalLines(draft) : String(draft[field] || '');
+            for (const [token] of text.matchAll(insertPattern)) {
+                if (INSERTS.some(slot => slot.token === normalizeInsertToken(token))) continue;
+                const label = field === 'body' ? '本文' : field === 'subject' ? TXT.subject : recipientFieldName(field);
+                return { field, message: label + 'の「' + token.slice(0, 40) + '」を確認してください。差し込みは1〜5が使えます。' };
+            }
+        }
+        return null;
+    }
+    function attachmentNotice(text) {
+        // Ignore just the explicit negative phrase so a second, positive mention still prompts.
+        const rest = String(text || '').replace(/[ \t　]+/g, '').replace(
+            /(?:(?:写真|別紙)を)?(?:添付(?:ファイル|資料|書類|写真|物)?|別紙|写真)(?:の添付)?[はがも：:]?(?:なし|無し|不要|無い|ないです|ありません|ございません|しません|していません|しない(?:で|予定)?|(?:する|の)?必要(?:は|も|が)?(?:ありません|ございません|ない))/gu, '');
+        return [...new Set(rest.match(/添付|別紙|写真/gu) || [])];
+    }
     function extraInsertFields(draft, includeValues = true) {
         const extra = {};
         for (const slot of EXTRA_INSERTS) {
@@ -419,12 +448,14 @@
         // Ignore words that look like headers inside an Outlook display name.
         // Preserve code-unit offsets so the addresses come from the untouched paste.
         const labelsOnly = text.replace(/"(?:\\.|[^"\\\r\n])*"|<[^<>\r\n]*>|＜[^＜＞\r\n]*＞/g, part => '_'.repeat(part.length));
-        const label = /(?:^|[\s;,，；、])([ＴT][ＯO]|[ＢB]?[ＣC][ＣC]|宛先|送信先|非表示の宛先|送信者|差出人|件名|送信日時|日時|本文|from|subject|sent|date|reply-to)(?:[ \t　]*[:：]|[ 　]*\t+)/giu;
+        // Accept bare headings at the start of a line/list item. A private label is also
+        // recognized after a space on the same line, before an address can become a display name.
+        const label = /(?:^|[\s;,，；、])([ＴT][ＯO]|[ＢB]?[ＣC][ＣC]|宛先|送信先|非表示の宛先|送信者|差出人|件名|送信日時|日時|本文|from|subject|sent|date|reply-to)(?:[ \t　]*[:：]|[ 　]*\t+)|(?:^|[\s;,，；、])([ＢB][ＣC][ＣC]|非表示の宛先)(?=\s|$)|(?:^|[\r\n;,，；、])[ \t　]*([ＴT][ＯO]|[ＣC][ＣC]|宛先|送信先)(?=\s)/giu;
         const add = part => {
             if (part.trim()) sections[field].push(part.trim());
         };
         for (const match of labelsOnly.matchAll(label)) {
-            const name = match[1].normalize('NFKC').toLowerCase();
+            const name = (match[1] || match[2] || match[3]).normalize('NFKC').toLowerCase();
             const key = name === '宛先' || name === '送信先' ? 'to' : name === '非表示の宛先' ? 'bcc' : name;
             if (!RECIPIENT_FIELDS.includes(key)) return { invalid: true };
             add(text.slice(last, match.index));
@@ -449,17 +480,30 @@
         return JSON.stringify([store.data.currentDepartmentId, worker, page.pageId]);
     }
 
+    // Only field names belong in persistent copy state. Deleted addresses stay in this tab's undo history.
+    function markedRecipients(status, key) {
+        return Array.isArray(status?.[key]) ? RECIPIENT_FIELDS.filter(k => status[key].includes(k)) : [];
+    }
+    function markRecipientField(status, key, field, on) {
+        const items = new Set(markedRecipients(status, key));
+        if (on) items.add(field); else items.delete(field);
+        if (items.size) status[key] = [...items]; else delete status[key];
+    }
     function normalizeCopyStatus(value) {
         const status = Object.fromEntries(MAIL_FIELDS.map(field => [field, value?.[field] === true]));
         if (value?.dates && typeof value.dates === 'object') {
             status.dates = Object.fromEntries(MAIL_FIELDS.filter(field => typeof value.dates[field] === 'string')
                 .map(field => [field, value.dates[field]]));
         }
+        for (const key of ['editedRecipients', 'removedRecipients']) {
+            const items = markedRecipients(value, key);
+            if (items.length) status[key] = items;
+        }
         return status;
     }
 
     function hasOutlookInsert(value) {
-        return /\{差し込み[1-5]\}/u.test(value || '');
+        return /\{差し込み[1-5]\}/u.test(normalizedInserts(value));
     }
     const dateVariable = /\{(?:日付|date)\}/i;
     function copyDateKey() {
@@ -533,7 +577,7 @@
         if (paragraph.length <= limit) return paragraph;
         // A URL, mail address, model number or variable stays intact even when it exceeds the line width.
         // Keep a measured value (including a space before the unit) together.
-        const atoms = paragraph.match(/(?:https?|ftp):\/\/[^\s<>"「」、。]+|www\.[^\s<>"「」、。]+|\{(?:差し込み[1-5]|日付|date)\}|[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[^\s<>"「」、。]+|[0-9０-９]+(?:[,，.．][0-9０-９]+)*[ \t　]*(?:セット|ケース|パック|ロット|時間|個|本|台|箱|枚|袋|組|点|件|式|缶|巻|束|箇所|ヶ所|人|日|分|円|％|%|℃|㎏|㎜|㎝|㎡|㎥|(?:pcs?|kg|mg|mm|cm|km|ml|[glmt])\b|ｋｇ|ｍｍ|ｇ)(?![-_.:/+#%~][a-z0-9])|[a-z0-9]+(?:[-_.:/+#%~][a-z0-9]+)*|[０-９]+|./giu) || [];
+        const atoms = paragraph.match(/(?:https?|ftp):\/\/[^\s<>"「」、。]+|www\.[^\s<>"「」、。]+|[{｛][ \t　]*差し込み[^{}｛｝\r\n]*[}｝]|\{(?:日付|date)\}|[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[^\s<>"「」、。]+|[0-9０-９]+(?:[,，.．][0-9０-９]+)*[ \t　]*(?:セット|ケース|パック|ロット|時間|個|本|台|箱|枚|袋|組|点|件|式|缶|巻|束|箇所|ヶ所|人|日|分|円|％|%|℃|㎏|㎜|㎝|㎡|㎥|(?:pcs?|kg|mg|mm|cm|km|ml|[glmt])\b|ｋｇ|ｍｍ|ｇ)(?![-_.:/+#%~][a-z0-9])|[a-z0-9]+(?:[-_.:/+#%~][a-z0-9]+)*|[０-９]+|./giu) || [];
         const chunks = [];
         let opening = '';
         for (const part of atoms) {
@@ -748,12 +792,32 @@
             return options.map(item => `<option value="${this.escapeHtml(item.id)}" ${item.id === selected ? 'selected' : ''}>${this.escapeHtml(item.label)}</option>`).join('');
         },
 
-        recordOutlookAssistInsertHistory(value, worker = this.getOutlookAssistState().selectedWorker) {
-            const text = String(value || '').trim();
-            if (!text || !worker) return;
-            const state = this.getOutlookAssistState();
-            const history = state.insertHistoryByWorker[worker];
-            state.insertHistoryByWorker[worker] = [text, ...(Array.isArray(history) ? history : []).filter(item => item !== text)].slice(0, 12);
+        outlookHistoryEntries(worker = this.getOutlookAssistState().selectedWorker) {
+            const history = this.getOutlookAssistState().insertHistoryByWorker[worker];
+            if (!Array.isArray(history)) return [];
+            // The old list had no field name. Offer it under the default label of field 1 only.
+            return history.map(row => typeof row === 'string' ? { n:1, label:TXT.machine, value:row } : row)
+                .filter(row => Number.isInteger(row?.n) && INSERTS[row.n - 1] && typeof row.label === 'string' &&
+                    typeof row.value === 'string' && row.value.trim());
+        },
+
+        recordOutlookAssistInsertHistory(draft, worker = this.getOutlookAssistState().selectedWorker) {
+            if (!worker) return;
+            const fresh = INSERTS.map(slot => ({
+                n:slot.n, label:insertName(draft, slot), value:String(draft[slot.value] || '').trim()
+            })).filter(row => row.value);
+            if (!fresh.length) return;
+            const recent = [], buckets = new Map();
+            for (const row of [...fresh, ...this.outlookHistoryEntries(worker)]) {
+                const key = row.n + '/' + row.label;
+                if (!buckets.has(key)) buckets.set(key, new Set());
+                const seen = buckets.get(key);
+                if (seen.size >= 12 || seen.has(row.value)) continue;
+                seen.add(row.value);
+                recent.push(row);
+                if (recent.length >= 120) break;
+            }
+            this.getOutlookAssistState().insertHistoryByWorker[worker] = recent;
         },
 
         getOutlookAssistTemplateCategoryLabel(category) {
@@ -796,6 +860,8 @@
         },
 
         getOutlookAssistMissingInsertWarning(draft = this.getCurrentOutlookAssistDraft(), fields = MAIL_FIELDS) {
+            const unknown = unknownOutlookInsert(draft, fields);
+            if (unknown) return unknown.message;
             const missing = INSERTS.filter(slot => insertUsed(draft, slot, fields) && !String(draft[slot.value] || '').trim());
             return missing.length ? missing.map(slot => '「' + insertName(draft, slot) + '」').join('、') + 'を入力してください。' : '';
         },
@@ -806,10 +872,17 @@
         },
 
         outlookInsertFields(draft, expanded) {
-            const input = slot => `<label class="outlook-insert-field">
-                <span data-insert-name="${slot.n}">${this.escapeHtml(insertName(draft, slot))}</span>
-                <input id="${slot.input}" aria-describedby="outlook-assist-warning" placeholder="例　${slot.example}"
-                    value="${this.escapeHtml(draft[slot.value] || '')}" oninput="app.saveOutlookAssistDraftFromForm()"></label>`;
+            const input = slot => `<div class="outlook-insert-pair">
+                <label class="outlook-insert-field">
+                    <span data-insert-name="${slot.n}">${this.escapeHtml(insertName(draft, slot))}</span>
+                    <input id="${slot.input}" aria-describedby="outlook-assist-warning" placeholder="例　${slot.example}"
+                        value="${this.escapeHtml(draft[slot.value] || '')}" oninput="app.saveOutlookAssistDraftFromForm()">
+                </label>
+                <button class="outlook-history-open" type="button" hidden aria-expanded="false"
+                    data-outlook-history="${slot.n}" aria-controls="outlook-history-${slot.n}"
+                    onclick="app.toggleOutlookInsertHistory(${slot.n})"><i class="fa-solid fa-clock-rotate-left"></i> 履歴</button>
+            </div>
+            <div class="outlook-history-options" id="outlook-history-${slot.n}" hidden></div>`;
             const show = expanded || EXTRA_INSERTS.some(slot => insertUsed(draft, slot) || draft[slot.value]);
             return input(INSERTS[0]) + `<details id="outlook-more-inserts" class="outlook-more-inserts" ${show ? 'open' : ''}>
                 <summary>差し込み2〜5</summary><div>${EXTRA_INSERTS.map(input).join('')}</div></details>`;
@@ -843,6 +916,7 @@
                 document.querySelectorAll('[data-insert-name="' + slot.n + '"],.outlook-slot-button[data-insert-slot="' + slot.n + '"]')
                     .forEach(node => { node.textContent = names[slot.label]; });
             }
+            this.renderOutlookInsertHistory(names);
             this.renderOutlookAssistPreview();
             this.renderOutlookAssistTemplateDiff();
         },
@@ -968,20 +1042,15 @@
         },
 
         removeOutlookAssistRecipientChip(field, index) {
-            this.saveOutlookAssistDraftFromForm();
-            const state = this.getOutlookAssistState();
-            const worker = state.selectedWorker || '';
+            if (!RECIPIENT_FIELDS.includes(field) || !this.saveOutlookAssistDraftFromForm()) return;
             const draft = this.getCurrentOutlookAssistDraft();
-            const items = this.splitOutlookAssistRecipients(draft[field] || '');
-            items.splice(index, 1);
-            if (worker) {
-                this.setCurrentOutlookAssistDraft({
-                    ...draft,
-                    [field]: items.join('; '),
-                    updatedAt: new Date().toISOString()
-                });
-                store.save();
-            }
+            const items = this.splitOutlookAssistRecipients(draft[field]);
+            if (!items[index]) return;
+            const [email] = items.splice(index, 1);
+            const next = { ...draft, [field]: items.join('; '), updatedAt: new Date().toISOString() };
+            this.beginOutlookMailChange(recipientFieldName(field) + 'の削除', next, {field, index, email});
+            this.setCurrentOutlookAssistDraft(next);
+            store.save();
             this.renderOutlookAssist();
         },
 
@@ -1227,6 +1296,15 @@
         captureOutlookEditorForms(container = document.getElementById('outlook-assist-main')) {
             if (!container?.outlookState || !container.dataset.draftWorker) return;
             const tools = this.outlookEditorTools(container.outlookState, container.dataset.draftWorker);
+            const bulk = container.querySelector('#outlook-inline-bulk-name-email-panel');
+            if (bulk) {
+                const text = bulk.querySelector('textarea');
+                tools.bulk = {
+                    group: bulk.querySelector('#outlook-inline-bulk-group').value,
+                    text: text.value, open: !bulk.hidden, preview: !!bulk.dataset.preview,
+                    scroll: text.scrollTop, start: text.selectionStart, end: text.selectionEnd
+                };
+            }
             for (const el of container.querySelectorAll('input[data-library-editor]')) {
                 const section = tools[el.dataset.libraryEditor];
                 const target = el.dataset.target;
@@ -1437,18 +1515,52 @@
             `;
         },
 
-        getOutlookAssistInsertHistoryHtml() {
-            const state = this.getOutlookAssistState();
-            const history = state.insertHistoryByWorker[state.selectedWorker];
-            const items = Array.isArray(history) ? history : [];
-            return `
-                <div class="outlook-insert-history">
-                    <span>${TXT.recentInsert1}</span>
-                    ${items.length ? items.map(item => `<button type="button" onclick="app.applyOutlookAssistInsertHistory('${this.escapeJs(item)}')">${this.escapeHtml(item)}</button>`).join('') : `<small>${TXT.noRecentInsert1}</small>`}
-                </div>
-            `;
+        getOutlookAssistInsertHistoryHtml(slot = INSERTS[0], draft = this.getCurrentOutlookAssistDraft(), entries = this.outlookHistoryEntries()) {
+            const label = insertName(draft, slot);
+            const items = entries.filter(row => row.n === slot.n && row.label === label);
+            if (!items.length) return '';
+            return `<div class="outlook-history-head"><strong>${this.escapeHtml(label)}の履歴</strong>
+                    <button type="button" onclick="app.clearOutlookInsertHistory(${slot.n})">履歴を消す</button></div>
+                <div class="outlook-history-choices">${items.map(row =>
+                    `<button type="button" data-outlook-history-value="${slot.n}" onclick="app.applyOutlookAssistInsertHistory(this.textContent, ${slot.n})">${this.escapeHtml(row.value)}</button>`
+                ).join('')}</div>`;
         },
 
+        renderOutlookInsertHistory(names = this.getCurrentOutlookAssistDraft()) {
+            const entries = this.outlookHistoryEntries();
+            for (const slot of INSERTS) {
+                const panel = document.getElementById('outlook-history-' + slot.n);
+                if (!panel) continue;
+                const button = panel.previousElementSibling.querySelector('.outlook-history-open');
+                panel.innerHTML = this.getOutlookAssistInsertHistoryHtml(slot, names, entries);
+                panel.hidden = true;
+                button.hidden = !panel.firstElementChild;
+                button.setAttribute('aria-expanded','false');
+                button.setAttribute('aria-label', insertName(names, slot) + 'の履歴');
+            }
+        },
+
+        toggleOutlookInsertHistory(number) {
+            for (const slot of INSERTS) {
+                const panel = document.getElementById('outlook-history-' + slot.n);
+                if (!panel) continue;
+                panel.hidden = slot.n !== number || !panel.hidden || !panel.firstElementChild;
+                panel.previousElementSibling.querySelector('.outlook-history-open').setAttribute('aria-expanded', String(!panel.hidden));
+            }
+        },
+
+        clearOutlookInsertHistory(number) {
+            const slot = INSERTS[number - 1];
+            if (!slot) return;
+            const state = this.getOutlookAssistState();
+            const label = insertName(this.getCurrentOutlookAssistDraft(), slot);
+            if (!confirm('「' + state.selectedWorker + '」の「' + label + '」の履歴を消しますか？ 下書きの入力内容は残ります。')) return;
+            state.insertHistoryByWorker[state.selectedWorker] = this.outlookHistoryEntries()
+                .filter(row => row.n !== number || row.label !== label);
+            this.renderOutlookInsertHistory();
+            document.getElementById(slot.input)?.focus({ preventScroll:true });
+            store.save();
+        },
         getOutlookAssistRecipientSetsHtml() {
             const sets = this.getOutlookAssistState().recipientSets || [];
             return `
@@ -1672,7 +1784,7 @@
 
         applyOutlookAssistVariables(text, draft) {
             const map = this.getOutlookAssistVariableMap(draft);
-            return String(text ?? '').replace(/\{(?:差し込み[1-5]|日付|date)\}/gi, token => map[token.toLowerCase()] ?? token);
+            return normalizedInserts(text).replace(/\{(?:差し込み[1-5]|日付|date)\}/gi, token => map[token.toLowerCase()] ?? token);
         },
 
         getOutlookAssistCategoryOptions(selected = 'request', includeAll = false) {
@@ -1815,6 +1927,18 @@
             });
             const flags = editing ? session.flags : state.copyStatus[pageStatusKey(worker, previous)];
             let changed = false;
+            if (flags) {
+                for (const field of RECIPIENT_FIELDS) {
+                    if (!flags[field] && !markedRecipients(flags, 'editedRecipients').includes(field)) continue;
+                    if (previous[field] === record[field] && !changedInsert(previous, record, field)) continue;
+                    const addresses = d => this.splitOutlookAssistRecipients(this.applyOutlookAssistVariables(d[field], d)).map(outlookKey);
+                    const next = new Set(addresses(record));
+                    markRecipientField(flags, 'editedRecipients', field, true);
+                    if (addresses(previous).some(address => !next.has(address))) {
+                        markRecipientField(flags, 'removedRecipients', field, true);
+                    }
+                }
+            }
             for (const field of MAIL_FIELDS) {
                 if (previous[field] !== record[field] ||
                     changedInsert(previous, record, field) ||
@@ -1914,6 +2038,8 @@
         getOutlookAssistDraftPageCopySummary(page = {}, index = 0, worker = this.getOutlookAssistState().selectedWorker || '') {
             const state = this.getOutlookAssistState();
             const status = state.copyStatus[pageStatusKey(worker, page)] || {};
+            const removed = markedRecipients(status, 'removedRecipients');
+            if (removed.length) return {text:'Outlookで要確認　' + removed.map(recipientFieldName).join('・'), state:'pending'};
             if (this.isOutlookAssistDraftBlank(page)) return { text: '空白ページ', state: 'empty' };
             const targets = [
                 ['to', TXT.to, true],
@@ -1958,7 +2084,7 @@
                 let count = 0;
                 rows.forEach((row, i) => {
                     const summary = row.querySelector('.outlook-draft-page-copy-summary');
-                    const status = this.isOutlookAssistDraftBlank(pages[i]) ? 'empty' :
+                    const status = summary.classList.contains('empty') ? 'empty' :
                         summary.classList.contains('done') ? 'done' : 'pending';
                     row.hidden = !(select.value === 'all' || status === select.value) ||
                         !terms.every(term => keys[i].includes(term));
@@ -1997,7 +2123,8 @@
             const state = this.getOutlookAssistState();
             const worker = state.selectedWorker;
             const pages = this.getOutlookAssistDraftPages(worker);
-            const index = pages.findIndex(page => this.isOutlookAssistDraftBlank(page));
+            const index = pages.findIndex(page => this.isOutlookAssistDraftBlank(page) &&
+                !markedRecipients(state.copyStatus[pageStatusKey(worker, page)], 'removedRecipients').length);
             if (index >= 0) {
                 this.jumpOutlookAssistDraftPage(index);
                 this.showToast('空白のページを開きました。', 'info');
@@ -2336,6 +2463,7 @@
                                 ${this.getOutlookAssistDraftPageListHtml(draftPages, draftPageIndex)}
                             </div>
                             <button type="button" class="secondary-btn" onclick="app.openOutlookAssistAddressBook('manage')"><i class="fa-solid fa-address-book"></i> ${TXT.addressBook}</button>
+                        <button type="button" class="outlook-bulk-name-email-import" onclick="app.bulkRegisterOutlookAssistNameEmailGroup()"><i class="fa-solid fa-address-book"></i> 名前メール一括登録</button>
                             ${editingTemplate ? `<div class="outlook-template-edit-top-indicator"><span><i class="fa-solid fa-pen-to-square"></i> \u30c6\u30f3\u30d7\u30ec\u30fc\u30c8\u7de8\u96c6\u753b\u9762: ${this.escapeHtml(editingTitle || TXT.unnamed)}</span><button type="button" class="save" onclick="app.saveOutlookAssistTemplate('overwrite')"><i class="fa-solid fa-floppy-disk"></i> \u4e0a\u66f8\u304d</button><button type="button" onclick="app.saveOutlookAssistTemplate('copy')"><i class="fa-regular fa-copy"></i> \u5225\u540d</button><button type="button" onclick="app.clearOutlookAssistTemplateEditMode()"><i class="fa-solid fa-arrow-left"></i> \u4e0b\u66f8\u304d\u306b\u623b\u308b</button></div>` : ''}
                             <button type="button" class="secondary-btn" onclick="app.exportOutlookAssistPersonalData()"><i class="fa-solid fa-file-export"></i> ${TXT.exportPersonal}</button>
                             <button type="button" class="secondary-btn" onclick="document.getElementById('outlook-personal-import-file')?.click()"><i class="fa-solid fa-file-import"></i> ${TXT.importPersonal}</button>
@@ -2360,6 +2488,10 @@
                         <label><input type="checkbox" id="outlook-export-address-book" ${state.personalExportOptions.addressBook ? 'checked' : ''} onchange="app.setOutlookAssistPersonalExportOption('addressBook', this.checked)"> ${TXT.exportAddressBook}</label>
                     </div>
                     <section id="outlook-order-warning" role="status" hidden></section>
+                <section id="outlook-recipient-removal" role="status" hidden>
+                    <span></span>
+                    <button type="button" class="secondary-btn" onclick="app.confirmOutlookRecipientRemoval()">確認済み</button>
+                </section>
                     <div class="outlook-mail-window">
                         <div class="outlook-body-top-fold">
                             ${this.getOutlookAssistRecipientDatalistHtml()}
@@ -2468,6 +2600,8 @@
             const newForm = container.querySelector('.outlook-address-form');
             this.restoreOutlookContactFields(newForm);
             if (oldSetName) container.querySelector('#outlook-recipient-set-name').value = oldSetName;
+            const bulk = this.outlookEditorTools(state, worker).bulk;
+            if (bulk?.open) installOutlookAssistInlineBulkPanelSafe();
             this.attachOutlookAssistPlainPasteHandlers();
             this.mountOutlookPageSearch();
             const bodyEditor = document.getElementById('outlook-assist-body');
@@ -2716,16 +2850,35 @@
                 const previewText = this.buildOutlookAssistCopyText();
                 preview.textContent = previewText;
                 if (warningText) {
-                    preview.innerHTML = this.escapeHtml(previewText).replace(/\{差し込み[1-5]\}/g, token => '<mark>' + token + '</mark>');
+                    preview.innerHTML = this.escapeHtml(previewText).replace(insertPattern, token => '<mark>' + token + '</mark>');
                 }
             }
         },
 
+        confirmOutlookRecipientRemoval() {
+            const flags = this.getOutlookAssistCopyStatus();
+            for (const field of markedRecipients(flags, 'removedRecipients')) {
+                markRecipientField(flags, 'editedRecipients', field, false);
+            }
+            delete flags.removedRecipients;
+            this.renderOutlookAssistCopyChecklist();
+            this.refreshOutlookPageSummaries();
+            store.save();
+        },
         renderOutlookAssistCopyChecklist() {
             const status = this.getOutlookAssistCopyStatus();
             const draft = this.getCurrentOutlookAssistDraft();
             const note = document.getElementById('outlook-bcc-note');
             if (note) note.hidden = !draft.bcc.trim();
+            const banner = document.getElementById('outlook-recipient-removal');
+            if (banner) {
+                const removed = markedRecipients(status, 'removedRecipients');
+                banner.hidden = !removed.length;
+                banner.querySelector('span').textContent = removed.length
+                    ? 'コピー後に宛先を外しました。Outlookの「' + removed.map(recipientFieldName).join('・') +
+                        '」に貼り付け済みの場合は、不要なアドレスを削除してください。'
+                    : '';
+            }
             document.querySelectorAll('#outlook-assist-main [data-mail-copy]').forEach(button => {
                 const field = button.dataset.mailCopy;
                 const done = !!draft[field].trim() && !!status[field];
@@ -2965,17 +3118,18 @@
             return updated;
         },
         // A replacement is a boundary for body-only Undo. Never mix a previous letter with new recipients.
-        beginOutlookMailChange(label, after) {
-            if (this._outlookAssistTemplateSession) return;
+        beginOutlookMailChange(label, after, removal = null) {
+            if (this._outlookAssistTemplateSession && !removal) return;
             const h = this.getOutlookAssistBodyHistory();
             const before = this.getCurrentOutlookAssistDraft();
             if (!h) return;
             const stack = h.mailChanges ||= [];
             stack.push({
-                label, before, after: normalizeOutlookAssistDraftRecord(after), flags: normalizeCopyStatus(this.getOutlookAssistCopyStatus()),
+                label, removal, before, after: normalizeOutlookAssistDraftRecord(after), flags: normalizeCopyStatus(this.getOutlookAssistCopyStatus()),
                 recipients: this.rememberOutlookRecipients(before), undo: h.undo, redo: h.redo
             });
             if (stack.length > 10) stack.shift();
+            if (removal) return;
             Object.assign(h, { current: after.body || '', softBreaks: validSoftBreaks(after),
                 manualLayout:!!after.manualLayout, selection:null, undo: [], redo: [] });
         },
@@ -2984,18 +3138,49 @@
             const change = this.getOutlookAssistBodyHistory()?.mailChanges?.at(-1);
             if (!change) return '';
             return `<div class="outlook-mail-undo" role="status">
-                <span>宛先・件名・本文をまとめて元に戻せます。</span>
+                    <span>${change.removal ? '外したアドレスだけを元の欄に戻せます。' : '宛先・件名・本文をまとめて元に戻せます。'}</span>
                 <button type="button" class="secondary-btn" data-outlook-undo-mail onclick="app.undoOutlookMailChange()">
                     <i class="fa-solid fa-rotate-left"></i> ${this.escapeHtml(change.label)}を取り消す</button>
             </div>`;
         },
 
+        undoOutlookRecipientRemoval(history, change, current) {
+            const {field, index, email} = change.removal;
+            const original = { [field]:email };
+            const reviewed = this.reviewRestoredRecipients(original, change.recipients.filter(c => outlookKey(c.email) === outlookKey(email)));
+            if (!reviewed) return;
+            const address = reviewed[field];
+            if (address) {
+                const items = this.splitOutlookAssistRecipients(current[field]);
+                if (RECIPIENT_FIELDS.some(k => this.splitOutlookAssistRecipients(current[k]).some(x => outlookKey(x) === outlookKey(address)))) {
+                    this.showToast('このアドレスは追加済みのため、重複して復元しません。', 'warning');
+                } else {
+                    items.splice(index, 0, address);
+                    const flags = this.getOutlookAssistCopyStatus();
+                    const originalCopy = current[field] === change.after[field] && email === address &&
+                        !changedInsert(current, change.before, field) && !flags[field] &&
+                        (!change.flags[field] || markedRecipients(flags, 'removedRecipients').includes(field));
+                    this.setCurrentOutlookAssistDraft({ ...current, [field]:items.join('; '), updatedAt:new Date().toISOString() });
+                    if (originalCopy) {
+                        flags[field] = change.flags[field];
+                        for (const key of ['editedRecipients','removedRecipients']) {
+                            markRecipientField(flags, key, field, markedRecipients(change.flags, key).includes(field));
+                        }
+                    }
+                }
+            }
+            history.mailChanges.pop();
+            store.save();
+            this.renderOutlookAssist();
+        },
         undoOutlookMailChange() {
-            if (!this.saveOutlookAssistDraftFromForm() || this._outlookAssistTemplateSession) return;
+            if (!this.saveOutlookAssistDraftFromForm()) return;
             const history = this.getOutlookAssistBodyHistory();
             const change = history?.mailChanges?.at(-1);
             const current = this.getCurrentOutlookAssistDraft();
             if (!change || current.pageId !== change.before.pageId) return;
+            if (change.removal) return this.undoOutlookRecipientRemoval(history, change, current);
+            if (this._outlookAssistTemplateSession) return;
             const keys = [...MAIL_FIELDS, ...INSERT_KEYS, 'pageTitle', 'pageTitleLocked',
                 'pageColor', 'wrapAt', 'autoWrap', 'mergeWrap', 'manualLayout'];
             if (keys.some(k => current[k] !== change.after[k]) &&
@@ -3422,7 +3607,7 @@
             this.setCurrentOutlookAssistDraft(nextDraft);
             clearTimeout(this._outlookAssistSaveTimer);
             this.renderOutlookAssistPreview();
-            if (previous.partMail && (previous.to !== nextDraft.to || changedInsert(previous, nextDraft, 'to'))) {
+            if (previous.partMail && ['to', 'cc'].some(k => previous[k] !== nextDraft[k] || changedInsert(previous, nextDraft, k))) {
                 this.renderOutlookOrderWarning(nextDraft);
             }
             this.renderOutlookAssistCopyChecklist();
@@ -3487,7 +3672,7 @@
             try {
                 warnings = this.outlookPartMailWarnings(draft);
             } catch {
-                if (draft.partMail || /^【納期確認】/.test(draft.subject)) warnings = ['発注内容と連絡先を照合できません。'];
+                if (draft.partMail || /^【(?:納期確認|見積依頼)】/.test(draft.subject)) warnings = ['発注内容と連絡先を照合できません。'];
             }
             if (banner) {
                 banner.hidden = !warnings.length;
@@ -3518,6 +3703,13 @@
             let draft = this.getCurrentOutlookAssistDraft();
             let plan = this.getOutlookAssistRecipientPlan(draft);
             const requested = all ? ['to', 'cc', 'subject', 'body'] : [field];
+            const unknown = unknownOutlookInsert(draft, requested);
+            if (unknown) {
+                this.showToast(unknown.message, 'warning');
+                if (state.bodyTopCollapsed && unknown.field !== 'body') this.toggleOutlookAssistBodyTop();
+                document.getElementById('outlook-assist-' + unknown.field)?.focus();
+                return false;
+            }
             const missing = INSERTS.find(slot => insertUsed(draft, slot, requested) && !String(draft[slot.value] || '').trim());
             if (missing) {
                 this.showToast(this.getOutlookAssistMissingInsertWarning(draft, requested), 'warning');
@@ -3570,11 +3762,13 @@
                 const missing = [!values.subject.trim() && '件名', !values.body.trim() && '本文'].filter(Boolean);
                 if (missing.length && !confirm(missing.join('と') + 'が空欄です。このまま全文をコピーしますか？')) return false;
             }
-            if (all || field === 'body') {
-                const body = this.applyOutlookAssistVariables(originalLines(draft), draft);
-                const references = [...new Set(body.match(/添付|別紙|写真/g) || [])];
-                if (references.length && !confirm('添付の確認\n\n本文に「' + references.join('」「') +
-                    '」があります。Outlookで必要なファイルを添付してください。\n\nコピーを続けますか？')) return false;
+            if (all || field === 'body' || field === 'subject') {
+                const subject = attachmentNotice(values.subject);
+                const body = field === 'subject' ? [] : attachmentNotice(this.applyOutlookAssistVariables(originalLines(draft), draft));
+                const mentions = [subject.length && '件名　「' + subject.join('」「') + '」',
+                    body.length && '本文　「' + body.join('」「') + '」'].filter(Boolean);
+                if (mentions.length && !confirm('添付の確認\n\n' + mentions.join('\n') +
+                    '\nOutlookで必要なファイルを添付してください。\n\nコピーを続けますか？')) return false;
             }
             const copied = await this.copyOutlookAssistText(text);
             if (!copied) {
@@ -3598,8 +3792,10 @@
                             (flags.dates ||= {})[key] = copiedDay;
                         }
                         flags[key] = true;
+                        if (RECIPIENT_FIELDS.includes(key)) markRecipientField(flags, 'editedRecipients', key, false);
                     }
-                    this.recordOutlookAssistInsertHistory(draft.machineName, worker);
+                        this.recordOutlookAssistInsertHistory(draft, worker);
+                        if (state.selectedWorker === worker) this.renderOutlookInsertHistory();
                     this.renderOutlookAssistCopyChecklist();
                     this.renderOutlookAssistAssistPanels();
                     try { await store.save(); }
@@ -3614,12 +3810,14 @@
             return true;
         },
 
-        applyOutlookAssistInsertHistory(value) {
-            const input = document.getElementById('outlook-assist-machine');
+        applyOutlookAssistInsertHistory(value, number = 1) {
+            const slot = INSERTS[number - 1];
+            const input = slot && document.getElementById(slot.input);
             if (!input) return;
-            input.value = value || '';
+            input.value = value;
             this.saveOutlookAssistDraftFromForm();
-            input.focus();
+            this.toggleOutlookInsertHistory(0);
+            input.focus({ preventScroll:true });
         },
 
         outlookAddressComparison(before, after) {
@@ -4403,7 +4601,7 @@
             const saved = await this.saveOutlookSharedChange(context, () => {
                 if (existing) Object.assign(existing, record);
                 else state.templates.push(record);
-                this.recordOutlookAssistInsertHistory(draft.machineName);
+                this.recordOutlookAssistInsertHistory(draft);
             });
             if (!saved) return false;
             if (editing) this.restoreOutlookAssistDraftAfterTemplateEdit();
@@ -4504,6 +4702,15 @@
             const safe = value => this.escapeHtml(String(value || ''));
             const fingerprint = JSON.stringify([record, before, after]);
             const comparison = this.outlookAddressComparison(before, after);
+            // Compare only recorded, unambiguous changes of this contact. Names and domains are not identities.
+            const aliases = new Map(this.outlookOldRecipients({ to:after.to, cc:after.cc, bcc:before.bcc })
+                .filter(row => !row.ambiguous).map(row => [outlookKey(row.before), row.after]));
+            const currentAddress = address => aliases.get(outlookKey(address)) || address;
+            const hidden = new Set(before.bcc.map(address => outlookKey(currentAddress(address))));
+            const exposed = ['to', 'cc'].flatMap(field => after[field]
+                .filter(address => hidden.has(outlookKey(currentAddress(address))))
+                .map(address => 'BCC → ' + recipientFieldName(field) + '　' + currentAddress(address)));
+            const exposure = exposed.length ? 'ほかの受信者にもアドレスが表示されます。\n' + exposed.join('\n') : '';
             const message = isTemplate ? this.getOutlookAssistCopyValues(next) : null;
             const missing = this.getOutlookAssistMissingInsertWarning(next);
             this.closeOutlookAssistTemplateApplyChoice();
@@ -4517,6 +4724,7 @@
                 <div class="outlook-review-content">
                     <h4>現在のページからの宛先の変更</h4>
                     <div class="outlook-review-fields">${comparison}</div>
+                    ${exposure ? `<p class="outlook-review-alert" data-outlook-exposure role="alert">${safe(exposure)}</p>` : ''}
                     ${conflicts.length ? '<p class="outlook-review-alert">BCCと宛先・CCが重複しています。コピー前にどちらかから外してください。</p>' : ''}
                     ${isTemplate ? `<div class="outlook-template-apply-preview">
                         <b>${TXT.templatePreview}</b>
@@ -4535,8 +4743,9 @@
                 const button = event.target.closest('button');
                 if (!button) return;
                 const choice = button.value;
+                if (choice === 'cancel') return this.closeOutlookAssistTemplateApplyChoice();
+                if (exposure && !confirm(exposure + '\n\nこの内容で反映しますか？')) return;
                 this.closeOutlookAssistTemplateApplyChoice();
-                if (choice === 'cancel') return;
                 const latest = this.getCurrentOutlookAssistDraft();
                 const live = state[kind].find(item => item.id === id);
                 if (state !== this.getOutlookAssistState() || state.selectedWorker !== worker || !live ||
@@ -5386,21 +5595,6 @@ new MutationObserver(enhanceOutlookAssistGroupColorControls).observe(document.do
     subtree: true
 });
 
-const enhanceOutlookAssistBulkNameEmailImport = () => {
-    const outlookApp = window.app || (typeof app !== 'undefined' ? app : null);
-    if (!outlookApp?.bulkRegisterOutlookAssistNameEmailGroup) return;
-    document.querySelectorAll('button').forEach(button => {
-        if (!String(button.textContent || '').includes('宛先管理')) return;
-        const area = button.parentElement;
-        if (!area || area.querySelector('.outlook-bulk-name-email-import')) return;
-        const importButton = document.createElement('button');
-        importButton.type = 'button';
-        importButton.className = 'outlook-bulk-name-email-import';
-        importButton.innerHTML = '<i class="fa-solid fa-address-book"></i> 名前メール一括登録';
-        importButton.addEventListener('click', () => outlookApp.bulkRegisterOutlookAssistNameEmailGroup());
-        button.insertAdjacentElement('afterend', importButton);
-    });
-};
 
 const outlookAssistBulkNameEmailImportStyle = document.createElement('style');
 outlookAssistBulkNameEmailImportStyle.textContent = `
@@ -5426,11 +5620,6 @@ outlookAssistBulkNameEmailImportStyle.textContent = `
     }
 `;
 document.head.appendChild(outlookAssistBulkNameEmailImportStyle);
-document.addEventListener('DOMContentLoaded', enhanceOutlookAssistBulkNameEmailImport);
-new MutationObserver(enhanceOutlookAssistBulkNameEmailImport).observe(document.documentElement, {
-    childList: true,
-    subtree: true
-});
 
 MaintenanceApp.prototype.openOutlookAssistBulkNameEmailImportDialog = function () {
     document.getElementById('outlook-bulk-name-email-modal')?.remove();
@@ -5660,7 +5849,6 @@ outlookAssistChecklistRecoveryStyle.textContent = `
 `;
 document.head.appendChild(outlookAssistChecklistRecoveryStyle);
 
-const outlookAssistDateFormatSafeKey = 'outlookAssistDateFormat';
 var formatOutlookAssistDateSafe = function (month, day) {
     var m = Number(month);
     var d = Number(day);
@@ -5770,30 +5958,31 @@ outlookAssistDuplicateWarningSafeStyle.textContent = `
 `;
 document.head.appendChild(outlookAssistDuplicateWarningSafeStyle);
 
-var OUTLOOK_ASSIST_DATE_FORMAT_BY_WORKER_KEY = 'outlookAssistDateFormatByWorker';
-var getOutlookAssistSelectedWorkerForDateSafe = function () {
-    return store.activeData?.outlookAssist?.selectedWorker || '';
-};
-var getOutlookAssistDateFormatMapSafe = function () {
-    try {
-        return JSON.parse(localStorage.getItem(OUTLOOK_ASSIST_DATE_FORMAT_BY_WORKER_KEY) || '{}') || {};
-    } catch (error) {
-        return {};
+    // Ver.194 stored one fallback for the entire browser. Only explicit personal choices can be migrated.
+    function saveOutlookAssistDateFormatForWorkerSafe(format) {
+        const state = getState();
+        if (state.selectedWorker) state.dateFormatByWorker[state.selectedWorker] = format;
     }
-};
-var saveOutlookAssistDateFormatForWorkerSafe = function (format) {
-    var worker = getOutlookAssistSelectedWorkerForDateSafe();
-    var map = getOutlookAssistDateFormatMapSafe();
-    if (worker) map[worker] = format;
-    localStorage.setItem(OUTLOOK_ASSIST_DATE_FORMAT_BY_WORKER_KEY, JSON.stringify(map));
-    localStorage.setItem(outlookAssistDateFormatSafeKey, format);
-};
-function getOutlookAssistDateFormatSafe() {
-    const worker = getOutlookAssistSelectedWorkerForDateSafe();
-    const map = getOutlookAssistDateFormatMapSafe();
-    try { return (worker && map[worker]) || localStorage.getItem(outlookAssistDateFormatSafeKey) || 'slash'; }
-    catch { return 'slash'; }
-}
+    function getOutlookAssistDateFormatSafe() {
+        const state = store.activeData.outlookAssist;
+        const worker = state?.selectedWorker;
+        if (!worker) return 'slash';
+        const valid = value => ['slash', 'jp', 'weekday'].includes(value);
+        const current = state.dateFormatByWorker?.[worker];
+        if (valid(current)) return current;
+        try {
+            const previous = JSON.parse(localStorage.getItem('outlookAssistDateFormatByWorker') || '{}')?.[worker];
+            if (!valid(previous)) return 'slash';
+            const ambiguous = Object.values(store.data.deptData || {}).some(dept => dept !== store.activeData &&
+                (dept?.shiftNotebookGroupPresets?.some(group => group?.members?.includes(worker)) ||
+                Object.hasOwn(dept?.outlookAssist?.draftsByWorker || {}, worker)));
+            if (!ambiguous) {
+                (state.dateFormatByWorker ||= {})[worker] = previous;
+                return previous;
+            }
+        } catch { /* Browsers can disable local storage. */ }
+        return 'slash';
+    }
 
 var openOutlookAssistBulkTextExpandSafe = function (sourceTextarea) {
     if (!sourceTextarea) return;
@@ -5843,12 +6032,7 @@ var installOutlookAssistInlineBulkPanelSafe = function () {
     document.getElementById('outlook-bulk-name-email-modal')?.remove();
     var outlookApp = window.app || (typeof app !== 'undefined' ? app : null);
     if (!outlookApp?.parseOutlookAssistNameEmailEntries) return null;
-    var anchor = document.querySelector('.outlook-bulk-name-email-import')
-        || [...document.querySelectorAll('button')].find(function (button) {
-            return String(button.textContent || '').includes('名前メール一括登録') || String(button.textContent || '').includes('宛先管理');
-        });
-    if (!anchor) return null;
-    var area = anchor.closest?.('[class*="outlook"]') || anchor.parentElement;
+    const area = document.querySelector('#outlook-assist-main .outlook-compose-top');
     if (!area) return null;
     var panel = document.getElementById('outlook-inline-bulk-name-email-panel');
     if (panel) return panel;
@@ -5863,13 +6047,14 @@ var installOutlookAssistInlineBulkPanelSafe = function () {
         <div class="outlook-inline-bulk-grid">
             <label>グループ名<input id="outlook-inline-bulk-group" placeholder="例: プラント"></label>
             <label class="outlook-inline-bulk-text-label">
-                <span class="outlook-inline-bulk-label-row">名前 &lt;メールアドレス&gt;<button type="button" id="outlook-inline-bulk-expand"><i class="fa-solid fa-up-right-and-down-left-from-center"></i> 拡大</button></span>
+                <span class="outlook-inline-bulk-label-row">氏名とメールアドレス<button type="button" id="outlook-inline-bulk-expand"><i class="fa-solid fa-up-right-and-down-left-from-center"></i> 拡大</button></span>
                 <textarea id="outlook-inline-bulk-text" placeholder="山田 太郎 <taro@example.com>"></textarea>
             </label>
         </div>
         <div class="outlook-inline-bulk-actions">
             <button type="button" id="outlook-inline-bulk-preview"><i class="fa-solid fa-eye"></i> プレビュー</button>
             <button type="button" id="outlook-inline-bulk-register"><i class="fa-solid fa-address-book"></i> 登録</button>
+        <button type="button" id="outlook-inline-bulk-clear">入力を消す</button>
         </div>
         <div id="outlook-inline-bulk-preview-list">貼り付け後にプレビューできます。</div>
     `;
@@ -5878,7 +6063,29 @@ var installOutlookAssistInlineBulkPanelSafe = function () {
         const textField = panel.querySelector('#outlook-inline-bulk-text');
         const preview = panel.querySelector('#outlook-inline-bulk-preview-list');
         preview.setAttribute('role', 'status');
+    const pending = outlookApp.outlookEditorTools().bulk;
+    if (pending) {
+        groupField.value = pending.group;
+        textField.value = pending.text;
+        panel.hidden = !pending.open;
+        textField.setSelectionRange(pending.start, pending.end);
+        textField.scrollTop = pending.scroll;
+    }
+    const resetPreview = () => {
+        delete panel.dataset.preview;
+        preview.textContent = '「プレビュー」で登録内容を確認できます。';
+    };
+    groupField.addEventListener('input', resetPreview);
+    textField.addEventListener('input', resetPreview);
+    panel.querySelector('#outlook-inline-bulk-clear').onclick = () => {
+        if ((groupField.value || textField.value) && !confirm('一括登録の入力を消しますか？ 登録済みの連絡先は残ります。')) return;
+        groupField.value = textField.value = '';
+        delete outlookApp.outlookEditorTools().bulk;
+        resetPreview();
+        groupField.focus();
+    };
         const renderPreview = () => {
+        panel.dataset.preview = '1';
             const state = outlookApp.getOutlookAssistState();
             const group = groupField.value.trim();
             const entries = outlookApp.parseOutlookAssistNameEmailEntries(textField.value);
@@ -5918,6 +6125,7 @@ var installOutlookAssistInlineBulkPanelSafe = function () {
         }
         return { state, group, entries, counts, tally, mismatches };
         };
+    if (pending?.preview && textField.value) renderPreview();
     panel.querySelector('.outlook-inline-bulk-close').addEventListener('click', function () {
         panel.hidden = true;
     });
@@ -5974,6 +6182,9 @@ var installOutlookAssistInlineBulkPanelSafe = function () {
             outlookApp.showToast(message, 'success');
             if (!panel.isConnected || state !== outlookApp.getOutlookAssistState()) return;
             const skipped = entries.filter(e => e.status === 'full').map(e => e.email);
+        // Do not recapture successfully registered addresses when the composer rebuilds.
+        textField.value = '';
+        delete panel.dataset.preview;
             outlookApp.renderOutlookAssist();
             const next = installOutlookAssistInlineBulkPanelSafe();
             if (!next) return;

@@ -4727,3 +4727,74 @@ dialog#outlook-draft-browser[open] { width: min(51rem,94vw); }
     #outlook-assist-main .outlook-recipient-chip > b { flex-basis: calc(100% - 2.5rem); max-width: calc(100% - 2.5rem); }
     #outlook-assist-main .outlook-chip-move { flex-grow: 1; }
 }
+/* Per-field Outlook suggestions, recipient changes and bulk entry */
+#outlook-assist-main .outlook-insert-pair {
+    min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+    column-gap: .36rem; align-content: start;
+}
+#outlook-assist-main .outlook-insert-pair button[hidden], #outlook-assist-main .outlook-history-options[hidden],
+#outlook-assist-main #outlook-recipient-removal[hidden],
+#outlook-assist-main #outlook-inline-bulk-name-email-panel[hidden] { display: none !important; }
+#outlook-assist-main :is(.outlook-insert-pair,.outlook-history-options) button {
+    min-width: 0; min-height: 2rem; border: 1px solid #97b4d2; border-radius: .48rem;
+    padding: .29rem .52rem; color: #12477d; background: #fff; cursor: pointer;
+    font: inherit; font-size: .76rem; font-weight: 700; line-height: 1.4;
+}
+#outlook-assist-main .outlook-insert-pair .outlook-history-open {
+    white-space: nowrap; align-self: end; margin-bottom: .08rem; color: #154f8a; background: #edf6ff;
+}
+#outlook-assist-main .outlook-history-options {
+    grid-column: 1 / -1; margin: .28rem 0 .48rem; padding: .48rem .58rem;
+    background: #f3f8ff; border: 1px solid #96b8db; border-left: .24rem solid #2762a3;
+    border-radius: .58rem; min-width: 0;
+}
+#outlook-assist-main .outlook-history-head, #outlook-assist-main .outlook-history-choices {
+    display: flex; gap: .32rem; flex-wrap: wrap; align-items: center;
+}
+#outlook-assist-main .outlook-history-head {
+    justify-content: space-between; font-size: .77rem; font-weight: 800; color: #153b66; margin-bottom: .42rem;
+}
+#outlook-assist-main .outlook-history-head strong { overflow-wrap: anywhere; }
+#outlook-assist-main .outlook-history-head button {
+    color: #963313; border-color: #cf947f; min-height: 1.75rem; padding: .18rem .39rem;
+}
+#outlook-assist-main .outlook-history-choices {
+    max-height: min(12rem,42vh); overflow: auto; padding: .18rem; overscroll-behavior: contain;
+}
+#outlook-assist-main .outlook-history-choices button {
+    max-width: 100%; overflow-wrap: anywhere; text-align: left; white-space: pre-wrap;
+}
+#outlook-assist-main :is(.outlook-insert-pair,.outlook-history-options) button:is(:hover, [aria-expanded="true"]) {
+    background: #164c83; color: white; border-color: #164c83;
+}
+#outlook-assist-main :is(.outlook-insert-pair,.outlook-history-options) button:focus-visible { outline: 2px solid #17578e; outline-offset: 1px; }
+#outlook-assist-main #outlook-recipient-removal {
+    display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; padding: .6rem .75rem;
+    background: #fff3dd; color: #733100; border: 1px solid #ce8424; border-left-width: .27rem;
+    font-size: .82rem; font-weight: 700; line-height: 1.55; border-radius: .52rem;
+}
+#outlook-recipient-removal span { flex: 1 1 16rem; overflow-wrap: anywhere; }
+#outlook-assist-main #outlook-recipient-removal button {
+    min-height: 2.1rem; background: #fff; color: #6e3003; border-color: #b16210; padding: .38rem .72rem;
+}
+#outlook-template-apply-choice [data-outlook-exposure] {
+    white-space: pre-line; overflow-wrap: anywhere; background: #fff1e7; color: #8d2b0b;
+    border: 1px solid #df896e; border-left-width: .27rem; padding: .64rem .76rem;
+    border-radius: .5rem; line-height: 1.6; font-weight: 800;
+}
+#outlook-assist-main #outlook-inline-bulk-name-email-panel { min-width: 0; max-width: 100%; }
+#outlook-assist-main .outlook-inline-bulk-grid { grid-template-columns: minmax(0,1fr); }
+#outlook-assist-main .outlook-inline-bulk-actions { flex-wrap: wrap; justify-content: flex-start; }
+#outlook-assist-main #outlook-inline-bulk-preview-list div { flex-wrap: wrap; overflow-wrap: anywhere; }
+#outlook-assist-main #outlook-inline-bulk-register { background: #8c3707; color: white; border-color: #8c3707; }
+#outlook-assist-main #outlook-inline-bulk-clear { margin-left: auto; border-color: #a5b4c6; color: #3e5069; }
+
+#outlook-assist-main .outlook-more-inserts > div { grid-auto-flow: row dense; }
+#outlook-assist-main .outlook-insert-pair { container-type: inline-size; }
+@container (max-width: 16rem) {
+    #outlook-assist-main .outlook-insert-pair .outlook-insert-field {
+        grid-template-columns: minmax(0,1fr); gap: .17rem;
+    }
+}
+#outlook-assist-main .outlook-inline-bulk-label-row { gap: .35rem; font-size: .86rem; }
+#outlook-assist-main #outlook-inline-bulk-expand { flex-shrink: 0; }

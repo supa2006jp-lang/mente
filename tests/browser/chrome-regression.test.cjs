@@ -48762,3 +48762,375 @@ test('Outlook 194: applying, clearing and undoing a template restores the correc
     });
     assert.deepEqual(again,['数量','試験商社','交換用パッキンを123個']);
 });
+test('Outlook 195: colonless recipient headers keep private addresses out of visible fields and copies', async t=>{
+    const {run}=await openOutlookDraftFixture(t);
+    const result=await run(async()=>{
+        const paste=text=>{
+            const el=document.querySelector('#outlook-assist-to');
+            el.focus();
+            const data=new DataTransfer();data.setData('text/plain',text);
+            el.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));el.blur();
+        };
+        const plan=()=>app.getOutlookAssistRecipientPlan().groups;
+        const prompts=[];
+        window.confirm=m=>{prompts.push(m);return false};
+        paste('Bcc secret@example.test');
+        const cancel=plan();
+        window.confirm=()=>true;
+        const rows=[];
+        for(const text of ['Bcc secret@example.test','宛先　a@example.test\nＢＣＣ　secret@example.test',
+            'To: a@example.test; BCC 秘密 <secret@example.test>','非表示の宛先\nsecret@example.test',
+            'To: a@example.test Bcc secret@example.test','To: a@example.test\nBcc\t\nsecret@example.test']){
+            app.setCurrentOutlookAssistDraft({to:'a@example.test',subject:'依頼',body:'確認'});app.renderOutlookAssist();
+            paste(text);const ok=await app.copyOutlookAssistAll();
+            rows.push([plan(),ok,outlookClipboard.at(-1).includes('secret@')]);
+        }
+        paste('Cc 班長 <cc@example.test>\nBcc 予備 <extra@example.test>');
+        const extended=plan();
+        paste('"部品 BCC 係" <group@example.test>; bcc-name@example.test');
+        paste('To: a@example.test\nBcc hidden@example.test\n件名：テスト');
+        return {prompts,cancel,rows,extended,final:plan()};
+    });
+    const start={to:['a@example.test'],cc:[],bcc:[]};
+    assert.deepEqual(result.cancel,start);
+    assert.match(result.prompts[0],/BCC/);
+    for(const row of result.rows)assert.deepEqual(row,[{...start,bcc:['secret@example.test']},true,false]);
+    assert.deepEqual(result.extended,{...start,cc:['cc@example.test'],bcc:['secret@example.test','extra@example.test']});
+    assert.deepEqual(result.final,{...result.extended,to:[...start.to,'group@example.test','bcc-name@example.test']});
+});
+
+test('Outlook 195: replacing a BCC via template or recipient set requires a separate visibility decision',async t=>{
+    const {run}=await openOutlookDraftFixture(t);
+    const checks=await run(()=>{
+        const s=app.getOutlookAssistState(),result=[];
+        const current=()=>app.getCurrentOutlookAssistDraft();
+        for(const kind of ['recipientSets','templates']){
+            const to=kind==='templates';
+            app.setCurrentOutlookAssistDraft({to:'a@example.test',bcc:'hidden@example.test',subject:'変更前',body:'原稿'});
+            s[kind]=[{title:'例',name:'例',id:'ex',subject:'見積',body:'確認',to:to?'HIDDEN@example.test':'a@example.test',cc:to?'':'hidden@example.test'}];
+            app.renderOutlookAssist();
+            app.reviewOutlookRecipients(kind,'ex');
+            const dialog=document.getElementById('outlook-template-apply-choice');
+            const warning=dialog.querySelector('[data-outlook-exposure]')?.innerText;
+            const prompts=[];window.confirm=m=>{prompts.push(m);return false};
+            dialog.querySelector('[value=current]').click();
+            const stayed=[current().bcc,current().subject,dialog.open];
+            window.confirm=()=>true;
+            if(dialog.open)dialog.querySelector('[value=current]').click();
+            result.push([warning,prompts,stayed,current().bcc,current()[to?'to':'cc']]);
+        }
+        return result;
+    });
+    for(const [warning,prompts,stayed,bcc,address] of checks){
+        assert.match(warning,/BCC/);assert.match(warning,/hidden@example.test/i);
+        assert.equal(prompts.length,1);assert.match(prompts[0],/ほかの受信者/);
+        assert.deepEqual(stayed,['hidden@example.test','変更前',true]);
+        assert.equal(bcc,'');assert.match(address,/^hidden@example.test$/i);
+    }
+});
+
+test('Outlook 195: removing a transferred recipient stays pending until acknowledged, with scoped undo',async t=>{
+    const {run,page}=await openOutlookDraftFixture(t);
+    const res=await run(async()=>{
+        const $=s=>document.querySelector(s);
+        app.setCurrentOutlookAssistDraft({to:'a@example.test',cc:'c@example.test',bcc:'h@example.test',subject:'件',body:'本文'});
+        app.renderOutlookAssist();
+        await app.copyOutlookAssistAll();await app.copyOutlookAssistField('bcc');
+        const summary=()=>app.getOutlookAssistDraftPageCopySummary(app.getCurrentOutlookAssistDraft()).state;
+        const remove=k=>$('.outlook-recipient-chip[title="'+k+'@example.test"] [aria-label$="を外す"]').click();
+        const start=summary();remove('c');
+        const warning=$('#outlook-recipient-removal')?.innerText;
+        const status=summary();
+        const body=$('#outlook-assist-body');body.value='追記した本文';body.dispatchEvent(new Event('input'));
+        $('[data-outlook-undo-mail]')?.click();
+        const after=[app.getCurrentOutlookAssistDraft().cc,app.getCurrentOutlookAssistDraft().body,
+            !!app.getOutlookAssistCopyStatus().cc,!!$('#outlook-recipient-removal:not([hidden])')];
+        remove('h');await app.copyOutlookAssistAll();
+        const remain=summary();
+        app.selectOutlookAssistWorker('試験乙');
+        const privatePage=!!$('#outlook-recipient-removal:not([hidden])');
+        app.selectOutlookAssistWorker('試験甲');
+        await store.save();return {start,warning,status,after,remain,privatePage};
+    });
+    assert.match(res.warning,/Outlook.*CC/);
+    assert.deepEqual([res.start,res.status,res.after,res.remain,res.privatePage],
+        ['done','pending',['c@example.test','追記した本文',true,false],'pending',false]);
+    await reloadApp(page,'open unacknowledged removal');
+    const again=await run(async()=>{
+        await Promise.all([maintenanceLazyFeatures.loadNotebook(),maintenanceLazyFeatures.loadPhotos()]);app.switchView('outlookAssist');app.renderOutlookAssist();
+        const banner=document.querySelector('#outlook-recipient-removal');
+        const shown=banner.innerText;banner.querySelector('button').click();
+        return [shown,app.getOutlookAssistDraftPageCopySummary(app.getCurrentOutlookAssistDraft()).state,banner.hidden];
+    });
+    assert.match(again[0],/BCC/);assert.deepEqual(again.slice(1),['done',true]);
+});
+
+async function openOutlookQuote195(t, inquiry=false) {
+    const fixture=await outlookSupplierFixture(t);
+    const {page,run}=fixture;
+    await run(flag=>{
+        if(flag){app.openLowStockParts();document.querySelector('#modal-content .po-row-actions .po-mail-action').click()}
+        else document.querySelector('.part-supplier-disclosure .po-mail-action').click();
+    },inquiry);
+    await page.waitFor("document.querySelector('#part-outlook-draft form')",'new mail');
+    await run(()=>{
+        const form=document.querySelector('#part-outlook-draft form'),q=form.elements.namedItem('quantity');
+        if(q)q.value='11';form.requestSubmit();
+    });
+    await page.waitFor("app.currentView==='outlookAssist' && !document.querySelector('#part-outlook-draft[open]')",'mail ready');
+    return fixture;
+}
+
+for(const inquiry of [false,true]) test('Outlook 195: flag a different supplier in CC for '+(inquiry?'delivery inquiries':'quotations'),async t=>{
+    const {run}=await openOutlookQuote195(t,inquiry);
+    const r=await run(async()=>{
+        const data=store.activeData;
+        data.partSuppliers.push({id:'other',name:'別商店',email:'other@example.test',contact:'別担当'},
+            {id:'same',name:data.partSuppliers[0].name,email:'same@example.test',contact:'同じ会社'});
+        const prompts=[],copies=[];
+        Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async v=>copies.push(v)}});
+        window.confirm=m=>{prompts.push(m);return false};
+        const write=mail=>{
+            const field=document.getElementById('outlook-assist-cc');field.focus();field.value=mail;
+            field.dispatchEvent(new Event('input'));field.blur();
+        };
+        write('same@example.test; internal@example.test');
+        const normal=await app.copyOutlookAssistField('cc');
+        write('OTHER@example.test');
+        const banner=document.getElementById('outlook-order-warning').innerText;
+        const canceled=await app.copyOutlookAssistAll();
+        const cc=await app.copyOutlookAssistField('cc');
+        window.confirm=()=>true;const approved=await app.copyOutlookAssistAll();
+        return [normal,banner,canceled,cc,approved,prompts,copies];
+    });
+    assert.deepEqual([r[0],r[2],r[3],r[4],r[5].length,r[6].length],[true,false,false,true,2,2]);
+    for(const m of [r[1],...r[5]]){assert.match(m,/CC/);assert.match(m,/別商店/);assert.match(m,/other@example.test/i)}
+    assert.doesNotMatch(r[6][1],/別商店/);
+});
+
+test('Outlook 195: saved quote compares new inventory, incoming quantities, target and model with the original card',async t=>{
+    const {page,run}=await openOutlookQuote195(t);
+    await run(()=>store.save());
+    await reloadApp(page,'saved quote for recheck');
+    const r=await run(async()=>{
+        await Promise.all([maintenanceLazyFeatures.loadNotebook(),maintenanceLazyFeatures.loadPhotos()]);
+        app.switchView('outlookAssist');app.renderOutlookAssist();
+        const data=store.activeData,part=data.partsMaster[0],order=data.partOrders[0],draft=app.getCurrentOutlookAssistDraft();
+        const warn=()=>app.outlookPartMailWarnings(draft).join(' '),checks=[warn()];
+        part.usedStock=100;checks.push(warn());
+        part.stock=3;checks.push(warn());
+        part.stock=1;order.received=9;order.deliveryPlan=[];checks.push(warn());
+        part.targetStock=20;checks.push(warn());
+        part.model='UPDATED-01';checks.push(warn());
+        const messages=[],copies=[];window.confirm=s=>{messages.push(s);return false};
+        Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async v=>copies.push(v)}});
+        const denied=await app.copyOutlookAssistAll();
+        window.confirm=()=>true;const allowed=await app.copyOutlookAssistField('body');
+        data.partsMaster=[];checks.push(warn());
+        return {checks,denied,allowed,messages,copies};
+    });
+    assert.deepEqual(r.checks.slice(0,2),['','']);
+    assert.match(r.checks[2],/新品.*1.*3/);assert.match(r.checks[2],/11\s*個/);assert.match(r.checks[2],/6\s*個/);
+    assert.match(r.checks[3],/未入荷.*7.*0/);assert.match(r.checks[4],/補充目標.*16.*20/);
+    assert.match(r.checks[5],/UPDATED-01/);assert.match(r.checks[6],/特定|見つか|削除/);
+    assert.deepEqual([r.denied,r.allowed,r.messages.length,r.copies.length],[false,true,1,1]);
+    assert.match(r.copies[0],/11 個/);assert.doesNotMatch(r.copies[0],/UPDATED-01|補充目標/);
+});
+
+test('Outlook 195: full-width fields behave like ordinary tokens, unknown placeholders never leak',async t=>{
+    const {run}=await openOutlookDraftFixture(t);
+    const result=await run(async()=>{
+        const get=k=>document.getElementById('outlook-assist-'+k);
+        const edit=(k,v)=>{get(k).value=v;get(k).dispatchEvent(new Event('input'))};
+        app.setCurrentOutlookAssistDraft({to:'a@example.test',subject:'｛差し込み２｝',body:'型番でご確認ください{差し込み３}',wrapAt:10});
+        app.renderOutlookAssist();
+        const ok=await app.copyOutlookAssistAll();
+        const focused=document.activeElement.id;
+        edit('machine-2','取引先');edit('machine-3','AB12');
+        const copied=await app.copyOutlookAssistAll(),good=outlookClipboard.at(-1);
+        edit('machine-3','XY34');
+        const flags=app.getOutlookAssistCopyStatus(),changed=[flags.subject,flags.body];
+        edit('body','点検には｛差し込み６｝が必要です');
+        const invalid=[get('warning').innerText,await app.copyOutlookAssistField('body'),await app.copyOutlookAssistAll()];
+        const subject=await app.copyOutlookAssistField('subject');
+        edit('subject','{差し込み0}');const zero=await app.copyOutlookAssistField('subject');
+        return {ok,focused,copied,good,changed,invalid,subject,zero,count:outlookClipboard.length};
+    });
+    assert.deepEqual([result.ok,result.focused,result.copied,result.changed],[false,'outlook-assist-machine-2',true,[true,false]]);
+    assert.match(result.good,/取引先/);assert.match(result.good,/AB12/);assert.doesNotMatch(result.good,/差し込み/);
+    assert.match(result.invalid[0],/差し込み[６6]/);
+    assert.deepEqual([...result.invalid.slice(1),result.subject,result.zero,result.count],[false,false,true,false,2]);
+});
+
+test('Outlook 195: evaluate attachment wording after substitution and ignore explicit negatives',async t=>{
+    const {run}=await openOutlookDraftFixture(t);
+    const result=await run(async()=>{
+        const prompts=[],copies=[];window.confirm=m=>{prompts.push(m);return false};
+        for(const [subject,body,field] of [
+            ['資料を添付します','案内','all'],['{差し込み1}をお送りします','案内','body'],
+            ['確認','添付なしで結構です。写真は不要です。別紙はありません。','all'],
+            ['添付不要','添付ファイルはありません。','body'],['見積','添付なしの予定でしたが、写真を添付します。','body'],
+            ['確認','写真を添付する必要はありません。','body'],['別紙参照','説明','to']
+        ]){
+            app.setCurrentOutlookAssistDraft({to:'a@example.test',subject,body,machineName:'別紙'});app.renderOutlookAssist();
+            copies.push(await app.copyOutlookAssistField(field));
+        }
+        return {copies,prompts};
+    });
+    assert.deepEqual(result.copies,[false,false,true,true,false,true,true]);
+    assert.equal(result.prompts.length,3);assert.match(result.prompts[0],/件名.*添付/);assert.match(result.prompts[2],/本文/);
+});
+
+test('Outlook 195: pending bulk names and group survive the address book and worker switches only in this tab',async t=>{
+    const {run}=await openOutlookDraftFixture(t);
+    const r=await run(async()=>{
+        const $=s=>document.getElementById('outlook-inline-bulk-'+s);
+        const open=()=>{if(!$('text')||$('name-email-panel').hidden)app.bulkRegisterOutlookAssistNameEmailGroup()};
+        const edit=(k,value)=>{$(k).value=value;$(k).dispatchEvent(new Event('input',{bubbles:true}))};
+        const inspect=()=>[$('group').value,$('text').value];
+        const tick=()=>new Promise(done=>setTimeout(done,20));
+        open();edit('group','試験チーム');edit('text','保留 <saved@example.test>');$('preview').click();
+        app.openOutlookAssistAddressBook('manage');app.closeOutlookAssistAddressBook();await tick();open();
+        const back=inspect();
+        app.selectOutlookAssistWorker('試験乙');await tick();open();
+        const other=inspect();edit('group','別案');edit('text','秘密 <other@example.test>');
+        app.selectOutlookAssistWorker('試験甲');await tick();open();
+        const own=inspect(),privateState=!JSON.stringify(app.getOutlookAssistState()).includes('saved@example.test');
+        $('register').click();await store.waitForSaveQueueIdle();await tick();
+        const registered=app.getOutlookAssistState().recipientContacts.map(c=>c.email);
+        app.renderOutlookAssist();await tick();open();
+        return {back,other,own,privateState,registered,after:$('text').value};
+    });
+    assert.deepEqual(r.back,['試験チーム','保留 <saved@example.test>']);
+    assert.deepEqual(r.own,r.back);assert.deepEqual(r.other,['','']);assert.equal(r.privateState,true);
+    assert.deepEqual(r.registered,['saved@example.test']);assert.equal(r.after,'');
+});
+
+test('Outlook 195: history for five named fields stays private, label-specific and actionable after reload',async t=>{
+    const {run,page}=await openOutlookDraftFixture(t);
+    const first=await run(async()=>{
+        const draft={to:'a@example.test',subject:'{差し込み1}',body:'{差し込み2} {差し込み3} {差し込み4} {差し込み5}',
+            machineName:'甲商事',insertLabel:'会社名',insert2:'担当甲',insert3:'部品<特注>',insert4:'80 個',insert5:'2027/2/1',insertLabel3:'部品'};
+        app.setCurrentOutlookAssistDraft(draft);app.renderOutlookAssist();
+        await app.copyOutlookAssistAll();await app.copyOutlookAssistAll();
+        const buttons=()=>[...document.querySelectorAll('[data-outlook-history-value]')].map(b=>b.textContent.trim());
+        const own=buttons();
+        const shared=JSON.stringify(app.buildOutlookAssistPersonalPayload('試験甲',{templates:true,addressBook:true}));
+        app.selectOutlookAssistWorker('試験乙');const other=buttons();
+        app.selectOutlookAssistWorker('試験甲');
+        app.setCurrentOutlookAssistDraft({...draft,insert3:'',insert4:'',insertLabel3:'住所'});app.renderOutlookAssist();
+        const different=buttons();await store.save();return {own,other,shared,different};
+    });
+    assert.deepEqual(first.own,['甲商事','担当甲','部品<特注>','80 個','2027/2/1']);
+    assert.deepEqual(first.other,[]);assert.doesNotMatch(first.shared,/甲商事|部品<特注>/);
+    assert.ok(!first.different.includes('部品<特注>'));
+    await reloadApp(page,'remember reusable named fields');
+    const restored=await run(async()=>{
+        await Promise.all([maintenanceLazyFeatures.loadNotebook(),maintenanceLazyFeatures.loadPhotos()]);app.switchView('outlookAssist');app.renderOutlookAssist();
+        const pick=[...document.querySelectorAll('[data-outlook-history-value]')].find(b=>b.textContent.trim()==='80 個');
+        pick?.click();const draft=app.getCurrentOutlookAssistDraft();
+        return [draft.insert4,draft.insert3||'',document.activeElement.id,document.querySelector('#outlook-copy-preview-text').textContent];
+    });
+    assert.deepEqual(restored.slice(0,3),['80 個','','outlook-assist-machine-4']);assert.match(restored[3],/80 個/);
+});
+
+test('Outlook 195: workers keep independent date formats with a legacy fallback, rename and reload',async t=>{
+    const {run,page}=await openOutlookDraftFixture(t);
+    const result=await run(async()=>{
+        const fmt=()=>document.querySelector('#outlook-assist-date-format-safe select').value;
+        localStorage.setItem('outlookAssistDateFormat','jp');
+        localStorage.setItem('outlookAssistDateFormatByWorker',JSON.stringify({'試験甲':'weekday'}));
+        app.renderOutlookAssist();const before=fmt();
+        app.selectOutlookAssistWorker('試験乙');const fallback=fmt();
+        app.setOutlookAssistDateFormat('jp');
+        app.selectOutlookAssistWorker('試験甲');const unchanged=fmt();
+        app.setOutlookAssistDateFormat('slash');await store.waitForSaveQueueIdle();
+        await store.runAtomicSaveBatch(()=>MaintenanceStore.memberRenamePlan(store.activeData,'試験乙','試験丙').apply());
+        app.selectOutlookAssistWorker('試験丙');const renamed=fmt();await store.save();
+        return [before,fallback,unchanged,renamed];
+    });
+    assert.deepEqual(result,['weekday','slash','weekday','jp']);
+    await reloadApp(page,'individual date display');
+    const actual=await run(async()=>{
+        await Promise.all([maintenanceLazyFeatures.loadNotebook(),maintenanceLazyFeatures.loadPhotos()]);app.switchView('outlookAssist');app.renderOutlookAssist();
+        const value=()=>app.applyOutlookAssistVariables('{日付}',{});
+        const prev=value();app.selectOutlookAssistWorker('試験甲');return [prev,value()];
+    });
+    assert.match(actual[0],/^\d+月\d+日$/);assert.match(actual[1],/^\d+\/\d+$/);
+});
+
+test('Outlook 195: do not reuse an empty page with a pending removal, or expose a different worker history',async t=>{
+    const {run}=await openOutlookDraftFixture(t);
+    const res=await run(async()=>{
+        const s=app.getOutlookAssistState();
+        app.newOutlookDraftPage();
+        const id=app.getCurrentOutlookAssistDraft().pageId;
+        app.setCurrentOutlookAssistDraft({bcc:'check@example.test'});
+        app.renderOutlookAssist();await app.copyOutlookAssistField('bcc');
+        app.removeOutlookAssistRecipientChip('bcc',0);
+        const state=app.getOutlookAssistDraftPageCopySummary(app.getCurrentOutlookAssistDraft()).state;
+        app.newOutlookDraftPage();
+        const reused=app.getCurrentOutlookAssistDraft().pageId===id;
+        const snapshot=app.buildOutlookAssistPersonalPayload(s.selectedWorker,{scope:'all',draft:true,copyStatus:true});
+        const at=snapshot.draftPages.findIndex(p=>p.pageId===id);
+        const flags=snapshot.copyStatuses[at];
+        const to=a=>document.querySelector('[data-mail-copy="'+a+'"]');
+        app.jumpOutlookAssistDraftPage(at);
+        document.querySelector('[data-outlook-undo-mail]').click();
+        return [state,reused,flags.removedRecipients,JSON.stringify(snapshot).includes('check@example.test'),
+            app.getCurrentOutlookAssistDraft().bcc,to('bcc').classList.contains('is-copied')];
+    });
+    assert.deepEqual(res,['pending',false,['bcc'],false,'check@example.test',true]);
+});
+
+test('Outlook 195: history clear and date format changes are limited to the selected field, person and department',async t=>{
+    const {run}=await openOutlookDraftFixture(t);
+    const r=await run(async()=>{
+        const state=app.getOutlookAssistState();
+        state.insertHistoryByWorker.試験甲=['既存値'];
+        app.renderOutlookAssist();
+        const items=()=>[...document.querySelectorAll('[data-outlook-history-value]')].map(b=>b.textContent.trim());
+        const old=items();
+        const draft={to:'a@example.test',machineName:'原料',insert2:'担当X',subject:'{差し込み1}',body:'{差し込み2}'};
+        app.setCurrentOutlookAssistDraft(draft);app.renderOutlookAssist();await app.copyOutlookAssistAll();
+        app.toggleOutlookInsertHistory(2);
+        const clear=()=>document.querySelector('#outlook-history-2 .outlook-history-head button').click();
+        window.confirm=()=>false;clear();const kept=items();
+        window.confirm=()=>true;clear();const after=[items(),app.getCurrentOutlookAssistDraft().insert2];
+        app.setOutlookAssistDateFormat('weekday');await store.waitForSaveQueueIdle();
+        const home=store.data.currentDepartmentId;
+        store.data.deptData.other=structuredClone(store.activeData);
+        store.data.currentDepartmentId='other';
+        const data=store.activeData;
+        data.outlookAssist={selectedWorker:'試験甲'};
+        app.renderOutlookAssist();
+        const format=()=>document.querySelector('#outlook-assist-date-format-safe select').value;
+        const other=[items(),format()];
+        app.setOutlookAssistDateFormat('jp');await store.waitForSaveQueueIdle();
+        store.data.currentDepartmentId=home;app.renderOutlookAssist();
+        return {old,kept,after,other,home:[items(),format()]};
+    });
+    assert.deepEqual(r.old,['既存値']);assert.deepEqual(r.kept,['原料','既存値','担当X']);
+    assert.deepEqual(r.after,[['原料','既存値'],'担当X']);assert.deepEqual(r.other,[[],'slash']);
+    assert.deepEqual(r.home,[['原料','既存値'],'weekday']);
+});
+
+test('Outlook 195: BCC visibility checks include verified previous addresses, never a name-only match',async t=>{
+    const {run}=await openOutlookDraftFixture(t);
+    const result=await run(()=>{
+        const s=app.getOutlookAssistState();
+        s.recipientContacts=[{id:'known',familyName:'佐藤',email:'new@example.test',previousEmails:['old@example.test']},
+            {id:'other',familyName:'佐藤',email:'other@example.test'}];
+        const cases=[];
+        for(const [bcc,to] of [['old','new'],['new','old'],['new','other']]){
+            app.setCurrentOutlookAssistDraft({to:'test@example.test',bcc:bcc+'@example.test',subject:'確認',body:'内容'});
+            s.recipientSets=[{id:'change',name:'候補',to:to+'@example.test'}];app.renderOutlookAssist();
+            app.applyOutlookAssistRecipientSet('change');
+            const dialog=document.querySelector('#outlook-template-apply-choice');
+            cases.push(dialog.querySelector('[data-outlook-exposure]')?.innerText||'');
+            dialog.querySelector('[value=cancel]').click();
+        }
+        return cases;
+    });
+    assert.match(result[0],/new@example.test/);assert.match(result[1],/new@example.test/);assert.equal(result[2],'');
+});

@@ -1632,6 +1632,7 @@
             return {
                 part: live, company: linked.contact.name, contacts: [linked.contact],
                 suggested: linked.issue === '担当者要確認' ? null : linked.contact,
+                quote: partQuoteBasis(live, gap),
                 quantity: gap?.required > 0 ? gap.required : 1
             };
         }
@@ -1665,11 +1666,72 @@
         return { company: groups[0].label, contacts, suggested: changed ? null : suggested, pending, deliveries, filtered: !!rows };
     }
 
+    // Keep the basis of a quotation separate from the editable quantity and the supplier-facing text.
+    function partQuoteBasis(part, gap) {
+        return {
+            stockCardId: part.stockCardId, name: part.name, model: part.model || '', unit: part.unit || '個',
+            supplierContactId: part.supplierContactId, supplier: part.supplier || '',
+            stock: MaintenanceStore.inventoryNumber(part.stock ?? 0, true),
+            incoming: gap.incoming, target: gap.target, required: gap.required
+        };
+    }
+
+    function quoteWarnings(saved, data) {
+        const matches = (data.partsMaster || []).filter(p => saved.stockCardId && p.stockCardId === saved.stockCardId);
+        const part = matches[0];
+        if (matches.length !== 1 || store.isPartRetired(part.name, part.model)) {
+            return ['作成元の部品を特定できないか、管理対象から外れています。見積内容を確認してください。'];
+        }
+        const cards = MaintenanceStore.indexPartCards(data.partsMaster);
+        if (cards.duplicates.has(cards.key(part.name, part.model))) return ['部品名と型番が重複しています。見積数量を照合できません。'];
+        const live = partQuoteBasis(part, MaintenanceStore.partReorderGap(part, store.getOpenPartOrders(part.name, part.model)));
+        const changes = [];
+        if (saved.name !== live.name || saved.model !== live.model) {
+            changes.push('部品名・型番　' + partLabel(saved) + ' → ' + partLabel(live));
+        }
+        if (saved.supplier !== live.supplier || saved.supplierContactId !== live.supplierContactId) {
+            changes.push('仕入先または担当者の設定が変わりました。現在の仕入先　' + (live.supplier || '未設定'));
+        }
+        if (saved.unit !== live.unit) changes.push('管理単位　' + saved.unit + ' → ' + live.unit);
+        for (const [field, label] of [['stock','新品在庫'], ['incoming','未入荷'], ['target','補充目標']]) {
+            if (saved[field] !== live[field]) {
+                changes.push(label + '　' + amount(saved[field], saved.unit) + ' → ' + amount(live[field], live.unit));
+            }
+        }
+        if (changes.length) {
+            const gap = live.stock == null || !live.target ? '未設定・要確認' : amount(live.required, live.unit);
+            changes.unshift('作成時の見積数量　' + amount(saved.quantity, saved.unit) + ' ／ 現在の補充目安　' + gap +
+                '（本文は変更していません）');
+        }
+        return changes;
+    }
+
+    function supplierCcWarnings(app, company, draft) {
+        if (!company || !draft.cc) return [];
+        const cc = app.getOutlookAssistRecipientPlan(draft).groups.cc;
+        if (!cc.length) return [];
+        const directory = app.getPartSupplierIndex(), own = directory.resolve(company);
+        const key = s => String(s || '').trim().normalize('NFKC').toLowerCase();
+        const matched = new Map(cc.map(address => [key(address), new Set()]));
+        for (const contact of store.activeData.partSuppliers || []) {
+            const companies = matched.get(key(contact.email));
+            if (companies && directory.valid(contact) && directory.resolve(contact.name) !== own) companies.add(contact.name);
+        }
+        const warnings = [];
+        for (const address of cc) {
+            const names = [...matched.get(key(address))];
+            if (names.length) warnings.push('CCに別の仕入先の登録があります。' + names.join('・') + ' 〈' + address +
+                '〉　' + company + ' 宛ての内容を共有してよいか確認してください。');
+        }
+        return warnings;
+    }
+
     // Keep a reference to the original order and only the installments included in this draft.
-    function partMailReference(source, contact) {
+    function partMailReference(source, contact, quantity) {
         return {
             departmentId: store.data.currentDepartmentId,
             company: source.company,
+            ...(source.quote ? { quote: { ...source.quote, quantity } } : {}),
             contact: contact ? { id: contact.id, person: contact.contact || '', email: contact.email || '' } : null,
             filtered: !!source.filtered,
             orders: (source.pending || []).map(order => ({
@@ -1692,8 +1754,12 @@
         if (ref.departmentId !== store.data.currentDepartmentId || !Array.isArray(ref.orders)) {
             return ['作成元の部署や注文を確認できません。'];
         }
-        const problems = [];
         const data = store.activeData;
+        const problems = supplierCcWarnings(this, ref.company, draft);
+        if (ref.quote) problems.push(...quoteWarnings(ref.quote, data));
+        else if (!ref.orders.length && /^【見積依頼】/.test(draft.subject)) {
+            problems.push('以前の見積依頼です。部品名・型番と最新の補充目安を部品管理で確認してください。');
+        }
         if (ref.contact) {
             // Compare the actual To field as well as the supplier directory. A valid address can still belong to another company.
             const expected = String(ref.contact.email || '').trim();
@@ -1766,7 +1832,7 @@
             '', ...lines, '', 'お手数をおかけしますが、よろしくお願いいたします。'
         ];
         if (worker) body.push('', worker);
-        return { to: String(contact?.email || '').trim(), subject, body: body.join('\n'), partMail: partMailReference(source, contact) };
+        return { to: String(contact?.email || '').trim(), subject, body: body.join('\n'), partMail: partMailReference(source, contact, quantity) };
     }
 
     P.openPartOutlookDraft = async function (request) {
