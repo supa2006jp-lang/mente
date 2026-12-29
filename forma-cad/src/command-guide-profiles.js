@@ -65,7 +65,7 @@ export const panelGuides={
   'neckExtension neckBend neckBendStyle neckBendDirection neckBaseTilt splitPosition threadPitch threadClearance coneClearance extraClampTravel socketInset socketEntryFillet slotWidth nutWall',
   '#ball-joint-form>p:not([id]),#ball-joint-form>fieldset>p:not([id]),fieldset:has(#ball-joint-mountThread),fieldset:has(#ball-joint-fixHole),#ball-joint-clamp-preset,#ball-joint-extra-clamp-preset,#ball-joint-grip-preset',
   {'#ball-joint-form>.ball-dimensions':'球と受けの寸法'}),
- 'boss-joint-dialog':guide('補強・位置・試し刷り','受け穴を付ける側と棒を付ける側を決めます。接合の数を選び、断面で差し込みを確認します。',
+ 'boss-joint-dialog':guide('補強・位置・試し刷り','一体の棒か、両側の角穴をつなぐ別体ピンを選びます。接合の数を決め、断面で収まりを確認します。',
   'alignmentPrintSafe alignmentHeight alignmentWidth alignmentClearance reinforcement move-direction symmetric snapEngagement snapShoulderOffset snapRetentionRidge reinforcementSize bossHeight spacing offsetU offsetV',
   '#boss-joint-form>p:not([id]),#boss-joint-form>fieldset,#boss-joint-snap-shoulder-guide,#boss-joint-snap-ridge-guide,#boss-joint-snap-guide',
   {'.boss-dimensions:has(#boss-joint-diameter)':'棒と受け穴の寸法'}),

@@ -78,9 +78,9 @@ function bossArea(a,key){
    axis.applyAxisAngle(n,angle);
   }
   return tube(centre.toArray(),axis.toArray(),a.outerDiameter/2+.1,
-   2*Math.max(pos.bossHeight,a.length+a.clearance,Math.abs(pos.pinRoot-a.offset)));
+   2*Math.max(pos.bossHeight,a.length+(a.clearance??0),Math.abs(pos.pinRoot-a.offset)));
  }));
- return {parts:key==='bossWall'?[0]:[0,1],name:'棒と受け穴',check:(p,i)=>near[i]?.some(test=>test(p))};
+ return {parts:key==='bossWall'&&!a.b4?[0]:[0,1],name:a.b4?'角穴と別体ピン':'棒と受け穴',check:(p,i)=>near[i]?.some(test=>test(p))};
 }
 function area(command,key,data,values){
  const a=data?.analysis,s=data?.settings;

@@ -16,6 +16,6 @@ export function bossJointTransform(analysis,part=0){
  return new THREE.Matrix4().makeRotationAxis(new THREE.Vector3(...placement.axis).normalize(),placement.angle*Math.PI/180).premultiply(new THREE.Matrix4().makeTranslation(...placement.translation));
 }
 export function bossJointPoint(analysis,uv,part=0){
- const {u,v,n}=analysis.frame,z=analysis.offset-(part?analysis.length:0);
+ const {u,v,n}=analysis.frame,z=analysis.offset-(part&&!analysis.b4?analysis.length:0);
  return new THREE.Vector3(...u).multiplyScalar(uv[0]).addScaledVector(new THREE.Vector3(...v),uv[1]).addScaledVector(new THREE.Vector3(...n),z).applyMatrix4(bossJointTransform(analysis,part));
 }

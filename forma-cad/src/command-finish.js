@@ -1,3 +1,4 @@
+import {b4Settings} from './boss-b4-profile.js';
 import {pipeProfile,pipeThreadSizes} from './pipe-thread.js';
 import {countersinkDepth} from './countersink.js';
 import {ratchetDimensions} from './ratchet-settings.js';
@@ -69,6 +70,13 @@ export function measureFinish(command,v,{analysis,fit,rimRadius,extent}={}){
   add('球の直径',a.ballDiameter??v.ballDiameter);add('首の長さ',a.neckLength??v.neckLength+v.neckExtension);
   add('ナット外径',a.nutDiameter);break;
  case 'boss-joint-dialog':case 'simple-boss-dialog':
+  if(command==='boss-joint-dialog'&&(v.pinStyle==='b4'||a.b4)){
+   const k=a.b4??b4Settings({keyFit:v.keyFit,keyAdjustment:Number(v.keyAdjustment??0)});
+   add('角穴 A の幅',k.sockets[0].width);add('角穴 B の幅',k.sockets[1].width);
+   add('穴の深さ A',k.sockets[0].depth);add('穴の深さ B',k.sockets[1].depth);
+   add('ピンの全長',k.length);add('ピンの厚さ',k.thickness);add('先端の最大幅',k.head);
+   add('割り溝の幅',k.slot);break;
+  }
   if(command==='simple-boss-dialog'&&v.role==='male'){
    add('棒の直径',v.diameter);add('突出長さ',v.length);break;
   }

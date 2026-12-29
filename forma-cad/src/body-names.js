@@ -22,7 +22,7 @@ export function bodyIndex(features){
    for(const item of f.analysis?.placements||[])printCopies.add(item.outputId);
   }
   if(f.kind!=='cadop'||!jointTypes.has(type))continue;
-  const joint={id:f.id,spec:{target:f.spec.target}};
+  const joint={id:f.id,spec:{target:f.spec.target,...(type==='bossJoint'&&f.spec.pinStyle==='b4'?{pinStyle:'b4',pinTarget:f.spec.mode==='split'?f.id+'-pin':f.spec.pinTarget}:{})}};
   for(const {id} of f.outputs||[]){
    let entry=joints.get(id);
    if(!entry)joints.set(id,entry={});
@@ -34,6 +34,13 @@ export function bodyIndex(features){
  return index;
 }
 
+export function b4BodyName(joint,id){
+ if(joint?.spec.pinStyle!=='b4')return;
+ if(id===joint.spec.target)return 'B4 角穴 受けA';
+ if(id===joint.spec.pinTarget)return 'B4 角穴 受けB';
+ return 'B4 別体角ピン '+id.slice((joint.id+'-b4-').length);
+}
+
 export function indexedBodyName(features,id,ordinal,qrText,qrName){
  const name=customBodyName(features,id);
  if(name)return name;
@@ -41,6 +48,7 @@ export function indexedBodyName(features,id,ordinal,qrText,qrName){
  const joint=joints.get(id),suffix='（'+ordinal+'）';
  if(printCopies.has(id))return '印刷用コピー'+suffix;
  if(qrText)return qrName(qrText,ordinal);
+ if(joint?.bossJoint?.spec.pinStyle==='b4')return b4BodyName(joint.bossJoint,id)+suffix;
  if(joint?.cylinderHinge)return (id===joint.cylinderHinge.spec.target?'円柱ヒンジ蓋 本体＋軸':'円柱ヒンジ蓋 蓋')+suffix;
  if(joint?.slideLid)return (id===joint.slideLid.spec.target?'スライド蓋 本体':'スライド蓋 蓋')+suffix;
  if(joint?.snapLid)return (id===joint.snapLid.spec.target?'被せ蓋 本体':'被せ蓋 蓋')+suffix;

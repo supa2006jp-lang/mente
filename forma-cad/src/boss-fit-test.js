@@ -1,6 +1,7 @@
 import * as R from 'replicad';
 import {fuseSolid,fuseSolids} from './solid-fuse.js';
 import {bossFitTestSettings} from './boss-fit.js';
+import {makeB4Sample} from './boss-b4.js';
 import {snapBossSettings,makeSnapPin,makeSnapSocket,placeSnapTool} from './boss-snap.js';
 import {Vector3} from 'three';
 const digits={'0':'abcdef','1':'bc','2':'abged','3':'abgcd','5':'afgcd'};
@@ -16,6 +17,7 @@ function label(shape,text,x,y,z,hold){
  return hold(fuseSolids([shape,...bars]));
 }
 export function makeBossFitTest(p,onProgress){
+ if(p.pinStyle==='b4')return makeB4Sample(p);
  const {variants,...s}=bossFitTestSettings(p),owned=[],hold=shape=>(owned.push(shape),shape),parts=[],samples=[];
  try{
   for(const [i,variant]of variants.entries()){

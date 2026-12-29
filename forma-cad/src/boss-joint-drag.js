@@ -17,7 +17,14 @@ export function createBossJointDrag({host,camera,getControls,getSymmetric,getDir
  function hide(){restore();analysis=null;cancelOverlayFrame(raf);buttons=[];layer.replaceChildren();}
  function update(value){hide();analysis=structuredClone(value);const parts=analysis.placements?[0,1]:[0];
   for(const part of parts)for(let i=0;i<analysis.positions.length;i++){
-   const b=document.createElement('button');b.type='button';b.className='boss-joint-drag';b.textContent=String(i+1);b.dataset.jointIndex=i;b.dataset.part=part;b.setAttribute('aria-label',(part?'棒':'ボス')+(i+1)+'の接合位置を移動');b.title='ドラッグで接合位置を移動／矢印キーで1 mm、Shift＋矢印で0.1 mm';Object.assign(b.style,{position:'absolute',pointerEvents:'auto',transform:'translate(-50%,-50%)',minWidth:'30px',height:'30px',padding:'0 5px',border:'2px solid white',borderRadius:'50%',color:'white',cursor:'move',touchAction:'none',boxShadow:'0 2px 7px #0006',fontWeight:'700'});
+   const b=document.createElement('button');b.type='button';b.className='boss-joint-drag';b.textContent=String(i+1);b.dataset.jointIndex=i;b.dataset.part=part;b.setAttribute('aria-label',(analysis.b4?(part?'受けB':'受けA'):(part?'棒':'ボス'))+(i+1)+'の接合位置を移動');b.title='ドラッグで接合位置を移動／矢印キーで1 mm、Shift＋矢印で0.1 mm';Object.assign(b.style,{position:'absolute',pointerEvents:'auto',transform:'translate(-50%,-50%)',minWidth:'30px',height:'30px',padding:'0 5px',border:'2px solid white',borderRadius:'50%',color:'white',cursor:'move',touchAction:'none',boxShadow:'0 2px 7px #0006',fontWeight:'700'});
+   if(analysis.b4){
+    // Keep the slot and its orientation visible underneath the drag handle.
+    b.style.transform='translate(-50%,calc(-50% - 33px))';b.style.overflow='visible';
+    const stem=document.createElement('span');
+    Object.assign(stem.style,{position:'absolute',left:'calc(50% - 1px)',top:'100%',height:'13px',width:'2px',background:'#183b4b',boxShadow:'0 0 1px 1px #fff',pointerEvents:'none'});
+    b.append(stem);
+   }
    b.addEventListener('pointerdown',e=>{if(e.button!==0||e.shiftKey||!analysis)return;const uv=pointerUV(e,part);if(!uv)return;e.preventDefault();e.stopPropagation();document.activeElement?.blur();drag={id:e.pointerId,button:b,index:i,part,at:uv,direction:getDirection(),analysis:structuredClone(analysis),enabled:getControls().enabled};getControls().enabled=false;onStart();b.setPointerCapture(e.pointerId);});
    b.addEventListener('pointermove',e=>{if(!drag||drag.id!==e.pointerId)return;e.preventDefault();e.stopPropagation();const uv=pointerUV(e,part);if(!uv)return;const start=drag.analysis.positions[i].uv,next=moveBossJoint(drag.analysis,i,uv.map((v,j)=>start[j]+v-drag.at[j]),getSymmetric(),.1,drag.direction);analysis.positions.forEach((q,j)=>q.uv=next[j]);onMove(next);drawOnce();});
    for(const name of ['pointerup','pointercancel','lostpointercapture'])b.addEventListener(name,finish);

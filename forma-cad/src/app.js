@@ -71,7 +71,7 @@ let publicSculpt=null;
 import {assertProjectBytes} from './project-limits.js';
 import {referencePointIndex} from './reference-point-index.js';
 import {applyBodyMeshPaint,bodyAppearances,bodyColorHex,bodyColorValue,bodyMaterialOptions,faceColorsByBody,importBodyAppearance,inheritBodyColors,remapBodyFaceColors,setBodyColor,setBodyFaceColor} from './body-appearance.js';
-import {customBodyName,inheritBodyNames,setBodyName,bodyIndex,indexedBodyName} from './body-names.js';
+import {b4BodyName,customBodyName,inheritBodyNames,setBodyName,bodyIndex,indexedBodyName} from './body-names.js';
 import {createBodyRenameDialog} from './body-rename-dialog.js';
 import {volumeColorRecords,volumeParts} from './volume-colors.js';
 import {setVolumeDisplay,volumeDisplayMeshes,volumeSurfaceParts} from './volume-color-view.js';
@@ -1708,7 +1708,7 @@ function jointBodyTitle(id,joints){
  const {cylinderHinge,snapLid,bossJoint,ballJoint,slideLid}=joints;
  if(cylinderHinge)return bodyDisplayName(id);
  if(snapLid)return id===snapLid.spec.target?'被せ蓋 本体':'被せ蓋 蓋';
- if(bossJoint)return id===bossJoint.spec.target?'ボス接合 ボス側':'ボス接合 棒側';
+ if(bossJoint)return b4BodyName(bossJoint,id)||(id===bossJoint.spec.target?'ボス接合 ボス側':'ボス接合 棒側');
  if(ballJoint)return id===ballJoint.spec.target?'ボールジョイント 球側':id===ballJoint.id+'-socket'?'ボールジョイント 受け側':'ボールジョイント ナット';
  if(slideLid)return id===slideLid.spec.target?'スライド蓋 本体':'スライド蓋 蓋';
 }
@@ -8127,12 +8127,13 @@ slideLidButton.onclick=()=>{if(stage!=='model'||document.querySelector('dialog[o
 
 async function exportBossFitTest(input,isCurrent,onProgress){
  const compare=input.testMode==='engagement';
+ const b4=input.pinStyle==='b4',single=input.testMode==='keyOnly';
  let result;const ensure=()=>{if(!isCurrent())throw Error('操作をキャンセルしました');};
  const message=await saveStl(async()=>{
   ensure();result=await kernelClient.run([],{type:'bossFitTest',id:crypto.randomUUID(),...input},{onProgress});ensure();return checkedGeneratedStl(result.outputs,{isCurrent,onProgress});
- },download,{suggestedName:(compare?'boss-engagement-D':'boss-fit-D')+input.diameter+'-L'+input.length+'.stl',isCurrent});
+ },download,{suggestedName:b4?(single?'B4-key.stl':'B4-test-'+input.keyFit+'.stl'):(compare?'boss-engagement-D':'boss-fit-D')+input.diameter+'-L'+input.length+'.stl',isCurrent});
  if(!message)return null;ensure();host.dataset.bossFitTest=JSON.stringify(result.analysis);
- const text=compare
+ const text=b4?(single?'B4角ピンを1本、寝かせた向きで保存しました。':'受けA・受けB・角ピンを左から順に並べて保存しました。'):compare
   ?'3組・6部品の比較用STLを保存しました。1は軽め、2は標準、3は強めです。'
   :'4組・8部品のテストSTLを保存しました。浮き文字は片側すき間（mm）です。';
  return {text,analysis:result.analysis};
@@ -8154,7 +8155,7 @@ const bossJointController=appEditor('ボス接合',()=>import('./boss-joint-dial
  if(editing){const index=features.findIndex(f=>f.id===editing.id);if(index<0)throw Error('工程が見つかりません');const next=copyHistoryForEdit(features);next[index]={...next[index],spec,...result};const updated=index+1<next.length?await kernelClient.run(next,{type:'replay',before:original,start:index+1}):{features:next};if(features!==original||!isCurrent())throw Error('計算をキャンセルしました');setProject(updated.features);}
  else setProject([...features,{kind:'cadop',id:spec.id,name:'ボス接合',spec,...result}]);selected=null;stage='model';dropPreview();syncFields();renderTree();
 }}));
-const bossJointButton=document.createElement('button');bossJointButton.id='boss-joint-tool';bossJointButton.type='button';bossJointButton.title='ソリッドを2分割し、ボスと差し込み棒を自動で作成。分割済みの2パーツにも追加できます';bossJointButton.dataset.overflowPriority='1';bossJointButton.innerHTML='<svg class="cad-tool-icon" width="28" height="28" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 26h13v5H3Z M6 26V14h7v12 M8 14v8h3v-8" fill="currentColor" fill-opacity=".2"/><path d="M19 1h10v4H19Z M22 5v13h4V5 M19 22l-4 0m3-3-3 3 3 3" fill="currentColor" fill-opacity=".12"/></svg>ボス接合';$('split-tool').after(bossJointButton);
+const bossJointButton=document.createElement('button');bossJointButton.id='boss-joint-tool';bossJointButton.type='button';bossJointButton.title='ボスと棒、または両側の角穴と別体角ピン B4 を作成。分割済みの2パーツにも追加できます';bossJointButton.dataset.overflowPriority='1';bossJointButton.innerHTML='<svg class="cad-tool-icon" width="28" height="28" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 26h13v5H3Z M6 26V14h7v12 M8 14v8h3v-8" fill="currentColor" fill-opacity=".2"/><path d="M19 1h10v4H19Z M22 5v13h4V5 M19 22l-4 0m3-3-3 3 3 3" fill="currentColor" fill-opacity=".12"/></svg>ボス接合';$('split-tool').after(bossJointButton);
 function openBossJoint(){if(stage!=='model'||document.querySelector('dialog[open]')||pendingExtrude||extrusionBusy||moveTool?.active){notify('編集中の操作を終了してからボス接合を作成してください');return;}bodyDisplay?.stopExploded();sectionControl?.cancel();printQuality?.close();finishSketch(false);$('measurement').hidden=true;bossJointController.open(null,[...selectedBodies,...selectedFaces.map(f=>f.bodyId),selectedBody].filter(Boolean));clearEdgeSelection();clearFaceSelection();}
 bossJointButton.onclick=openBossJoint;
 

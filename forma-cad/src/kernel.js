@@ -1105,7 +1105,20 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
   }
  }
  else if(p.type==='qrCode'){if(bodies.has(p.id))throw Error('QRコードのボディIDが重複しています');const result=makeQrCode(p,onProgress);try{emit(p.id,result.shape);analysis=result.analysis;}finally{result.shape.delete();}}
- else if(p.type==='bossJoint'){const pinId=p.mode==='split'?p.id+'-pin':p.pinTarget;if(p.mode==='split'&&bodies.has(pinId))throw Error('棒側のボディIDが重複しています');const result=makeBossJoint(base,bodies.get(p.pinTarget),p,onProgress);try{emit(p.target,result.parts[0]);emit(pinId,result.parts[1]);analysis=result.analysis;}finally{result.parts.forEach(shape=>shape.delete());}}
+ else if(p.type==='bossJoint'){
+  const pinId=p.mode==='split'?p.id+'-pin':p.pinTarget;
+  if(p.mode==='split'&&bodies.has(pinId))throw Error('棒側のボディIDが重複しています');
+  const result=makeBossJoint(base,bodies.get(p.pinTarget),p,onProgress);
+  try{
+   emit(p.target,result.parts[0]);emit(pinId,result.parts[1]);
+   for(let i=2;i<result.parts.length;i++){
+    const keyId=p.id+'-b4-'+(i-1);
+    if(bodies.has(keyId))throw Error('B4角ピンのボディIDが重複しています');
+    emit(keyId,result.parts[i]);
+   }
+   analysis=result.analysis;
+  }finally{result.parts.forEach(shape=>shape.delete());}
+ }
  else if(p.type==='slideLid'){const lidId=p.id+'-lid';if(bodies.has(lidId))throw Error('蓋のボディIDが既存のボディと重なっています');const result=makeSlideLid(base,p);try{emit(p.target,result.body);emit(lidId,result.lid);analysis=result.analysis;}finally{result.body.delete();result.lid.delete();}}
  else if(p.type==='snapLid'){if(p.target===p.lidTarget)throw Error('本体と蓋は別のボディを選択してください');const result=makeSnapLid(base,bodies.get(p.lidTarget),p);try{emit(p.target,result.body);emit(p.lidTarget,result.lid);analysis=result.analysis;}finally{result.body.delete();result.lid.delete();}}
  else if(p.type==='storageTray'){if(!p.id||bodies.has(p.id))throw Error('作成先が不正です');const made=makeStorageTray(bodies,p,onProgress,{bodyKey:shape=>bodyTokens.get(shape)});try{emit(p.id,made.shape);analysis={...analysis,storageTray:made.info};}finally{made.shape.delete();}}
