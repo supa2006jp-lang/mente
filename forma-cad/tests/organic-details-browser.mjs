@@ -60,7 +60,12 @@ export async function organicDetails({page,assert,q,key,ready,preset,save,show,l
   await page.setViewportSize({width,height:770});
   for(const k of ['base','move','line','width']){
    await panel(k);
-   if(k==='base')assert(await q('.og-presets button').evaluateAll(nodes=>nodes.length===9&&nodes.every(n=>n.scrollWidth<=n.clientWidth+1)));
+   if(k==='base'){
+    const buttons=q('.og-presets button');
+    assert.deepEqual(await buttons.evaluateAll(nodes=>nodes.map(n=>n.dataset.preset).sort()),
+     ['body','coral','cub','ear','formula','grip','limb','tail','torso','u']);
+    assert(await buttons.evaluateAll(nodes=>nodes.every(n=>n.scrollWidth<=n.clientWidth+1)),'preset label overflow '+width);
+   }
    assert(await q('.og-edit').evaluate(e=>e.scrollWidth<=e.clientWidth+1),k+' overflow '+width);
   }
   for(const id of ['organic-apply','organic-sculpt']){

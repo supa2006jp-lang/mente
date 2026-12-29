@@ -36,6 +36,7 @@ export async function gestures({page,assert,q,key,ready,preset,save,commit,show}
   return [first.x+r.x,first.y+r.y];
  });
  await page.mouse.dblclick(...edge);assert.equal(await len(),7);
+ assert.equal(await q('[data-panel="base"]').getAttribute('aria-pressed'),'true','double-click on line keeps the editing panel');
  await page.keyboard.press('Delete');assert.equal(await len(),6);
  await ready();
  console.log('PASS control, end, ring, wheel, undo, redo, insert and delete');

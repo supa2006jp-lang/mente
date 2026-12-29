@@ -718,7 +718,7 @@ export function createOrganicTool(api){
   const trace=document.createElementNS('http://www.w3.org/2000/svg','svg');trace.classList.add('og-piece-trace');
   el('.og-view').append(trace);
   const pieceApi={
-   state,shape:()=>specs.shape,mesh:activeMesh,stop:stopBrush,note:message,change:operation,
+   state,onGuide:p=>guides&&handles.onGuide(p),shape:()=>specs.shape,mesh:activeMesh,stop:stopBrush,note:message,change:operation,
    repaint(){panel(true);sync();review();},
    page(name){stopBrush();stopSurface();drawing=false;tool.panel=name;guides=name==='line'||name==='move';
     el('.og-edit').scrollTop=0;panel(true);sync();review();},

@@ -120,7 +120,10 @@ export function bindPiecePick(view,api){
   const {s,tool:t,ready,busy,grow,draw}=api.state();
   if(!s||!ready||busy||grow||draw||t.brush||!e.isPrimary||e.button||gesture||
     !['base','layers','colors','parts'].includes(t.panel))return;
-  const start=pos(e),hit=view.hit(start);
+  const start=pos(e);
+  // The first click of a centreline double-click belongs to point insertion.
+  if(api.onGuide(start))return;
+  const hit=view.hit(start);
   if(!hit)return;
   const item=hitPart(s,hit),base=!item&&!e.shiftKey&&!e.ctrlKey&&baseAt(s,hit);
   if(!item&&!base)return;

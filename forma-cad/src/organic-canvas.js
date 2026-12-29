@@ -256,5 +256,5 @@ export function editCanvas(view,api){
   api.wheel(target,resized(v,step?Math.max(step,next):next));
  });
  view.watch(sync);
- return {sync,cancel:()=>end(null,true),dragging:()=>!!drag,dispose(){signals.abort();view.watch(null);svg.remove();}};
+ return {sync,onGuide:p=>!!(hit(p)||span(p)),cancel:()=>end(null,true),dragging:()=>!!drag,dispose(){signals.abort();view.watch(null);svg.remove();}};
 }
