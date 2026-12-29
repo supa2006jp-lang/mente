@@ -1,3 +1,4 @@
+import {supportNonDestructiveBoolean} from './print-support-boolean.js';
 import * as R from 'replicad';
 import {b4Settings,makeB4Key,makeB4Socket} from './boss-b4.js';
 import {placeSnapTool} from './boss-snap.js';
@@ -25,9 +26,11 @@ export function splitKeyed(body,s,emit,progress){
    progress?.({stage:'B4の角穴と抜け止めを加工しています',current:i+1,total:2});
    const lo=bounds[0].map(v=>v-1),hi=bounds[1].map(v=>v+1);
    (i?lo:hi)[idx]=origin[idx];
-   const side=hold(body.intersect(hold(R.makeBox(lo,hi))));
+   // Parts can be reused by further splits and intersected by inlays.
+   // Keep the source triangles intact during both boolean operations.
+   const side=hold(supportNonDestructiveBoolean('common',body,hold(R.makeBox(lo,hi))));
    const cutter=placeSnapTool(makeB4Socket(settings.sockets[i],hold),origin,n.clone().multiplyScalar(i?1:-1),u,hold);
-   const cut=hold(side.cut(cutter));validate(cut);
+   const cut=hold(supportNonDestructiveBoolean('cut',side,cutter));validate(cut);
    if(Math.abs(R.measureVolume(side)-R.measureVolume(cut))<100)throw Error('穴の周囲に十分な厚みがありません。');
    parts.push(cut);
   }

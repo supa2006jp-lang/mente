@@ -1,3 +1,5 @@
+import {photoTools3D} from './organic-photo-compare.js';
+import {maskOn} from './organic-mask.js';
 import {safe,button,group,note,textField,toggle,range,select,block,xy} from './organic-fields.js';
 import {keyOf} from './organic-edit.js';
 import {branchLinked,targetsFor} from './organic-rig.js';
@@ -66,6 +68,10 @@ const hints={
  bridge:'1か所目を選んだ後、別の面か同じ面の離れた所を押します。'
 };
 export function surfaceHint(t){
+ if(t.brush==='mask')return t.maskErase?'紫の保護をなぞって消します。':'動かしたくない所を塗ります。紫は保護、薄紫は境目です。';
+ if(t.brush==='patch')return t.patch?'橙の内側を調整 ・ 囲み直すか「変形を反映」':'変えたい面を正面に向けてから、ひと筆で囲みます。';
+ if(t.brush==='repin')return '選んだ部位をつなぎ直す面をクリック ・ Esc で中止';
+ if(t.brush==='stamp')return '表面をクリックしてパーツを配置 ・ Esc で中止';
  if(t.brush==='region')return t.regionMode==='lasso'?'色を付ける範囲をひと筆で囲みます。':'色を付ける場所の中心を押します。';
  return t.brush==='bridge'&&t.firstHit?'2か所目を選んでください。Esc で中止できます。':hints[t.brush]||'画面下の4つのボタンから操作を選んでください。';
 }
@@ -82,6 +88,16 @@ export function surfacePanel(s,t,bodies){
   if(cut)try{const info=organicProfile(s);cuts=cuts.map(v=>followed(info,v));}catch{}
   tools=shapeSize(t)+(cut?block('作ったくぼみ',switchIndex('cutIndex','位置 X / Y / Z',cuts,i)+xy('holeAt',cuts[i].center)+
    group(button('cutResize','上の寸法に変更')+button('cutRemove','このくぼみを消す'))):'');
+ }else if(b==='patch'){
+  tools=(t.patch?note('移動量（mm）')+xy('patchDelta',t.patchDelta)+
+   group(textField('patchTurn','回転（°）',t.patchTurn)+textField('patchScale','倍率（%）',t.patchScale))+
+   group(field('patchFade','境目をぼかす幅（mm）',t.patchFade)+(t.patchAll?'':field('patchDepth','深さ（mm）',t.patchDepth)))+
+   toggle('patchAll','裏まで一緒に動かす',t.patchAll)+group(button('applyPatch','変形を反映')+button('resetPatch','囲み直す'))+
+   note('回転と倍率は囲んだときの画面が基準です。反映時に折り返しを検査し、大きすぎる変形を抑えます。'):note('輪郭は自動で閉じます。Esc で中止できます。'));
+ }else if(b==='mask'){
+  tools=group(button('maskAdd','塗る',!t.maskErase)+button('maskErase','消しゴム',t.maskErase))+
+   range('radius','保護ブラシの半径',t.radius,.5,Math.max(35,Math.ceil(t.radius)),.5,' mm')+
+   note('この後のブラシと範囲変形に有効です。解除後も加工済みの形は残ります。');
  }else if(b==='guard'){
   const i=Math.min(t.guardIndex,hasGuard-1),g=s.guards?.[i];
   const auto=s.targets?.length===1;
@@ -110,10 +126,11 @@ export function surfacePanel(s,t,bodies){
   (s.targets?.length&&!s.points?.length&&!s.blobs?.length&&!s.outlines?'':toggle('follow','形を変えたときに表面に追従',t.follow));
  return block(b?brushNames[b]:'表面を直接編集',note(surfaceHint(t))+tools+
    (b?group(button('stopBrush','操作を終了（Esc）')):''))+
+   (maskOn(s)?block('塗った保護'+(s.maskInverse?' ・ 反転中':''),group(button('maskInvert','反転',!!s.maskInverse)+button('maskClear','塗った保護を解除'))):'')+
    block('描く・削る・保護する',group(brushButton('ridge',t)+brushButton('groove',t)+brushButton('cut',t))+
     group(brushButton('fur',t)+brushButton('feather',t)+brushButton('scales',t))+
-    group(brushButton('scale',t)+brushButton('rebuild',t))+
-    group(brushButton('refine',t)+brushButton('guard',t))+
+    group(brushButton('scale',t)+brushButton('patch',t)+brushButton('rebuild',t))+
+    group(brushButton('refine',t)+brushButton('guard',t)+brushButton('mask',t))+
     (s.surface?.length?group(button('removeStroke','最後の表面操作を消す（'+s.surface.length+'）')):'')+
     note('余白をドラッグすると視点を変えられます。'))+
    (bodies.length?block('既存の部品から始める',select('source','使う部品',t.source||bodies[0].id,bodies.map(p=>[p.id,p.name]))+
@@ -128,7 +145,7 @@ export function outlinePanel(s,t){
  const pad=(k,title)=>'<div><b>'+title+'</b><svg data-outline="'+k+'" role="img" aria-label="'+title+'の輪郭" viewBox="0 0 200 232">'+
   photoImage(t,k)+'<path d="M100 0V232M0 116H200" stroke="#93aebd" stroke-width="1.4" stroke-dasharray="4 4"/><polygon points="'+padPoints(o[k])+'"/></svg>'+
   button('clear'+k,title+'を消す')+photoTools(t,k,title)+'</div>';
- return block('正面と右面から形を作る',note('両方の枠に外周をひと筆で描きます。線は自動で閉じて高さをそろえます。')+
+ return photoTools3D(t,s)+block('正面と右面から形を作る',note('両方の枠に外周をひと筆で描きます。線は自動で閉じて高さをそろえます。')+
   '<div class="og-pads" data-wide="'+safe(t.widePad)+'">'+pad('front','正面')+pad('side','右面')+'</div>'+
   (t.pictures?.front||t.pictures?.side?toggle('keepPhotos','下絵もモデル内に保存する',t.keepPhotos)+note('下絵は端末内で読み込みます。保存の変更は輪郭を反映したときに適用されます。'):'')+
   group(field('ow','幅 X',o.width)+field('od','奥行き Y',o.depth)+field('oh','高さ Z',o.height))+

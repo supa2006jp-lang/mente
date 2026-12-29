@@ -55,6 +55,16 @@ export async function organicPlus({page,assert,q,key,ready,preset,save,show,load
   }
   await shot('references');assert.equal(await opt('keepPhotos').isChecked(),false);
   await tap('buildPads');await ready();await frame('front');
+  await tap('overlay-front');const overlay=q('.og-reference');await overlay.waitFor({state:'visible'});
+  assert.equal(await overlay.locator('image').getAttribute('opacity'),'0.35');
+  assert.equal(await overlay.locator('polygon').count(),1);
+  const before=(await overlay.boundingBox()).width;
+  await page.mouse.move(...await canvas(.5,.5));await page.mouse.wheel(0,-130);
+  await page.waitForFunction(w=>document.querySelector('.og-reference').getBoundingClientRect().width>w,before);
+  await frame('side');await shot('overlaid-photo');assert.equal(await overlay.getAttribute('data-orientation'),'side');
+  await frame('iso');await overlay.waitFor({state:'hidden'});await frame('front');
+  await opt('overlayLine').uncheck();assert.equal(await overlay.locator('polygon').count(),0);
+  await q('.og-overlay-off').click();await overlay.waitFor({state:'hidden'});
   await opt('keepPhotos').check();await tap('buildPads');await ready();
   const f=await confirm();assert.equal(f.spec.referencePictures.front.opacity,35);
   await load((await save()).features);await edit(f);await panel('outlines');

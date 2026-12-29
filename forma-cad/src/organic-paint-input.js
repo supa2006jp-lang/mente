@@ -1,3 +1,5 @@
+import {organicProfile} from './organic-profile.js';
+import {brushMask} from './organic-mask.js';
 import {Vector3} from 'three';
 import {simplifyLoop} from './organic-regions.js';
 import {patterns} from './organic-relief.js';
@@ -24,8 +26,8 @@ export function paintInput(view,api){
  }
  function ring(p,t){
   if(!t.brush)return hide();
-  if(t.brush==='region'&&t.regionMode==='lasso'){outline.style.display='none';return;}
-  const r=t.brush==='region'?t.regionWidth/2:t.brush==='cut'?t.cut[0]/2:t.brush==='guard'?t.guardRadius:t.brush==='bridge'?t.diameter/2:t.radius;
+  if(t.brush==='patch'||t.brush==='region'&&t.regionMode==='lasso'){outline.style.display='none';return;}
+  const r=['stamp','repin'].includes(t.brush)?(t.brush==='stamp'&&t.piece!=='mine'?t.pieceSize/2:1):t.brush==='region'?t.regionWidth/2:t.brush==='cut'?t.cut[0]/2:t.brush==='guard'?t.guardRadius:t.brush==='bridge'?t.diameter/2:t.radius;
   outline.style.display='';outline.setAttribute('cx',p[0]);outline.setAttribute('cy',p[1]);
   outline.setAttribute('r',Math.max(3,scale()*r));layer.dataset.mode=t.brush;
  }
@@ -34,13 +36,17 @@ export function paintInput(view,api){
   frame=requestAnimationFrame(()=>{
    frame=0;if(!drag)return;
    const {base,stroke,guards,normals,floor}=drag;
+   if(stroke.brush==='mask'){
+    const s=api.state().s;
+    view.tint(s.guards,brushMask(s,drag.profile,null,{...stroke,erase:stroke.erase!==!!s.maskInverse}));return;
+   }
    view.live(paintPair(base,stroke,api.state().s,guards,normals,floor).vertices);
   });
  }
  function lassoHit(pixels){
   const min=[0,1].map(i=>Math.min(...pixels.map(p=>p[i]))),max=[0,1].map(i=>Math.max(...pixels.map(p=>p[i])));
   const mid=min.map((q,i)=>(q+max[i])/2);
-  if(max.some((v,i)=>v-min[i]<4))throw Error('色を付ける範囲を少し大きく囲んでください。');
+  if(max.some((v,i)=>v-min[i]<4))throw Error('範囲を少し大きく囲んでください。');
   const sp=scale(),toWorld=(x,y,z)=>new Vector3(x,y,z).applyQuaternion(camera.quaternion);
   // Allow the stroke to start off the silhouette. Use an actual ray hit
   // inside the outline to set the depth for a shallow inlay.
@@ -92,7 +98,7 @@ export function paintInput(view,api){
  function finish(e,abort=false){
   if(!drag||e&&e.pointerId!==drag.id)return;
   if(e){consume(e);if(!abort)update(pos(e));}
-  const {stroke,base,picker,id,lasso,pixels}=drag;
+  const {stroke,base,picker,id,lasso,pixels,guards}=drag;
   drag=null;cancelAnimationFrame(frame);frame=0;
   picker?.dispose();controls.enabled=true;
   if(canvas.hasPointerCapture(id))canvas.releasePointerCapture(id);
@@ -101,12 +107,17 @@ export function paintInput(view,api){
    if(!abort)try{api.pick(lassoHit(pixels));}catch(err){api.note(err.message,true);}
    return;
   }
+  if(stroke.brush==='mask'){
+   const s=api.state().s;
+   if(abort||!api.commit(stroke))view.tint(s.guards,brushMask(s,organicProfile(s)));
+   return;
+  }
   if(abort){view.live(base.vertices);api.note('表面の操作を中止しました。');return;}
   if(stroke.brush==='grab'&&Math.hypot(...stroke.delta)<.001){
    view.live(base.vertices);api.note('表面を押したまま、動かしたい方向にドラッグしてください。');return;
   }
   // Keep the visible dab until the worker returns its verified mesh.
-  if(!['refine','rebuild'].includes(stroke.brush))view.live(paintPair(base,stroke,api.state().s,readGuards(api.state().s.guards),undefined,api.state().s.floorZ).vertices);
+  if(!['refine','rebuild'].includes(stroke.brush))view.live(paintPair(base,stroke,api.state().s,guards,undefined,api.state().s.floorZ).vertices);
   if(!api.commit(stroke))view.live(base.vertices);
  }
  on('pointerdown',e=>{
@@ -115,14 +126,14 @@ export function paintInput(view,api){
   if(!s||!brush||e.button!==0||!e.isPrimary||busy)return;
   if(!ready||!base){consume(e);api.note('プレビューができてから表面を選んでください。');return;}
   const p=pos(e);
-  if(brush==='region'&&t.regionMode==='lasso'){
+  if(brush==='patch'||brush==='region'&&t.regionMode==='lasso'){
    consume(e);hide();layer.dataset.mode='lasso';drag={id:e.pointerId,lasso:true,pixels:[p]};
    controls.enabled=false;canvas.setPointerCapture(e.pointerId);return;
   }
   const hit=view.hit(p);
   if(!hit)return;
   consume(e);hide();
-  if(['cut','guard','bridge','region'].includes(brush)){api.pick(hit);return;}
+  if(['cut','guard','bridge','region','repin','stamp'].includes(brush)){api.pick(hit);return;}
   const stroke={brush,path:[sample(hit)],radius:t.radius,strength:t.power/100,mirror:t.brushMirror,follow:t.follow};
   if(patterns.includes(brush))Object.assign(stroke,{spacing:t.spacing,depth:t.reliefDepth,invert:t.invert});
   if(brush==='scale'){
@@ -133,9 +144,11 @@ export function paintInput(view,api){
   if(brush==='grab')stroke.delta=[0,0,0];
   if(brush==='refine'||brush==='rebuild')stroke.edge=t.edge;
   else if(t.autoDetail&&brush!=='smooth'&&brush!=='scale')stroke.detail=true;
-  try{readGestures([stroke]);}catch(err){api.note(err.message,true);return;}
-  drag={id:e.pointerId,base,stroke,mode:t.pullMode,start:p,pixels:[p],picker:view.captureSurface(),
-    normals:surfaceData(base),guards:readGuards(s.guards),floor:s.floorZ};
+  if(brush==='mask')stroke.erase=!!t.maskErase;
+  try{if(brush!=='mask')readGestures([stroke]);}catch(err){api.note(err.message,true);return;}
+  const profile=s.maskStack?.length?organicProfile(s):null,mask=brushMask(s,profile);
+  drag={id:e.pointerId,base,stroke,profile,mode:t.pullMode,start:p,pixels:[p],picker:view.captureSurface(),
+    normals:surfaceData(base),guards:[...readGuards(s.guards),...mask?[mask]:[]],floor:s.floorZ};
   controls.enabled=false;canvas.setPointerCapture(e.pointerId);
   ring(p,t);proposal();
  });

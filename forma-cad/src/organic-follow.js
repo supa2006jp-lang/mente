@@ -71,7 +71,7 @@ export function attachLayer(info,layer){
  else delete layer.pins;
 }
 export function attachLayers(s,info){
- for(const layer of [...s.surface||[],...s.cuts||[],...s.regions||[]])
+ for(const layer of [...s.surface||[],...s.cuts||[],...s.regions||[],...s.motifs||[],...(s.maskStack||[]).filter(p=>p.path)])
   if(!layer.pins&&layer.follow!==false)attachLayer(info,layer);
 }
 function mapSample(old,next,p){
@@ -115,7 +115,9 @@ export function followed(info,layer){
  if(layer.pivot)p.pivot=vec(layer.pivot).add(vec(points[0]).sub(vec(layer.path[0]))).toArray();
  if(layer.delta){
   const n=vec(layer.path[0].slice(3)),m=vec(points[0].slice(3));
-  p.delta=vec(layer.delta).applyQuaternion(new Quaternion().setFromUnitVectors(n,m)).toArray();
+  const rotation=new Quaternion().setFromUnitVectors(n,m);
+  p.delta=vec(layer.delta).applyQuaternion(rotation).toArray();
+  if(layer.frameRight)p.frameRight=vec(layer.frameRight).applyQuaternion(rotation).toArray();
  }
  return p;
 }
@@ -130,7 +132,7 @@ export function rebound(info,layer){
 // Reproject against the checked mesh at this exact point in the stroke stack.
 // A missing branch must not turn a stroke into an edit on a different limb.
 export function projectGesture(mesh,stroke){
- if(!stroke.reproject)return stroke;
+ if(!stroke.reproject||stroke.brush==='patch')return stroke;
  const tree=sculptTree(mesh),p=new Vector3();
  const path=stroke.path.map(row=>{
   const hit=tree.closestPointToPoint(p.fromArray(row),{},0,Math.max(.35,stroke.radius*1.8,mesh.pitch*2||0));
@@ -144,6 +146,10 @@ export function surfaceCopies(s,stroke){
  const path=stroke.path.map(p=>[...mirrorRow(s,p.slice(0,3)),...reflected(p.slice(3))]);
  const twin={...stroke,path};
  if(stroke.delta)twin.delta=reflected(stroke.delta);
+ if(stroke.frameRight){
+  twin.frameRight=reflected(stroke.frameRight);
+  twin.loop=stroke.loop.map(([x,y])=>[x,-y]).reverse();twin.turn=-stroke.turn;
+ }
  if(stroke.pivot)twin.pivot=mirrorRow(s,stroke.pivot);
  return [stroke,twin];
 }

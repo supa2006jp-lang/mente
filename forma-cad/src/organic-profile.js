@@ -1,3 +1,5 @@
+import {checkMasks} from './organic-mask.js';
+import {motifFields} from './organic-motif.js';
 import {followed,mirroredCut} from './organic-follow.js';
 import {branchFrames,planeOf,profileFrames,localSections,mirrorSweep,mirroredBlobFrames,onAxis} from './organic-shapes.js';
 import {readGuards,readGestures} from './organic-brush.js';
@@ -6,6 +8,7 @@ import {CatmullRomCurve3,Vector3} from 'three';
 import {evaluateDimensionExpression,normalizeDimensionExpression} from './dimension-expression.js';
 
 // Point rows use world XYZ and full diameters, never radii. All distances in mm.
+import {cub} from './organic-cub.js';
 export function organicPreset(name){
  const common={type:'organic',mode:'shape',targets:[],blend:4,detail:'normal',points:[],blobs:[],keep:false};
  switch(name){
@@ -16,6 +19,7 @@ export function organicPreset(name){
   case 'grip':return {...common,points:[[-53,0,9,16],[-40,1,9,22],[-19,3,10,19],[0,4,10,24],[19,3,10,19],[40,1,9,22],[53,0,9,16]]};
   case 'body':return {...common,blend:7,blobs:[[-7,0,12,41,25,24],[13,0,18,24,24,23],[21,0,16,14,17,12]]};
   case 'u':return {...common,points:[[-30,-21,8,16],[-30,8,8,14],[-22,22,8,13],[0,24,8,10],[22,22,8,13],[30,8,8,14],[30,-21,8,16]]};
+  case 'cub':return {...common,...cub()};
   case 'coral':return {...common,blend:4,floorZ:0,autoBlend:true,
    points:[[0,0,4,18],[-2,1,16,14],[1,2,26,12],[0,0,38,10],[4,-3,49,8],[2,-3,60,6]],
    blobs:[[0,0,1,28,24,11]],
@@ -110,7 +114,7 @@ export function organicProfile(spec){
  if(!Array.isArray(targets)||targets.length>10||new Set(targets).size!==targets.length||targets.some(x=>typeof x!=='string'||!x))throw Error('異なる部品を10個以内で選んでください。');
  if(spec.mode==='merge'&&targets.length<2)throw Error('滑らかにつなぐ部品を2個以上選んでください。');
  const outlines=outlineField(spec.outlines),rawCuts=readCuts(spec.cuts),guards=readGuards(spec.guards);
- readGestures(spec.surface);
+ readGestures(spec.surface);checkMasks(spec);
  if(spec.pointSections!=null){
   if(typeof spec.pointSections!=='object'||Array.isArray(spec.pointSections))throw Error('個別断面の設定を確認してください。');
   for(const key of Object.keys(spec.pointSections)){
@@ -149,7 +153,8 @@ export function organicProfile(spec){
  }
  const floor=spec.floorZ==null?null:numberIn(spec.floorZ,-10000,10000,'底面の高さ');
  const sourceBlend=spec.autoBlend&&path.length?Math.min(12,path[0][3]*.45):blend;
- const info={path,ellipsoids,blend,quality,targets,profile,tracks,floor,sourceBlend,outlines,cuts:[],guards,blobFrames:mirroredBlobFrames(spec,ellipsoids)};
+ const info={path,ellipsoids,blend,quality,targets,profile,tracks,floor,flatFeet:spec.flatFeet===true,sourceBlend,outlines,cuts:[],guards,blobFrames:mirroredBlobFrames(spec,ellipsoids)};
+ info.motifs=motifFields(spec,info);
  for(const [i,item] of (spec.cuts||[]).entries()){
   const c=followed(info,item);
   if(c.hidden||c.detached)continue;

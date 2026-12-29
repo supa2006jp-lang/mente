@@ -8155,7 +8155,7 @@ formButton.dataset.overflowPriority='2';formButton.onclick=()=>openFormTool();
 $('move-tool').after(formButton);
 $('cad-command').add(new Option('フォーム','form'));
 const organicTool=appEditor('有機造形',()=>import('./organic-dialog.js'),({createOrganicTool})=>createOrganicTool({
- kernel:new KernelClient(),getFeatures:()=>features,meshes,openBoss:openBossJoint,notify,
+ kernel:new KernelClient(),getFeatures:()=>features,meshes,openBoss:openBossJoint,notify,getPrintProfile,
  bodies:before=>[...currentBodyMeshRecords(before)].map(([id,record],i)=>({
   id,name:indexedBodyName(before,id,i+1,null,qrCodeBodyName),imported:!!record.output&&!record.output.brep
  })),

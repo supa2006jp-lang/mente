@@ -7,7 +7,9 @@ const xyz=p=>new Vector3(...p);
 const distance=(a,b)=>xyz(a).distanceTo(xyz(b));
 const fmt=v=>Math.round(v*100)/100;
 export function initialize(){
- return {brushMirror:false,follow:true,ik:false,ikPole:'auto',layer:'',guardMargin:1.2,
+ return {patchTurn:0,patchScale:100,patchDelta:[0,0,0],patchAll:false,patchDepth:8,patchFade:3,
+  partKeys:[],partTitle:'',pieceDelta:[0,0,0],pieceFactor:100,pieceTurn:0,piece:'eye',pieceSize:7,pieceInk:0,pieceRoll:0,pieceScale:100,customPiece:0,
+  brushMirror:false,follow:true,ik:false,ikPole:'auto',layer:'',guardMargin:1.2,
   spacing:3,reliefDepth:.65,invert:false,localScale:120,scaleAxis:'all',scaleDepth:4,
   regionMode:'oval',regionInk:1,regionWidth:8,regionHeight:6,regionDepth:2,regionThrough:false,regionIndex:0,
   brush:'',radius:8,power:65,autoDetail:true,edge:.8,pullMode:'screen',
@@ -115,7 +117,7 @@ function validateNew(s){
  organicProfile(s);bindRoots(s);
 }
 export function clearDetails(s){
- for(const key of ['pointSections','outlines','surface','cuts','guards','direct','regions','inks','referencePictures'])delete s[key];
+ for(const key of ['pointSections','outlines','surface','cuts','guards','direct','regions','inks','referencePictures','motifs','maskStack','maskInverse','partSerial'])delete s[key];
 }
 export function redraw(s,trace,tool,h){
  const kind=h&&isBranch(h.kind)?h.kind:'points';

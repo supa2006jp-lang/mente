@@ -3,7 +3,8 @@ import {colorRegions} from './organic-regions.js';
 import {detectMachining} from './organic-recognize.js';
 import {preserveMachining} from './organic-preserve.js';
 import {splitKeyed} from './organic-surface-tools.js';
-import {readingsForJoint} from './organic-analysis.js';
+import {jointPlan} from './organic-joints.js';
+import {splitFigure} from './organic-assembly.js';
 import * as R from 'replicad';
 import {organicSurface} from './organic-field.js';
 import {numberIn,series} from './organic-profile.js';
@@ -71,13 +72,16 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
  if(s.mode==='fit')return fits(s,emit);
  if(s.mode==='sizes')return copies(bodies,s,emit);
  if(!['merge','shape'].includes(s.mode))throw Error('有機造形の操作を選んでください。');
- const colorCells=colorRegions(s);
- if(colorCells.length&&s.joint)throw Error('B4分割と色分けは別の工程で行います。先にどちらかを解除してください。');
+ const colorCells=colorRegions(s,preview);
  const mesh=organicSurface(s,id=>cadMesh(requireBody(bodies,id),{tolerance:.04,angularTolerance:.14}),progress);
  const info={pitch:mesh.pitch,faces:mesh.triangles.length/3,...(mesh.direct?{direct:true}:{}),...(mesh.finish?{finish:mesh.finish}:{})};
  if(s.joint){
-  info.keyFits=readingsForJoint(mesh,s.joint);
-  if(!info.keyFits&&!preview)throw Error('B4の穴の周りに厚みが足りません。中心を動かしてください。');
+  const plan=jointPlan(s,mesh),failure=plan.find(p=>p.error);
+  info.keyFits=!failure;
+  if(failure){
+   info.keyError='B4 '+failure.order+'　'+failure.error;
+   if(!preview)throw Error(info.keyError);
+  }
  }
  if(preview)return {...info,mesh};
  progress?.({stage:'接続と面の向きを検査してソリッドに変換しています'});
@@ -92,7 +96,8 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
    info.protected=s.guards.length;
   }
   const body=protectedBody||base;
-  if(s.joint)Object.assign(info,splitKeyed(body,s,emit,progress));
+  if(s.joint&&(s.joint.more?.length||colorCells.length))Object.assign(info,splitFigure(body,s,colorCells,emit,progress));
+  else if(s.joint)Object.assign(info,splitKeyed(body,s,emit,progress));
   else if(colorCells.length)Object.assign(info,splitRegions(body,s,colorCells,emit,progress));
   else emit(s.id,body);
  }finally{protectedBody?.delete();base.delete();}

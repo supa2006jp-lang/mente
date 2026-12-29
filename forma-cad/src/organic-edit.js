@@ -58,14 +58,14 @@ export function structural(s,fn){
  const arms=[...s.branches||[]],blobs=[...s.blobs||[]];
  const result=fn();
  // Preserve the identity of a painted limb after an unrelated deletion.
- for(const layer of [...s.surface||[],...s.cuts||[],...s.regions||[]]){
+ for(const layer of [...s.surface||[],...s.cuts||[],...s.regions||[],...s.motifs||[],...(s.maskStack||[]).filter(p=>p.path)]){
   for(const p of layer.pins||[]){
    const parts=p&&/^(arm|blob)(\d+)(m?)$/.exec(p.key);
    if(!parts)continue;
    const arm=parts[1]==='arm',source=(arm?arms:blobs)[+parts[2]];
    const i=((arm?s.branches:s.blobs)||[]).indexOf(source);
    if(i<0){
-    layer.hidden=true;layer.follow=false;delete layer.pins;
+    layer.hidden=true;layer.orphan=true;layer.follow=false;delete layer.pins;
     break;
    }
    p.key=parts[1]+i+parts[3];

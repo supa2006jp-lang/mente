@@ -1,4 +1,8 @@
-import {currentRow,rowsOf,isBranch,anchored,fixed} from './organic-edit.js';
+import {stancePanel} from './organic-stance.js';
+import {detailsPanel} from './organic-print-detail.js';
+import {piecesPanel} from './organic-piece-panel.js';
+import {currentJoint,joints} from './organic-joints.js';
+import {currentRow,rowsOf,rounded,isBranch,anchored,fixed} from './organic-edit.js';
 import {selection,presets} from './organic-studio.js';
 import {widthTools} from './organic-width-view.js';
 import {pointPanel,posePanel,branchPanel,surfacePanel,outlinePanel} from './organic-panels.js';
@@ -6,7 +10,7 @@ import {layerPanel,colorPanel} from './organic-layer-ui.js';
 import {axes} from './organic-shapes.js';
 
 import {safe,button,group,note,textField,toggle,range,select,block,xy} from './organic-fields.js';
-export const nav=()=>'<div class="og-nav" role="group" aria-label="造形の設定">'+['基本','変形','太さ','線と枝','2方向','表面','レイヤー','色分け','仕上げ','保存'].map((n,i)=>'<button type="button" data-panel="'+['base','move','width','line','outlines','surface','layers','colors','print','save'][i]+'">'+n+'</button>').join('')+'</div>';
+export const nav=()=>'<div class="og-nav" role="group" aria-label="造形の設定">'+['基本','変形','太さ','線と枝','2方向','表面','部位','パーツ','レイヤー','色分け','仕上げ','保存'].map((n,i)=>'<button type="button" data-panel="'+['base','move','width','line','outlines','surface','parts','library','layers','colors','print','save'][i]+'">'+n+'</button>').join('')+'</div>';
 export function planeText(s){
  const n=s.plane?.normal||axes[0],offset=s.plane?.offset||0;
  const index=axes.findIndex(a=>a.every((v,i)=>v===n[i]));
@@ -17,6 +21,7 @@ export function panelHTML(s,h,t,bodies){
  const info=a?'<div class="og-target">'+(line?isBranch(kind)?'枝 '+(+kind.slice(6)+1)+' の点':'制御点':'楕円体')+' '+(h.i+1)+' / '+list.length+
   (fixed(s,h)?'　固定中':'')+'<span data-pos></span></div>':'';
  const active=selection(t,h),lock=active.length&&active.every(c=>fixed(s,c));
+ if(t.panel==='parts'||t.panel==='library')return piecesPanel(s,t);
  if(t.panel==='outlines')return outlinePanel(s,t);
  if(t.panel==='layers')return layerPanel(s,t);
  if(t.panel==='colors')return colorPanel(s,t);
@@ -32,7 +37,7 @@ export function panelHTML(s,h,t,bodies){
    (s.branches?.some(b=>b.anchor||b.endAnchor)?toggle('carry','つながった枝ごと動かす',t.carry):'')+
    range('soft','周囲も動かす範囲',t.soft,0,100,1,' mm')+note('0 で選択点のみ。固定した点で変形が止まります。')+
    (line&&list.length>=3?group(button('smooth','この線を自動整形')):'')+
-   (isBranch(kind)?xy('coord',a.slice(0,3)):'')
+   xy('coord',a.slice(0,3))+group(a.slice(3).map((d,i)=>textField('coord'+(i+3),line?'直径（mm）':['幅 X','奥行き Y','高さ Z'][i],rounded(d),'min="0.2" max="2000"')).join(''))
   ):'';
   if(line)options+=pointPanel(s,h)+posePanel(s,h,t);
   const sec=s.section||{};
@@ -65,18 +70,20 @@ export function panelHTML(s,h,t,bodies){
     note(t.firstHit?'続けてもう1か所の表面を選んでください。':'上で指定した直径と長さで、2か所に差し込むアーチを作ります。'));
  }
  if(t.panel==='print'){
-  const test=select('inspect','確認する項目',t.inspect,[['none','通常表示'],['wall','薄い箇所'],['angle','オーバーハング'],['balance','重心と接地範囲']]);
-  const diag=t.inspect==='wall'?range('wall','肉厚の目安',t.wall,.2,10,.1,' mm')+note('面の中心から内向きに測った厚みが設定未満なら赤く表示します。'):
+  const test=select('inspect','確認する項目',t.inspect,[['none','通常表示'],['wall','薄い箇所'],['angle','オーバーハング'],['balance','重心と接地範囲'],['details','細部の印刷チェック']]);
+  const diag=t.inspect==='details'?detailsPanel(s,t):t.inspect==='wall'?range('wall','肉厚の目安',t.wall,.2,10,.1,' mm')+note('面の中心から内向きに測った厚みが設定未満なら赤く表示します。'):
    t.inspect==='angle'?range('angle','鉛直からの傾き',t.angle,5,85,1,'°')+note('基準を超える下向きの面をオレンジ色で表示します。底面は除きます。'):
    t.inspect==='balance'?note('黄が重心、赤い点が投影位置、青が接地範囲。近い辺を赤で表示します。中身が均一と仮定した概算です。'):'';
-  const j=s.joint;
+  const j=currentJoint(s,t),list=joints(s),hasRegions=s.regions?.some(p=>!p.hidden);
   return block('印刷前の確認',test+diag+'<div data-result></div>')+
+    stancePanel(s,t)+
     block('底面を平らにする',group(textField('floor','切る高さ Z（mm）',s.floorZ??0)+button('cut','底面を作る',s.floorZ!=null)+(s.floorZ!=null?button('unclip','解除'):''))+note('指定した高さより下を取り除きます。'))+
     block('B4 角ピン',j?
+    (list.length>1?select('jointIndex','調整する分割位置',t.jointIndex,list.map((o,i)=>[i,'B4 '+(i+1)+' ・ '+o.axis+' 軸'])):'')+
     select('jointAxis','分割方向',j.axis,['X','Y','Z'].map(k=>[k,k+' 軸']))+xy('joint',j.center)+
     group(button('jointHere','選択点に合わせる',false,!a?'disabled':'')+button('flip','穴を90°回す',j.flip))+
-    '<div data-fits></div>'+note('紫が分割面とピンの範囲です。点を選ぶにはガイドをオンにします。作成すると両側の穴と別体ピンを含む3部品になります。')+
-    group(button('removeJoint','分割しない')):group(button('joint','ピンでつなぐ位置を指定'))+note('耳やしっぽなどを平面で分割し、両側に穴を作ります。'));
+    '<div data-fits></div>'+note('紫が選択中の分割位置です。2か所目からは中心を含む部品だけを分割します。'+(hasRegions?'境界をまたぐ色も分けます。ピンには本体色を使います。':'')+' 分割後 '+(list.length+1)+' 組 ＋ 角ピン '+list.length+' 本')+
+    group((list.length<5?button('addJoint','分割位置を追加'):'')+button('removeJoint',list.length>1?'この位置を削除':'分割しない')):group(button('joint','ピンでつなぐ位置を指定'))+note('耳やしっぽなどを平面で分割し、両側に穴を作ります。'));
  }
  if(t.panel==='save'){
   let items=[];try{items=presets(localStorage);}catch{}

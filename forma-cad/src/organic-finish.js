@@ -1,3 +1,4 @@
+import {brushMask} from './organic-mask.js';
 import {Triangle,Vector3} from 'three';
 import {refineSculptRegion} from './sculpt-refine.js';
 import {inspectSculptSurface} from './sculpt-safety.js';
@@ -96,10 +97,12 @@ const equal=(a,b)=>a.length===b.length&&a.every((n,i)=>n===b[i]);
 let last;
 // Cache only an exactly identical input and stroke prefix between previews.
 // No native OCCT resources or references to the mutable UI are retained.
-export function finishOrganic(base,s,guards,progress,info){
+export function finishOrganic(base,s,mechanical,progress,info){
  const strokes=readGestures(s.surface).filter(p=>!p.hidden).map(layer=>layer.pins&&info?followed(info,layer):layer);
  if(!strokes.length)return base;
- const options=JSON.stringify([guards,s.floorZ,s.plane]),keys=strokes.map(stroke=>JSON.stringify(stroke));
+ const masks=(s.maskStack||[]).map(p=>p.pins&&info?followed(info,p):p);
+ const masked={...s,maskStack:masks};
+ const options=JSON.stringify([mechanical,s.floorZ,s.plane,masks]),keys=strokes.map(stroke=>JSON.stringify(stroke));
  const resume=last&&last.options===options&&last.keys.length<=keys.length&&last.keys.every((k,i)=>k===keys[i])&&
   equal(last.base.vertices,base.vertices)&&equal(last.base.triangles,base.triangles);
  const stats=resume?{...last.stats}:{refined:0,limited:false,scale:1,unchanged:0};
@@ -108,6 +111,7 @@ export function finishOrganic(base,s,guards,progress,info){
   const stroke=projectGesture(mesh,strokes[i]);
   if(!stroke||stroke.detached){stats.unchanged++;stats.detached=(stats.detached||0)+1;continue;}
   progress?.({stage:'表面の加工と保護を確認しています',current:i+1,total:strokes.length});
+  const mask=brushMask(masked,null,stroke),guards=mask?[...mechanical,mask]:mechanical;
   const rebuild=stroke.brush==='rebuild',only=stroke.brush==='refine',copies=surfaceCopies(s,stroke);
   if(only||rebuild||stroke.detail){
    const reference=mesh;

@@ -81,5 +81,10 @@ export function bindPhotos(d,t,refresh,note){
   if(k==='reset')Object.assign(t.pictures[key],fresh);
   if(k==='remove'){delete t.pictures[key];delete tickets[key];}
   refresh();
+  if(k==='wide'&&t.widePad===key){
+   const pad=d.querySelector('[data-outline="'+key+'"]'),scroller=d.querySelector('.og-edit');
+   const top=scroller.getBoundingClientRect().top+(d.querySelector('.og-nav')?.offsetHeight||0)+18;
+   scroller.scrollTop+=pad.getBoundingClientRect().top-top;
+  }
  });
 }

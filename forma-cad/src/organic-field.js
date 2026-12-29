@@ -38,7 +38,7 @@ function distanceSource(mesh){
 let sampled;
 function baseKey(s){
  return JSON.stringify([s.points,s.equations,s.blobs,s.branches,s.section,s.pointSections,s.roundness,
-  s.blend,s.autoBlend,s.detail,s.plane,s.symmetric,s.floorZ,s.outlines,s.cuts,s.guards]);
+  s.blend,s.autoBlend,s.detail,s.plane,s.symmetric,s.floorZ,s.flatFeet,s.outlines,s.cuts,s.guards,s.motifs]);
 }
 export function organicSurface(spec,bodyMesh,progress){
  const info=organicProfile(spec),sources=[];
@@ -49,7 +49,7 @@ export function organicSurface(spec,bodyMesh,progress){
  }
  try{
   const direct=info.targets.length===1&&!info.path.length&&!info.ellipsoids.length&&!info.tracks.length&&
-   !info.outlines&&!info.cuts.length&&info.floor==null;
+   !info.outlines&&!info.motifs.length&&!info.cuts.length&&info.floor==null;
   for(const id of info.targets){
    const mesh=bodyMesh(id);
    if(direct&&mesh.triangles.length<=30000){

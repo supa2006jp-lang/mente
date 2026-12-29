@@ -15,6 +15,7 @@ const spanBounds=(p,pr)=>measures(pr?.local?[p[0],p[1],p[2],p[3]*1.19]:p);
 export function fieldBounds(info,sources=[]){
  const {path,tracks=[],ellipsoids,blobFrames,blend}=info;
  const boxes=path.map(p=>spanBounds(p,info.profile));
+ for(const m of info.motifs||[])boxes.push(m.bounds);
  if(info.outlines)boxes.push(info.outlines.bounds);
  for(const track of tracks)for(const p of track.path)boxes.push(spanBounds(p,track.profile));
  for(const [i,p] of ellipsoids.entries())boxes.push(measures(blobFrames?.[i]?[...p.slice(0,3),Math.max(...p.slice(3))]:p));
@@ -28,13 +29,13 @@ export function fieldBounds(info,sources=[]){
 export function sample(info,bounds,sources,h,phase=0){
  const {path,ellipsoids,tracks=[],blend:k,floor}=info,band=2*h+Math.max(k,info.sourceBlend||0,...tracks.map(t=>t.k));
  const origin=bounds[0].map((v,j)=>v-h*(2.415+phase*[.137,.273,.331][j]%1));
- if(floor!=null&&floor>bounds[0][2]-h)origin[2]=floor-2.5*h;
+ if(floor!=null&&floor>bounds[0][2]-h)origin[2]=floor-(info.flatFeet?2.82:2.5)*h;
  const size=bounds[1].map((v,i)=>Math.ceil((v-origin[i])/h)+4);
  const [nx,ny,nz]=size,n=nx*ny*nz,slab=nx*ny;
  if(!Number.isSafeInteger(n)||n>1_400_000)throw Error('形状に対して計算範囲が広すぎます。部品の距離を縮めてください。');
  const values=new Float32Array(n).fill(band);
  let field=values;
- function paint([lo,hi],func,mix,difference){
+ function paint([lo,hi],func,mix,difference,blend=k){
   const a=lo.map((v,i)=>Math.max(0,Math.floor((v-band-origin[i])/h)));
   const b=hi.map((v,i)=>Math.min(size[i]-1,Math.ceil((v+band-origin[i])/h)));
   for(let z=a[2];z<=b[2];z++)for(let y=a[1];y<=b[1];y++){
@@ -42,7 +43,7 @@ export function sample(info,bounds,sources,h,phase=0){
    let off=z*slab+y*nx+a[0];
    for(let x=a[0];x<=b[0];x++,off++){
     const d=func(origin[0]+x*h,Y,Z);
-    field[off]=difference?-smoothUnion(-field[off],d,difference.blend):mix?smoothUnion(field[off],d,k):Math.min(field[off],d);
+    field[off]=difference?-smoothUnion(-field[off],d,difference.blend):mix?smoothUnion(field[off],d,blend):Math.min(field[off],d);
    }
   }
  }
@@ -81,7 +82,8 @@ export function sample(info,bounds,sources,h,phase=0){
   for(let i=0;i<n;i++)if(field[i]<band)values[i]=smoothUnion(values[i],field[i],branch.k);
  }
  field=values;
- if(protection&&!reference&&info.cuts?.length)reference=values.slice();
+ if(protection&&!reference&&(info.cuts?.length||info.motifs?.length))reference=values.slice();
+ for(const m of info.motifs||[])paint(m.bounds,m.distance,true,null,m.blend);
  for(const cut of info.cuts||[])paint(cut.bounds,cut.distance,false,cut);
  if(floor!=null)for(let z=0,i=0;z<nz;z++){
   const d=floor-(origin[2]+z*h);
@@ -92,12 +94,12 @@ export function sample(info,bounds,sources,h,phase=0){
   const w=guardWeight(info.guards,origin[0]+x*h,origin[1]+y*h,origin[2]+z*h);
   if(w)values[i]=values[i]*(1-w)+reference[i]*w;
  }
- return {values,size,origin,h,floor};
+ return {values,size,origin,h,floor,flatFeet:info.flatFeet};
 }
 
 // One vertex per crossed cell. Join the four incident cells around every
 // sign-changing edge in a consistent orientation, using the shorter diagonal.
-export function contour({values:v,size:[nx,ny,nz],origin,h,floor}){
+export function contour({values:v,size:[nx,ny,nz],origin,h,floor,flatFeet}){
  const strides=[1,nx,nx*ny],corners=Array.from({length:8},(_,i)=>(i&1)+((i>>1)&1)*nx+(i>>2)*nx*ny);
  const ids=new Int32Array(v.length).fill(-1),vertices=[],triangles=[];
  const sq=(i,j)=>{i*=3;j*=3;return (vertices[i]-vertices[j])**2+(vertices[i+1]-vertices[j+1])**2+(vertices[i+2]-vertices[j+2])**2;};
@@ -117,7 +119,9 @@ export function contour({values:v,size:[nx,ny,nz],origin,h,floor}){
   }
   const id=ids[idx]=vertices.length/3;
   for(let j=0;j<3;j++)vertices.push(origin[j]+h*([x,y,z][j]+Math.max(.012,Math.min(.988,q[j]/count))));
-  if(floor!=null&&vertices.at(-1)<floor+1e-5)vertices[vertices.length-1]=floor;
+  // For grounded feet sample just above the plane. Align the first ring of
+  // cells too, so even small soles get a planar polygon on a coarse grid.
+  if(floor!=null&&(vertices.at(-1)<floor+1e-5||flatFeet&&origin[2]+z*h<floor))vertices[vertices.length-1]=floor;
   for(let j=0;j<3;j++){
    if((v[idx]<0)===(v[idx+strides[j]]<0))continue;
    const f=strides[(j+1)%3],g=strides[(j+2)%3];

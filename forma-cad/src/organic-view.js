@@ -20,7 +20,7 @@ export function organicView(host){
  for(const [pos,power] of [[[4,-5,9],2.25],[[-5,2,1],1.1]]){
   const light=new T.DirectionalLight(0xfff8f1,power);light.position.set(...pos);scene.add(light);
  }
- let onRedraw;
+ let onRedraw,afterDraw;
  const views=[...host.querySelectorAll('[data-frame]')];
  const orientation=()=>{
   const v=camera.position.clone().sub(controls.target).normalize();
@@ -30,7 +30,7 @@ export function organicView(host){
  const draw=()=>{
   const side=orientation();
   if(side!==displayed){displayed=side;for(const b of views)b.setAttribute('aria-pressed',String(b.dataset.frame===side));}
-  renderer.render(scene,camera);onRedraw?.();
+  renderer.render(scene,camera);onRedraw?.();afterDraw?.();
  };
  controls.addEventListener('change',draw);
  let range=90,direction=[.78,-1.45,1.3],first=true;
@@ -97,6 +97,11 @@ export function organicView(host){
   for(const p of row?.points||[])if(Array.isArray(p))mark(p,range*.012,0xff5035);
   draw();
  }
+ function boundary(points){wire(points,0xff9300);draw();}
+ function indicate(points){
+  for(const p of points)mark(p,Math.min(.55,range*.0055),0xff8527);
+  draw();
+ }
  function previous(mesh){
   clear(ghost);
   if(mesh){
@@ -123,9 +128,10 @@ export function organicView(host){
   positions.array.set(vertices);positions.needsUpdate=true;
   geometry.computeVertexNormals();geometry.computeBoundingSphere();draw();
  }
- function tint(entries){
+ function tint(entries,paint=null){
   const mesh=solids.children[0];if(!mesh)return;
   const guards=readGuards(entries),geo=mesh.geometry,attr=geo.attributes.position;
+  if(paint)guards.push(paint);
   if(!guards.length&&!mesh.material.vertexColors&&mesh.material.color.equals(new T.Color(colors[0])))return;
   if(guards.length){
    const rgb=new Float32Array(attr.count*3),shade=new T.Color(),base=new T.Color(colors[0]),mask=new T.Color(0x8064cb);
@@ -137,7 +143,7 @@ export function organicView(host){
  }
  function painted(s){
   const mesh=solids.children[0];if(!mesh)return;
-  const regions=colorRegions(s);
+  const regions=colorRegions(s,true);
   if(!regions.length)return tint([]);
   tint([]);
   mesh.material.color.set((s.inks??inks)[0]);
@@ -197,8 +203,10 @@ export function organicView(host){
     overlay.add(new T.Mesh(g,m));
    }
   }
-  if(joint&&mesh){
-   const {center,n,u,v}=jointFrame(joint);
+  if(joint&&mesh)for(const [index,key] of [joint,...joint.more||[]].entries()){
+   const {center,n,u,v}=jointFrame(key);
+   const active=index===(tool.jointIndex||0);
+   if(!active){wire([-8.43,8.43].map(k=>center.clone().addScaledVector(n,k).toArray()),0x547891);mark(center.toArray(),range*.009,0x547891);continue;}
    const p=(x,y,z)=>center.clone().addScaledVector(u,x).addScaledVector(v,y).addScaledVector(n,z).toArray();
    const loop=[[-3.6,-2.24],[3.6,-2.24],[3.6,2.24],[-3.6,2.24],[-3.6,-2.24]];
    for(const z of [-8.43,0,8.43])wire(loop.map(([x,y])=>p(x,y,z)),0x9a4dde);
@@ -216,5 +224,5 @@ export function organicView(host){
   observer.disconnect();controls.dispose();clear(solids);clear(overlay);
   renderer.dispose();renderer.forceContextLoss();canvas.remove();
  }
- return {show,frame,orientation,previous,hit,captureSurface,live,tint,painted,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;}};
+ return {show,frame,orientation,indicate,boundary,previous,hit,captureSurface,live,tint,painted,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;},after:fn=>{afterDraw=fn;}};
 }

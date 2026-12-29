@@ -1,9 +1,10 @@
+import {checkPatch,changePatch} from './organic-patch.js';
 import {checkLayer,surfaceCopies} from './organic-follow.js';
 import {patterns,relief,regionalChange} from './organic-relief.js';
 // One gesture is one reversible feature entry. Samples store world positions
 // and hit normals, never transient triangle indices or camera coordinates.
 export const brushNames={grab:'伸ばす',inflate:'膨らませる',deflate:'へこませる',smooth:'滑らかにする',
- ridge:'盛り線',groove:'溝',refine:'部分を細かく',cut:'楕円で削る',guard:'保護',bridge:'両端をつなぐ',fur:'毛並み',feather:'羽',scales:'うろこ',scale:'部分サイズ',rebuild:'面を作り直す',region:'色別ボディ'};
+ ridge:'盛り線',groove:'溝',refine:'部分を細かく',cut:'楕円で削る',guard:'保護',bridge:'両端をつなぐ',fur:'毛並み',feather:'羽',scales:'うろこ',scale:'部分サイズ',rebuild:'面を作り直す',mask:'保護を塗る',patch:'囲んで変形',region:'色別ボディ'};
 const limit=(v,min,max)=>Number.isFinite(v)&&v>=min&&v<=max;
 const row=(p,n)=>Array.isArray(p)&&p.length===n&&p.every(v=>limit(v,-50000,50000));
 const clamp=x=>Math.max(0,Math.min(1,x));
@@ -22,7 +23,9 @@ export function readGuards(entries=[]){
 // Sphere for a joint, through cylinder for a bore, slab for a machined face.
 export function guardWeight(guards,x,y,z){
  let w=0;
- for(const {center:c,normal:n,radius,kind} of guards){
+ for(const guard of guards){
+  if(guard.kind==='paint'){w=Math.max(w,guard.weight(x,y,z));if(w===1)return 1;continue;}
+  const {center:c,normal:n,radius,kind}=guard;
   const u=x-c[0],v=y-c[1],t=z-c[2],h=u*n[0]+v*n[1]+t*n[2],r2=u*u+v*v+t*t;
   const d=kind==='flat'?Math.abs(h):Math.sqrt(Math.max(0,r2-(kind==='bore'?h*h:0)));
   if(d<=radius)return 1;
@@ -35,11 +38,12 @@ export function readGestures(strokes=[]){
  let total=0;
  for(const s of strokes){
   checkLayer(s);
-  if(!s||!['grab','inflate','deflate','smooth','ridge','groove','refine','scale','rebuild',...patterns].includes(s.brush)||
+  if(!s||!['grab','inflate','deflate','smooth','ridge','groove','refine','scale','rebuild','patch',...patterns].includes(s.brush)||
      !limit(s.radius,.2,1000)||!limit(s.strength,.01,1)||!Array.isArray(s.path)||!s.path.length||s.path.length>192||
      s.path.some(p=>!row(p,6)||!limit(Math.hypot(p[3],p[4],p[5]),.85,1.15)))
    throw Error('表面操作の範囲・強さ・軌跡を確認してください。');
   if((total+=s.path.length)>6144)throw Error('表面の線が多いため、一度作成してから続きを描いてください。');
+  if(s.brush==='patch')checkPatch(s);
   if(s.brush==='grab'&&(!row(s.delta,3)||Math.hypot(...s.delta)>s.radius*2.001))throw Error('伸ばす長さは半径の2倍以内で指定してください。');
   if(patterns.includes(s.brush)&&(!limit(s.spacing,.25,100)||!limit(s.depth,.01,50)||s.invert!=null&&typeof s.invert!=='boolean'))
    throw Error('模様の間隔は0.25〜100 mm、高さは0.01〜50 mmにしてください。');
@@ -73,6 +77,7 @@ export function surfaceData(mesh){
 // Use distance to a continuous polyline rather than summing dabs. The line
 // has the same depth whether it was drawn with 10 or 150 pointer events.
 export function paintSurface(mesh,stroke,guards=[],data=surfaceData(mesh),floor=null){
+ if(stroke.brush==='patch')return changePatch(mesh,stroke,guards,guardWeight,floor,data);
  if(stroke.brush==='scale')return regionalChange(mesh,stroke,guards,guardWeight,floor);
  const {vertices:v}=mesh,{normals:n,neighbors}=data;
  const {path,radius:r,brush,strength}=stroke,grab=brush==='grab',line=brush==='ridge'||brush==='groove';

@@ -57,7 +57,7 @@ export function colorPanel(s,t){
   block('色を付ける範囲を追加',group(inkSelect('regionInk','使う色',t.regionInk)+select('regionMode','選び方',t.regionMode,[['oval','楕円で指定'],['lasso','なぞって囲む']]))+
    dimensions({kind:t.regionMode,width:t.regionWidth,height:t.regionHeight,through:t.regionThrough,depth:t.regionDepth},'region')+
    toggle('brushMirror','左右同時に追加',t.brushMirror)+(movable(s)?toggle('follow','表面に追従',t.follow):'')+
-   (s.joint?note('色分けを使うには「仕上げ」でB4分割を解除します。'):
+   (
    '<button type="button" class="og-pick-region" data-brush="region" aria-pressed="'+brush+'">'+(brush?'選択を終了（Esc）':oval?'表面の中心を選ぶ':'画面で囲む')+'</button>')+
    (brush?note(oval?'部位の中心を押します。':'色を付けたい面を手前に向け、閉じた輪郭を描きます。境界の細かい点は整理されます。'):'')+
    (r?note('作成する部位　'+s.regions.filter(p=>!p.hidden).length+'　／　登録 '+s.regions.length+' / 12'):''))
@@ -65,7 +65,6 @@ export function colorPanel(s,t){
 }
 
 export function addRegion(s,t,hit){
- if(s.joint)throw Error('先に「仕上げ」のB4分割を解除してください。');
  const id=Math.max(0,...(s.regions||[]).map(r=>r.id),Number.isSafeInteger(s.regionSerial)?s.regionSerial:0)+1;
  const r={id,kind:hit.loop?'lasso':'oval',ink:t.regionInk,center:[...hit.point],normal:[...hit.normal],
   depth:t.regionDepth,through:t.regionThrough,mirror:t.brushMirror,follow:t.follow};

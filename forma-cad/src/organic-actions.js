@@ -1,3 +1,4 @@
+import {clearMask,recordMask,retainMask} from './organic-mask.js';
 import {attachLayer,rebound} from './organic-follow.js';
 import {editLayer,layerAction,addRegion} from './organic-layer-ui.js';
 import {savePhotos} from './organic-reference.js';
@@ -19,6 +20,10 @@ function replaceShape(s,data){
  Object.assign(s,blank);
 }
 export function commitPaint(s,stroke){
+ if(stroke.brush==='mask'){
+  attachLayer(organicProfile(s),stroke);recordMask(s,stroke,stroke.erase);return;
+ }
+ retainMask(s,stroke);
  const strokes=s.surface??=[];
  strokes.push(stroke);readGestures(strokes);
  attachLayer(organicProfile(s),stroke);
@@ -106,6 +111,10 @@ export function organicActions(t,ui){
  }
  function action(k){
   if(layerAction(t,ui,k))return true;
+  if(k==='maskClear'||k==='maskInvert'){
+   ui.change(s=>{if(k==='maskClear')clearMask(s);else s.maskInverse=!s.maskInverse;});return true;
+  }
+  if(k==='maskAdd'||k==='maskErase'){t.maskErase=k==='maskErase';ui.panel();return true;}
   if(k==='samplePads'||k==='clearfront'||k==='clearside'){
    if(k==='samplePads')t.pads=outlineExample();
    else t.pads[k.slice(5)]=[];
