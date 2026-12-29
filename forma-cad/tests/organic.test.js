@@ -11,6 +11,7 @@ before(async()=>R.setOC(await init({wasmBinary:await readFile(new URL('../node_m
 
 import {organicProfile,organicPreset,profileValue} from '../src/organic-profile.js';
 import {symmetry,changeRow,insertAt,extend,erase,partner,addBlob,resized,strokePoints,hitSpan} from '../src/organic-edit.js';
+import {searchCommands} from '../src/command-search.js';
 import {draftMesh} from '../src/organic-lattice.js';
 import {organicSurface,smoothUnion} from '../src/organic-field.js';
 import {probeSupports} from '../src/organic-probe.js';
@@ -151,4 +152,12 @@ test('symmetric ellipsoids keep their aspect and the centre plane',()=>{
  assert.deepEqual(s.blobs[mate],[-3,0,23,12,9,13.5]);
  const n=s.blobs.length,a=addBlob(s,h);assert.equal(s.blobs.length,n+2);
  erase(s,a);assert.equal(s.blobs.length,n);
+});
+
+test('find the organic editor by a gesture or shape as well as its name',()=>{
+ const organic={name:'有機造形',category:'立体編集'};
+ const commands=[{name:'線分',category:'作図'},organic];
+ for(const word of ['手描き','線を描く','フリーハンド','しっぽ','制御点 太さ','左右対称 U字','freehand']){
+  assert.deepEqual(searchCommands(commands,word),[organic]);
+ }
 });
