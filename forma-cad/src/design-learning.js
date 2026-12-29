@@ -1,6 +1,9 @@
 import {el,button,row,stack,card,select,field,note,heading,input,table} from './design-controls.js';
 
-const storage='forma.design-print-ratings.v1';
+import {fitContext,gradeFit,contextLabel,orientations,featureConditions,commandConditions} from './trial-fit-profile.js';
+const preferences=new Map();
+export const ratingStorage='forma.design-print-ratings.v1';
+const storage=ratingStorage;
 // Store positive clearance magnitudes. The thread command alone uses a
 // signed normal offset, converted at the input boundary.
 export const fitTypes={
@@ -20,7 +23,7 @@ const toField=(kind,n)=>kind==='thread'?-n:n;
 function profileId(p){return JSON.stringify([p.printer.trim(),p.material.trim(),p.nozzleDiameter]);}
 export function fitSamples(rows,profile,kind){
  const key=profileId(profile),shape=fitTypes[kind];
- return rows.filter(r=>r&&r.key===key&&r.kind===kind&&Object.hasOwn(ratingNames,r.rating)&&Number.isFinite(r.value)&&r.value>=shape[2]&&r.value<=shape[3]).slice(-30);
+ return rows.filter(r=>r&&r.key===key&&r.kind===kind&&Object.hasOwn(ratingNames,r.rating)&&Number.isFinite(r.value)&&r.value>=shape[2]&&r.value<=shape[3]);
 }
 export function suggestion(entries,kind){
  const last=entries.at(-1);
@@ -39,11 +42,11 @@ export function suggestion(entries,kind){
  return {value:proposed,why};
 }
 function read(){
- try{const rows=JSON.parse(localStorage.getItem(storage)||'[]');return Array.isArray(rows)?rows.slice(-400):[];}
+ try{const rows=JSON.parse(localStorage.getItem(storage)||'[]');return Array.isArray(rows)?rows:[];}
  catch{return [];}
 }
 function write(rows){
- try{localStorage.setItem(storage,JSON.stringify(rows.slice(-400)));return true;}
+ try{localStorage.setItem(storage,JSON.stringify(rows));return true;}
  catch{return false;}
 }
 const keyFor={coilJoint:'jointGap',thread:'threadCylinderOffset',cylinderHinge:'radialGap'};
@@ -62,10 +65,11 @@ function attachTip(dialog,profile){
  for(const [kind,[name,,,,,selector]] of Object.entries(fitTypes)){
   const ctrl=dialog.querySelector(selector);
   if(!ctrl||kind==='bossJoint'&&dialog.querySelector('#boss-joint-pinStyle')?.value==='b4')continue;
-  const samples=fitSamples(rows,profile,kind),advice=suggestion(samples,kind);
+  const context=commandConditions(dialog,kind,profile,preferences.get(kind));
+  const {records:samples,match}=gradeFit(fitSamples(rows,profile,kind),context),advice=suggestion(samples,kind);
   if(!advice||advice.value===null)continue;
-  const value=toField(kind,advice.value);
-  if(prior?.dataset.fitTip===kind+value&&prior.input===ctrl)return;
+  const value=toField(kind,advice.value),orientation=samples.at(-1)?.context?.orientation;
+  if(prior?.dataset.fitTip===kind+value&&prior.input===ctrl&&prior.dataset.conditions===JSON.stringify(context))return;
   prior?.remove();
   const use=button(value+' mm を使う',()=>{
    if(!dialog.open||!ctrl.isConnected)return;
@@ -80,8 +84,8 @@ function attachTip(dialog,profile){
    ctrl.dispatchEvent(new Event('change',{bubbles:true}));
    tip.firstChild.textContent='候補を入力しました。形状を確認してください。';use.hidden=true;
   });
-  const tip=el('div',null,'design-rescue');tip.dataset.fitTip=kind+value;tip.input=ctrl;
-  tip.append(el('span',name+' ・ 印刷記録 '+samples.length+' 件からの候補'),use);
+  const tip=el('div',null,'design-rescue');tip.dataset.fitTip=kind+value;tip.input=ctrl;tip.dataset.conditions=JSON.stringify(context);tip.title='参照した記録　'+contextLabel(samples.at(-1).context)+'（mm）';
+  tip.append(el('span',name+' ・ 印刷記録 '+samples.length+' 件からの候補'+(match==='similar'?'（近い条件）':'')+(orientation?'・'+orientations[orientation]:'')),use);
   const entry=dialog.querySelector('.dialog-heading,h2,[data-role=title]');
   if(entry)entry.after(tip);else ctrl.closest('label')?.after(tip);
   return;
@@ -94,46 +98,80 @@ export function installLearning({api,register}){
   const available=Object.entries(fitTypes).map(([k,v])=>[k,v[0]]);
   const recent=api.features().slice().reverse().find(f=>Object.hasOwn(fitTypes,f.spec?.type)&&f.spec.pinStyle!=='b4');
   const type=select(available,recent?.spec.type),amount=input('number','',{step:'any',required:true});
+  type.setAttribute('aria-label','加工');
   const label=el('span'),hint=el('small'),info=stack();
-  const show=()=>{
+  const contextual=el('details'),shapeSummary=el('summary','球径・軸径・壁厚・印刷方向');
+  const ball=input('number','',{min:.001,max:1000,step:'any',placeholder:'任意'});
+  const shaft=input('number','',{min:.001,max:1000,step:'any',placeholder:'任意'});
+  const wall=input('number','',{min:.001,max:500,step:'any',placeholder:'任意'});
+  const direction=row();
+  const radios=Object.entries(orientations).map(([id,text])=>{
+   const c=input('radio',id,{name:'dd-fit-direction',checked:id==='unknown'});
+   direction.append(field(text,c));return c;
+  });
+  const ballField=field('球径 mm',ball);
+  const shaftField=field('軸径 mm',shaft);
+  const hintCondition=el('small');
+  contextual.append(shapeSummary,stack(row(ballField,shaftField,field('壁厚 mm',wall)),el('b','軸・差し込み方向とプレートの関係'),direction,el('small','縦向きはプレートに垂直です。積層ピッチは印刷条件を使います。寸法を空欄にすると未指定になります。')));
+  const conditions=()=>fitContext({ball:ball.valueAsNumber,shaft:shaft.valueAsNumber,wall:wall.valueAsNumber,
+   orientation:radios.find(c=>c.checked)?.value,layer:p.layerHeight});
+  contextual.append(row(button('この条件で加工の候補を表示',()=>{
+   if([ball,shaft,wall].some(c=>!c.reportValidity()))return;
+   preferences.set(type.value,conditions());show();status('この設計での候補を更新しました。加工時は画面上の寸法を優先します。');
+  })));
+  const show=(initial=false)=>{
    const kind=type.value,[,caption,min,max,start]=fitTypes[kind];
-   const rows=fitSamples(read(),p,kind),candidate=suggestion(rows,kind);
+   const rows=fitSamples(read(),p,kind);
+   if(initial){
+    const latest=api.features().slice().reverse().find(f=>f.spec?.type===kind&&f.spec.pinStyle!=='b4');
+    const seed=featureConditions(kind,latest?.spec,p);
+    const pref=preferences.get(kind)||{};
+    ballField.hidden=kind!=='ballJoint';ball.value=kind==='ballJoint'?seed.ball??pref.ball??'':'';
+    shaft.value=seed.shaft??pref.shaft??'';wall.value=seed.wall??pref.wall??'';
+    const dir=pref.orientation||'unknown';
+    radios.forEach(c=>{c.checked=c.value===dir;});
+   }
+   const context=conditions(),{records,match}=gradeFit(rows,context),candidate=suggestion(records,kind);
+   hintCondition.textContent='条件（mm）　'+contextLabel(context);
    const from=printedValue(api,kind);
    amount.min=kind==='thread'?-max:min;amount.max=kind==='thread'?-min:max;
-   amount.value=String(toField(kind,from??rows.at(-1)?.value??start));
+   if(initial)amount.value=String(toField(kind,from??records.at(-1)?.value??start));
    label.textContent=caption+' (mm)';
    hint.textContent=(from==null?'前回の記録または参考値です。':'モデル内の最後の該当寸法です。')+'実際に印刷した数値を入力してください。';
    info.replaceChildren();
-   if(!candidate){info.append(note('ここに次回の寸法候補が表示されます。'));return;}
-   const proposal=candidate.value==null?candidate.why:'次回の候補　'+toField(kind,candidate.value)+' mm　'+candidate.why;
-   info.append(note(proposal,candidate.value==null),el('h4','最近の記録'),
-    table(['日時','印刷した寸法','結果',''],rows.slice(-6).reverse().map(r=>[
-     new Date(r.time).toLocaleString('ja-JP'),toField(kind,r.value)+' mm',ratingNames[r.rating],button('記録を削除',()=>{
+   if(!candidate)info.append(note(rows.length?'近い条件の記録がありません。今回の結果を記録してください。':'ここに次回の寸法候補が表示されます。'));
+   else{
+    const proposal=candidate.value==null?candidate.why:'次回の候補　'+toField(kind,candidate.value)+' mm　'+candidate.why;
+    info.append(note(proposal+'\n'+(match==='exact'?'一致した条件':'近い条件・一部未指定を含む')+'　'+records.length+' 件を使用'+(match==='similar'?'　参照条件　'+contextLabel(records.at(-1).context):''),candidate.value==null));
+   }
+   if(rows.length)info.append(el('h4','最近の記録'),
+    table(['条件（mm）','印刷した寸法','結果',''],rows.slice(-6).reverse().map(r=>[
+     stack(el('small',new Date(r.time).toLocaleString('ja-JP')),el('span',contextLabel(r.context))),toField(kind,r.value)+' mm',ratingNames[r.rating],button('記録を削除',()=>{
       if(!write(read().filter(entry=>entry?.id!==r.id))){status('記録を削除できませんでした。',true);return;}
       show();status('選択した記録を削除しました。');
      })
     ])));
   };
-  type.onchange=show;
+  type.onchange=()=>show(true);
+  for(const c of [ball,shaft,wall,...radios])c.oninput=()=>show();
   const controls=Object.entries(ratingNames).map(([rating,text])=>button(text,()=>{
-   if(!amount.reportValidity())return;
+   if(!amount.reportValidity()||[ball,shaft,wall].some(c=>!c.reportValidity()))return;
    const value=toField(type.value,amount.valueAsNumber);
-   const entry={id:crypto.randomUUID(),time:Date.now(),kind:type.value,key,rating,value};
+   const entry={id:crypto.randomUUID(),time:Date.now(),kind:type.value,key,rating,value,context:conditions()};
    if(!write([...read(),entry])){status('このブラウザーに保存できません。',true);return;}
-   show();status('「'+text+'」を記録しました。次にこの加工を開くと寸法候補が出ます。');
+   preferences.set(type.value,entry.context);show();status('「'+text+'」を記録しました。次にこの加工を開くと寸法候補が出ます。');
   },rating==='ok'?'primary':''));
   view.append(heading('印刷した部品のはめ合い',profile),
-   card(row(field('加工',type)),row(label,amount),hint,row(...controls)),info,
+   card(row(field('加工',type)),row(label,amount),hint,contextual,hintCondition,row(...controls)),info,
    el('small','同じプリンター・材料・ノズルの記録から、次の試作値を提案します。記録はこのブラウザーに保存し、適用するまでモデルの寸法は変えません。'));
-  amount.setAttribute('aria-label','印刷した寸法 (mm)');show();
+  amount.setAttribute('aria-label','印刷した寸法 (mm)');show(true);
  });
+ window.addEventListener('forma-design-replaced',()=>preferences.clear());
  const observe=dialog=>{
   if(!dialog.matches('dialog')||dialog.id==='design-desk')return;
   const refresh=()=>{if(dialog.open)attachTip(dialog,api.profile());};
   new MutationObserver(refresh).observe(dialog,{attributes:true,attributeFilter:['open','data-workshop']});
-  dialog.addEventListener('change',event=>{
-   if(['cad-command','boss-joint-pinStyle'].includes(event.target?.id))queueMicrotask(refresh);
-  });
+  dialog.addEventListener('change',()=>queueMicrotask(refresh));
   dialog.addEventListener('close',()=>dialog.querySelector('[data-fit-tip]')?.remove());
  };
  document.querySelectorAll('dialog').forEach(observe);

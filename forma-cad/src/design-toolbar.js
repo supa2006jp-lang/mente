@@ -34,6 +34,10 @@ export function installDesignToolbar(api){
  function save(){try{localStorage.setItem(key,JSON.stringify({enabled,usage}));}catch{}}
  let last='',scheduled=false;
  function invalidate(){last='';sync();}
+ window.addEventListener('forma-preferences-restored',({detail})=>{
+  if(!Object.hasOwn(detail,key))return;
+  enabled=detail[key].enabled!==false;usage={...detail[key].usage};invalidate();
+ });
  function draw(){
   scheduled=false;
   const mode=enabled?commandContext(api.state()):'manual';

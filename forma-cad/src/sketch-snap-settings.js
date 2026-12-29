@@ -65,6 +65,9 @@ export function createSketchSnapSettings(onChange){
   };
   return ()=>{fill(options);dialog.showModal();};
  }
+ window.addEventListener('forma-preferences-restored',({detail})=>{
+  if(detail[storageKey]){options=normalizeSnapOptions(detail[storageKey]);sync();onChange();}
+ });
  step.input.onchange=()=>apply({...options,step:Number(step.input.value)});
  strength.input.onchange=()=>apply({...options,strength:strength.input.value});
  sync();

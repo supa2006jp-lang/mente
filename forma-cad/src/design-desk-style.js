@@ -83,6 +83,39 @@ body [data-practice-focus]{outline:3px solid #09c9de!important;outline-offset:2p
 #design-desk .dd-note{background:#eaf7f8;color:#055f69;border-radius:8px;padding:10px 13px;white-space:pre-line}
 #design-desk .dd-warn{background:#fff4df;color:#784508;border-radius:8px;padding:10px 13px;white-space:pre-line}
 #design-desk .dd-status{font-size:13px;line-height:1.5;color:#085e6d;padding:10px 19px;border-top:1px solid var(--rule);background:#f3fbfc;white-space:pre-line;overflow:auto;max-height:23vh;overflow-wrap:anywhere;flex:none}
+#design-desk .dd-nav [data-limits]::after,#design-desk-open[data-limits]::before{content:attr(data-limits);font:700 12px/18px system-ui;display:inline-block;min-width:18px;text-align:center;border-radius:20px;background:#b43a25;color:white;margin-inline:2px}
+#design-desk .dd-nav button{padding-block:8px}
+#design-desk .dd-orbit{width:100%;min-width:0;border:1px solid var(--rule);border-radius:10px;overflow:hidden;max-height:44dvh}
+#design-desk .dd-orbit canvas{display:block;position:static;width:100%;height:100%;touch-action:none}
+#design-desk .dd-key{display:inline-flex;align-items:center;gap:5px;font-size:13px}
+#design-desk .dd-key:before{content:'';display:inline-block;width:12px;height:12px;border-radius:3px;background:var(--key)}
+#design-desk .dd-pill{background:#e8eef1;color:#385567;padding:3px 7px;border-radius:5px;font-size:12px;display:inline-block;font-weight:600}
+#design-desk .dd-pill.accent{background:#dceef7;color:#0c5278}
+#design-desk .dd-pill.good{background:#dcf3ea;color:#146f50}
+#design-desk .dd-pill.bad{background:#ffe8e5;color:#a53030}
+#design-desk .dd-pill.warn{background:#fff1d2;color:#824909}
+#design-desk .dd-scroll{max-height:245px;overflow:auto;min-width:0}
+#design-desk .dd-scroll thead{position:sticky;top:0}
+#design-desk .dd-select-parts{grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));max-height:174px;overflow:auto;margin-top:9px}
+#design-desk .dd-select-parts label{flex-flow:row-reverse;justify-content:flex-end}
+#design-desk summary{cursor:pointer;font-weight:600;color:var(--accent);padding:6px 0}
+#design-desk :is(select,label,button,input){max-width:100%}
+#design-desk .dd-row>select.dd-grow{width:0;min-width:135px;flex:1}
+.tree-row[data-cost] .row-label small[data-duration]::before{content:attr(data-duration);display:inline-block;padding:1px 5px;margin-right:5px;border-radius:4px;background:#dcf3ea;color:#134833;font:600 11px/1.35 system-ui}
+.tree-row[data-cost=medium] .row-label small[data-duration]::before{background:#ffdfaa;color:#713c00}
+.tree-row[data-cost=high] .row-label small[data-duration]::before{background:#ffcbcb;color:#8e1823}
+.tree-row[data-cost=high]{box-shadow:inset 3px 0 #cf4141}
+.tree-row[data-cost=medium]{box-shadow:inset 3px 0 #df972d}
+#design-desk .dd-guide-grid{display:grid;grid-template-columns:minmax(0,1.18fr) minmax(0,1fr);gap:14px;align-items:start}
+#design-desk .dd-guide-grid .dd-card{gap:6px;padding:9px}
+#design-desk .dd-guide-grid .dd-card button{padding:4px 7px;min-height:28px}
+#design-desk .dd-guide-grid input.dd-grow{width:105px}
+#design-desk .dd-guide-grid button.dd-guide-preview{display:block;background:white;width:100%;overflow:hidden;padding:0;border:1px solid #cedee5;border-radius:2px;box-shadow:0 5px 18px #16384914;cursor:zoom-in}
+#design-desk button.dd-guide-preview canvas{position:static;display:block;width:100%;height:auto}
+#design-desk .dd-guide-grid.large{grid-template-columns:100%}
+#design-desk .dd-guide-grid.large button.dd-guide-preview{cursor:zoom-out}
+@media(max-width:820px){#design-desk .dd-guide-grid{grid-template-columns:100%}}
+#design-desk .dd-duration-list{overflow:auto;max-height:365px}
 #design-desk .dd-status:empty{display:none}
 #design-desk .dd-status[data-error=true]{background:#fff3ec;color:#9e3715}
 #design-desk table{border-collapse:collapse;width:100%;font-size:13px;text-align:left}

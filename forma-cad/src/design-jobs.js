@@ -1,3 +1,5 @@
+import {timePanel} from './trial-time-view.js';
+import {rememberDuration} from './trial-times.js';
 import {KernelClient,subscribeKernelActivity} from './kernel-client.js';
 import {designCompute,jobTypes,inputGuard} from './design-compute.js';
 import {button,el,row,stack,card,note,heading} from './design-controls.js';
@@ -52,6 +54,7 @@ export function installDesignJobs(desk){
    },{signal,latest:()=>!signal.aborted&&valid(job)});
    if(signal.aborted)return;
    job.feature=jobFeature(job,result);
+   if(cached)rememberDuration({id:job.spec.id,type:job.spec.type,ms:0,mode:'reuse'});
    job.phase='計算完了';job.progress=cached?'確認済みの形状を再利用しました。':'';
    api.notify(job.name+'の計算が完了しました。「制作」から結果を確認できます。');
   }catch(error){
@@ -71,7 +74,7 @@ export function installDesignJobs(desk){
  };
  desk.register('jobs','計算中・結果',scope=>{
   const {view,status,run,onLeave}=scope,area=stack(),summary=el('small');
-  view.append(heading('計算中・結果','加工画面で「裏で計算」を選ぶと、計算を続けながら別の部品を編集・計測できます。結果は比較後に適用します。'),summary,area);
+  view.append(heading('計算中・結果','加工画面で「裏で計算」を選ぶと、計算を続けながら別の部品を編集・計測できます。結果は比較後に適用します。'),summary,area,timePanel(scope));
   draw=()=>{
    summary.textContent='自動調整　同時に最大 '+designCompute.limit+' 件　／　プレビュー再利用 '+designCompute.hits+' 回';
    area.replaceChildren();

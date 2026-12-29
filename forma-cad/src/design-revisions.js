@@ -51,6 +51,33 @@ export function revisionStore(indexed=globalThis.indexedDB){
   read:id=>transact('readonly',(_,files,finish)=>{
    const req=files.get(id);req.onsuccess=()=>finish(req.result);
   }),
+  importMany(items){
+   // Detect conflicts and allocate branch numbers in the very same
+   // transaction. Existing revision IDs and files are never overwritten.
+   return transact('readwrite',(records,files,finish)=>{
+    const all=records.getAll();
+    all.onsuccess=()=>{
+     const existing=new Set(all.result.map(r=>r.id)),used=new Map(),top=new Map();
+     for(const r of all.result){
+      if(!used.has(r.project))used.set(r.project,new Set());
+      used.get(r.project).add(r.number);
+      top.set(r.project,Math.max(top.get(r.project)||0,r.number));
+     }
+     const stats={added:0,skipped:0,renumbered:0};
+     for(const {record:r} of items)top.set(r.project,Math.max(top.get(r.project)||0,r.number));
+     for(const {record:r,blob} of items){
+      if(existing.has(r.id)){stats.skipped++;continue;}
+      existing.add(r.id);
+      if(!used.has(r.project))used.set(r.project,new Set());
+      let number=r.number;
+      if(used.get(r.project).has(number)){number=top.get(r.project)+1;top.set(r.project,number);stats.renumbered++;}
+      used.get(r.project).add(number);
+      files.add(blob,r.id);records.add({...r,number,bytes:blob.size});stats.added++;
+     }
+     finish(stats);
+    };
+   });
+  },
   add(entry,blob){return transact('readwrite',(records,files,finish)=>{
    // The sequence read and both inserts share a transaction, including
    // when another tab is saving a branch of this design at the same time.

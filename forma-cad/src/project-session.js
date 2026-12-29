@@ -1,3 +1,5 @@
+import {restoreTimes} from './trial-times.js';
+import {savedLimits,limitRevision,updateLimits} from './trial-limits.js';
 import {ribViewState,restoreRibViewState,ribViewRevision} from './rib-view-state.js';
 import {savedProjectSearches,restoreProjectSearches,projectSearchRevision,flushProjectSearches,portableProjectSearches} from './rib-search-project.js';
 import {savedRibTrials,restoreRibTrials,ribTrialRevision} from './reinforcement-rib-trials.js';
@@ -24,6 +26,8 @@ export const getPrintProfile=()=>structuredClone(profile);
 export function setPrintProfile(value,{silent=false}={}){profile=readPrintProfile(value);revision++;if(!silent)announce();return getPrintProfile();}
 let restoringRibs=false;
 export function restoreProjectSession(data={}){
+ restoreTimes(data.featureTimes);
+ updateLimits(data.designLimits,true);
  restoreSelectionGroups(data.selectionGroups);
  restoreRibViewState(data.ribViewState);restoreProjectSearches(data.ribSearches);restoreEngineeringState(data.engineeringState);restoreUsabilityState(data.usabilityState);restoreWorkflowState(data.workflowState);restoreExportRepairHistory(data.exportRepairHistory);restoreCalibrations(data.fitCalibrations);
  // These setters also notify their own panels. Report the restore once, after
@@ -38,13 +42,14 @@ export function restoreProjectSession(data={}){
 }
 export function projectSessionFields(draft,{chat=false}={}){
  const result={ribViewState:ribViewState(),ribSearches:savedProjectSearches(),engineeringState:engineeringState(),usabilityState:usabilityState(),printProfile:getPrintProfile(),fitCalibrations:savedCalibrations(),ribCalibrations:savedRibCalibrations(),ribPresets:savedRibPresets(),ribTrials:savedRibTrials(),exportRepairHistory:exportRepairHistory(),workflowState:workflowState()};
+ const limits=savedLimits();if(limits.length)result.designLimits=limits;
  const groups=savedSelectionGroups();if(groups.length)result.selectionGroups=groups;
  if(chat)return result;
  result.sculptDraft=draft||null;if(metadata.chatHistory)result.chatHistory=metadata.chatHistory;
  if(metadata.chatWorkspace){if(!cached||cached.revision!==revision||cached.draft!==draft)cached={revision,draft,workspace:{...metadata.chatWorkspace,sculptDraft:result.sculptDraft,printSettings:{...metadata.chatWorkspace.printSettings,...profile,notes:metadata.chatWorkspace.printSettings?.notes||''}}};result.chatWorkspace=cached.workspace;}
  return result;
 }
-export const projectSessionRevision=()=>revision+ribViewRevision()+projectSearchRevision()+ribTrialRevision()+ribPresetRevision()+ribCalibrationRevision()+repairHistoryRevision()+workflowRevision()+usabilityRevision()+engineeringRevision()+selectionGroupRevision();
+export const projectSessionRevision=()=>revision+limitRevision()+ribViewRevision()+projectSearchRevision()+ribTrialRevision()+ribPresetRevision()+ribCalibrationRevision()+repairHistoryRevision()+workflowRevision()+usabilityRevision()+engineeringRevision()+selectionGroupRevision();
 
 export async function portableProjectSessionFields(draft,before,after,options){await flushProjectSearches();const fields=projectSessionFields(draft,options);fields.ribSearches=await portableProjectSearches(before,after);if(fields.chatWorkspace)fields.chatWorkspace=await portableWorkshopCheckpoint(fields.chatWorkspace,before,after);return fields;}
 

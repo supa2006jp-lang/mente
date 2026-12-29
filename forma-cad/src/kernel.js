@@ -116,6 +116,8 @@ import {drawingThreadEntries,drawingThreadShaftEntries} from './drawing-thread-g
 import {isFilletBodySuppressed} from './fillet-state.js';
 import {chamferSolid} from './solid-chamfer.js';
 import {cadMesh} from './cad-mesh.js';
+import {trialOperation} from './trial-geometry.js';
+import {measureRules} from './trial-metrology.js';
 import {makeTSlotFrame} from './t-slot-frame-cad.js';
 import {measureFrameBox,measureFrameGeometry} from './t-slot-frame.js';
 import {compactPlacementBrep,placedCadMesh,rememberPlacementMesh,rigidMove} from './placement-mesh.js';
@@ -702,6 +704,13 @@ function* computeOperation(features,spec,onProgress,context={}){
   try{return makeTSlotFrame(measureFrameGeometry(bodies.get(spec.target)?.geometry),spec,onProgress);}
   finally{bodies.forEach(body=>body.geometry.dispose());}
  }
+ if(spec.type==='trialMeasure'||spec.type==='trialBores'){
+  const bodies=kernelBodies(features);
+  try{return measureRules(bodies,spec);}finally{bodies.forEach(s=>s.delete());}
+ }
+ if(['trialReview','trialFit','trialSample','trialParts'].includes(spec.type)){
+  return trialOperation(features,spec,onProgress,{build:kernelBodies,sameSource:(a,b)=>bodyTokens.has(a)&&bodyTokens.get(a)===bodyTokens.get(b)});
+ }
  if(spec.type==='assemblyRoute'){
   const bodies=kernelBodies(features);
   try{return inspectRoute(bodies,spec,onProgress);}finally{bodies.forEach(s=>s.delete());}
@@ -924,7 +933,27 @@ function* computeOperation(features,spec,onProgress,context={}){
   }for(const id of result.remove){const body=before.get(id);if(body)removed.push({id,...body.mesh({tolerance:.08,angularTolerance:.15})});}return {...result,removed,...(showAdded?{added}:{}),...(previewWarnings.length?{previewWarnings}:{})};}finally{for(const b of before.values())b.delete();}
  }
  if(spec.type==='deleteBodies'){const bodies=kernelBodies(features);try{const ids=[...new Set(spec.targets||[])];if(!ids.length||ids.some(id=>!bodies.has(id)))throw Error('削除するボディを選択してください');return {outputs:[],remove:ids};}finally{for(const b of bodies.values())b.delete();}}
-if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=features.flatMap((f,featureIndex)=>(f.cadResult?.outputs||(f.kind==='cadop'?f.outputs:[])||[]).map((o,outputIndex)=>({o,featureIndex,outputIndex}))).filter(e=>e.o.brep);try{for(const [i,{o,featureIndex,outputIndex}] of entries.entries()){onProgress?.({stage:'保存データを整理しています',current:i+1,total:entries.length});if(!cache.has(o.brep))cache.set(o.brep,compactBrep(o.brep));const brep=cache.get(o.brep);if(brep!==o.brep&&brep.length<o.brep.length)records.push({featureIndex,outputIndex,brep});}return {records};}finally{cache.clear();}}if(spec.type==='drawingCoordinates'){const bodies=kernelBodies(features),outputs=[],sources=[];try{for(const id of spec.targets){const shape=bodies.get(id);if(shape)outputs.push({id,vertices:cadMesh(shape).vertices});}for(const source of spec.sources||[]){const original=kernelBodies(features.slice(0,source.index));try{const shape=original.get(source.bodyId);if(shape)sources.push({id:source.bodyId,index:source.index,vertices:cadMesh(shape).vertices});}finally{for(const shape of original.values())shape.delete();}}return {outputs,sources};}finally{for(const shape of bodies.values())shape.delete();}}if(spec.type==='extrusionBatch'){const added=[];for(const original of spec.features){const f=batchExtrusionFeature(original,added),history=[...features,...added],input=f.faceBatch||multipleExtrusionTargets(f)||f.barrier||f.untilSolid||f.overlapOnly||f.region?.overlapSource||f.region?.gapFill?history:extrusionTargetHistory(history,f.target,f.region?.cadFace?.bodyId||f.region?.bodyId,f.region?.sourceIds||f.sourceSketchIds||[]);const cadResult=runOperation(input,{type:'extrusion',target:f.target,feature:f},onProgress);added.push({...f,cadResult});}return {features:added};}if(spec.type==='replay')return {features:yield* replayHistorySteps(spec.before,features,spec.start,(history,operation)=>runOperationSteps(history,operation,onProgress),remapHistoryReferences,resolveHistoryPartition,onProgress,spec.refreshStart===true,spec.forceFull===true,spec.repairs||[])};onProgress?.({stage:'対象ボディを準備しています'});const bodies=kernelBodies(features),outputs=[],remove=[];onProgress?.({stage:'加工後の形状を計算しています'});let analysis,removedPreview;const transferColor=volumeColorTransfer(features,bodies,onProgress);let ribRecords,inspectionBudget=null;const base=bodies.get(spec.target);const axis={X:[1,0,0],Y:[0,1,0],Z:[0,0,1]}[spec.axis]||[0,0,1];const emit=(id,shape,sourceId,materialTransfer,placement,coilSlot,prepared)=>{if(!shape)throw Error('形状を作成できません');if(spec.type==='join'&&(spec.combineMode||'結合')==='結合'||spec.type==='extrusion'&&spec.feature.operation==='join'){const parts=shape.solids;try{const check=analysis?.connectionCheck||{bodies:[]};check.bodies.push({id,count:parts.length,parts:parts.slice(0,100).map(part=>{const box=part.boundingBox;try{return box.bounds.map(p=>[...p]);}finally{box.delete();}}),partial:parts.length>100});analysis={...analysis,connectionCheck:check};}finally{parts.forEach(part=>part.delete());}}if(context.captureThreadShape&&spec.type==='thread'){context.captureThreadShape(id,shape);outputs.push({id});return;}const rasterSpec=spec.type==='svgWrap'&&spec.raster?spec:[...features].reverse().find(f=>f.spec?.raster&&f.outputs?.some(o=>o.id===id))?.spec,imageRelief=!!rasterSpec;const displayMesh=imageRelief||['reinforcementRibSupport','reinforcementRibCoupon'].includes(spec.type)?null:threadDisplayForOperation(features,spec,id,sourceId);let displayBrep;
+if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=features.flatMap((f,featureIndex)=>(f.cadResult?.outputs||(f.kind==='cadop'?f.outputs:[])||[]).map((o,outputIndex)=>({o,featureIndex,outputIndex}))).filter(e=>e.o.brep);try{for(const [i,{o,featureIndex,outputIndex}] of entries.entries()){onProgress?.({stage:'保存データを整理しています',current:i+1,total:entries.length});if(!cache.has(o.brep))cache.set(o.brep,compactBrep(o.brep));const brep=cache.get(o.brep);if(brep!==o.brep&&brep.length<o.brep.length)records.push({featureIndex,outputIndex,brep});}return {records};}finally{cache.clear();}}if(spec.type==='drawingCoordinates'){const bodies=kernelBodies(features),outputs=[],sources=[];try{for(const id of spec.targets){const shape=bodies.get(id);if(shape)outputs.push({id,vertices:cadMesh(shape).vertices});}for(const source of spec.sources||[]){const original=kernelBodies(features.slice(0,source.index));try{const shape=original.get(source.bodyId);if(shape)sources.push({id:source.bodyId,index:source.index,vertices:cadMesh(shape).vertices});}finally{for(const shape of original.values())shape.delete();}}return {outputs,sources};}finally{for(const shape of bodies.values())shape.delete();}}if(spec.type==='extrusionBatch'){
+  const added=[],historyTimings=[];
+  for(const original of spec.features){
+   const started=spec.measureSteps?performance.now():0;
+   const f=batchExtrusionFeature(original,added),history=[...features,...added],input=f.faceBatch||multipleExtrusionTargets(f)||f.barrier||f.untilSolid||f.overlapOnly||f.region?.overlapSource||f.region?.gapFill?history:extrusionTargetHistory(history,f.target,f.region?.cadFace?.bodyId||f.region?.bodyId,f.region?.sourceIds||f.sourceSketchIds||[]);const cadResult=runOperation(input,{type:'extrusion',target:f.target,feature:f},onProgress);added.push({...f,cadResult});
+   if(spec.measureSteps)historyTimings.push({id:f.id,type:'extrusion',ms:Math.max(0,performance.now()-started)});
+  }
+  return {features:added,...(spec.measureSteps?{historyTimings}:{})};
+ }
+ if(spec.type==='replay'){
+  const historyTimings=[];
+  function* perform(history,operation){
+   const start=performance.now(),result=yield* runOperationSteps(history,operation,onProgress);
+   const id=operation.feature?.id||operation.id;
+   if(spec.measureSteps&&id)historyTimings.push({id,type:operation.type,ms:Math.max(0,performance.now()-start)});
+   return result;
+  }
+  const updated=yield* replayHistorySteps(spec.before,features,spec.start,perform,remapHistoryReferences,resolveHistoryPartition,onProgress,spec.refreshStart===true,spec.forceFull===true,spec.repairs||[]);
+  return {features:updated,...(spec.measureSteps?{historyTimings}:{})};
+ }
+ onProgress?.({stage:'対象ボディを準備しています'});const bodies=kernelBodies(features),outputs=[],remove=[];onProgress?.({stage:'加工後の形状を計算しています'});let analysis,removedPreview;const transferColor=volumeColorTransfer(features,bodies,onProgress);let ribRecords,inspectionBudget=null;const base=bodies.get(spec.target);const axis={X:[1,0,0],Y:[0,1,0],Z:[0,0,1]}[spec.axis]||[0,0,1];const emit=(id,shape,sourceId,materialTransfer,placement,coilSlot,prepared)=>{if(!shape)throw Error('形状を作成できません');if(spec.type==='join'&&(spec.combineMode||'結合')==='結合'||spec.type==='extrusion'&&spec.feature.operation==='join'){const parts=shape.solids;try{const check=analysis?.connectionCheck||{bodies:[]};check.bodies.push({id,count:parts.length,parts:parts.slice(0,100).map(part=>{const box=part.boundingBox;try{return box.bounds.map(p=>[...p]);}finally{box.delete();}}),partial:parts.length>100});analysis={...analysis,connectionCheck:check};}finally{parts.forEach(part=>part.delete());}}if(context.captureThreadShape&&spec.type==='thread'){context.captureThreadShape(id,shape);outputs.push({id});return;}const rasterSpec=spec.type==='svgWrap'&&spec.raster?spec:[...features].reverse().find(f=>f.spec?.raster&&f.outputs?.some(o=>o.id===id))?.spec,imageRelief=!!rasterSpec;const displayMesh=imageRelief||['reinforcementRibSupport','reinforcementRibCoupon'].includes(spec.type)?null:threadDisplayForOperation(features,spec,id,sourceId);let displayBrep;
  const prototype=placement&&bodies.get(sourceId??spec.target);
  const placed=prototype&&!displayMesh&&!imageRelief&&measurePhase('display',()=>
   placedCadMesh(bodyTokens.get(prototype),prototype,shape,placement));

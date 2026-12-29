@@ -257,7 +257,7 @@ export async function prepareOpeningBodies(features,signal,{
   return ready;
  }};
 }
-function* rebuildSteps(features,{onLegacyStep,retain,retainLink}={},sliced=false){
+function* rebuildSteps(features,{onLegacyStep,retain,retainLink,onExtrusion}={},sliced=false){
  const bodies=new Map(),snapshots=new Map(),lastBoolean=new Map();
  // Never pass references to the CSG evaluator or dispose them. A later
  // unbaked cut/join still requires its own writable brush.
@@ -292,6 +292,7 @@ function* rebuildSteps(features,{onLegacyStep,retain,retainLink}={},sliced=false
     validateFeature(f);
     bodies.set(f.id,{retained:true,reference,walls:[],primitive:f});continue;
    }
+   const start=onExtrusion?performance.now():0;
    const brush=new Brush(makeGeometry(f));brush.updateMatrixWorld(true);
    if(retain&&f.operation==='new')brush.primitive=f;
    if(f.operation==='new') bodies.set(f.id,brush);
@@ -303,6 +304,7 @@ function* rebuildSteps(features,{onLegacyStep,retain,retainLink}={},sliced=false
     finally{brush.geometry.dispose();}
     target.geometry.dispose();bodies.set(f.target,result);onLegacyStep?.(i,f.target,result);
    }
+   onExtrusion?.(f,performance.now()-start);
   }
   // A feature contributes to exactly one body. Preserve feature order without
   // filtering the entire history once per body.

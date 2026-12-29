@@ -224,5 +224,9 @@ export function installFavoriteCommands({bar,notify=()=>{}}){
   const clean=readFavoriteCommands(next);try{saveCommandSettings(localStorage,storageKey,usageKey,clean,usage);}catch{notify('設定を保存できませんでした。元の設定を保っています');return false;}
   settings=clean;sync();window.dispatchEvent(new Event('resize'));notify(message);return true;
  }});
+ window.addEventListener('forma-preferences-restored',({detail})=>{
+  if(!Object.hasOwn(detail,storageKey))return;
+  settings=readFavoriteCommands(detail[storageKey]);usage=readCommandUsage(detail[usageKey]);sync();window.dispatchEvent(new Event('resize'));
+ });
  fitCommandToolbar(favorites,{singleRowWhenFits:true});sync();return {sync,escape:()=>barEditor.escape()};
 }

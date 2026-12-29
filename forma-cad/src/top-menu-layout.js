@@ -54,6 +54,9 @@ function installCommandSize(options){
   window.dispatchEvent(new Event('forma-toolbar-rows'));
  }
  function save(){try{localStorage.setItem(key,slider.value);}catch{}}
+ window.addEventListener('forma-preferences-restored',({detail})=>{
+  if(detail[key]){slider.value=String(detail[key]);apply();}
+ });
  slider.addEventListener('input',apply);
  slider.addEventListener('change',save);
  less.onclick=()=>{slider.stepDown();apply();save();};
@@ -180,6 +183,9 @@ export function installTopMenuLayout(){
  for(const n of ['1','2'])rows.add(new Option(n+'段表示',n));
  try{rows.value=localStorage.getItem(rowsKey)==='2'?'2':'1';}catch{rows.value='1';}
  function applyRows(){document.body.dataset.toolbarRows=rows.value;window.dispatchEvent(new Event('forma-toolbar-rows'));}
+ window.addEventListener('forma-preferences-restored',({detail})=>{
+  if(detail[rowsKey]){rows.value=String(detail[rowsKey]);applyRows();}
+ });
  rows.onchange=()=>{try{localStorage.setItem(rowsKey,rows.value);}catch{}applyRows();};
  settings.title=settings.title||'ツール設定';options.append(settings,rows);installCommandSize(options);
  tabs.prepend(mode);if(tasks){

@@ -14,7 +14,7 @@ export function routePlan(item,items,direction){
   sign>0?o.high[k]>item.low[k]+.001:item.high[k]>o.low[k]+.001)).map(o=>o.id);
  return {direction,axis,travel:Math.ceil(distance*10)/10,blockers};
 }
-export function assemblyOrder(items){
+export function assemblyOrder(items,baseId){
  // Remove the least obstructed part until a cycle remains. Reversing that
  // order gives an insertion candidate; a cycle is never labelled impossible.
  const remaining=new Map(items.map(i=>[i.id,directions.map(d=>routePlan(i,items,d))]));
@@ -23,7 +23,9 @@ export function assemblyOrder(items){
   let best=null;
   for(const [id,paths] of remaining){
    const path=paths.find(p=>p.blockers.every(other=>!remaining.has(other)));
-   if(path&&(!best||path.travel<best.travel))best={id,...path};
+   if(!path)continue;
+   // Keep the preferred support in place until all removable parts are off.
+   if(!best||best.id===baseId||id!==baseId&&path.travel<best.travel)best={id,...path};
   }
   if(!best)break;
   order.push(best);remaining.delete(best.id);
@@ -85,9 +87,10 @@ function meshItems(api){
  }
  return result;
 }
-export function renderAssembly({api,view,status,run,alive,onLeave,close}){
+export function renderAssembly({api,view,status,run,alive,onLeave,close,open}){
  const source=api.features(),items=meshItems(api),ids=items.map(o=>o.id),name=id=>api.bodyName(id)||id;
  view.append(heading('組み立てを確認','非表示を含む全ボディを現在の組み付け位置で調べます。印刷用に並べ替えている場合は、先に組み付け位置へ戻してください。'));
+ if(open&&items.length)view.append(row(button('組立説明書を作る',()=>open('guide')),button('旧部品との互換性を確認',()=>open('exchange'))));
  const warnings=retentionWarnings(source,new Set(ids),api.profile());
  if(warnings.length)view.append(note(warnings.join('\n'),true));
  if(items.length<2||items.length>250){view.append(note('組み立て検査には2〜250個のボディが必要です。'));return;}

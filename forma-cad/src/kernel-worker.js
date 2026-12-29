@@ -159,6 +159,7 @@ self.onmessage=({data})=>{
     self.postMessage({id:data.id,result:step.value});return;
    }finally{steps.return();}
   }
+  if(data.spec?.type==='replay'||data.spec?.type==='extrusionBatch')data.spec={...data.spec,measureSteps:true};
   const compute=()=>data.type==='warmup'?{ready:true}:data.spec?.type==='stepImport'?null:runOperation(data.features,data.spec,progress);
   const reportTimings=barrierTimingRequest(data.features||[],data.spec);
   const phases=new PhaseTimings(undefined,stage=>progress({stage:stage+'中…'}));

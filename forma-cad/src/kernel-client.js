@@ -330,7 +330,7 @@ export class KernelClient {
       activity(this,id,p,'error',{error});p.reject(error);return;
      }
      reportCalculation(p,onCalculation,'succeeded');
-     activity(this,id,p,'completed',{reusedInputBytes:p.inputReuse||0});resolve(result);
+     activity(this,id,p,'completed',{reusedInputBytes:p.inputReuse||0,elapsedMs:Math.max(0,Date.now()-p.started),steps:result?.historyTimings});resolve(result);
     },
     reject(error){reportCalculation(p,onCalculation,error.code==='cancelled'?'cancelled':'failed');reject(error);},
    };
