@@ -4606,3 +4606,59 @@ dialog#outlook-draft-browser[open] { width: min(51rem,94vw); }
     #outlook-assist-main .outlook-address-group-manager-head > div { max-width: 100%; flex-wrap: wrap; }
     #outlook-assist-main .outlook-address-search input { min-width: 0; }
 }
+/* Outlook recipient choices, retained edits, undo and template search */
+#outlook-assist-main :is(.outlook-name-choices, .outlook-contact-unsaved, .outlook-library-undo) {
+    display: flex; flex: 1 1 100%; min-width: 0; max-width: 100%; flex-wrap: wrap; align-items: center;
+    gap: .4rem; padding: .55rem .68rem; line-height: 1.45; border-radius: .6rem;
+    background: #fff3de; border: 1px solid #edb76d; color: #763608; font-size: .8rem; overflow-wrap: anywhere;
+}
+#outlook-assist-main .outlook-contact-unsaved[hidden], #outlook-assist-main [data-outlook-template-clear][hidden] { display: none; }
+#outlook-assist-main .outlook-name-choices { background: #eaf4ff; border-color: #82acd9; color: #113f6a; }
+#outlook-assist-main .outlook-name-choices strong { width: 100%; }
+#outlook-assist-main .outlook-library-undo { margin-block: .3rem; }
+#outlook-assist-main .outlook-library-undo span {
+    flex: 1 1 8rem; min-width: 0; color: inherit; font-size: inherit; white-space: normal; overflow-wrap: anywhere;
+}
+#outlook-assist-main :is(.outlook-name-choices, .outlook-contact-unsaved, .outlook-library-undo) button,
+#outlook-assist-main [data-outlook-template-clear] {
+    padding: .35rem .55rem; min-width: 0; max-width: 100%; min-height: 2rem; height: auto; background: #fff;
+    font-size: .8rem; font-weight: 750; border: 1px solid #86a9c8; border-radius: .48rem;
+    color: #154573; white-space: normal; overflow-wrap: anywhere; line-height: 1.4;
+}
+#outlook-assist-main .outlook-name-choices button { text-align: left; justify-content: flex-start; }
+#outlook-assist-main .outlook-address-item .outlook-unsaved-tag {
+    display: inline-block; color: #843f08; background: #ffe9bc; margin-inline-start: .45rem; padding: .1rem .35rem; border-radius: .4rem;
+}
+#outlook-assist-main :is(.outlook-quick-phrase-editor, .outlook-subject-preset-editor) {
+    flex-wrap: wrap; min-width: 0; max-width: 100%;
+}
+#outlook-assist-main [data-library-editor] { min-width: 0; max-width: 100%; flex: 1 1 8rem; }
+#outlook-assist-main .outlook-template-diff-row :is(b,small) { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+#outlook-assist-main .outlook-template-diff-row small:last-child { color: #00594b; font-weight: 750; }
+#outlook-assist-main .outlook-template-search-box { min-width: 0; padding-bottom: .5rem; }
+#outlook-assist-main .outlook-template-search-box .outlook-assist-search { margin-bottom: .3rem; }
+#outlook-assist-main .outlook-template-search-box .outlook-assist-search:focus-within { outline: 2px solid #2b69b8; }
+#outlook-assist-main .outlook-template-search-info {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; margin-inline: .65rem;
+    gap: .3rem; font-weight: 700; font-size: .72rem; color: #415775;
+}
+#outlook-assist-main :is([data-outlook-name-choice],[data-outlook-template-clear],[data-outlook-undo-library]):hover {
+    background: #dcecff;
+}
+#outlook-assist-main :is([data-outlook-name-choice],[data-outlook-template-clear],[data-outlook-undo-library]):focus-visible {
+    outline: 3px solid #14559d; outline-offset: 2px;
+}
+
+#outlook-assist-main .outlook-address-item-actions button[aria-disabled="true"] {
+    background: #e7eff6; border-color: #abc2d5; color: #38516b; font-size: .78rem;
+    white-space: normal; padding: .43rem .6rem; cursor: not-allowed;
+}
+#outlook-assist-main .outlook-template-filter button {
+    white-space: normal; line-height: 1.35; padding-inline: .38rem; font-size: .78rem;
+}
+#outlook-assist-main .outlook-template-filter select { padding-inline: .4rem; }
+@media (max-width: 420px), (min-width: 1101px) and (max-width: 1280px) {
+    #outlook-assist-main .outlook-template-item { grid-template-columns: minmax(0, 1fr); }
+    #outlook-assist-main .outlook-template-item-actions { display: flex; flex-wrap: wrap; justify-content: flex-start; }
+    #outlook-assist-main .outlook-template-item-actions button { width: 1.9rem; min-height: 1.9rem; }
+}
