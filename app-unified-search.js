@@ -6,6 +6,55 @@
     const openedKeyFor = (id = store.data.currentDepartmentId) => store.DB_NAME && store.DB_NAME !== store.primaryDatabase
         ? 'unified_search_opened_ledger:' + JSON.stringify([store.DB_NAME, id]) : legacyOpenedKey + ':' + id;
 
+    function searchText(value) {
+        return String(value ?? '').normalize('NFKC').toLowerCase();
+    }
+
+    // Source offsets are UTF-16 positions. A match for ガ in ｶﾞ must include both characters.
+    let segmenter;
+    function searchRanges(raw, terms) {
+        if (!raw || !terms.length) return [];
+        const text = searchText(raw);
+        const hits = [];
+        let offsets;
+        for (const term of new Set(terms)) {
+            if (!term) continue;
+            for (let i = text.indexOf(term); i !== -1; i = text.indexOf(term, i + term.length)) {
+                if (!offsets && raw.length !== text.length) {
+                    offsets = [];
+                    const segments = Intl.Segmenter
+                        ? (segmenter ??= new Intl.Segmenter('ja')).segment(raw)
+                        : raw.matchAll(/.[\u3099\u309a\uff9e\uff9f]*/gsu);
+                    for (const piece of segments) {
+                        const glyph = piece.segment ?? piece[0];
+                        const span = [piece.index, piece.index + glyph.length];
+                        for (let j=searchText(glyph).length; j>0; j--) offsets.push(span);
+                    }
+                }
+                hits.push([offsets?.[i]?.[0] ?? i, offsets?.[i + term.length - 1]?.[1] ?? i + term.length]);
+            }
+        }
+        const ranges = [];
+        for (const hit of hits.sort((a,b) => a[0] - b[0])) {
+            const last = ranges.at(-1);
+            if (last && hit[0] < last[1]) last[1] = Math.max(last[1], hit[1]);
+            else ranges.push(hit);
+        }
+        return ranges;
+    }
+
+    const collapseKey = () => 'maintenance.search.shared:' + JSON.stringify([store.DB_NAME, store.data.currentDepartmentId]);
+    const sharedPreference = new Map();
+    function groupSharedRows(value) {
+        const key = collapseKey();
+        if (value !== undefined) {
+            sharedPreference.set(key, value);
+            try { localStorage.setItem(key, value ? '1' : '0'); } catch { /* tab only */ }
+        }
+        if (sharedPreference.has(key)) return sharedPreference.get(key);
+        try { return localStorage.getItem(key) === '1'; } catch { return false; }
+    }
+
     const taskResultKey = (machineId, taskId, date) => 'task:' + JSON.stringify([String(machineId ?? ''), String(taskId), date]);
 
     const japanDateFormat = new Intl.DateTimeFormat('sv-SE', {
@@ -119,8 +168,9 @@
                 const label = this.getShiftNotebookLabel(shift);
 
                 rows.forEach((row, index) => {
-                    const text = row?.text || '';
                     const html = row?.html || '';
+                    const plain = String(row?.text ?? '');
+                    const text = plain.trim() ? plain : html ? this.stripShiftNoteHtml(html) : String(row?.content || '');
                     const tag = row?.tag || '通常';
                     const group = row?.group || '未設定';
                     const photos = Array.isArray(row?.photos) ? row.photos : [];
@@ -129,7 +179,7 @@
                     const shared = index < (dayData.sharedRows?.length || 0);
                     if (onFiveS && row?.fiveS && (!shared || shift === 'early')) {
                         onFiveS({ row, shared, index, dateStr, shift, group, tag, photoText, members: shared ? [] : members,
-                            text: text || this.stripShiftNoteHtml(html), shiftName: shared ? '共通' : label.name });
+                            text, shiftName: shared ? '共通' : label.name });
                     }
                     const searchable = `${dateStr} ${label.name} ${label.stamp} ${members.join(' ')} ${tag} ${group} ${text} ${photoText}`;
                     if (!this.matchesSearchTerms(searchable, terms)) return;
@@ -152,7 +202,7 @@
                             'メンバー': members.join(' '),
                             'タグ': tag,
                             'グループ': group,
-                            '本文': text || this.stripShiftNoteHtml(html || ''),
+                            '本文': text,
                             '写真': photoText
                         }, terms)
                     });
@@ -241,11 +291,11 @@
     }
 
     getSearchTerms(query = '') {
-        return MaintenanceStore.toHalfWidthLower(query || '').split(/[\s　]+/).filter(Boolean);
+        return searchText(query).split(/[\s　]+/).filter(Boolean);
     }
 
     matchesSearchTerms(searchable = '', terms = []) {
-        const normalized = MaintenanceStore.toHalfWidthLower(searchable || '');
+        const normalized = searchText(searchable);
         return terms.every(term => normalized.includes(term));
     }
 
@@ -261,11 +311,7 @@
         const raw = String(text || '').replace(/\s+/g, ' ').trim();
         if (!raw) return '';
         const terms = this.getSearchTerms(query);
-        const normalized = MaintenanceStore.toHalfWidthLower(raw);
-        const hitIndex = terms
-            .map(term => normalized.indexOf(term))
-            .filter(index => index >= 0)
-            .sort((a, b) => a - b)[0] ?? 0;
+        const hitIndex = searchRanges(raw, terms)[0]?.[0] ?? 0;
         const start = Math.max(0, hitIndex - 46);
         const snippet = raw.slice(start, start + maxLength);
         return `${start > 0 ? '...' : ''}${snippet}${start + maxLength < raw.length ? '...' : ''}`;
@@ -421,16 +467,14 @@
     }
 
     highlightUnifiedSearchText(text = '', query = '') {
-        const terms = (query || '').trim().split(/[\s　]+/).filter(Boolean);
-        let html = this.escapeHtml(text || '');
-        if (terms.length === 0) return html.replace(/\n/g, '<br>');
-        terms
-            .map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-            .filter(Boolean)
-            .forEach(term => {
-                html = html.replace(new RegExp(`(${term})`, 'gi'), '<mark class="notebook-search-mark">$1</mark>');
-            });
-        return html.replace(/\n/g, '<br>');
+        const raw = String(text ?? '');
+        let html = '', last = 0;
+        for (const [start,end] of searchRanges(raw, this.getSearchTerms(query))) {
+            html += this.escapeHtml(raw.slice(last,start)) + '<mark class="notebook-search-mark">'
+                + this.escapeHtml(raw.slice(start,end)) + '</mark>';
+            last = end;
+        }
+        return (html + this.escapeHtml(raw.slice(last))).replace(/\n/g, '<br>');
     }
 
     getUnifiedSearchTaskDates(task, range, requestedDate, today, cache) {
@@ -657,9 +701,22 @@
         const latestGuides = this.getCurrentHistoryGuideIndex(owners);
 
         const onFiveS = this.collectWorkspaceResults(query, period, range, results, orderBasis);
+        const sharedMatches = groupSharedRows() ? new Map() : null;
         this.collectShiftNotebookSearchResults(query, period, onFiveS).forEach(result => {
             const item = { ...result, departmentId: store.data.currentDepartmentId, type: 'notebook', typeLabel: '連絡帳', date: result.dateStr };
             item.resultKey = this.getNotebookSearchResultKey(item);
+            if (item.shared && sharedMatches) {
+                // Same shared-row position on the same day, even on ledgers without row IDs.
+                const key = JSON.stringify([item.dateStr,item.index]);
+                const first = sharedMatches.get(key);
+                if (first) {
+                    first.shifts.push(result);
+                    first.matchLabels = [...new Set([...first.matchLabels,...result.matchLabels])];
+                    return;
+                }
+                item.shifts = [result];
+                sharedMatches.set(key,item);
+            }
             results.push(item);
         });
 
@@ -846,7 +903,7 @@
                 + (completed ? ' 完了日 ' + completed : '');
             if (!this.matchesSearchTerms(searchable, terms.filter(term => !(term === '未完了' && this.isPendingKanbanTodo(todo))))) return;
             const hasCommentHit = value => {
-                const normalized = MaintenanceStore.toHalfWidthLower(value);
+                const normalized = searchText(value);
                 return terms.some(term => normalized.includes(term));
             };
             const commentMatches = comment && hasCommentHit(comment);
@@ -980,40 +1037,41 @@
 
     highlightShiftNotebookSearchHtml(html = '', query = '') {
         const sanitized = this.sanitizeShiftNoteHtml(html);
-        const terms = (query || '').trim().split(/[\s　]+/).filter(Boolean);
-        if (terms.length === 0) return sanitized;
-
         const container = document.createElement('div');
         container.innerHTML = sanitized;
-        const escapedTerms = terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-        const regex = new RegExp(`(${escapedTerms.join('|')})`, 'gi');
-        const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
-        const textNodes = [];
-        while (walker.nextNode()) textNodes.push(walker.currentNode);
-
-        textNodes.forEach(node => {
-            const value = node.nodeValue || '';
-            if (!regex.test(value)) {
-                regex.lastIndex = 0;
-                return;
-            }
-            regex.lastIndex = 0;
-            const fragment = document.createDocumentFragment();
-            let lastIndex = 0;
-            value.replace(regex, (match, _group, offset) => {
-                if (offset > lastIndex) fragment.appendChild(document.createTextNode(value.slice(lastIndex, offset)));
-                const mark = document.createElement('mark');
-                mark.className = 'notebook-search-mark';
-                mark.textContent = match;
-                fragment.appendChild(mark);
-                lastIndex = offset + match.length;
-                return match;
-            });
-            if (lastIndex < value.length) fragment.appendChild(document.createTextNode(value.slice(lastIndex)));
-            node.parentNode?.replaceChild(fragment, node);
-        });
-
+        this.markNotebookMatches(container, query, 'notebook-search-mark');
         return container.innerHTML;
+    }
+
+    markNotebookMatches(container, query, className) {
+        // Locate the word once across formatting boundaries, then mark only the text in each node.
+        const ranges = searchRanges(container.textContent, this.getSearchTerms(query));
+        if (!ranges.length) return;
+        const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+        const nodes = [];
+        while (walker.nextNode()) nodes.push(walker.currentNode);
+        let pos = 0, cursor = 0;
+        for (const node of nodes) {
+            const value = node.data;
+            const start = pos;
+            pos += value.length;
+            while (ranges[cursor]?.[1] <= start) cursor++;
+            if (!ranges[cursor]) break;
+            if (ranges[cursor][0] >= pos) continue;
+            const fragment = document.createDocumentFragment();
+            let last = 0;
+            for (let j=cursor; j < ranges.length && ranges[j][0] < pos; j++) {
+                const a = Math.max(0,ranges[j][0]-start), b = Math.min(value.length,ranges[j][1]-start);
+                if (a > last) fragment.append(value.slice(last,a));
+                const mark = document.createElement('mark');
+                mark.className = className;
+                mark.textContent = value.slice(a,b);
+                fragment.append(mark);
+                last = b;
+            }
+            if (last < value.length) fragment.append(value.slice(last));
+            node.replaceWith(fragment);
+        }
     }
 
     openShiftNotebookSearchResults(queryText = '', period = 'all') {
@@ -1127,13 +1185,17 @@
                     <article class="notebook-search-result ${isOpened ? 'opened' : ''}" data-search-type="notebook" data-result-key="${this.escapeHtml(resultKey)}" data-search-date="${this.escapeHtml(result.dateStr || '')}" data-search-title="${this.escapeHtml(result.text || result.group || '')}" style="${this.getShiftNotebookRowGroupStyle(result.group)}">
                         <div class="notebook-search-meta">
                             <span class="unified-search-type notebook"><i class="fa-solid fa-book-open"></i> 連絡帳</span>
-                            <span class="shift-notebook-badge ${result.shift}">${result.label.stamp}</span>
+                            ${result.shifts ? '<span class="search-shared-badge">貫通表示</span>' :
+                        `<span class="shift-notebook-badge ${result.shift}">${result.label.stamp}</span>`}
                             <div>
-                                <div class="notebook-search-date">${result.dateStr} ${result.label.name}</div>
+                                <div class="notebook-search-date">${result.dateStr} ${result.shifts?.length > 1 ? '共通（' + result.shifts.length + '勤務）' : result.label.name}</div>
                                 <div class="notebook-search-members"><i class="fa-solid fa-users"></i> ${this.escapeHtml(members)}</div>
                             </div>
                             <span class="unified-search-opened-badge ${isOpened ? '' : 'hidden'}"><i class="fa-solid fa-check"></i> 確認済み</span>
-                            <button type="button" class="secondary-btn notebook-search-open" data-notebook-result="${resultIndex}">
+                            ${result.shifts?.length > 1 ? `<label class="search-shift-choice">開く勤務
+                            <select aria-label="貫通表示を開く勤務">${result.shifts.map(item => `<option value="${item.shift}">${item.label.name}</option>`).join('')}</select>
+                        </label>` : ''}
+                        <button type="button" class="secondary-btn notebook-search-open" data-notebook-result="${resultIndex}">
                                 <i class="fa-solid fa-pen-to-square"></i> 開く
                             </button>
                         </div>
@@ -1160,6 +1222,7 @@
                         <button type="button" data-sort-mode="date" onclick="app.sortUnifiedSearchResults('date', this)">日付順</button>
                         <button type="button" data-sort-mode="type" class="active" onclick="app.sortUnifiedSearchResults('type', this)">種類順</button>
                         <label class="search-unopened-toggle"><input type="checkbox" id="search-unopened-only"> 未確認のみ</label>
+                        <label class="search-unopened-toggle" title="同じ日の同じ連絡を勤務ごとに繰り返し表示しません"><input type="checkbox" id="search-group-shared"> 貫通表示をまとめる</label>
                         <button type="button" class="unified-search-reset-opened-btn" onclick="app.resetUnifiedSearchOpenedMarks()"><i class="fa-solid fa-rotate-left"></i> 確認済みリセット</button>
                     </div>
                 </div>
@@ -1241,6 +1304,12 @@
                 this.refreshSearchConditionSummary();
                 document.getElementById(control.id)?.focus();
             };
+            const groupPicker = content.querySelector('#search-group-shared');
+            groupPicker.checked = groupSharedRows();
+            groupPicker.onchange = () => {
+                groupSharedRows(groupPicker.checked);
+                changeBasis(groupPicker);
+            };
             const picker = content.querySelector('#search-results-order-basis');
             picker.value = basis;
             picker.onchange = () => {
@@ -1261,6 +1330,14 @@
             };
             for (const button of content.querySelectorAll('button[data-notebook-result]')) {
                 const result = results[Number(button.dataset.notebookResult)];
+                const select = button.closest('article').querySelector('.search-shift-choice select');
+                if (select) select.onchange = () => {
+                    const choice = result.shifts.find(s => s.shift === select.value);
+                    if (!choice) return;
+                    result.shift = choice.shift;
+                    button.closest('article').querySelector('.notebook-search-members').textContent =
+                        choice.members.join(', ') || 'メンバー未登録';
+                };
                 button.onclick = () => this.openNotebookSearchResult(result, query, period, button);
             }
             content.querySelector('.unified-search-gap-btn').onclick = () => {

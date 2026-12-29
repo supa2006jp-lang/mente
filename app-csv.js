@@ -1134,13 +1134,18 @@
 
     exportWorkTimeAsCSV() {
         // Export the displayed aggregation so line/search/group filters and legacy-data rules agree.
+        this.saveWorkTimePeriodSelection();
         this.renderWorkTime();
         const period = document.getElementById('worktime-filter-period')?.value || 'this_month';
         const context = this._workTimeEvidenceContext;
         if (!context) return;
         const shareLabel = context.groupBy === 'equipment' ? '区分内割合(%)' : '全体割合(%)';
-        const headers = [this.getWorkTimeGroupLabel(context.groupBy), '合計時間(分)', shareLabel, '定期メンテ時間', '定期件数', '突発対応時間', '突発件数', '非生産停止時間', '非生産停止件数', 'ドカ停時間', 'ドカ停件数'];
-        const rows = context.results.map(s => [s.name, s.totalTime, s.pct, s.pt, s.pc, s.st, s.sc, s.np, s.npc, s.dt, s.dc].map(v => this.csvEscape(v)).join(','));
+        const headers = [this.getWorkTimeGroupLabel(context.groupBy), '合計時間(分)', shareLabel, '定期メンテ時間', '定期件数', '突発対応時間', '突発件数', '非生産停止時間', '非生産停止件数', 'ドカ停時間', 'ドカ停件数',
+            '突発平均作業時間(分)', 'ドカ停平均作業時間(分)', '時間未入力件数', '集計期間', '出力日'];
+        const periodLabel = this.getPeriodLabel(period, 'worktime');
+        const today = this.getLocalDateString();
+        const rows = context.results.map(s => [s.name, s.totalTime, s.pct, s.pt, s.pc, s.st, s.sc, s.np, s.npc, s.dt, s.dc,
+            s.avgSudden, s.avgDokatei, s.unknownTimes, periodLabel, today].map(v => this.csvEscape(v)).join(','));
         const csvContent = [headers.map(v => this.csvEscape(v)).join(','), ...rows].join('\n');
         this.downloadCSV(`worktime_analysis_${period}_${this.getLocalDateString()}.csv`, csvContent);
     }

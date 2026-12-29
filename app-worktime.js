@@ -786,7 +786,7 @@
         const createWorkTimeStats = name => ({
             name,
             totalTime: 0, pt: 0, st: 0, np: 0, dt: 0, pc: 0, sc: 0, npc: 0, dc: 0,
-            knownSudden: 0, knownDokatei: 0,
+            knownSudden: 0, knownDokatei: 0, unknownTimes: 0,
             machineTimeMap: new Map(),
             troubleCountMap: {},
             contentTypeMap: { periodic: {}, sudden: {}, nonProductionStop: {}, dokatei: {} }
@@ -816,6 +816,7 @@
                 const s = isArchived ? archivedStats : (statsMap[k] ??= createWorkTimeStats(equipmentDetail ? equipment.label : k));
                 
                 s.totalTime += time;
+                if (facts.unknownTime) s.unknownTimes++;
                 const typeKey = this.getWorkTimeHistoryTypeKey(h);
                 if (isPeriodic) {
                     s.pt += time;
@@ -841,6 +842,7 @@
         });
 
         const averages = s => ({
+            unknownTimes: s.unknownTimes,
             avgSudden: s.knownSudden ? (s.st / s.knownSudden).toFixed(1) : '—',
             avgDokatei: s.knownDokatei ? (s.dt / s.knownDokatei).toFixed(1) : '—'
         });

@@ -1106,3 +1106,27 @@ button.calendar-delivery:focus-visible { outline: 2px solid var(--delivery-accen
     #part-orderers > header button { padding-inline: .5rem; }
     #part-orderers .po-cal-nav :is(button,select) { padding-inline: .25rem; }
 }
+
+/* A purchase price belongs to the order, not the inventory card. */
+.po-price-field {
+    grid-column:1 / -1; display:grid; align-items:end; gap:.5rem .8rem; min-width:0;
+    grid-template-columns:repeat(auto-fit,minmax(min(100%,10.5rem),1fr));
+}
+.po-price-field input { width:100%; min-width:0; }
+.po-price-field output, .po-order-price {
+    display:block; font-weight:750; line-height:1.45; color:#0b5e4b; overflow-wrap:anywhere;
+}
+.po-price-field output { padding:.48rem .6rem; background:#f3fffa; border-radius:.45rem; }
+.po-price-field output.po-danger { background:#fff1ee; color:#a52712; }
+.po-price-help { grid-column:1 / -1; color:#21584f; line-height:1.5; }
+.po-amount-report { margin-block:.8rem; color:#113769; border:1px solid #80b2e0; border-radius:.7rem; min-width:0; overflow:hidden; }
+.po-amount-report[hidden] { display:none; }
+.po-amount-report summary { cursor:pointer; background:#e4f0fc; padding:.75rem; font-weight:800; overflow-wrap:anywhere; line-height:1.6; }
+.po-amount-choices { display:flex; gap:.45rem; flex-wrap:wrap; padding:.6rem; }
+.po-amount-choices button[aria-pressed="true"] { background:#194e98; border-color:#194e98; color:white; }
+.po-amount-scroll { overflow:auto; max-height:min(20rem,38vh); }
+.po-amount-scroll table { border-collapse:separate; border-spacing:0; min-width:100%; font-variant-numeric:tabular-nums; }
+.po-amount-scroll :is(th,td) { padding:.55rem .7rem; border-bottom:1px solid #d3e3ef; text-align:right; white-space:nowrap; }
+.po-amount-scroll th:first-child { text-align:left; white-space:normal; overflow-wrap:anywhere; min-width:7rem; }
+.po-amount-scroll thead th { background:#eff6ff; position:sticky; top:0; }
+.po-amount-report small { display:block; padding:.5rem .8rem; color:#38536e; line-height:1.6; }

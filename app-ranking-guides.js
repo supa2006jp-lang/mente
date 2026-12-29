@@ -156,14 +156,49 @@
             }
         }
 
-        const listByCount = [...machineGroups.values()].sort((a, b) => b.records.length - a.records.length);
+        const metrics = { count: ['故障回数','件'], minutes: ['合計作業時間','分'], cost: ['修理費用','円'] };
+        const metric = Object.hasOwn(metrics,this.rankingMetric) ? this.rankingMetric : 'count';
+        const [metricName, unit] = metrics[metric];
+        const byMachine = [...machineGroups.values()];
+        const parts = metric === 'cost' ? MaintenanceStore.indexPartCards(store.activeData.partsMaster || []) : null;
+        let unknownTime = 0, missingPrices = 0, estimated = 0;
+        for (const group of byMachine) {
+            group.value = group.records.length;
+            if (metric === 'count') continue;
+            let sum = 0, missing = 0, prices = 0, estimates = 0;
+            for (const record of group.records) {
+                if (metric === 'minutes') {
+                    const facts = this.getWorkTimeRecordFacts(record);
+                    if (facts.unknownTime) missing++;
+                    else sum += facts.minutes;
+                } else {
+                    const items = (record.replacedParts || []).map(item => this.getHistoryPartCostItem(item, parts));
+                    const cost = this.calculateHistoryCost(record, items);
+                    sum += cost.total;
+                    if (cost.unknownTime) missing++;
+                    prices += cost.missingPriceCount;
+                    if (cost.laborEstimated) estimates++;
+                }
+            }
+            group.value = missing === group.records.length && !sum ? null : metric === 'cost' ? Math.round(sum) : sum;
+            group.note = [missing && `時間未入力 ${missing}件`, prices && `単価不明 ${prices}点`, estimates && `人数推定 ${estimates}件`].filter(Boolean).join(' ／ ');
+            unknownTime += missing;
+            missingPrices += prices;
+            estimated += estimates;
+        }
+        const ranked = byMachine.sort((a,b) => (b.value ?? -1) - (a.value ?? -1) || b.records.length - a.records.length);
+        const explanation = metric === 'minutes' ? '故障ごとの作業時間を合計。複数人の作業も1回分です。'
+            : metric === 'cost' ? '修理費用は部品代と作業人数分の人件費の合計です。' : '';
+        const gaps = [unknownTime && `時間未入力 ${unknownTime}件`, missingPrices && `単価不明 ${missingPrices}点`,
+            estimated && `人数未入力のため1人で推定 ${estimated}件`].filter(Boolean).join(' ／ ');
+        const metricLabel = metric === 'count' ? metricName : metricName + '（' + unit + '）';
         const catLabels = { machine: '機械修理', electric: '電気系', adjust: '調整', parts: '部品交換', clean: '清掃・給油', other: 'その他' };
         const catColors  = { machine: '#3b82f6', electric: '#f59e0b', adjust: '#10b981', parts: '#8b5cf6', clean: '#06b6d4', other: '#94a3b8' };
         const topCauses = Object.entries(causeWords).sort((a,b) => b[1]-a[1]).slice(0, 10);
 
         for (const canvas of container.querySelectorAll('canvas')) Chart.getChart(canvas)?.destroy();
         container.innerHTML = `
-            <div style="margin-bottom:24px; display:flex; justify-content:space-between; align-items:center;">
+            <div style="margin-bottom:24px; display:flex; flex-wrap:wrap; gap:.5rem; justify-content:space-between; align-items:center;">
                 <div style="background:linear-gradient(135deg, var(--primary), var(--primary-dark)); color:#fff; padding:8px 20px; border-radius:30px; font-size:0.85rem; font-weight:800; box-shadow:0 4px 15px rgba(37,99,235,0.2);">
                     <i class="fa-solid fa-calendar-check" style="margin-right:8px;"></i>
                     集計期間: ${this.getPeriodLabel(period, 'ranking')} (故障 ${history.length}件)
@@ -173,11 +208,17 @@
                 </button>
             </div>
 
+            <div class="fault-ranking-toolbar">
+                <div role="group" aria-label="故障ランキングの集計方法">
+                    ${Object.entries(metrics).map(([key,[title]]) => `<button type="button" data-rank-by="${key}" aria-pressed="${key === metric}">${title}</button>`).join('')}
+                </div>
+                ${explanation ? `<p>${explanation}${gaps ? ' ' + gaps + '。' : ''}${unknownTime || missingPrices ? '未入力分は除外し、判明分のみ集計します。' : ''}</p>` : ''}
+            </div>
             <div class="ranking-visual-grid">
                 <!-- Visual Bar Chart -->
                 <div class="ranking-chart-card">
                     <div style="font-size:1rem; font-weight:900; margin-bottom:20px; color:var(--text-main); display:flex; align-items:center; gap:8px;">
-                        <i class="fa-solid fa-chart-bar" style="color:var(--primary);"></i> 故障頻度グラフ (Worst 10)
+                        <i class="fa-solid fa-chart-bar" style="color:var(--primary);"></i> ${metricName} 上位10台
                     </div>
                     <div class="ranking-chart-container">
                         <canvas id="ranking-freq-chart"></canvas>
@@ -199,13 +240,13 @@
                 </div>
             </div>
 
-            <div style="display:grid; grid-template-columns: 1fr 1fr; gap:24px;">
-                <!-- Frequency List -->
+            <div class="fault-ranking-bottom">
+                <!-- Machine list -->
                 <div class="card" style="padding:24px;">
                     <div style="font-size:1rem; font-weight:900; margin-bottom:16px; color:var(--text-main); display:flex; align-items:center; gap:8px;">
-                        <i class="fa-solid fa-fire-flame-curved" style="color:var(--danger);"></i> 故障回数ワースト
+                        <i class="fa-solid fa-fire-flame-curved" style="color:var(--danger);"></i> ${metricName} 上位5台
                     </div>
-                    ${listByCount.length === 0 ? '<div style="color:var(--text-light); text-align:center; padding:40px;">データなし</div>' : listByCount.slice(0, 5).map((m, i) => `
+                    ${ranked.length === 0 ? '<div style="color:var(--text-light); text-align:center; padding:40px;">データなし</div>' : ranked.slice(0, 5).map((m, i) => `
                         <button type="button" class="hover-shadow" data-ranking-machine="${this.escapeHtml(m.id)}" data-ranking-group="${this.escapeHtml(m.key)}" style="display:flex; width:100%; text-align:left; align-items:center; gap:12px; padding:12px; background:${i===0?'#fff1f2':'var(--background)'}; border-radius:16px; margin-bottom:10px; border:${i===0?'2px solid #fecaca':'1px solid var(--border)'};">
                             <div style="font-size:1.8rem; width:40px; text-align:center;">${i===0?'🥇':i===1?'🥈':i===2?'🥉':i+1}</div>
                             <div style="flex:1;">
@@ -213,7 +254,9 @@
                                 <div style="font-size:0.75rem; color:var(--text-light);">${this.escapeHtml(MaintenanceApp.toHalfWidthLower(m.model))}</div>
                             </div>
                             <div style="text-align:right;">
-                                <div style="font-size:1.6rem; font-weight:950; color:var(--danger);">${m.records.length}<span style="font-size:0.8rem;">件</span></div>
+                                <div style="font-size:1.6rem; font-weight:950; color:var(--danger);">${m.value == null ? '—' : m.value.toLocaleString('ja-JP',{maximumFractionDigits:2})}<span style="font-size:0.8rem;">${unit}</span></div>
+                                ${metric !== 'count' ? `<small>故障 ${m.records.length}件</small>` : ''}
+                                ${m.note ? `<small class="fault-rank-note">${m.note}</small>` : ''}
                             </div>
                         </button>
                     `).join('')}
@@ -224,7 +267,7 @@
                     <div style="font-size:1rem; font-weight:900; margin-bottom:20px; color:var(--text-main); display:flex; align-items:center; gap:8px;">
                         <i class="fa-solid fa-chart-pie" style="color:var(--primary);"></i> 故障箇所の内訳
                     </div>
-                            <div style="display:grid; grid-template-columns: 1fr 1.2fr; gap:20px; align-items:center;">
+                            <div class="fault-rank-categories">
                         <div style="width:140px; height:140px; justify-self:center;">
                             <canvas id="ranking-cat-pie"></canvas>
                         </div>
@@ -241,6 +284,13 @@
             </div>
         `;
 
+        for (const button of container.querySelectorAll('[data-rank-by]')) {
+            button.onclick = () => {
+                this.rankingMetric = button.dataset.rankBy;
+                this.renderRanking();
+                container.querySelector('[data-rank-by][aria-pressed="true"]')?.focus({ preventScroll:true });
+            };
+        }
         const dates = this.getPeriodDateState('ranking');
         const openMachine = group => this.openRankingMachineHistory(group, period, lineFilter, dates);
         for (const button of container.querySelectorAll('[data-ranking-machine]')) {
@@ -250,25 +300,25 @@
         const catCtx = container.querySelector('#ranking-cat-pie');
         setTimeout(() => {
             if (!freqCtx.isConnected) return;
-            if (listByCount.length > 0) {
+            if (ranked.length > 0) {
                 new Chart(freqCtx, {
                     type: 'bar',
                     data: {
-                        labels: listByCount.slice(0, 10).map(m => {
+                        labels: ranked.slice(0, 10).map(m => {
                             const label = `${m.name} [${MaintenanceApp.toHalfWidthLower(m.model || '')}]`;
                             const [line] = m.lines;
                             return !m.id && line ? `${label}（${this.getLineLabel(line)}）` : label;
                         }),
                         datasets: [{
-                            label: '故障回数',
-                            data: listByCount.slice(0, 10).map(m => m.records.length),
-                            backgroundColor: listByCount.slice(0, 10).map((m, i) => i === 0 ? '#ef4444' : '#60a5fa'),
+                            label: metricLabel,
+                            data: ranked.slice(0, 10).map(m => m.value),
+                            backgroundColor: ranked.slice(0, 10).map((m, i) => i === 0 ? '#ef4444' : '#60a5fa'),
                             borderRadius: 6
                         }]
                     },
                     options: {
                         indexAxis: 'y', responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } },
-                        onClick: (_event, items) => { if (items.length) openMachine(listByCount[items[0].index]); }
+                        onClick: (_event, items) => { if (items.length) openMachine(ranked[items[0].index]); }
                     }
                 });
             }

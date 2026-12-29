@@ -23,6 +23,48 @@
     const orderReference = order => [orderNumber(order), systemNumberLabel(order)].filter(Boolean).join(' ／ ');
     P.partOrderReference = orderReference;
 
+    const yen = n => n == null ? '未入力' : n.toLocaleString('ja-JP', {maximumSignificantDigits:16}) + '円';
+    function priceField(parent, part, quantity, order = null) {
+        const unit = part.unit || '個';
+        const group = element(parent, 'div', null, 'po-price-field');
+        const input = element(element(group, 'label', '発注単価（円／' + unit + '・任意）'), 'input');
+        input.name = 'orderUnitPrice';
+        input.type = 'text';
+        input.inputMode = 'decimal';
+        input.placeholder = '不明なら空欄';
+        input.autocomplete = 'off';
+        const initial = order ? MaintenanceStore.orderExpense(order)?.orderUnitPrice : MaintenanceStore.reportPartPrice({ unit }, part);
+        input.value = input.defaultValue = initial ?? '';
+        const preview = element(group, 'output');
+        const show = () => {
+            let price = null, error = '';
+            const count = quantity?.valueAsNumber ?? order?.quantity;
+            const valid = Number.isSafeInteger(count) && count > 0;
+            try { price = MaintenanceStore.orderPricing(input.value, valid ? count : 1); }
+            catch (e) { error = e.message; }
+            input.setCustomValidity(error);
+            preview.textContent = error || (!price ? '発注額は未入力' : valid ? '発注額 ' + yen(price.orderAmount) : '数量を入力すると合計を表示');
+            preview.classList.toggle('po-danger',!!error);
+        };
+        input.addEventListener('input', show);
+        quantity?.addEventListener('input', show);
+        show();
+        return input;
+    }
+
+    function costLine(parent, order) {
+        const pricing = MaintenanceStore.orderExpense(order);
+        const message = pricing ? '発注単価 ' + yen(pricing.orderUnitPrice) + '／' + order.unit
+            + '　発注額 ' + yen(pricing.orderAmount) + (order.cancelledOn ? '　取消後 ' + yen(pricing.net) : '') : '発注単価 未入力';
+        element(parent, 'span', message, 'po-order-price');
+        if (Array.isArray(order.orderPriceHistory) && order.orderPriceHistory.length) {
+            const log = element(parent, 'details', null, 'po-orderer-history');
+            element(log, 'summary', '発注単価の変更履歴（' + order.orderPriceHistory.length + '件）');
+            for (const row of order.orderPriceHistory) if (row)
+                element(log, 'div', new Date(row.changedAt).toLocaleString('ja-JP') + '　' + yen(row.from) + ' → ' + yen(row.to));
+        }
+    }
+
     function systemNumberField(parent, value, hint) {
         const group = element(parent, 'div', null, 'po-system-field');
         const input = element(element(group, 'label', 'システム発注番号（任意）'), 'input');
@@ -123,6 +165,7 @@
         element(box, 'span', order.date + ' 発注　' + amount(order.quantity, order.unit) + '　' + orderNumber(order));
         if (order.systemOrderNumber) element(box, 'span', systemNumberLabel(order), 'po-system-number');
         if (order.orderedBy) element(box, 'span', ordererLabel(order), 'po-ordered-by');
+        costLine(box,order);
         if (Array.isArray(order.ordererHistory) && order.ordererHistory.length) {
             const history = element(box, 'details', null, 'po-orderer-history');
             element(history, 'summary', '発注者の訂正履歴（' + order.ordererHistory.length + '件）');
@@ -306,9 +349,10 @@
         const due = element(element(controls, 'label', '個別の入荷予定日'), 'input');
         due.type = 'date';
         due.setAttribute('aria-label', label + 'の入荷予定日（空欄は共通）');
+        const price = priceField(controls, part, qty);
         const hint = element(controls, 'small', '必要数 ' + amount(gap.required, unit));
         const state = () => {
-            qty.disabled = due.disabled = !check.checked;
+            qty.disabled = due.disabled = price.disabled = !check.checked;
             qty.required = check.checked;
             const n = qty.valueAsNumber;
             hint.textContent = '必要数 ' + amount(gap.required, unit)
@@ -322,9 +366,9 @@
         const data = { request, key: row.key, label, basis, unit, name: request.name, model: request.model,
             supplier: request.supplier, contactId: request.contactId, balances, incoming: gap.incoming,
             required: gap.required, manufacturer: part.manufacturer || '' };
-        const read = () => ({ ...data, quantity: qty.valueAsNumber, dueDate: due.value });
+        const read = () => ({ ...data, quantity: qty.valueAsNumber, dueDate: due.value, orderUnitPrice: price.value });
         const search = MaintenanceStore.normalizePartText([part.name, part.model, part.manufacturer, part.shelf, part.useLocation].join(' '));
-        const dirty = () => check.checked || due.value || qty.valueAsNumber !== gap.required;
+        const dirty = () => check.checked || due.value || qty.valueAsNumber !== gap.required || price.defaultValue !== price.value;
         return { line, check, state, due, search, additional: !!pending.length, read, dirty };
     }
 
@@ -594,6 +638,7 @@
         const verify = (selected, orderedBy) => {
             if (receipt) return receipt.check();
             checkReplenishment(app, departmentId, selected);
+            for (const item of selected) MaintenanceStore.orderPricing(item.orderUnitPrice,item.quantity);
             if (orderedBy && !store.getPartOrdererNames().includes(orderedBy)) {
                 throw Error('発注者が変更されています。基幹社員を確認し直してください。');
             }
@@ -602,11 +647,17 @@
             if (systemOrderNumber) element(confirmation, 'p', systemNumberLabel({ systemOrderNumber }), 'po-system-number');
             element(confirmation, 'p', '発注者 ' + (orderedBy || '未指定') + ' ／ 発注日 ' + displayDate(day));
             const preview = element(confirmation, 'div', null, 'po-batch-list');
+            const amounts = selected.map(item => MaintenanceStore.orderPricing(item.orderUnitPrice,item.quantity));
+            const unknown = amounts.filter(price => !price).length;
+            const total = amounts.reduce((sum,p) => sum + BigInt(p?.orderAmount || 0),0n);
+            element(confirmation, 'p', '発注額 ' + (unknown === selected.length ? '未入力' : yen(total))
+                + (unknown ? '（単価未入力 ' + unknown + '件を除く）' : ''), 'po-order-price');
             const additional = selected.filter(item => item.balances.length);
             for (const item of selected) {
                 const line = element(preview, 'article', null, 'po-batch-summary');
                 const name = element(line, 'div');
                 element(name, 'strong', item.label);
+                costLine(name,{ ...item, ...MaintenanceStore.orderPricing(item.orderUnitPrice,item.quantity) });
                 const gap = item.required - item.quantity;
                 element(name, 'small', [item.manufacturer, item.balances.length && '追加発注',
                     gap > 0 ? '発注後も ' + amount(gap, item.unit) + ' 不足' :
@@ -714,7 +765,7 @@
                         if (rescheduling) return store.applyPartReschedules(request);
                         if (receiving) return store.applyPartReceipts(request);
                         for (const item of selected) store.applyPartOrder({
-                            ...item.request, quantity: item.quantity, dueDate: item.dueDate, departmentId, orderedBy,
+                            ...item.request, quantity: item.quantity, dueDate: item.dueDate, departmentId, orderedBy, orderUnitPrice:item.orderUnitPrice,
                             date: day, action: 'place', systemOrderNumber, confirmDuplicate: !!accepted?.checked
                         });
                     });
@@ -774,6 +825,7 @@
         if (allowReassign) {
             button(buttons, order.orderedBy ? '発注者を訂正' : '発注者を登録', () => open('changeOrderer'));
             systemNumberAction(buttons, order, open);
+            button(buttons, MaintenanceStore.orderExpense(order) ? '発注単価を訂正' : '発注単価を登録', () => open('changeOrderPrice'));
         }
     }
 
@@ -957,6 +1009,72 @@
         return counts;
     }
 
+    function createOrderSpend(parent, app) {
+        const box = element(parent,'details',null,'po-amount-report');
+        const heading = element(box,'summary');
+        const toolbar = element(box,'div',null,'po-amount-choices');
+        const tableWrap = element(box,'div',null,'po-amount-scroll');
+        tableWrap.tabIndex = 0;
+        element(box, 'small', '表示中の注文を発注日で集計します。分納も1件。未入力の単価は金額に含めません。取消後は取り消した残数を除きます。');
+        let mode = 'month', entries = [];
+        const tabs = {month:'月別', supplier:'業者別', buyer:'社員別'};
+        const empty = label => ({label,count:0,unknown:0,original:0n,net:0n});
+        const add = (group,order) => {
+            group.count++;
+            const pricing = MaintenanceStore.orderExpense(order);
+            if (pricing) {
+                group.original += BigInt(pricing.orderAmount);
+                group.net += BigInt(pricing.net);
+            } else group.unknown++;
+            return group;
+        };
+        const sum = (row,field) => row.unknown === row.count ? '—' : yen(row[field]);
+        function draw() {
+            tableWrap.replaceChildren();
+            if (!entries.length || !box.open || box.hidden) return;
+            const companies = mode === 'supplier' && app.getPartOrderCompanies(entries.map(e => e.order));
+            const grouped = new Map();
+            entries.forEach(({order}, i) => {
+                const {key,label} = mode === 'supplier' ? companies[i] : mode === 'buyer'
+                    ? {key:buyerName(order),label:buyerLabel(buyerName(order))}
+                    : MaintenanceStore.validOrderDay(order.date) ? {key:order.date.slice(0,7),label:order.date.slice(0,7)}
+                    : {key:'',label:'発注日不明'};
+                if (!grouped.has(key)) grouped.set(key, empty(label || '仕入先未設定'));
+                add(grouped.get(key),order);
+            });
+            const table = element(tableWrap,'table');
+            table.setAttribute('aria-label',tabs[mode] + 'の発注金額');
+            const head = element(element(table,'thead'),'tr');
+            for (const name of [tabs[mode],'件数','発注額','取消後','単価未入力']) element(head,'th',name).scope='col';
+            const body = element(table,'tbody');
+            const rows = [...grouped.values()].sort((a,b) => mode === 'month' ? b.label.localeCompare(a.label,'ja')
+                : a.net !== b.net ? (b.net > a.net ? 1 : -1) : a.label.localeCompare(b.label,'ja',{numeric:true}));
+            for (const row of rows) {
+                const tr = element(body, 'tr');
+                element(tr,'th',row.label).scope = 'row';
+                for (const text of [row.count+'件',sum(row,'original'),sum(row,'net'),row.unknown+'件']) element(tr,'td',text);
+            }
+        }
+        for (const [key,label] of Object.entries(tabs)) {
+            const tab = button(toolbar,label,() => {
+                mode = key;
+                for (const b of toolbar.children) b.setAttribute('aria-pressed',String(b === tab));
+                draw();
+            });
+            tab.setAttribute('aria-pressed',String(mode === key));
+        }
+        box.ontoggle = draw;
+        return (items, schedule) => {
+            entries = schedule ? [] : items;
+            box.hidden = !entries.length;
+            const total = entries.reduce((group,item) => add(group,item.order),empty('合計'));
+            heading.textContent = '発注金額　' + sum(total,'original')
+                + (total.net !== total.original ? ' ／ 取消後 ' + sum(total,'net') : '')
+                + (total.unknown ? ' ／ 単価未入力 ' + total.unknown + '件' : '') + '　月別・業者別・社員別';
+            draw();
+        };
+    }
+
     function exportOrderDetails(app, entries, bySupplier) {
         const rows = [['発注者', '注文番号', '発注日', '部品名', '型番', '仕入先', '状態', '発注数', '入荷済数', '未入荷数', '取消数', '単位', '入荷予定日・未入荷数', '取消日']];
         const widths = [21, 24, 16, 30, 24, 28, 20, 11, 12, 12, 12, 10, 44, 16];
@@ -972,6 +1090,11 @@
         }
         const numbered = entries.some(({ order }) => order.systemOrderNumber);
         if (numbered) { rows[0].push('システム発注番号'); widths.push(26); }
+        const priced = entries.some(({order}) => MaintenanceStore.orderExpense(order));
+        if (priced) {
+            rows[0].push('発注単価(円)','発注額(円)','取消後の発注額(円)');
+            widths.push(18,18,22);
+        }
         for (const { order, company, remaining, flags, label, plan } of entries) {
             rows.push([buyerLabel(buyerName(order)), orderNumber(order), order.date, order.name, order.model || '',
                 order.supplier || '', label + (flags.overdue ? '・納期超過' : ''), order.quantity, order.received, remaining,
@@ -984,6 +1107,10 @@
                     last ? planLabel(last.from, order.unit) : '', last ? planLabel(last.to, order.unit) : '', last?.memo || '');
             }
             if (numbered) rows.at(-1).push(order.systemOrderNumber || '');
+            if (priced) {
+                const charge = MaintenanceStore.orderExpense(order);
+                rows.at(-1).push(charge?.orderUnitPrice ?? '未入力',charge?.orderAmount ?? '',charge?.net ?? '');
+            }
         }
         return app.exportPartsSheet(bySupplier ? '仕入先別注文' : '社員別注文', rows, widths);
     }
@@ -1412,6 +1539,7 @@
             refresh();
             table.scrollTop = 0;
         });
+        const spend = createOrderSpend(body,app);
         const report = element(body, 'details', null, 'po-buyer-report');
         report.open = !window.matchMedia('(max-width: 740px)').matches;
         const toggle = element(report, 'summary');
@@ -1686,6 +1814,7 @@
                 && matchesOrder(entry.order, entry.text, terms));
             if (schedule) renderSchedule(scoped, selectedName());
             else renderOrders(scoped, selectedName());
+            spend(results, schedule);
             download.disabled = exporting || !results.length;
             list.replaceChildren();
             if (!results.length) element(list, 'p', schedule ? '条件に合う入荷予定はありません。' : '条件に合う注文はありません。');
@@ -2256,6 +2385,7 @@
         }
         const placing = action === 'place', cancel = action === 'cancel';
         const reschedule = action === 'reschedule', correcting = action === 'correct';
+        const pricing = action === 'changeOrderPrice';
         const changing = action === 'changeOrderer', numbering = action === 'changeSystemOrderNumber';
         if (order?.detachedPart) return this.showToast('削除済み部品の履歴は変更できません。', 'error');
         const entries = correcting ? structuredClone(store.getPartReceiptIndex()(order).filter(m => m.id)) : [];
@@ -2267,7 +2397,8 @@
             try { MaintenanceStore.checkedDeliveryPlan(order.deliveryPlan, order.date, order.quantity - order.received); }
             catch { return this.showToast('分納予定を確認してから訂正してください。', 'error'); }
         }
-        const title = numbering ? (order.systemOrderNumber ? 'システム発注番号を変更' : 'システム発注番号を登録')
+        const title = pricing ? (MaintenanceStore.orderExpense(order) ? '発注単価を訂正' : '発注単価を登録')
+            : numbering ? (order.systemOrderNumber ? 'システム発注番号を変更' : 'システム発注番号を登録')
             : changing ? (order.orderedBy ? '発注者を訂正' : '発注者を登録') : correcting ? '入荷の訂正・取り消し'
             : reschedule ? '入荷予定日を変更' : placing ? '発注を記録' : cancel ? '未入荷分を取り消す' : '入荷を記録';
         const row = this.getPartOrderGroups([part], [])[0].rows[0];
@@ -2294,7 +2425,7 @@
         dialog.dataset.action = action;
         dialog.setAttribute('aria-labelledby', 'po-title');
         element(dialog, 'h2', title).id = 'po-title';
-        const info = placing || numbering ? element(dialog, 'div', null, 'po-order-info') : dialog;
+        const info = placing || numbering || pricing ? element(dialog, 'div', null, 'po-order-info') : dialog;
         element(info, 'h3', partLabel(part));
         if (placing) {
             element(info, 'p', [base.supplier || '仕入先未設定', row.contact, row.phone, row.mobile, row.email, row.fax && 'FAX ' + row.fax].filter(Boolean).join('　'));
@@ -2303,7 +2434,7 @@
             element(info, 'small', '登録しても業者には送信されません。未使用在庫は入荷時に増えます。');
         } else {
             orderInfo(info, order);
-            if (!reschedule && !correcting && !changing && !numbering) element(dialog, 'p', cancel ? '入荷済みの在庫と履歴はそのまま残ります。' :
+            if (!reschedule && !correcting && !changing && !numbering && !pricing) element(dialog, 'p', cancel ? '入荷済みの在庫と履歴はそのまま残ります。' :
                 '現在庫 ' + amount(row.stock, unit) + '。今回受け取った数量だけを未使用在庫に入庫します。');
         }
         const form = element(dialog, 'form');
@@ -2313,7 +2444,7 @@
             input.required = true;
             return input;
         };
-        let quantity, date, plan, arrival, notes, orderedBy, systemNumber, confirmDuplicate, confirmOldModel, readCorrection;
+        let price, quantity, date, plan, arrival, notes, orderedBy, systemNumber, confirmDuplicate, confirmOldModel, readCorrection;
         const successorKey = successor && MaintenanceStore.partIdentityKey(successor.name, successor.model);
         if (successor) {
             const warning = element(form, 'div', null, 'part-review-notice po-old-model');
@@ -2332,7 +2463,11 @@
             confirmOldModel.name = 'confirmOldModel';
             confirmOldModel.type = 'checkbox'; confirmOldModel.required = true;
         }
-        if (numbering) {
+        if (pricing) {
+            base.priceSnapshot = JSON.stringify(order);
+            price = priceField(form, part, null, order);
+            element(form,'small','この発注だけに反映し、変更履歴を残します。標準単価と在庫数は変わりません。');
+        } else if (numbering) {
             const fields = element(form, 'div', null, 'po-place-fields');
             systemNumber = systemNumberField(fields, order.systemOrderNumber || '',
                 order.systemOrderNumber ? '番号を削除するには空欄で保存してください。管理帳の注文番号と在庫数は変わりません。'
@@ -2367,6 +2502,8 @@
                 orderedBy.name = 'orderedBy';
                 orderedBy.autocomplete = 'off';
                 fillOrderers(orderedBy);
+                price = priceField(fields, part, quantity);
+                element(fields, 'small', '標準単価を初期表示します。実際の単価に変更できます。発注額は注文ごとに1円単位で四捨五入します。', 'po-price-help');
                 systemNumber = systemNumberField(fields, '', '会社の発注システムの4桁の番号です。発注リストから後で入力・変更できます。');
             } else {
                 arrival = receiptTarget(form, order, quantity, unit, context.deliveryDate, row.stock);
@@ -2392,7 +2529,7 @@
         message.setAttribute('role', 'alert');
         const actions = element(form, 'div', null, 'part-supplier-actions');
         const close = button(actions, '戻る', () => dialog.close());
-        const submit = element(actions, 'button', numbering ? '番号を保存' : changing ? '発注者を保存' : correcting ? '訂正を保存' : reschedule ? '予定日を保存' : cancel ? '未入荷分を取り消す' : placing ? '発注を登録' : '入庫する', 'primary-btn');
+        const submit = element(actions, 'button', pricing ? '単価を保存' : numbering ? '番号を保存' : changing ? '発注者を保存' : correcting ? '訂正を保存' : reschedule ? '予定日を保存' : cancel ? '未入荷分を取り消す' : placing ? '発注を登録' : '入庫する', 'primary-btn');
         submit.type = 'submit';
         if (changing) submit.disabled = orderedBy.disabled;
         let saving = false;
@@ -2406,7 +2543,7 @@
             if (!form.reportValidity()) return;
             const request = { ...base, ...correction, ...schedule, ...arrival?.read(), ...notes?.read(),
                 date: date?.value || today, quantity: quantity?.valueAsNumber,
-                orderedBy: orderedBy?.value, systemOrderNumber: systemNumber?.value.trim(),
+                orderedBy: orderedBy?.value, orderUnitPrice:price?.value, systemOrderNumber: systemNumber?.value.trim(),
                 confirmOldModel: confirmOldModel?.checked ? successorKey : '',
                 confirmDuplicate: !!confirmDuplicate?.checked };
             saving = close.disabled = submit.disabled = true;
@@ -2426,7 +2563,7 @@
             dialog.close(); dialog.remove();
             if (store.data.currentDepartmentId !== departmentId) return;
             if (this.currentView === 'calendar') this.renderCalendar();
-            if (context.saved) return context.saved(numbering ? 'システム発注番号を更新しました。' : changing ? '発注者を更新しました。' : placing ? '発注を登録しました。' : reschedule ? '入荷予定日を更新しました。'
+            if (context.saved) return context.saved(pricing ? '発注単価を更新しました。' : numbering ? 'システム発注番号を更新しました。' : changing ? '発注者を更新しました。' : placing ? '発注を登録しました。' : reschedule ? '入荷予定日を更新しました。'
                 : action === 'receive' ? amount(request.quantity, unit) + ' を入庫しました。' : '入荷明細を更新しました。');
             if (this.currentView === 'analysis') this.renderAnalysis();
             if (this.currentView === 'dashboard') this.renderDashboard();
@@ -2434,10 +2571,10 @@
                 this.openLowStockParts(part, filter, { query: document.getElementById('po-query')?.value,
                     unassigned: document.getElementById('po-unassigned')?.checked, history: document.querySelector('.po-history')?.open });
             }
-            this.showToast(numbering ? 'システム発注番号を更新しました。' : changing ? '発注者を更新しました。' : correcting ? (request.quantity ? '入荷記録を訂正しました。' : '入荷を取り消しました。') : reschedule ? '入荷予定日を更新しました。' : placing ? '発注を登録しました。' : cancel ? '未入荷分を取り消しました。' : amount(request.quantity, unit) + ' を入庫しました。');
+            this.showToast(pricing ? '発注単価を更新しました。' : numbering ? 'システム発注番号を更新しました。' : changing ? '発注者を更新しました。' : correcting ? (request.quantity ? '入荷記録を訂正しました。' : '入荷を取り消しました。') : reschedule ? '入荷予定日を更新しました。' : placing ? '発注を登録しました。' : cancel ? '未入荷分を取り消しました。' : amount(request.quantity, unit) + ' を入庫しました。');
         };
         dialog.showModal();
-        (dialog.querySelector('.po-old-model button') || arrival?.focus || quantity || plan?.focus || systemNumber || orderedBy || close).focus();
+        (dialog.querySelector('.po-old-model button') || arrival?.focus || quantity || plan?.focus || systemNumber || orderedBy || price || close).focus();
     };
 
     const filters = {

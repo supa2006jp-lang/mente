@@ -3189,6 +3189,32 @@ class MaintenanceStore {
         return value.trim();
     }
 
+    // Freeze the purchase price per management unit. Fractional yen (e.g. 円/g) are
+    // multiplied before rounding a positive order to the nearest whole yen.
+    static orderPricing(value, quantity) {
+        if (value == null || (typeof value === 'string' && !value.trim())) return null;
+        const orderUnitPrice = MaintenanceStore.inventoryNumber(value);
+        if (orderUnitPrice == null || !Number.isSafeInteger(quantity) || quantity < 0)
+            throw Error('発注単価は0以上の数値で入力してください。不明なら空欄にします。');
+        const [decimal, exponent = 0] = String(orderUnitPrice).split('e');
+        const scale = (decimal.split('.')[1]?.length || 0) - Number(exponent);
+        const product = BigInt(decimal.replace('.', '')) * BigInt(quantity);
+        const factor = 10n ** BigInt(Math.abs(scale));
+        const orderAmount = Number(scale > 0 ? (product + factor / 2n) / factor : product * factor);
+        if (!Number.isSafeInteger(orderAmount)) throw Error('発注金額が大きすぎます。数量と単価を確認してください。');
+        return { orderUnitPrice, orderAmount };
+    }
+
+    static orderExpense(order) {
+        // Cancellations keep the original amount. Only received units remain in the net spend.
+        try {
+            const original = MaintenanceStore.orderPricing(order.orderUnitPrice, order.quantity);
+            if (!original || original.orderAmount !== order.orderAmount) return null;
+            return { ...original, net: order.cancelledOn
+                ? MaintenanceStore.orderPricing(original.orderUnitPrice, order.received).orderAmount : original.orderAmount };
+        } catch { return null; }
+    }
+
     static normalizePartOrders(dept, strict = false) {
         if (!dept) return;
         const orders = Array.isArray(dept.partOrders) ? dept.partOrders : [];
@@ -3206,6 +3232,14 @@ class MaintenanceStore {
             order.received = received;
             order.id = id;
             order.model ??= '';
+            if (strict && (order.orderUnitPrice != null || order.orderAmount != null) && !MaintenanceStore.orderExpense(order))
+                throw Error('部品発注「' + order.name + '」の発注単価・発注金額と数量が一致しません。');
+            if (strict && order.orderPriceHistory != null && (!Array.isArray(order.orderPriceHistory)
+                || order.orderPriceHistory.some(entry => !entry || typeof entry.changedAt !== 'string'
+                    || !Number.isFinite(Date.parse(entry.changedAt))
+                    || [entry.from,entry.to].some(v => v !== null && (typeof v !== 'number' || MaintenanceStore.inventoryNumber(v) == null))))) {
+                throw Error('部品発注「' + order.name + '」の発注単価の訂正履歴を確認してください。');
+            }
             // A past order keeps its name even if the employee has since left the roster.
             if (order.orderedBy != null && typeof order.orderedBy !== 'string') order.orderedBy = '';
             if ('systemOrderNumber' in order) {
@@ -3944,6 +3978,8 @@ class MaintenanceStore {
             }
             const order = { id: 'po-' + this.generateId(), name, model, unit, quantity, received: 0, receiptOpening: 0, date, dueDate,
                 orderedBy, supplier, supplierContactId: request.contactId, ...contact };
+            const value = request.orderUnitPrice === undefined ? MaintenanceStore.reportPartPrice({unit},master) : request.orderUnitPrice;
+            Object.assign(order, MaintenanceStore.orderPricing(value, quantity));
             const number = MaintenanceStore.partSystemOrderNumber(request.systemOrderNumber);
             if (number) order.systemOrderNumber = number;
             if (request.deliveryPlan != null) MaintenanceStore.setDeliveryPlan(order, request.deliveryPlan);
@@ -3959,10 +3995,10 @@ class MaintenanceStore {
             || order.received !== request.expectedReceived || order.quantity !== request.expectedQuantity
             || !Number.isSafeInteger(order.received) || !Number.isSafeInteger(order.quantity)
             || order.received < 0 || order.received > order.quantity
-            || (!['correct', 'changeOrderer', 'changeSystemOrderNumber'].includes(action) && (order.cancelledOn || order.received >= order.quantity))) {
+            || (!['correct', 'changeOrderer', 'changeSystemOrderNumber', 'changeOrderPrice'].includes(action) && (order.cancelledOn || order.received >= order.quantity))) {
             throw Error('発注の内容が変わりました。発注リストを開き直してください。');
         }
-        if ((request.expectedTarget !== undefined || action === 'changeSystemOrderNumber')
+        if ((request.expectedTarget !== undefined || action === 'changeSystemOrderNumber' || action === 'changeOrderPrice')
             && request.expectedTarget !== MaintenanceStore.partOrderTargetKey(master, order)) {
             throw Error('部品カード、発注先またはシステム発注番号が変わりました。注文を確認し直してください。');
         }
@@ -3971,6 +4007,20 @@ class MaintenanceStore {
         }
         if (action === 'receive' && request.expectedOrderedBy !== undefined && request.expectedOrderedBy !== (order.orderedBy || '')) {
             throw Error('発注者が変わりました。入荷する注文を確認し直してください。');
+        }
+        if (action === 'changeOrderPrice') {
+            if (request.priceSnapshot !== JSON.stringify(order) || request.orderUnitPrice === undefined)
+                throw Error('発注内容が変わりました。最新の発注内容で単価を確認してください。');
+            const pricing = MaintenanceStore.orderPricing(request.orderUnitPrice, order.quantity);
+            const from = MaintenanceStore.orderExpense(order)?.orderUnitPrice ?? null;
+            const to = pricing?.orderUnitPrice ?? null;
+            if (from === to) throw Error('発注単価が変更されていません。');
+            const history = order.orderPriceHistory ?? [];
+            if (!Array.isArray(history)) throw Error('発注単価の訂正履歴を確認してください。');
+            order.orderPriceHistory = [...history,{from,to,changedAt:new Date().toISOString()}];
+            if (pricing) Object.assign(order, pricing);
+            else { delete order.orderUnitPrice; delete order.orderAmount; }
+            return order.id;
         }
         if (action === 'changeSystemOrderNumber') {
             if (typeof request.systemOrderNumber !== 'string') throw Error('システム発注番号を確認してください。');
@@ -4179,6 +4229,75 @@ class MaintenanceStore {
             .filter(Array.isArray).flat()
             .filter(worker => /^worker_[1-9]\d*$/.test(worker?.id) && typeof worker.name === 'string')
             .map(worker => worker.name);
+    }
+
+    // Build the exact edits before asking. Verify the same plan inside the queued transaction.
+    static memberRenamePlan(d, from, to) {
+        const safe = name => name && name === name.trim() && !/[,，、/／;；\r\n]/.test(name)
+            && !Object.hasOwn(Object.prototype, name) && !['prototype', '共通・未設定'].includes(name);
+        if (!safe(from) || !safe(to) || from === to) throw Error('1人分の名前を入力してください。区切り文字は使用できません。');
+        const exact = (v, name) => typeof v === 'string' && v.trim() === name;
+        const presets = d.shiftNotebookGroupPresets || [];
+        if (!presets.some(p => p.members?.some(n => exact(n, from)))) throw Error('変更元が見つかりません。人名管理を開き直してください。');
+        const duplicate = () => { throw Error('変更先の名前は他の名簿・記録・評価にあります。別の人の記録と混ざらないよう変更を中止しました。'); };
+        if ([...(d.deletedWorkers || []), ...(d.archivedWorkers || [])].some(n => exact(n, from)))
+            throw Error('変更元は除外または削除された作業者です。作業者の設定を確認してください。');
+        const maps = [d.shiftNotebookMemberTypes, d.skillEvaluations, d.outlookAssist?.draftsByWorker].filter(Boolean);
+        if (maps.some(m => Object.keys(m).some(k => exact(k, to))) || (d.deletedWorkers || []).includes(to)
+            || (d.archivedWorkers || []).includes(to)) duplicate();
+        const edits = [], changes = [], counts = new Map();
+        const add = (label, ref, fn) => {
+            counts.set(label, (counts.get(label) || 0) + 1);
+            changes.push([label, ref]);
+            edits.push(fn);
+        };
+        const one = v => {
+            if (exact(v,to)) duplicate();
+            return exact(v,from) ? to : v;
+        };
+        const names = v => typeof v === 'string' ? v.split(/([,，、/／;；\r\n]+)/).map(one).join('') : v;
+        const field = (label, item, key, multiple = false) => {
+            if (!item || item[key] == null) return;
+            const value = item[key], convert = multiple ? names : one;
+            const next = Array.isArray(value) ? value.map(convert) : convert(value);
+            if (Array.isArray(value) ? value.some((v,i) => v !== next[i]) : value !== next) {
+                add(label, [item.id,key,value], () => { item[key] = next; });
+            }
+        };
+        for (const p of presets) field('班名簿', p, 'members');
+        for (const key of ['workerCandidates','shiftNotebookMemberOrder']) field('人名設定', d, key, true);
+        for (const worker of [...(d.localTodoWorkers || []), ...(d.localTodoPastWorkers || [])]) field('ToDo作業者',worker,'name');
+        for (const task of d.tasks || []) field('予定',task,'workers',true);
+        for (const record of d.history || []) field('作業履歴',record,'workers',true);
+        for (const e of d.skillEvaluationHistory || []) field('評価履歴',e,'worker');
+        for (const day of Object.values(d.shiftNotebooks || {})) for (const shift of ['early','late','night']) {
+            for (const k of ['members','absentMembers']) field('連絡帳',day?.[shift],k);
+        }
+        for (const k of ['tipsNotes','tipsMapCircleViews','tipsEmptyBranches']) {
+            for (const note of d[k] || []) field('TIPS',note,'owner');
+        }
+        field('Outlook入力補助',d.outlookAssist,'selectedWorker');
+        for (const [label, map] of [['社員区分',d.shiftNotebookMemberTypes], ['スキル評価',d.skillEvaluations],
+            ['入力補助の下書き',d.outlookAssist?.draftsByWorker]]) {
+            if (map && Object.hasOwn(map,from)) add(label,map[from],()=>{map[to]=map[from];delete map[from];});
+        }
+        for (const order of d.partOrders || []) {
+            if (exact(order.orderedBy,to)) duplicate();
+            if (!exact(order.orderedBy,from)) continue;
+            add('発注履歴', [order.id,order.orderedBy], () => {
+                (order.ordererHistory ||= []).push({from, to, changedAt:new Date().toISOString()});
+                order.orderedBy = to;
+            });
+        }
+        for (const move of d.partStockMovements || []) {
+            if (exact(move.worker,to)) duplicate();
+            if (!exact(move.worker,from)) continue;
+            add('入出庫履歴', [move.id,move.worker], () => {
+                (move.noteCorrections ||= []).push({worker:move.worker,memo:move.memo || '',changedAt:new Date().toISOString()});
+                move.worker = to;
+            });
+        }
+        return { key:JSON.stringify([from,to,changes]), counts, apply() { edits.forEach(change => change()); } };
     }
 
     getShiftNotebookPresetMemberNames({ raw = false, coreOnly = false } = {}) {

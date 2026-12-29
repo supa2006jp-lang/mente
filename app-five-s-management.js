@@ -1,7 +1,7 @@
 (function () {
     if (typeof MaintenanceApp === 'undefined') return;
     class MaintenanceFiveSMethods extends MaintenanceApp {
-    collectFiveSNotebookRows(period = 'all', photosOnly = false) {
+    collectFiveSNotebookRows(period = 'all', photosOnly = false, summaryOnly = false) {
         this.reconcileStoredShiftTodoFeedback();
         const range = this.getNotebookSearchDateRange(period);
         const notebooks = store.activeData.shiftNotebooks || {};
@@ -12,6 +12,10 @@
             const addRows = (rows = [], shift, shiftLabel, members = [], shared = false) => {
                 rows.forEach((row, index) => {
                     if (!row?.fiveS) return;
+                    if (summaryOnly) {
+                        results.push({ dateStr, shift, rowId:row.id ?? '', shared });
+                        return;
+                    }
                     const attachments = Array.isArray(row.photos) ? row.photos : [];
                     const photos = attachments.flatMap((raw, photoIndex) => {
                         const photo = this.normalizeShiftNotebookPhoto(raw);
@@ -49,13 +53,38 @@
                 addRows(data.rows, shift, this.getShiftNotebookLabel(shift), data.members, false);
             });
         });
+        if (summaryOnly) return results;
         return results.sort((a, b) => b.dateStr.localeCompare(a.dateStr) || a.shift.localeCompare(b.shift) || a.index - b.index);
     }
 
-    getFiveSRowRelatedTodos(row = {}) {
+    fiveSReviewedRows(rows, now = new Date()) {
+        const byRow = new Map();
+        for (const todo of store.activeData.localTodos || []) {
+            const id = String(todo?.shiftRequestSource?.rowId ?? '');
+            if (!id) continue;
+            if (!byRow.has(id)) byRow.set(id, []);
+            byRow.get(id).push(todo);
+        }
+        const monthStart = this.getLocalDateString(now).slice(0,7) + '-01';
+        return rows.map(row => {
+            const related = this.getFiveSRowRelatedTodos(row, byRow.get(String(row.rowId)) || []);
+            const todoStatus = this.getFiveSRowTodoStatus(row, related);
+            const late = related.filter(todo => this.getKanbanDeadlineStatus(todo, now) === 'overdue');
+            const firstLate = late.map(todo => this.getKanbanDeadline(todo)).sort((a,b) => a.overdueAt - b.overdueAt)[0];
+            const review = {
+                previous: !!todoStatus.openCount && row.dateStr < monthStart && MaintenanceStore.validOrderDay(row.dateStr),
+                overdue: !!firstLate,
+                unrequested: todoStatus.key === 'none'
+            };
+            return { ...row, related, todoStatus, review, overdueLabel: firstLate
+                ? `期限超過 ${firstLate.date}${firstLate.time ? ' ' + firstLate.time : ''}${late.length > 1 ? ' ほか' + (late.length-1) + '件' : ''}` : '' };
+        });
+    }
+
+    getFiveSRowRelatedTodos(row = {}, candidates = store.activeData.localTodos || []) {
         const rowId = String(row.rowId ?? '');
         if (!rowId) return [];
-        return (store.activeData.localTodos || []).filter(todo => {
+        return candidates.filter(todo => {
             const source = todo.shiftRequestSource || {};
             return String(source.rowId ?? '') === rowId
                 && source.dateStr === row.dateStr
@@ -64,8 +93,7 @@
         });
     }
 
-    getFiveSRowTodoStatus(row = {}) {
-        const todos = this.getFiveSRowRelatedTodos(row);
+    getFiveSRowTodoStatus(row = {}, todos = this.getFiveSRowRelatedTodos(row)) {
         if (!todos.length) {
             return { key: 'none', label: '未依頼', count: 0, openCount: 0, doneCount: 0 };
         }
@@ -118,8 +146,7 @@
         const photosOnly = !!document.getElementById('fiveS-filter-photos')?.checked;
         const pendingOnly = !!document.getElementById('fiveS-filter-pending')?.checked;
         const filters = this.getFiveSManagementFilters();
-        const rows = this.collectFiveSNotebookRows(period, photosOnly)
-            .map(row => ({ ...row, todoStatus: this.getFiveSRowTodoStatus(row) }))
+        const rows = this.fiveSReviewedRows(this.collectFiveSNotebookRows(period, photosOnly))
             .filter(row => this.matchesFiveSManagementFilters(row, filters));
         return pendingOnly ? rows.filter(row => row.todoStatus.openCount > 0) : rows;
     }
@@ -302,8 +329,10 @@
         if (!row.fiveSAssigneeId) {
             labels.push({ key: 'warn', icon: 'fa-user-slash', text: '担当未設定' });
         }
+        if (row.review?.previous) labels.push({ key: 'warn', icon: 'fa-calendar-days', text: '前月以前の未完了' });
+        if (row.overdueLabel) labels.push({ key: 'danger', icon: 'fa-clock', text: row.overdueLabel });
         if (!relatedTodos.length) {
-            labels.push({ key: 'muted', icon: 'fa-list-check', text: 'ToDo未作成' });
+            labels.push({ key: 'warn', icon: 'fa-list-check', text: '未依頼（ToDo未作成）' });
         } else if ((row.todoStatus?.openCount || 0) > 0) {
             labels.push({ key: 'danger', icon: 'fa-circle-exclamation', text: `未完了あり ${row.todoStatus.openCount}` });
         }
@@ -369,6 +398,7 @@
         if (filters.query) chips.push(`検索: ${filters.query}`);
         if (photosOnly) chips.push('写真あり');
         if (pendingOnly) chips.push('未完了ToDoのみ');
+        if (filters.review && filters.review !== 'all') chips.push(document.getElementById('fiveS-filter-review').selectedOptions[0].textContent);
         const photoCount = rows.reduce((sum, row) => sum + row.photos.length, 0);
         return `
             <div class="five-s-condition-bar">
@@ -405,6 +435,8 @@
         if (period) period.value = selectedPeriod;
         if (photos) photos.checked = false;
         if (pending) pending.checked = false;
+        const review = document.getElementById('fiveS-filter-review');
+        if (review) review.value = 'all';
         if (shift) shift.value = 'all';
         if (assignee) assignee.value = 'all';
         if (group) group.value = '';
@@ -421,8 +453,7 @@
         const baseRows = this.collectFiveSNotebookRows(period, photosOnly);
         this.updateFiveSAssigneeFilterOptions(baseRows);
         const filters = this.getFiveSManagementFilters();
-        const allRows = baseRows
-            .map(row => ({ ...row, todoStatus: this.getFiveSRowTodoStatus(row) }))
+        const allRows = this.fiveSReviewedRows(baseRows)
             .filter(row => this.matchesFiveSManagementFilters(row, filters));
         const rows = pendingOnly ? allRows.filter(row => row.todoStatus.openCount > 0) : allRows;
         const summary = document.getElementById('fiveS-summary');
@@ -456,7 +487,7 @@
                 const index = previews.push({ row, photo }) - 1;
                 return `<img data-five-s-preview="${index}" alt="${this.escapeHtml(photo.caption || label)}">`;
             };
-            const relatedTodos = this.getFiveSRowRelatedTodos(row);
+            const relatedTodos = row.related || this.getFiveSRowRelatedTodos(row);
             const todoJumpTarget = relatedTodos.find(todo => todo.isRequest && this.getKanbanRequestRecipients(todo).needsReissue)
                 || relatedTodos.find(todo => !todo.archived && todo.status !== 'done')
                 || relatedTodos.find(todo => !todo.archived) || relatedTodos[0];
@@ -748,8 +779,7 @@
             report.className = 'five-s-monthly-report';
             summary.after(report);
         }
-        const rows = this.collectFiveSNotebookRows('this_month', false)
-            .map(row => ({ ...row, todoStatus: this.getFiveSRowTodoStatus(row) }));
+        const rows = this.fiveSReviewedRows(this.collectFiveSNotebookRows('this_month', false));
         if (!rows.length) {
             report.innerHTML = `
                 <div class="five-s-monthly-head">
@@ -874,6 +904,7 @@
 
     getFiveSManagementFilters() {
         return {
+            review: document.getElementById('fiveS-filter-review')?.value || 'all',
             shift: document.getElementById('fiveS-filter-shift')?.value || 'all',
             assignee: document.getElementById('fiveS-filter-assignee')?.value || 'all',
             group: document.getElementById('fiveS-filter-group')?.value.trim() || '',
@@ -895,6 +926,7 @@
     }
 
     matchesFiveSManagementFilters(row = {}, filters = {}) {
+        if (filters.review && filters.review !== 'all' && !row.review?.[filters.review]) return false;
         if (filters.shift && filters.shift !== 'all') {
             if (filters.shift === 'shared') {
                 if (!row.shared) return false;
@@ -970,7 +1002,7 @@
                 <td class="group-col"${span}>${esc(row.group)}</td>
                 <td class="type-col"${span}>${esc(row.fiveSAssigneeId ? this.getKanbanTodoWorkerName(row.fiveSAssigneeId) : '未設定')}</td>
                 <td class="type-col"${span}>${esc(row.tag)}</td>
-                <td class="type-col"${span}>${esc(row.todoStatus.label)}</td>
+                <td class="type-col"${span}>${esc([row.todoStatus.label, row.overdueLabel].filter(Boolean).join(' ／ '))}</td>
                 <td class="text-col"${span}>${esc(row.text).replace(/\n/g, '<br>')}</td>`;
             return Array.from({ length: lineCount }, (_, line) => {
                 const cells = Array.from({ length: maxPhotoColumns }, (_, column) => {
@@ -1107,8 +1139,7 @@
         const photosOnly = !!document.getElementById('fiveS-filter-photos')?.checked;
         const pendingOnly = !!document.getElementById('fiveS-filter-pending')?.checked;
         const filters = this.getFiveSManagementFilters();
-        const rows = this.collectFiveSNotebookRows(period, photosOnly)
-            .map(row => ({ ...row, todoStatus: this.getFiveSRowTodoStatus(row) }))
+        const rows = this.fiveSReviewedRows(this.collectFiveSNotebookRows(period, photosOnly))
             .filter(row => this.matchesFiveSManagementFilters(row, filters))
             .filter(row => !pendingOnly || row.todoStatus.openCount > 0);
         if (!rows.length) {
@@ -1151,7 +1182,7 @@
                                 <td>${esc(row.group)}</td>
                                 <td class="center">${esc(row.fiveSAssigneeId ? this.getKanbanTodoWorkerName(row.fiveSAssigneeId) : '未設定')}</td>
                                 <td class="center">${esc(row.tag || '通常')}</td>
-                                <td class="center">${esc(row.todoStatus.label)}</td>
+                                <td class="center">${esc([row.todoStatus.label, row.overdueLabel].filter(Boolean).join(' ／ '))}</td>
                                 <td class="center">${esc(row.todoStatus.openCount)}</td>
                                 <td class="center">${esc(row.photos.length)}</td>
                                 <td class="text">${esc(row.text || this.stripShiftNoteHtml(row.html || '') || '本文なし').replace(/\n/g, '<br>')}</td>

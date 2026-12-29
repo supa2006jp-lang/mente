@@ -2,7 +2,7 @@
     if (typeof MaintenanceApp === 'undefined') return;
 
     const modelKey = value => MaintenanceStore.toHalfWidthLower(String(value ?? ''));
-    const normalizeRating = value => value === '◯' || value === '〇' ? '○' : value;
+    const normalizeRating = value => value === '◯' || value === '〇' ? '○' : value === '×' ? '✕' : value;
 
     class MaintenanceAppSkillMethods extends MaintenanceApp {
     // --- Skill Map ---
@@ -225,7 +225,8 @@
                 </div>
                 <div style="margin-bottom:8px;">
                     ・「連絡帳 人名管理」の基幹社員は、作業実績がなくても設定した順番で表示されます。<br>
-                    ・作業履歴のある人は、評価を付けるまで「経験あり」と表示します。単独で作業できると確認したら<b>○</b>を選びます。<br>
+                    ・作業履歴があると青い<b>自動○</b>を表示します。手入力の評価が優先されます。<br>
+                    ・単独で作業できると確認したら<b>○</b>を押します。習熟率・単独可能の判定には手入力の○を使います。<br>
                     ・同じ評価をもう一度押すと未評価に戻ります。作業履歴は残ります。<br>
                     ・カレンダーで初回の作業を登録すると、スキルに追加されます。<br>
                     ・「全員表示」で列幅を縮めて一覧できます。不要な項目は「除外」で非表示にできます。<br>
@@ -233,19 +234,19 @@
                 </div>
                 <div style="font-size:0.75rem; color:var(--text-light); display:flex; gap:12px; align-items:center; flex-wrap:wrap; border-top:1px dashed #bae6fd; padding-top:8px;">
                     <span style="font-weight:900; color:#0369a1;">凡例:</span>
-                    <span class="skill-experience">経験あり（未評価）</span>
-                    <span style="color:#16a34a; font-weight:800; background:#dcfce7; padding:2px 10px; border-radius:99px; border:1px solid #bbf7d0;">○ 単独で実施可能</span>
+                    <span class="skill-experience">自動○　作業履歴あり</span>
+                    <span style="color:#16a34a; font-weight:800; background:#dcfce7; padding:2px 10px; border-radius:99px; border:1px solid #bbf7d0;">○ 手入力・単独で実施可能</span>
                     <span style="color:#b45309; font-weight:800; background:#fef9c3; padding:2px 10px; border-radius:99px; border:1px solid #fef08a;">△ サポートがあれば可</span>
                     <span style="color:#dc2626; font-weight:800; background:#fee2e2; padding:2px 10px; border-radius:99px; border:1px solid #fecaca;">✕ 未習得</span>
                 </div>
             </div>
             ${!workers.length ? '<p>基幹社員を登録するか、メンテナンス記録に作業者名を入力すると、評価を設定できます。</p>' : ''}
-            <div style="width:100%; overflow:auto; max-height:75vh; border:1px solid var(--border); border-radius:12px; background:#fff; position:relative;">
+            <div class="skill-pane" style="--skill-columns:${workers.length || 1}; --grade-width:${this.skillFitAll ? 112 : 126}px; width:100%; overflow:auto; max-height:75vh; border:1px solid var(--border); border-radius:12px; background:#fff; position:relative;">
                 <table style="width:100%; border-collapse:separate; border-spacing:0; font-size:${this.skillFitAll ? '0.72rem' : '0.82rem'};">
                     <thead>
                         <tr>
-                            <th style="padding:12px 14px; text-align:left; color:#fff; font-weight:800; width:320px; min-width:320px; max-width:320px; position:sticky; left:0; top:0; z-index:100; background:var(--primary); border-bottom:2px solid #1d4ed8; border-right:1px solid #1d4ed8;">作業内容 / 機械</th>
-                            <th style="padding:12px 14px; text-align:left; color:#fff; font-weight:800; width:350px; min-width:350px; max-width:350px; position:sticky; left:320px; top:0; z-index:100; background:var(--primary); border-bottom:2px solid #1d4ed8; border-right:1px solid #1d4ed8;">最新の処置・対応内容</th>
+                            <th style="padding:12px 14px; text-align:left; color:#fff; font-weight:800; width:var(--work-width,320px); min-width:var(--work-width,320px); max-width:var(--work-width,320px); position:sticky; left:0; top:0; z-index:100; background:var(--primary); border-bottom:2px solid #1d4ed8; border-right:1px solid #1d4ed8;">作業内容 / 機械</th>
+                            <th style="padding:12px 14px; text-align:left; color:#fff; font-weight:800; width:var(--notes-width,350px); min-width:var(--notes-width,350px); max-width:var(--notes-width,350px); position:sticky; left:var(--work-width,320px); top:0; z-index:100; background:var(--primary); border-bottom:2px solid #1d4ed8; border-right:1px solid #1d4ed8;">最新の処置・対応内容</th>
                             <th style="padding:10px 4px; text-align:center; color:#fff; font-weight:800; width:45px; position:sticky; top:0; z-index:90; background:var(--primary); border-bottom:2px solid #1d4ed8; border-right:1px solid #1d4ed8;">除外</th>
                             ${workers.map(w => {
                                 const circleCountForWorker = allTaskEntries.filter(([tk]) => getEffectiveVal(w, tk) === '○').length;
@@ -277,18 +278,18 @@
                             }
                             return `
                             <tr style="background:${rowBg}; border-bottom:1px solid var(--border); transition: background 0.2s;">
-                                <td style="padding:8px 14px; vertical-align:middle; position:sticky; left:0; z-index:50; background:inherit; border-right:1px solid var(--border); width:320px; min-width:320px; max-width:320px;">
+                                <td style="padding:8px 14px; vertical-align:middle; position:sticky; left:0; z-index:50; background:inherit; border-right:1px solid var(--border); width:var(--work-width,320px); min-width:var(--work-width,320px); max-width:var(--work-width,320px);">
                                     <div style="font-weight:700; font-size:0.82rem; color:${info.color}; display:flex; flex-wrap:wrap; align-items:center; gap:4px;">
                                         ${isGuide ? `<button type="button" class="history-inline-action" data-guide-id="${this.escapeHtml(info.guideId)}" onclick="app.openGuideModal(this.dataset.guideId)" title="手順書の全文を開く">${highlight(info.label)}</button>` :
                                             recordsBySkill.has(taskKey) ? `<button type="button" class="history-inline-action" data-skill-key="${this.escapeHtml(taskKey)}" onclick="app.openSkillHistory(this.dataset.skillKey, this.textContent)">${highlight(info.label)}</button>` :
                                             `<span>${highlight(info.label)}</span>`}
                                         ${labelSuffix}
                                     </div>
-                                    <div style="font-size:0.65rem; color:var(--text-light); white-space:nowrap; margin-top:2px;">
+                                    <div style="font-size:0.7rem; color:var(--text-light); overflow-wrap:anywhere; margin-top:2px;">
                                         ${this.getLineBadge(info.lineNo)}${highlight(info.machine)} [<span style="color:#ea580c; font-weight:700; cursor:pointer; text-decoration:underline; ${selectedModel && selectedModel === modelKey(info.model) ? 'background:#ffedd5; padding:0 4px; border-radius:4px; outline:1px solid #ea580c;' : ''}" onclick="app.toggleSkillModelFilter('${actionArg(info.model || '')}')" title="型式フィルタ">${highlight(info.model || '-')}</span>]
                                     </div>
                                 </td>
-                                <td style="padding:8px 14px; vertical-align:middle; position:sticky; left:320px; z-index:50; background:inherit; border-right:1px solid var(--border); width:350px; min-width:350px; max-width:350px;">
+                                <td style="padding:8px 14px; vertical-align:middle; position:sticky; left:var(--work-width,320px); z-index:50; background:inherit; border-right:1px solid var(--border); width:var(--notes-width,350px); min-width:var(--notes-width,350px); max-width:var(--notes-width,350px);">
                                     <div ${isGuide ? 'class="skill-guide-preview"' : ''} style="font-size:0.75rem; color:${info.isManual ? '#7c3aed' : 'var(--text-main)'}; font-weight:${info.isManual ? '700' : '400'}; line-height:1.3; white-space:pre-wrap; word-break:break-all;">${highlight(notes)}</div>
                                 </td>
                                 <td style="padding:8px 4px; text-align:center; vertical-align:middle; border-right:1px solid var(--border);">
@@ -299,15 +300,17 @@
                                 ${workers.map(w => {
                                     const val = getEffectiveVal(w, taskKey);
                                     const experience = workerTasks[w]?.[taskKey];
+                                    const auto = !val && experience?.count > 0;
+                                    const hint = auto ? '自動○（作業履歴あり）。押すと手入力の単独可能に変更' : '単独可能';
                                     return `
                                         <td style="padding:6px 1px; text-align:center; vertical-align:middle; transition:background.2s; border-right:1px solid #0000000a;">
                                             <div style="display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; min-height:45px;">
 <div class="skill-toggle-group ${this.skillFitAll ? 'skill-toggle-group-fit' : ''}">
-<button type="button" class="skill-chip ${val==='○'?'active':''}" data-val="○" aria-pressed="${val === '○'}" onclick="app.saveSkillEval('${actionArg(w)}', '${actionArg(taskKey)}', '○')" title="単独可能" aria-label="${this.escapeHtml(w)}：単独可能">○</button>
+<button type="button" class="skill-chip ${val==='○'?'active':auto?'skill-auto-circle':''}" data-val="○" aria-pressed="${val === '○'}" onclick="app.saveSkillEval('${actionArg(w)}', '${actionArg(taskKey)}', '○')" title="${hint}" aria-label="${this.escapeHtml(w)}：${hint}">○</button>
 <button type="button" class="skill-chip ${val==='△'?'active':''}" data-val="△" aria-pressed="${val === '△'}" onclick="app.saveSkillEval('${actionArg(w)}', '${actionArg(taskKey)}', '△')" title="要サポート" aria-label="${this.escapeHtml(w)}：要サポート">△</button>
 <button type="button" class="skill-chip ${val==='✕'?'active':''}" data-val="✕" aria-pressed="${val === '✕'}" onclick="app.saveSkillEval('${actionArg(w)}', '${actionArg(taskKey)}', '✕')" title="未習得" aria-label="${this.escapeHtml(w)}：未習得">✕</button>
                                                 </div>
-                                                ${!val && experience?.count ? `<span class="skill-experience" title="未評価・作業履歴 ${experience.count}件　最終 ${this.escapeHtml(experience.lastDate)}">経験あり</span>` : ''}
+                                                ${auto ? `<span class="skill-experience skill-auto-label" title="作業履歴 ${experience.count}件　最終 ${this.escapeHtml(experience.lastDate)}">自動○</span>` : ''}
                                                 ${firstRespondersMap[taskKey]?.has(w) ? `<div style="font-size:${this.skillFitAll ? '0.45rem' : '0.55rem'}; color:#0369a1; font-weight:800; background:#e0f2fe; padding:${this.skillFitAll ? '0 1px' : '1px 4px'}; border-radius:2px; white-space:nowrap; border:1px solid #bae6fd; line-height:1; transform:${this.skillFitAll ? 'scale(0.9)' : 'none'};">初回対応者</div>` : ''}
                                             </div>
                                         </td>`;
@@ -501,7 +504,14 @@
             else ratings[taskKey] = normalizeRating(val);
             dept.skillEvaluations = { ...evaluations, [worker]: ratings };
             MaintenanceStore.recordSkillEvaluation(dept, worker, taskKey, Object.hasOwn(ratings, taskKey) ? ratings[taskKey] : '');
-        })) this.renderWorkers();
+        })) {
+            // Repainting the matrix must not send a user grading a later column back to the first person.
+            const previous = document.querySelector('#workers-container .skill-pane');
+            const x = previous?.scrollLeft, y = previous?.scrollTop;
+            this.renderWorkers();
+            const pane = document.querySelector('#workers-container .skill-pane');
+            if (pane && previous) { pane.scrollLeft = x; pane.scrollTop = y; }
+        }
     }
 
     setSkillSortMode(mode) {
@@ -536,7 +546,7 @@
                             <li><b>○ (単独可能)</b> … 1.0点</li>
                             <li><b>△ (サポート要)</b> … 0.5点</li>
                         </ul>
-                        「経験あり」の段階では加点しません。○・△の評価を付けるとグラフに反映されます。
+                        自動○（経験あり）の段階では加点しません。○・△の評価を付けるとグラフに反映されます。
                     </div>
                 </div>
             `;
@@ -603,11 +613,11 @@
                 const rows = catTasks.map(([tk, info]) => {
                     const val = getEffectiveVal(workerName, tk);
                     const manual = (skillEvals[workerName] || {})[tk];
-                    const source = manual ? '手入力' : (workerTasks?.[workerName]?.[tk]?.count > 0 ? '経験あり（未評価）' : '未記録');
+                    const source = manual ? '手入力' : (workerTasks?.[workerName]?.[tk]?.count > 0 ? '自動○・経験あり（未評価）' : '未記録');
                     const label = info.label || tk.split('__')[0] || 'タスク';
                     return `
                         <li class="${val === '○' ? 'ok' : (val === '△' ? 'support' : 'none')}">
-                            <b>${val || '未'}</b>
+                            <b>${this.escapeHtml(val || (workerTasks?.[workerName]?.[tk]?.count ? "○" : "未"))}</b>
                             <span>${this.escapeHtml(label)}</span>
                             <em>${source}</em>
                         </li>

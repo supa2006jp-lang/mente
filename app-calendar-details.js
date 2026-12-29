@@ -504,6 +504,70 @@
         });
     }
 
+    calendarDrafts() {
+        const key = 'maintenance.day-note.v1:' + JSON.stringify([store.DB_NAME, String(store.data.currentDepartmentId)]);
+        const cache = this._dayMemoDraftCache ??= new Map();
+        if (!cache.has(key)) {
+            const map = new Map();
+            const entry = {key, map, failed:false};
+            cache.set(key, entry);
+            try {
+                const data = JSON.parse(sessionStorage.getItem(key) || '[]');
+                if (Array.isArray(data)) for (const item of data) {
+                    if (typeof item?.base !== 'string' || typeof item.text !== 'string' || typeof item.date !== 'string'
+                        || !MaintenanceStore.validOrderDay(item.date)) continue;
+                    map.set(item.date,item);
+                }
+            } catch { entry.failed = true; }
+        }
+        return cache.get(key);
+    }
+
+    writeCalendarDraft(entry, date, text = null, base = '') {
+        const { map, key } = entry;
+        if (text === null) map.delete(date);
+        else map.set(date,{date, text, base});
+        try {
+            if (map.size) sessionStorage.setItem(key, JSON.stringify([...map.values()]));
+            else sessionStorage.removeItem(key);
+            entry.failed = false;
+        } catch {
+            entry.failed = true;
+            if (!this._dayMemoUnloadCheck) {
+                this._dayMemoUnloadCheck = event => {
+                    if ([...this._dayMemoDraftCache.values()].some(d => d.failed && d.map.size)) {
+                        event.preventDefault(); event.returnValue = '';
+                    }
+                };
+                window.addEventListener('beforeunload', this._dayMemoUnloadCheck);
+            }
+        }
+    }
+
+    renderCalendarMemoDrafts() {
+        const toolbar = document.querySelector('#view-calendar .calendar-span-toolbar');
+        if (!toolbar) return;
+        let box = toolbar.querySelector('.cal-memo-drafts');
+        const pending = this.calendarDrafts();
+        const items = [...pending.map.values()].filter(d => this._calendarMemoEditorDate !== d.date);
+        if (!items.length) { box?.remove(); return; }
+        if (!box) {
+            box = document.createElement('div');
+            box.className = 'cal-memo-drafts';
+            toolbar.append(box);
+        }
+        box.replaceChildren();
+        for (const {date} of items) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = 'メモを再開 ' + date;
+            button.onclick = () => {
+                if (pending === this.calendarDrafts()) this.openCalendarMemoEditor(date, null);
+            };
+            box.append(button);
+        }
+    }
+
     openCalendarMemoEditor(dateStr, anchorEl, options = {}) {
         const current = this._calendarMemoEditor;
         if (current) {
@@ -586,6 +650,17 @@
         // Set the value through the DOM. An initial newline in textarea markup is otherwise lost.
         textarea.value = String(memoValue);
         popover.savedText = textarea.value;
+        const drafts = popover.dayDrafts = this.calendarDrafts();
+        const restored = drafts.map.get(dateStr);
+        if (restored && restored.text !== textarea.value) {
+            textarea.value = restored.text;
+            popover.draftBase = restored.base;
+            popover.resumed = true;
+            const status = popover.querySelector('.calendar-memo-editor-status');
+            status.textContent = restored.base === popover.savedText ? '下書きを復元' : '保存内容に変更あり';
+            status.classList.add('visible','pending');
+        } else if (restored) this.writeCalendarDraft(drafts, dateStr);
+        this.renderCalendarMemoDrafts();
         textarea.focus({ preventScroll: true });
         textarea?.setSelectionRange(textarea.value.length, textarea.value.length);
         saveBtn?.addEventListener('click', () => this.saveCalendarMemoEditorInPlace(dateStr));
@@ -594,6 +669,8 @@
         nextBtn?.addEventListener('click', () => this.moveCalendarMemoEditorDate(dateStr, 1));
         todayBtn?.addEventListener('click', () => this.openTodayCalendarMemoEditor(dateStr));
         discardBtn?.addEventListener('click', () => {
+            if (popover.resumed && !confirm('復元したメモの下書きを破棄しますか？保存済みのメモは残ります。')) return;
+            this.writeCalendarDraft(drafts, dateStr);
             this.closeCalendarMemoEditor();
             if (popover.calendarList) this.openDayQuickMenu(dateStr, popover.calendarList);
             else this.focusCalendarMemoTrigger(dateStr);
@@ -604,7 +681,9 @@
             clearTimeout(this._calendarMemoEditorStatusTimer);
             const changed = textarea.value !== popover.savedText;
             const status = popover.querySelector('.calendar-memo-editor-status');
-            status.textContent = changed ? '未保存' : '';
+            this.writeCalendarDraft(drafts, dateStr, changed ? textarea.value : null, popover.draftBase ?? popover.savedText);
+            if (!changed) { popover.resumed = false; delete popover.draftBase; }
+            status.textContent = changed ? (drafts.failed ? '一時保存不可・保存してください' : '未保存') : '';
             status.classList.toggle('visible', changed);
             status.classList.toggle('pending', changed);
         });
@@ -696,8 +775,15 @@
         const field = editor.querySelector('.calendar-memo-editor-text');
         const raw = forcedValue === null ? field.value : String(forcedValue);
         const value = raw.trim() ? raw : '';
+        if (outside && editor.resumed) {
+            this.closeCalendarMemoEditor();
+            return false;
+        }
         const finish = changed => {
+            this.writeCalendarDraft(editor.dayDrafts, dateStr);
             if (this._calendarMemoEditor !== editor) return;
+            editor.resumed = false;
+            delete editor.draftBase;
             const next = editor.nextMemo;
             if (keepOpen && !next) {
                 editor.querySelector('.edit-save-error')?.remove();
@@ -727,8 +813,21 @@
             finish(false);
             return Promise.resolve(true);
         }
+        const current = String(store.activeData.memos?.[dateStr] ?? '');
+        if (editor.dayDrafts !== this.calendarDrafts()) {
+            this.showCalendarMemoEditorStatus('元の台帳と部署で開き直してください');
+            delete editor.nextMemo;
+            return false;
+        }
+        if (current !== (editor.draftBase ?? editor.savedText) && current !== value
+            && !confirm(`保存済みの内容が変わっています。入力中のメモで上書きしますか？\n\n保存済みのメモ\n${current || '（空欄）'}`)) {
+            delete editor.nextMemo;
+            return false;
+        }
         this.showCalendarMemoEditorStatus('保存中…');
         editor.memoSave = this.commitFormEdit(editor, () => {
+            if (editor.dayDrafts !== this.calendarDrafts() || current !== String(store.activeData.memos?.[dateStr] ?? ''))
+                throw Error('保存済みの内容が変わりました。もう一度確認してください。');
             if (String(store.data.currentDepartmentId) !== editor.dataset.departmentId) throw new Error('メモを開いた部署に戻って保存してください。');
             store.activeData.memos ||= {};
             if (value) store.activeData.memos[dateStr] = value;
@@ -763,6 +862,7 @@
             this._calendarMemoEditor.remove();
             this._calendarMemoEditor = null;
             this._calendarMemoEditorDate = null;
+            this.renderCalendarMemoDrafts();
         }
     }
 

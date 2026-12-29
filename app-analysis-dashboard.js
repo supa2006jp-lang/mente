@@ -201,6 +201,47 @@
         });
     }
 
+    partStockOutlook(stock, usage, incoming, today = this.getLocalDateString()) {
+        // The first usage bucket is always new stock in the card's management unit.
+        const { unit, dailyRate: rate, stockCondition } = usage || {};
+        if (!Number.isFinite(stock) || stock < 0 || stockCondition === 'used' || !Number.isFinite(rate) || rate <= 0) return null;
+        const dates = new Map();
+        let skipped = 0;
+        for (const order of incoming || []) {
+            const factor = MaintenanceStore.partUnitFactor(order.unit, unit);
+            for (const { dueDate, quantity } of MaintenanceStore.partDeliveryPlan(order)) {
+                if (factor == null || !dueDate || dueDate < today) { skipped++; continue; }
+                dates.set(dueDate, (dates.get(dueDate) || 0) + quantity * factor);
+            }
+        }
+        const days = stock / rate;
+        let available = stock, risk = '';
+        for (const date of [...dates.keys()].sort()) {
+            const consumed = (Date.parse(date) - Date.parse(today)) / 86400000 * rate;
+            if (consumed - available > 1e-9) { risk = date; break; }
+            available += dates.get(date);
+        }
+        return { days, risk, skipped, unit, rate, scheduled: dates.size };
+    }
+
+    partStockOutlookHtml(stock, usage, incoming, today) {
+        const forecast = this.partStockOutlook(stock, usage, incoming, today);
+        if (!forecast) {
+            if (!Number.isFinite(stock) || stock < 0) return '';
+            return '<small class="pi-stock-coverage pending">新品の残り日数は計測中（7日以上・使用2日以上で推定）</small>';
+        }
+        const { days, risk, skipped, unit, rate, scheduled } = forecast;
+        const duration = days === 0 ? '0日' : days < 1 ? '1日未満' : '約' + Math.floor(days).toLocaleString('ja-JP') + '日';
+        const warning = risk ? `<strong><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> ${this.escapeHtml(risk.replaceAll('-', '/'))} の入荷前に不足の見込み</strong>` : '';
+        const daily = rate.toLocaleString('ja-JP',{maximumSignificantDigits:3});
+        return `<details class="pi-stock-coverage${risk ? ' at-risk' : ''}">
+            <summary>新品はあと${duration} ${warning}</summary>
+            <p>新品の現在庫 ÷ 表示条件での消費量（1日あたり約${daily}${this.escapeHtml(unit)}）。中古・入荷予定は残り日数に含めません。</p>
+            ${scheduled ? '<p>不足の判定には、本日以降の分納を各予定日の初めに受け取ると仮定しています。在庫は入荷処理まで増えません。</p>' : ''}
+            ${skipped ? `<p>納期超過・予定日未定・単位不一致の計${skipped}件は補充に含めていません。</p>` : ''}
+        </details>`;
+    }
+
     getPartEstimateHtml(usage) {
         const entries = usage.filter(entry => entry.totalUsed > 0);
         if (!entries.length) return '';
@@ -391,7 +432,8 @@
             }
         }
 
-        const observationRange = this.getPartObservationRange(period);
+        const forecastDate = this.getLocalDateString();
+        const observationRange = this.getPartObservationRange(period,forecastDate);
         const stockTag = (state, icon, label) =>
             `<b class="pi-stock-tag" data-state="${state}"><i class="fa-solid fa-${icon}" aria-hidden="true"></i>${label}</b>`;
         parts
@@ -483,6 +525,7 @@
                     ${reorderReplacement ? '<small>発注の目安は新型番で管理</small>'
                         : minStock > 0 ? `<small><span>発注の目安 ${numberWithUnit(minStock)}以下</span> <span>補充目標 ${numberWithUnit(MaintenanceStore.partReorderTarget(master))}</span></small>` : ''}
                 </div>` : '<p class="pi-part-history-only">使用履歴から表示しています。部品を登録すると在庫を管理できます。</p>'}
+                ${master ? this.partStockOutlookHtml(stock,usage[0],incoming,forecastDate) : ''}
                 ${master?.replacedBy ? `<small>代替品　${this.escapeHtml(master.replacedBy.name)} [${this.escapeHtml(master.replacedBy.model)}]</small>` : ''}
                 <div class="pi-part-operations"></div>
                 <dl class="pi-part-info">
@@ -1227,11 +1270,12 @@
         const todos = store.activeData.localTodos || [];
         const activeTodos = actionSummary.pending;
         const doneTodos = todos.filter(todo => !todo.archived && !this.isPendingKanbanTodo(todo));
-        const fiveSRows = typeof this.collectFiveSNotebookRows === 'function' ? this.collectFiveSNotebookRows('this_month') : [];
-        const fiveSPendingRows = fiveSRows.filter(row => {
-            const related = typeof this.getFiveSRowRelatedTodos === 'function' ? this.getFiveSRowRelatedTodos(row) : [];
-            return related.some(todo => this.isPendingKanbanTodo(todo));
-        });
+        const fiveSAll = this.fiveSReviewedRows?.(this.collectFiveSNotebookRows('all', false, true),todayDate) || [];
+        const fiveSRows = fiveSAll.filter(row => row.dateStr.slice(0,7) === todayStr.slice(0,7));
+        const fiveSPendingRows = fiveSRows.filter(row => row.todoStatus.openCount);
+        const fiveSAlerts = [['previous','前月以前の未完了ToDo'],['overdue','期限超過'],['unrequested','未依頼']]
+            .map(([key,label]) => ({key,label,count:fiveSAll.filter(row => row.review[key]).length}))
+            .filter(alert => alert.count);
         const lowStockParts = store.getLowStockParts();
         const orders = this.getPartOrderSummary(lowStockParts, todayStr);
         const alertItems = [
@@ -1293,6 +1337,10 @@
                         <span>5S確認</span><b>${fiveSRows.length}</b><small>${fiveSPendingRows.length ? `未完了 ${fiveSPendingRows.length}件` : '今月履歴'}</small>
                     </button>
                 </div>
+                ${fiveSAlerts.length ? `<div class="dashboard-5s-review" role="group" aria-label="5Sで要確認の記録">
+                    <strong>5S 全期間</strong>
+                    ${fiveSAlerts.map(({key,label,count}) => `<button type="button" data-five-s-review="${key}">${label} <b>${count}件</b></button>`).join('')}
+                </div>` : ''}
             </div>
 
             <div class="card dashboard-card dashboard-recent-card" data-dashboard-card="recent" style="margin-bottom: 0;">
@@ -1526,6 +1574,14 @@
             this.clearFiveSManagementFilters('this_month', false);
             this.switchView('fiveS');
         };
+        for (const link of container.querySelectorAll('[data-five-s-review]')) {
+            link.onclick = () => {
+                if (department !== store.data.currentDepartmentId) return;
+                this.clearFiveSManagementFilters('all', false);
+                document.getElementById('fiveS-filter-review').value = link.dataset.fiveSReview;
+                this.switchView('fiveS');
+            };
+        }
         for (const link of container.querySelectorAll('[data-dashboard-alert], [data-dashboard-todos]')) {
             link.onclick = () => {
                 if (department !== store.data.currentDepartmentId) return;

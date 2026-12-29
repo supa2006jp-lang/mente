@@ -414,36 +414,9 @@
 
     highlightShiftNotebookEditorSearchTerms(row, query = '') {
         const editor = row?.querySelector('.shift-note-text');
-        const terms = (query || '').trim().split(/[\s　]+/).filter(Boolean);
-        if (!editor || terms.length === 0) return;
+        if (!editor || !query.trim()) return;
         this.clearShiftNotebookEditorSearchMarks(row);
-
-        const escapedTerms = terms.map(t => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-        const regex = new RegExp(`(${escapedTerms.join('|')})`, 'gi');
-        const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
-        const textNodes = [];
-        while (walker.nextNode()) textNodes.push(walker.currentNode);
-        textNodes.forEach(node => {
-            const value = node.nodeValue || '';
-            if (!regex.test(value)) {
-                regex.lastIndex = 0;
-                return;
-            }
-            regex.lastIndex = 0;
-            const fragment = document.createDocumentFragment();
-            let lastIndex = 0;
-            value.replace(regex, (match, _group, offset) => {
-                if (offset > lastIndex) fragment.appendChild(document.createTextNode(value.slice(lastIndex, offset)));
-                const mark = document.createElement('mark');
-                mark.className = 'shift-editor-search-mark';
-                mark.textContent = match;
-                fragment.appendChild(mark);
-                lastIndex = offset + match.length;
-                return match;
-            });
-            if (lastIndex < value.length) fragment.appendChild(document.createTextNode(value.slice(lastIndex)));
-            node.parentNode?.replaceChild(fragment, node);
-        });
+        this.markNotebookMatches(editor, query, 'shift-editor-search-mark');
         editor._savedRange = null;
     }
 
@@ -1132,7 +1105,9 @@
             return `
                 <div class="shift-member-type-row ${type}">
                     <div class="shift-member-type-name">
-                        <input type="text" value="${this.escapeHtml(name)}" onkeydown="if(event.key==='Enter') app.renameShiftMember('${this.escapeJs(name)}', this.value)" onblur="app.renameShiftMember('${this.escapeJs(name)}', this.value)">
+                        <input type="text" value="${this.escapeHtml(name)}" data-original-name="${this.escapeHtml(name)}"
+                            onkeydown="if(!event.isComposing && event.key==='Enter'){event.preventDefault();this.blur()}else if(!event.isComposing && event.key==='Escape'){event.stopPropagation();this.value=this.dataset.originalName;this.blur()}"
+                            onblur="app.renameShiftMember(this.dataset.originalName,this.value,this)">
                         <span>${this.getShiftMemberTypeLabel(type)}</span>
                     </div>
                     <div class="shift-member-type-presets">
@@ -1162,7 +1137,7 @@
                         <div><b>${names.filter(n => types[n] !== 'support').length}</b><span>基幹社員</span></div>
                         <div><b>${names.filter(n => types[n] === 'support').length}</b><span>サポート社員</span></div>
                     </div>
-                    <p class="shift-member-type-help">プリセットに登録されている人名を、基幹社員とサポート社員に分けて管理します。ここで変えた区分は返信者一覧にも反映されます。</p>
+                    <p class="shift-member-type-help">プリセットに登録されている人名を、基幹社員とサポート社員に分けて管理します。名前を変更すると、評価・作業履歴・発注なども同じ人として引き継ぎます。確定前に対象件数を確認できます。</p>
                     ${names.length ? `<div class="shift-member-type-list">${rows}</div>` : '<div class="shift-member-type-empty">プリセットに人名がありません。</div>'}
                 </div>
             `;
@@ -1183,33 +1158,47 @@
         this.openShiftMemberTypeManageModal();
     }
 
-    renameShiftMember(oldName, newName) {
-        oldName = String(oldName || '').trim();
-        newName = String(newName || '').trim();
-        if (!oldName || !newName || oldName === newName) return;
-        const names = this.getShiftNotebookPresetMemberNames({ raw: true });
-        if (names.includes(newName)) {
-            alert('同じ名前がすでにあります。');
-            this.openShiftMemberTypeManageModal();
-            return;
+    async renameShiftMember(oldName, newName, input = null) {
+        const from = String(oldName ?? '').trim(), to = String(newName ?? '').trim();
+        if (input) input.value = from;
+        if (!to || !from || to === from || this._memberRenameSaving) return false;
+        const memberBox = document.querySelector('.shift-member-type-manager');
+        const department = store.activeData, id = store.data.currentDepartmentId;
+        this._memberRenameSaving = true;
+        let committed = false;
+        try {
+            const plan = MaintenanceStore.memberRenamePlan(department, from, to);
+            const labels = [...plan.counts].map(([label,n]) => label + ' ' + n + '件').join('、');
+            const grades = Object.keys(department.skillEvaluations?.[from] || {}).length;
+            if (!confirm(`同じ社員の名前を「${from}」から「${to}」に変更しますか？\n\n評価 ${grades}項目\n${labels}\n\n別の社員への交代には使わないでください。自由記述や過去の訂正履歴はそのままです。`)) return false;
+            if (memberBox) memberBox.inert = true;
+            await store.runAtomicSaveBatch(() => {
+                if (id !== store.data.currentDepartmentId || department !== store.activeData) throw Error('元の部署の人名管理を開き直してください。');
+                const latest = MaintenanceStore.memberRenamePlan(department, from, to);
+                if (latest.key !== plan.key) throw Error('記録が変わりました。対象を確認し直してください。');
+                latest.apply();
+                this.sortShiftPresetMembersByManagedOrder();
+            });
+            committed = true;
+            if (id !== store.data.currentDepartmentId) return true;
+            if (this._tipsOwnerScope === from) this._tipsOwnerScope = to;
+            if (this._tipsSharedFor === from) this._tipsSharedFor = to;
+            if (memberBox?.isConnected) this.openShiftMemberTypeManageModal();
+            this.updateDataLists?.();
+            if (this.currentView === 'workers' && !memberBox?.isConnected) this.renderWorkers();
+            this.showToast?.('「' + to + '」に変更し、関連する記録を引き継ぎました。', 'success');
+            return true;
+        } catch (error) {
+            if (committed) {
+                this.showToast?.('人名の変更は保存済みです。表示を更新するために画面を開き直してください。', 'info');
+                return true;
+            }
+            this.showToast?.('人名を変更できませんでした。' + error.message, 'error');
+            return false;
+        } finally {
+            if (memberBox) memberBox.inert = false;
+            this._memberRenameSaving = false;
         }
-        (store.activeData.shiftNotebookGroupPresets || []).forEach(preset => {
-            preset.members = (preset.members || []).map(member => String(member || '').trim() === oldName ? newName : member);
-        });
-        const types = this.ensureShiftNotebookMemberTypes();
-        types[newName] = types[oldName] || 'core';
-        delete types[oldName];
-        const order = store.activeData.shiftNotebookMemberOrder || [];
-        const idx = order.indexOf(oldName);
-        if (idx >= 0) order[idx] = newName;
-        if (!order.includes(newName)) order.push(newName);
-        [...(store.activeData.localTodoWorkers || []), ...(store.activeData.localTodoPastWorkers || [])].forEach(worker => {
-            if (worker.name === oldName) worker.name = newName;
-        });
-        this.sortShiftPresetMembersByManagedOrder();
-        store.save();
-        this.renderShiftGroupPresetOptions(document.getElementById('shift-group-preset')?.value || '');
-        this.openShiftMemberTypeManageModal();
     }
 
     deleteShiftMemberFromPresets(name) {
@@ -46646,6 +46635,7 @@
         resetValue('fiveS-filter-query', '');
         resetChecked('fiveS-filter-photos', false);
         resetChecked('fiveS-filter-pending', false);
+        resetValue('fiveS-filter-review', 'all');
         this.closeModal();
         const alreadyFiveS = this.currentView === 'fiveS';
         this.switchView('fiveS');

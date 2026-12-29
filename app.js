@@ -1378,7 +1378,7 @@ class MaintenanceApp {
         const defaults = {
             calendar: { 'cal-filter-line': 'all' },
             history: { 'hist-filter-period': 'last_this_month', 'hist-filter-machine': '', 'hist-filter-line': 'all', 'hist-filter-type': '' },
-            fiveS: { 'fiveS-filter-period': 'all', 'fiveS-filter-shift': 'all', 'fiveS-filter-group': '', 'fiveS-filter-query': '' },
+            fiveS: { 'fiveS-filter-period': 'all', 'fiveS-filter-review': 'all', 'fiveS-filter-shift': 'all', 'fiveS-filter-group': '', 'fiveS-filter-query': '' },
             analysis: { 'analysis-filter-period': 'last_this_month', 'analysis-filter-line': 'all' },
             dashboard: { 'dashboard-filter-period': 'yesterday_today' },
             ranking: { 'ranking-filter-period': 'last_this_month', 'ranking-filter-line': 'all' },
@@ -1895,6 +1895,8 @@ class MaintenanceApp {
         if (fiveSPhotos) fiveSPhotos.checked = false;
         const fiveSPending = document.getElementById('fiveS-filter-pending');
         if (fiveSPending) fiveSPending.checked = false;
+        const review = document.getElementById('fiveS-filter-review');
+        if (review) review.value = 'all';
         const fiveSShift = document.getElementById('fiveS-filter-shift');
         if (fiveSShift) fiveSShift.value = 'all';
         const fiveSGroup = document.getElementById('fiveS-filter-group');

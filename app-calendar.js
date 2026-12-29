@@ -492,6 +492,7 @@
         // Always generate for the actual month, never for a month the user merely browsed.
         if (this.currentView === 'calendar') this.syncKanbanRecurringTodos?.();
         this.renderCalendarMoveFeedback();
+        this.renderCalendarMemoDrafts?.();
         const year = this.currentDate.getFullYear();
         const month = this.currentDate.getMonth();
         const mode = this.calendarSpan || 'month';

@@ -280,8 +280,16 @@
         }
         const known = [...(d.localTodoPastWorkers || []), ...d.localTodoWorkers];
         const byName = new Map(known.map(worker => [worker.name, worker]));
-        d.localTodoWorkers = names.filter(name => types[name] !== 'support').map(name =>
-            byName.get(name) || { id: this.getKanbanWorkerIdForCoreMemberName(name), name });
+        const taken = new Set(known.map(worker => worker.id));
+        d.localTodoWorkers = names.filter(name => types[name] !== 'support').map(name => {
+            if (byName.has(name)) return byName.get(name);
+            // Reusing a previous name must not reuse its old ToDo assignments.
+            const prefix = this.getKanbanWorkerIdForCoreMemberName(name);
+            let id = prefix, n = 1;
+            while (taken.has(id)) id = prefix + '-' + (++n);
+            taken.add(id);
+            return {id,name};
+        });
         const activeIds = new Set(d.localTodoWorkers.map(worker => worker.id));
         d.localTodoPastWorkers = [...new Map(known.map(worker => [worker.id, worker])).values()]
             .filter(worker => !activeIds.has(worker.id));

@@ -44,7 +44,16 @@
         }
         upcoming.sort((a, b) => a.date.localeCompare(b.date));
         overdue.sort((a, b) => a.date.localeCompare(b.date));
-        return { machine, history, guides, parts: this.getEquipmentUsedParts(history), minutes, unknownTime, upcoming, overdue };
+        const groups = { actual: [], future: [], undated: [] };
+        for (const h of history) {
+            if (!h.replacedParts?.length) continue;
+            const date = this.normalizeHistoryImportDate?.(h.date) ?? h.date;
+            const bucket = !date || !MaintenanceStore.validOrderDay(date) ? 'undated' : date > today ? 'future' : 'actual';
+            groups[bucket].push(h);
+        }
+        return { machine, history, guides, parts: this.getEquipmentUsedParts(groups.actual),
+            excludedParts: { future: this.getEquipmentUsedParts(groups.future), undated: this.getEquipmentUsedParts(groups.undated) },
+            minutes, unknownTime, upcoming, overdue };
     };
 
     P.getEquipmentUsedParts = function (history) {
@@ -190,6 +199,18 @@
                 } else {
                     node('p', label, parts);
                 }
+            }
+            for (const [reason, caption] of [['future', '未来日'], ['undated', '日付要確認']]) {
+                const excluded = data.excludedParts[reason];
+                if (!excluded.length) continue;
+                const evidence = [...new Set(excluded.flatMap(p => [...p.records]))];
+                const title = caption + 'の使用部品（累計の対象外）';
+                const box = node('div', null, parts.parentElement.parentElement);
+                box.className = 'equipment-part-excluded';
+                button(box, caption + '・累計の対象外 ' + evidence.length + '件', () =>
+                    this.openEquipmentChild(() => this.openEvidenceRecords(evidence, title)));
+                node('small', excluded.map(p => (p.stockCondition === 'used' ? '中古 ' : '新品 ') +
+                    [p.name,p.model].filter(Boolean).join(' ') + '　' + quantity.format(p.count) + p.unit).join(' ／ '), box);
             }
             for (const section of root.querySelectorAll('[data-equipment-section]')) {
                 const restored = workspaceState?.sections?.[section.dataset.equipmentSection];
