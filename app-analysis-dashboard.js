@@ -231,8 +231,8 @@
         // A schedule can end before the week does. Only count confirmed,
         // compatible deliveries and keep the first pre-delivery gap separate.
         const coverage = available / rate;
-        const week = !risk && coverage <= 7 + 1e-9;
-        if (week) runsOut = new Date(Date.parse(today) + Math.floor(coverage + 1e-9) * 86400000).toISOString().slice(0,10);
+        const week = coverage <= 7 + 1e-9;
+        if (week && !risk) runsOut = new Date(Date.parse(today) + Math.floor(coverage + 1e-9) * 86400000).toISOString().slice(0,10);
         return { days, risk, skipped, unit, rate, scheduled: dates.size, shortage, runsOut, week, coverage };
     }
 
@@ -255,9 +255,9 @@
             const outlook = this.partStockOutlook(stock,usage,orders,today);
             if (!outlook?.risk && !outlook?.week) continue;
             if (scope === 'week' && !outlook.week || scope === 'arrival' && !outlook.risk) continue;
-            const suppliers = orders.filter(o => outlook.week || MaintenanceStore.partDeliveryPlan(o).some(d => d.dueDate === outlook.risk))
+            const suppliers = orders.filter(o => !outlook.risk || MaintenanceStore.partDeliveryPlan(o).some(d => d.dueDate === outlook.risk))
                 .map(o => o.supplier).filter(Boolean);
-            const state = !orders.length ? '未発注'
+            const state = outlook.risk ? '入荷前に不足' : !orders.length ? '未発注'
                 : orders.some(o => MaintenanceStore.partDeliveryPlan(o).some(d => d.dueDate && d.dueDate < today)) ? '納期超過'
                 : orders.some(o => MaintenanceStore.partDeliveryPlan(o).some(d => !d.dueDate)) ? '納期未定'
                 : outlook.scheduled ? '入荷後も不足の見込み' : '注文の単位を確認';
@@ -276,7 +276,7 @@
         this.openModal('part-shortfalls',weekly ? '7日以内の在庫切れ予測' : '入荷前の欠品予測',() => {
             const root = document.getElementById('modal-content');
             root.innerHTML = '<p class="stock-risk-scope">部署全体・本日までの累計で計算します。新品の初回使用日を含めて7日以上の記録があり、使用日が2日以上ある部品が対象です。分納は予定日の朝に入荷すると仮定し、中古・納期超過・予定日未定の分は補充に含めません。不足数は1個・1g単位で切り上げます。</p>';
-            if (weekly) root.querySelector('.stock-risk-scope').textContent = '部署全体の新品の使用実績（7日以上・使用日が2日以上）から、あと7日以内に在庫がなくなる部品を推定します。中古・納期未定・納期超過は補充に含めません。次の入荷より前に不足する部品は「入荷前の欠品予測」に表示します。';
+            if (weekly) root.querySelector('.stock-risk-scope').textContent = '部署全体の新品の使用実績（7日以上・使用日が2日以上）から、あと7日以内に在庫がなくなる部品を推定します。中古・納期未定・納期超過は補充に含めません。入荷前に不足する部品も対象です。同じ部品はこの一覧に1回だけ表示します。';
             if (!rows.length) root.insertAdjacentHTML('beforeend','<p>現在、該当する部品はありません。</p>');
             for (const row of rows) {
                 const {master,stock,unit,observation} = row;
@@ -289,7 +289,7 @@
                 item.innerHTML = `<div><b>${this.escapeHtml(label)}</b>
                     <small>${this.escapeHtml(explain)}</small></div>
                     <strong>${row.runsOut.replaceAll('-', '/')} 頃に欠品の見込み</strong>
-                    <p>${weekly ? row.state + ' ／ ' + (row.coverage < 1 ? (row.coverage === 0 ? '在庫なし' : '残り1日未満') : '残り約' + fmt(row.coverage) + '日')
+                    <p>${weekly && !row.risk ? row.state + ' ／ ' + (row.coverage < 1 ? (row.coverage === 0 ? '在庫なし' : '残り1日未満') : '残り約' + fmt(row.coverage) + '日')
                         : `${row.risk.replaceAll('-', '/')} の入荷前に約${fmt(needed)}${this.escapeHtml(unit)}不足`}</p>
                     <small>新品 ${stock.toLocaleString('ja-JP',{maximumFractionDigits:10})}${this.escapeHtml(unit)} ／ 1日あたり約${fmt(row.rate)}${this.escapeHtml(unit)}
                         （${observation.days}日間で${observation.usedDays}日使用）</small>

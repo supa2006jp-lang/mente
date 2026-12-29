@@ -246,6 +246,7 @@
             <label class="task-assignee-field">予定の担当者（任意・カンマ区切り）
                 <input type="text" class="t-workers" list="list-workers" value="${this.escapeHtml(this.splitWorkerText(task?.workers).join(', '))}" placeholder="例: 田中, 鈴木" oninput="app.updateTaskCyclePreview(this)">
             </label>
+            <details class="task-skill-picks" hidden><summary>担当候補</summary><div></div></details>
             <div class="task-cycle-tools">
                 <span>周期候補</span>
                 ${[0, 7, 14, 30, 60, 90, 180].map(days => `<button type="button" onclick="app.setTaskPeriod(this, ${days})">${days === 0 ? '単発' : `${days}日`}</button>`).join('')}
@@ -597,6 +598,7 @@
         const periodDays = parseInt(periodInput.value) || 0;
         const startDate = startInput.value;
         const task = existing && this.findScheduledTask(row.querySelector('.t-id').value, document.getElementById('f-machine-id')?.value);
+        this.renderTaskSkillCandidates(row, task);
         const changed = startDate !== startInput.defaultValue || periodInput.value !== periodInput.defaultValue;
         const change = task && changed ? this.planTaskScheduleEdit(task, startDate, periodDays) : null;
         const retained = row.querySelector('.task-cycle-retained');
@@ -5502,6 +5504,7 @@
 
             this.renderHistory();
             this.renderGuides();
+            if (this.currentView === 'workers') this.refreshSkillMatrix();
             if (draft) this.openGuideModal(hId);
         } else if (type === 'part-master') {
             const registering = form?.dataset?.registration === 'create';

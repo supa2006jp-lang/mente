@@ -3763,6 +3763,30 @@ class MaintenanceStore {
         return { plan, dueDate, row, maximum: MaintenanceStore.receiptQuantity(move) + (row?.quantity || 0) };
     }
 
+    // The original stock movement owns the effective (possibly corrected) delivery.
+    // Untraceable opening balances and correction transactions have no separate receipt day.
+    static datedPartReceipts(order, receiptsFor, today = MaintenanceStore.toLocalDateString()) {
+        const received = Number(order.received || 0);
+        if (!(received > 0)) return [];
+        let recorded = 0;
+        const rows = [];
+        for (const move of receiptsFor(order)) {
+            const quantity = MaintenanceStore.receiptQuantity(move);
+            if (!(quantity > 0)) continue;
+            recorded += quantity;
+            if (recorded > received) return [];
+            const day = MaintenanceStore.partStockMovementDay(move);
+            if (!MaintenanceStore.validOrderDay(day) || day > today) continue;
+            const ordered = MaintenanceStore.validOrderDay(order.date) && order.date <= day;
+            // An explicitly blank original due date must stay unknown, even if the balance was rescheduled.
+            const due = move.scheduledDueDate ?? (!order.deliveryHistory?.length && order.deliveryPlan == null ? order.dueDate : '');
+            const dueDate = MaintenanceStore.validOrderDay(due) && ordered && due >= order.date ? due : '';
+            rows.push({ day, quantity, dueDate, leadDays:ordered ? (Date.parse(day) - Date.parse(order.date)) / 86400000 : null,
+                lateDays:dueDate ? Math.max(0,(Date.parse(day) - Date.parse(dueDate)) / 86400000) : null });
+        }
+        return rows.sort((a,b) => a.day.localeCompare(b.day));
+    }
+
     getPartReceiptIndex() {
         const index = new Map();
         for (const move of this.activeData.partStockMovements || []) {

@@ -324,14 +324,18 @@
 
     // Deliveries belong to the department, not an equipment line. Keep them
     // out of maintenance completion counts and the task drag/drop handlers.
-    indexCalendarDeliveries(prefix = '') {
+    indexCalendarDeliveries(prefix = '', undated = null) {
         const byDate = new Map();
         const orders = store.activeData.partOrders || [];
         if (!orders.length) return byDate;
         const today = MaintenanceStore.toLocalDateString();
         for (const order of orders) {
             for (const { dueDate, quantity } of MaintenanceStore.partDeliveryPlan(order)) {
-                if (!dueDate || !dueDate.startsWith(prefix)) continue;
+                if (!dueDate) {
+                    undated?.push({ order, remaining: quantity, dueDate });
+                    continue;
+                }
+                if (!dueDate.startsWith(prefix)) continue;
                 if (!byDate.has(dueDate)) byDate.set(dueDate, []);
                 byDate.get(dueDate).push({ order, remaining: quantity, overdue: dueDate < today, dueDate });
             }
@@ -343,20 +347,24 @@
         return this.indexCalendarDeliveries(day).get(day) || [];
     }
 
-    indexCalendarTodos(prefix = '') {
+    indexCalendarTodos(prefix = '', undated = null) {
         const days = new Map();
         if (this.calendarShowTodos === false) return days;
         const now = Date.now();
         for (const todo of store.activeData.localTodos || []) {
             if (todo?.id == null || todo.id === '' || !this.isPendingKanbanTodo(todo)) continue;
             const { date, time, overdueAt } = this.getKanbanDeadline(todo);
-            if (!date || !date.startsWith(prefix)) continue;
+            if (date ? !date.startsWith(prefix) : !undated) continue;
             const { names, everyone, needsReissue } = this.getKanbanTodoAssignment(todo);
             const state = needsReissue ? '再依頼待ち' : todo.status === 'progress' ? '処理中' : '未処理';
             const info = [time, todo.isRequest && '依頼', state,
                 everyone ? '全員' : names.join('、') || '担当未設定'].filter(Boolean).join(' ／ ');
-            if (!days.has(date)) days.set(date, []);
-            days.get(date).push({ todo, date, time, info, late: now >= overdueAt, title: todo.title || '無題のToDo' });
+            const entry = { todo, date, time, info, late: now >= overdueAt, title: todo.title || '無題のToDo' };
+            if (!date) undated.push(entry);
+            else {
+                if (!days.has(date)) days.set(date, []);
+                days.get(date).push(entry);
+            }
         }
         for (const rows of days.values()) rows.sort((a, b) => this.compareKanbanTodosForBoard(a.todo, b.todo));
         return days;
@@ -397,6 +405,11 @@
         } else if (!document.getElementById('modal-overlay')?.classList.contains('hidden')) return;
         this.openKanbanTodoModal(entry.todo.status || 'todo', entry.todo.id);
         const modal = document.getElementById('kt-todo-modal-overlay');
+        if (modal && !entry.date) {
+            const date = modal.querySelector('#kt-task-deadline-date');
+            date?.focus();
+            date?.scrollIntoView({ block: 'center' });
+        }
         if (modal) modal._deadlineReturn = () => {
             if (this.currentView !== view || department !== store.activeData) return;
             this.updateTodoRequestCountBadge();
@@ -559,8 +572,16 @@
             this.indexCalendarScheduledTasks(start.getFullYear(), start.getMonth());
             if (end.getMonth() !== start.getMonth()) this.indexCalendarScheduledTasks(end.getFullYear(), end.getMonth());
             // Reuse the same pass over split orders for the grid and the all-month alerts.
-            const deliveries = this.indexCalendarDeliveries();
-            const todoDays = this.indexCalendarTodos();
+            const undated = [];
+            const deliveries = this.indexCalendarDeliveries('', undated);
+            const todoDays = this.indexCalendarTodos('', undated);
+            const unplanned = document.getElementById('cal-undated');
+            if (unplanned) {
+                unplanned.hidden = !undated.length;
+                unplanned.textContent = '日付未定 ' + undated.length + '件';
+                unplanned.title = showTodos ? '部署内の入荷予定日とToDo期限の未設定分' : '部署内の入荷予定日が未設定の注文';
+                unplanned.onclick = () => this.openCalendarUndated();
+            }
             if (this._calendarDeadlineTimer) clearTimeout(this._calendarDeadlineTimer);
             if (todoDays.size) {
                 const now = new Date();
@@ -775,6 +796,7 @@
         }
 
         this.updateCalendarStats(visibleDates, caption);
+        this.renderCalendarPreparation(visibleDates);
         this.updateTelop(deliveries, todoDays);
         } finally {
             this._calendarRenderCache = previousCache || null;

@@ -540,42 +540,66 @@
 
     // Read all departments and all tabs without opening an editor, deleting a slot
     // or starting autosave. A stale session mirror must not revive a deleted slot.
-    collectMemoDraftBackup(database = store) {
+    collectMemoDraftBackup(database = store, warnings = []) {
         const unique = new Map();
         let slots = [];
         try { slots = Object.keys(localStorage).filter(key => key.startsWith('maintenance.memo.v2:')); }
-        catch { slots = null; }
+        catch { slots = null; warnings.push('この端末の下書き保存領域'); }
         for (const dept of database.data.departments || []) {
             const department = String(dept.id);
             if (!Object.hasOwn(database.data.deptData || {}, department)) continue;
             const keys = this.dayMemoKeys(database,department);
             const notes = database.data.deptData[department].memos || {};
-            const add = item => {
+            const unreadable = new Set();
+            const warn = date => warnings.push(dept.name + ' ' + (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '日付不明'));
+            const add = (item, slotDay) => {
                 const value = item?.value ?? item?.text;
+                const stamp = item?.at ?? 0;
+                const at = typeof stamp === 'number' || typeof stamp === 'string' ? Number(stamp) : NaN;
                 if (!item || typeof value !== 'string' || typeof item.base !== 'string'
-                    || !MaintenanceStore.validOrderDay(item.date) || (notes[item.date] || '') === value) return;
-                const row = {department,departmentName:dept.name,date:item.date,value,base:item.base,at:Number(item.at) || 0};
+                    || typeof item.date !== 'string' || !MaintenanceStore.validOrderDay(item.date)
+                    || (slotDay && slotDay !== item.date) || !Number.isSafeInteger(at) || at < 0 || at > 8640000000000000) {
+                    warn(slotDay || item?.date);
+                    return false;
+                }
+                if ((notes[item.date] || '') === value) return;
+                const row = {department,departmentName:dept.name,date:item.date,value,base:item.base,at};
                 const id = this.memoDraftIdentity(row);
                 if (!unique.has(id) || unique.get(id).at < row.at) unique.set(id,row);
             };
             for (const slot of slots || []) {
-                if (slot.startsWith(keys.prefix)) add(JSON.parse(localStorage.getItem(slot)));
+                if (!slot.startsWith(keys.prefix)) continue;
+                const day = slot.slice(keys.prefix.length,keys.prefix.length + 10);
+                // Keep unreadable slots intact and rescue every other draft independently.
+                try {
+                    const raw = localStorage.getItem(slot);
+                    if (raw != null && add(JSON.parse(raw),day) === false) unreadable.add(slot);
+                } catch { unreadable.add(slot); warn(day); }
             }
             for (const key of [keys.key,keys.legacy]) {
                 try {
                     const session = JSON.parse(sessionStorage.getItem(key) || '[]');
-                    if (Array.isArray(session)) for (const item of session) if (!slots || !item?.durable) add(item);
-                } catch { /* private windows may only support the in-memory copy */ }
+                    if (!Array.isArray(session)) warn();
+                    else for (const item of session) if (!slots || !item?.durable) add(item);
+                } catch (error) { if (error instanceof SyntaxError) warn(); }
             }
             const loaded = this._dayMemoDraftCache?.get(keys.key);
             if (loaded) for (const draft of [...loaded.map.values(), ...[...loaded.other.values()].flat()]) {
-                if (draft.unsaved || !slots) add(draft);
+                // Rescue the still-open editor's copy only for that exact damaged slot.
+                // A mirror of a slot deliberately deleted in another tab stays excluded.
+                if (draft.unsaved || !slots || unreadable.has(draft.slot)) add(draft);
             }
         }
         if (!unique.size) return null;
         const result = { version:1, drafts:[...unique.values()] };
         this.inspectMemoDraftBackup(result,database.data);
         return result;
+    }
+
+    memoDraftBackupWarning(warnings) {
+        if (!warnings?.length) return '';
+        const examples = warnings.slice(0,3).join('、') + (warnings.length > 3 ? ' ほか' : '');
+        return `日別メモの下書きに読み取れない項目が${warnings.length}件あります（${examples}）。読み取れた分だけを出力します。端末の元データは削除しません。`;
     }
 
     restoreMemoDraftBackup(manifest, database = store) {

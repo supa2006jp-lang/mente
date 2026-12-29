@@ -178,3 +178,48 @@ test('Workspace 185: historical grades accept daily data and retain ordered acti
     assert.ok(M.isSkillEvaluationChange(item));
     assert.ok(!M.isSkillEvaluationChange({...item,ratingEdits:[{...item.ratingEdits[0],at:'invalid'}]}));
 });
+
+test('Workspace 188: receipt evidence respects leap days, same-day arrivals, cancelled balances, corrections and reschedules',()=>{
+    const order={date:'2024-02-28',dueDate:'2024-03-01',quantity:10,received:7,cancelledOn:'2024-03-10',deliveryHistory:[{}]};
+    const receipts=[
+        {date:'2024-03-02',quantity:5,correctedQuantity:1,scheduledDueDate:'2024-03-01'},
+        {date:'2024-02-29',quantity:1,scheduledDueDate:''},
+        {date:'2024-02-28',quantity:1,scheduledDueDate:'2024-02-28'},
+        {date:'2024-03-01',quantity:1},
+        {date:'2024-03-03',quantity:3,correctedQuantity:0},
+        {date:'2024-02-31',quantity:1},
+        {date:'2099-01-01',quantity:1}
+    ];
+    const rows = MaintenanceStore.datedPartReceipts(order,()=>receipts,'2026-11-15');
+    assert.deepEqual(Array.from(rows,r=>[r.day,r.quantity,r.leadDays,r.lateDays]),[
+        ['2024-02-28',1,0,0],['2024-02-29',1,1,null],['2024-03-01',1,2,null],['2024-03-02',1,3,1]]);
+    assert.equal(MaintenanceStore.datedPartReceipts({...order,received:2},()=>receipts).length,0);
+    assert.equal(receipts[0].quantity,5);
+});
+
+test('Workspace 188: only unambiguous old receipts inherit an original due date and unrelated ledger rows cannot count',()=>{
+    const {store,data}=runtime();
+    const order={id:'o',name:'調整ネジ',model:'B',unit:'個',date:'2024-03-01',dueDate:'2024-03-04',received:3,quantity:5};
+    const move={source:'part-order',sourceId:'o',partName:order.name,partModel:order.model,unit:order.unit,
+        quantity:3,occurredAt:'2024-03-05',type:'in'};
+    data.partStockMovements=[move,{...move,stockCondition:'used'},{...move,unit:'g'},{...move,partModel:'Z'},
+        {...move,detachedPart:true},{...move,type:'out'},{...move,source:'part-order-correction'},{...move,sourceId:'other'}];
+    const receipts=store.getPartReceiptIndex();
+    const actual=changes=>MaintenanceStore.datedPartReceipts({...order,...changes},receipts,'2024-04-01');
+    assert.equal(actual({}).length,1);
+    assert.equal(actual({})[0].lateDays,1);
+    for (const changes of [{deliveryHistory:[{}]},{deliveryPlan:[{dueDate:'2024-03-04',quantity:2}]},{date:'2024-03-06'}])
+        assert.equal(actual(changes)[0].lateDays,null);
+    assert.equal(actual({date:'2024-03-06'})[0].leadDays,null);
+});
+
+test('Workspace 188: seven-day risk includes a pre-delivery gap, counts usable arrivals once and excludes later gaps',()=>{
+    const {app}=runtime(), usage={unit:'個',dailyRate:2};
+    const lot=(day,quantity)=>({quantity,unit:'個',dueDate:'2026-11-'+day,received:0});
+    const calc=(stock,...orders)=>app.partStockOutlook(stock,usage,orders,'2026-11-15');
+    const onTime=calc(6,lot(18,12)), soon=calc(6,lot(18,8),lot(23,3)), later=calc(16,lot(24,4));
+    assert.deepEqual([onTime.week,onTime.risk,onTime.coverage],[false,'',9]);
+    assert.deepEqual([soon.week,soon.runsOut,soon.shortage,soon.risk],[true,'2026-11-22',2,'2026-11-23']);
+    assert.deepEqual([later.week,later.runsOut,later.risk],[false,'2026-11-23','2026-11-24']);
+    assert.equal(calc(3,{...lot(15,100),unit:'kg'}).week,true);
+});

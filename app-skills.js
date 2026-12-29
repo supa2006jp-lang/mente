@@ -68,7 +68,159 @@
         MaintenanceStore.moveSkillKeys(dept, new Set([from]), to);
     }
 
-    getSkillMapData({ forSearch = false } = {}) {
+    renderTaskSkillCandidates(row, task, refresh = false) {
+        const picks = row.querySelector('.task-skill-picks'), form = row.closest('#machine-form');
+        if (!picks || !form) return;
+        const machine = form.querySelector('#f-machine-id').value;
+        const content = row.querySelector('.t-content').value.trim();
+        const field = row.querySelector('.t-workers');
+        const valid = () => row.isConnected && form.dataset.departmentId === String(store.data.currentDepartmentId);
+        const eligible = valid() && machine && content && Number(row.querySelector('.t-period').value) > 0
+            && (!task || (String(task.machineId) === machine && String(task.content || '').trim() === content));
+        const key = eligible ? String(task?.skillKey || machine + '__' + content) : '';
+        if (!key || store.isTaskArchived(key)) {
+            picks.hidden = true;
+            picks.open = false;
+            picks.querySelector('div').replaceChildren();
+            delete picks.dataset.skillKey;
+            return;
+        }
+        const selected = new Set(this.splitWorkerText(field.value));
+        const markSelected = () => {
+            for (const button of picks.querySelectorAll('button')) {
+                button.disabled = selected.has(button.dataset.worker);
+                button.textContent = (button.disabled ? '✓ ' : '＋ ') + button.dataset.worker;
+            }
+        };
+        if (!refresh && picks.dataset.skillKey === key) return markSelected();
+
+        const candidates = data => {
+            const item = data.allTaskMap[key];
+            if (!item || String(item.machineId) !== machine || store.isTaskArchived(key)) return [];
+            return data.workers.flatMap(worker => {
+                const grade = data.getEffectiveVal(worker, key);
+                const experience = data.workerTasks[worker]?.[key];
+                // Never promote △ or × to independent work on the basis of a past record.
+                if (grade !== '○' && (grade || !experience?.count)) return [];
+                return [{ worker, manual:grade === '○', experience }];
+            }).sort((a,b) => Number(b.manual) - Number(a.manual) ||
+                String(b.experience?.lastDate || '').localeCompare(a.experience?.lastDate || ''));
+        };
+        const load = () => form.taskSkills = this.getSkillMapData({forSearch:true,checkGuides:true});
+        const data = !refresh && form.taskSkills || load();
+        const people = candidates(data);
+        picks.dataset.skillKey = key;
+        const list = picks.querySelector('div');
+        list.replaceChildren();
+        picks.hidden = !people.length;
+        if (!people.length) return;
+        picks.ontoggle = () => {
+            if (picks.open && valid()) this.renderTaskSkillCandidates(row, task, true);
+        };
+        const manual = people.filter(person => person.manual).length;
+        const guide = data.guideChecks.get(key);
+        const notice = guide && !guide.checked ? '　手順改訂・要再確認' : '';
+        const heading = picks.querySelector('summary');
+        heading.textContent = '担当候補　○ ' + manual + '人 ／ 経験者 ' + (people.length - manual) + '人';
+        if (notice) add(heading, 'span', notice);
+        for (const person of people) {
+            const { worker, experience } = person;
+            const line = add(list, 'div', null, 'task-skill-person');
+            const button = actionButton(line, worker, () => {
+                if (!valid() || button.disabled || !button.isConnected) return;
+                const latest = candidates(load()).find(person => person.worker === worker);
+                if (!latest || latest.manual !== person.manual || picks.dataset.skillKey !== key
+                    || row.querySelector('.t-content').value.trim() !== content) {
+                    this.renderTaskSkillCandidates(row, task, true);
+                    return this.showToast('作業内容または評価が変更されました。候補を確認してください。', 'warning');
+                }
+                const names = this.splitWorkerText(field.value);
+                if (!names.includes(worker)) field.value = [...names, worker].join(', ');
+                field.dispatchEvent(new Event('input',{bubbles:true}));
+                field.focus({preventScroll:true});
+            });
+            button.dataset.worker = worker;
+            const label = person.manual ? '○ 単独可能（手入力）' : '自動○ 経験あり（単独可は未評価）';
+            const info = add(line, 'small', label);
+            if (experience) add(info, 'span', experience.count + '回 ／ 最終 ' + experience.lastDate);
+        }
+        markSelected();
+    }
+
+    // The check belongs to a revision of the work instructions, never to a person's grade.
+    skillGuideChecks(items, history = store.activeData.history || [], findTask = MaintenanceStore.scheduledTaskLookup(store.activeData.tasks)) {
+        const checks = new Map();
+        for (const record of history) {
+            const guide = record.guide;
+            if (!guide || record.id == null || guide.revisionPending || record.hideFromSkillMap || store.isGuideArchived(record.id)) continue;
+            const { key } = this.getHistorySkillItem(record, findTask);
+            if (!items[key] || store.isTaskArchived(key)) continue;
+            const at = Date.parse(guide.updatedAt);
+            if (!Number.isFinite(at)) continue;
+            const version = this.getGuideVersionNumber(guide);
+            const other = checks.get(key);
+            if (other && (other.at > at || (other.at === at && other.version >= version))) continue;
+            const reviewed = record.skillGuideReview;
+            const checked = reviewed?.version === version && reviewed.updatedAt === guide.updatedAt;
+            checks.set(key, { record, at, version, checked, updatedAt: guide.updatedAt });
+        }
+        // A first edition and an in-progress autosave do not require a new check.
+        for (const [key, item] of checks) if (item.version <= 1 && !item.record.guide.revisions?.length) checks.delete(key);
+        return checks;
+    }
+
+    openSkillGuideCheck(onlyKey = null) {
+        const data = this.getSkillMapData({ forSearch:true, checkGuides:true });
+        const scope = skillScope();
+        const rows = [...data.guideChecks].filter(([key, item]) => onlyKey == null ? !item.checked : key === onlyKey);
+        if (!rows.length) {
+            this.refreshSkillMatrix();
+            return this.showToast('再確認の対象が変わりました。最新の表示を確認してください。', 'warning');
+        }
+        this.openModal('skill-guide-check', '改訂した手順書の再確認', () => {
+            const content = document.getElementById('modal-content');
+            const footer = content.parentElement.querySelector('.modal-footer');
+            footer.replaceChildren();
+            actionButton(footer, '閉じる', () => this.closeModal());
+            add(content, 'p', '作業ごとに変更内容を確認します。確認済みにしても、個人の○△×や評価履歴は変わりません。', 'skill-review-note');
+            const live = () => content.isConnected && scope === skillScope() && !content.closest('#modal-overlay.hidden');
+            for (const [key, row] of rows) {
+                const { record, checked, updatedAt, version } = row;
+                const card = add(content, 'article', null, 'skill-guide-check');
+                add(card,'strong',displayItem(data.allTaskMap, key));
+                add(card,'small', [this.getGuideDisplayTitle(record), this.getGuideVersionLabel(record.guide),
+                    this.getLocalDateString(new Date(row.at)) + ' 改訂', checked ? '確認済み' : '要再確認'].join('　'));
+                if (record.guide.changeNote) add(card,'b','変更点　' + record.guide.changeNote);
+                const text = add(card,'p',record.guide.text || '本文や写真は手順書で確認してください。');
+                text.tabIndex = 0;
+                const buttons = add(card,'div');
+                actionButton(buttons, '手順書を開く', () => {
+                    if (live()) this.openGuideModal(record.id);
+                });
+                const button = actionButton(buttons, checked ? '要再確認に戻す' : 'この改訂を確認済みにする', async () => {
+                    if (!live() || button.disabled) return;
+                    button.disabled = true;
+                    const ok = await this.saveDepartmentSkillChange(() => {
+                        const current = this.getSkillMapData({forSearch:true,checkGuides:true}).guideChecks.get(key);
+                        if (!live() || !current || current.record.id !== record.id || current.version !== version
+                            || current.updatedAt !== updatedAt || current.checked !== checked) {
+                            throw new Error('手順書が変更されています。内容を開き直してください。');
+                        }
+                        if (checked) delete current.record.skillGuideReview;
+                        else current.record.skillGuideReview = { version, updatedAt, checkedAt:new Date().toISOString() };
+                    });
+                    if (!live()) return;
+                    if (!ok) { button.disabled = false; return; }
+                    card.remove();
+                    this.refreshSkillMatrix();
+                    if (!content.querySelector('.skill-guide-check')) this.closeModal();
+                    this.showToast(checked ? '要再確認に戻しました。' : '改訂内容を確認済みにしました。');
+                }, 'primary-btn');
+            }
+        });
+    }
+
+    getSkillMapData({ forSearch = false, checkGuides = !forSearch } = {}) {
         const source = store.getHistory({});
         const today = this.getLocalDateString();
         const dateIssues = { future: [], undated: [] };
@@ -210,7 +362,8 @@
         }
 
         // Global search uses all active skills, regardless of the current matrix filters.
-        if (forSearch) return { workers, allTaskMap, workerTasks, getEffectiveVal };
+        const guideChecks = checkGuides ? this.skillGuideChecks(allTaskMap, source, findTask) : null;
+        if (forSearch) return { workers, allTaskMap, workerTasks, getEffectiveVal, guideChecks };
 
         let filteredTaskEntries = Object.entries(allTaskMap).filter(([tk, info]) => !store.isTaskArchived(tk));
         
@@ -281,7 +434,7 @@
             }
         }
         return { workers, allTaskEntries, skillEvals, workerTasks, recordsBySkill, firstRespondersMap,
-            getEffectiveVal, allTaskMap, dateIssues, hidden, scope:skillScope() };
+            getEffectiveVal, allTaskMap, dateIssues, hidden, guideChecks, scope:skillScope() };
     }
 
     openSkillHistory(taskKey, label) {
@@ -294,7 +447,7 @@
         if (!container) return;
         container.style.cssText = 'display:block; width:100%;';
         this._lastSkillData = this.getSkillMapData();
-        const { workers, allTaskEntries, workerTasks, recordsBySkill, firstRespondersMap, getEffectiveVal } = this._lastSkillData;
+        const { workers, allTaskEntries, workerTasks, recordsBySkill, firstRespondersMap, getEffectiveVal, guideChecks } = this._lastSkillData;
         if (!workers.length && !allTaskEntries.length) {
             container.innerHTML = '<div style="padding:40px; color:var(--text-light)">作業者がいません。「連絡帳 人名管理」で基幹社員に設定するか、メンテナンス記録に作業者名を入力してください。</div>';
             this.renderSkillActions(container);
@@ -351,6 +504,7 @@
                     <tbody>
                         ${allTaskEntries.map(([taskKey, info]) => {
                             const isGuide = info.guideId != null;
+                            const check = guideChecks.get(taskKey);
                             const notes = isGuide ? this.getUnifiedSearchSnippet(info.latestNotes, this.skillSearchQuery, 100) : info.latestNotes;
                             const circleCount = workers.filter(w => getEffectiveVal(w, taskKey) === '○').length;
                             let rowBg = '#ffffff'; 
@@ -372,6 +526,7 @@
                                             recordsBySkill.has(taskKey) ? `<button type="button" class="history-inline-action" data-skill-key="${this.escapeHtml(taskKey)}" onclick="app.openSkillHistory(this.dataset.skillKey, this.textContent)">${highlight(info.label)}</button>` :
                                             `<span>${highlight(info.label)}</span>`}
                                         ${labelSuffix}
+                                        ${check ? `<button type="button" class="skill-guide-flag${check.checked ? ' is-checked' : ''}" data-skill-key="${this.escapeHtml(taskKey)}" onclick="app.openSkillGuideCheck(this.dataset.skillKey)">${check.checked ? '✓ 改訂確認済み' : '手順改訂・要再確認'}</button>` : ''}
                                     </div>
                                     <div style="font-size:0.7rem; color:var(--text-light); overflow-wrap:anywhere; margin-top:2px;">
                                         ${this.getLineBadge(info.lineNo)}${highlight(info.machine)} [<span style="color:#ea580c; font-weight:700; cursor:pointer; text-decoration:underline; ${selectedModel && selectedModel === modelKey(info.model) ? 'background:#ffedd5; padding:0 4px; border-radius:4px; outline:1px solid #ea580c;' : ''}" onclick="app.toggleSkillModelFilter('${actionArg(info.model || '')}')" title="型式フィルタ">${highlight(info.model || '-')}</span>]
@@ -667,6 +822,9 @@
             + (issueCount ? ' ・ 日付 ' + issueCount + '件' : ''), () => this.openSkillReview(false));
         check.id = 'skill-review-open';
         if (data.hidden.length || issueCount) check.classList.add('has-issues');
+        const pending = [...data.guideChecks.values()].filter(row => !row.checked).length;
+        if (pending) actionButton(bar, '手順改訂・要再確認 ' + pending + '件', () => this.openSkillGuideCheck(),
+            'secondary-btn has-issues').id = 'skill-guide-checks';
         actionButton(bar, '評価履歴', () => this.openSkillReview(true)).id = 'skill-rating-history';
         const file = add(bar, 'input');
         file.type = 'file';

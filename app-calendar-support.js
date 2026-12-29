@@ -733,6 +733,228 @@
         return item;
     }
 
+    calendarPartPreparation(dates, today = this.getLocalDateString()) {
+        const days = dates.filter(date => date >= today);
+        const cache = this._calendarRenderCache || this.buildCalendarRenderCache();
+        if (!this._calendarRenderCache) {
+            for (const month of new Set(days.map(day => day.slice(0, 7)))) {
+                this.indexCalendarScheduledTasks(Number(month.slice(0, 4)), Number(month.slice(5)) - 1, cache);
+            }
+        }
+        const machines = new Map(store.getMachines().map(machine => [String(machine.id), machine]));
+        const key = (machine, id) => JSON.stringify([String(machine), String(id)]);
+        const scheduled = [], needed = new Set();
+        for (const date of days) {
+            for (const task of this.getScheduledTasksForDate(date, cache)) {
+                const machine = machines.get(String(task.machineId));
+                if (!this.matchesCalendarLineFilter(task, machine) || this.getScheduledTaskOccurrencePeriodDays(task, date) <= 0) continue;
+                const id = key(task.machineId, task.id);
+                needed.add(id);
+                scheduled.push({ id, machine, task, date });
+            }
+        }
+        if (!scheduled.length) return { days, parts: [] };
+        // Use the latest completed occurrence, including a completion explicitly made without parts.
+        // Do not copy an older exchange across a change in the task or its equipment.
+        const latest = new Map(), owners = this.getScheduledTaskOwners();
+        for (const record of store.activeData.history || []) {
+            if (!record || record.isSudden || record.isManualGuide || record.taskId == null || record.taskId === ''
+                || !record.date || record.date > today) continue;
+            const id = key(this.getHistoryMachineId(record, owners), record.taskId);
+            if (!needed.has(id) || !MaintenanceStore.validOrderDay(record.date)) continue;
+            const last = latest.get(id);
+            if (!last || record.date > last.date || (record.date === last.date && String(record.createdAt || '') > String(last.createdAt || ''))) latest.set(id, record);
+        }
+        const byPart = new Map(), identities = new Map();
+        const index = MaintenanceStore.indexPartCards(store.activeData.partsMaster || []), retired = store.getRetiredPartFilter();
+        for (const { id, machine, task, date } of scheduled) {
+            const previous = latest.get(id);
+            if (!Array.isArray(previous?.replacedParts)) continue;
+            for (const source of previous.replacedParts) {
+                if (!source?.name) continue;
+                const part = this.getHistoryPartUsage(source);
+                if (!part.count) continue;
+                const { master, name, model } = this.getPartUsageIdentity(source, identities, index);
+                const condition = MaintenanceStore.stockConditionOf(source);
+                const factor = master && MaintenanceStore.partUnitFactor(part.unit, master.unit || '個');
+                const unit = factor ? master.unit || '個' : part.unit || '個';
+                const available = factor && ['unused','used'].includes(condition) && !retired(name, model)
+                    && !index.duplicates.has(index.key(name, model)) ? MaintenanceStore.partStockBalance(master, condition) : null;
+                const partId = JSON.stringify([name, model, condition, unit, available == null]);
+                if (!byPart.has(partId)) byPart.set(partId, {
+                    name, model, unit, condition, available, shelf: master?.shelf || '', required: 0, uses: [], shortOn: ''
+                });
+                const row = byPart.get(partId);
+                const count = MaintenanceStore.scalePartMeasurement(part.count, factor || 1);
+                row.required = MaintenanceStore.addStockQuantities(row.required, count);
+                row.uses.push({ date, count, equipment: this.calendarEquipmentLabel(task, machine), task: task.content, previous: previous.date });
+                if (!row.shortOn && row.available != null && row.required > row.available) row.shortOn = date;
+            }
+        }
+        const parts = [...byPart.values()];
+        for (const part of parts) part.shortage = part.shortOn ? MaintenanceStore.addStockQuantities(part.required, -part.available) : 0;
+        parts.sort((a, b) => Number(!a.shortOn) - Number(!b.shortOn) || a.shortOn.localeCompare(b.shortOn)
+            || Number(a.available != null) - Number(b.available != null));
+        return { days, parts };
+    }
+
+    renderCalendarPreparation(dates) {
+        const button = document.getElementById('cal-preparation');
+        if (!button) return;
+        const { parts } = this.calendarPartPreparation(dates);
+        const short = parts.filter(row => row.shortOn).length;
+        const missing = parts.filter(row => row.available == null).length;
+        button.hidden = !parts.length;
+        button.classList.toggle('is-short', !!(short || missing));
+        button.textContent = '部品準備 ' + (short ? '不足 ' + short : missing ? '要確認 ' + missing : parts.length) + '件';
+        button.title = '表示期間の定期メンテ（本日以降）　不足 ' + short + '件 ／ 在庫要確認 ' + missing + '件';
+        button.onclick = () => this.openCalendarPreparation();
+    }
+
+    openCalendarPreparation() {
+        const list = this.openCalendarCheckList('calendar-preparation', '定期メンテの部品準備');
+        const body = list.parentElement;
+        const department = store.data.currentDepartmentId;
+        const render = () => {
+            if (!list.isConnected || body.closest('#modal-overlay.hidden') || department !== store.data.currentDepartmentId) return;
+            const { days, parts } = this.calendarPartPreparation(this.calendarSpanRange().days.map(date => this.getLocalDateString(date)));
+            list.replaceChildren();
+            const add = (parent, tag, text) => {
+                const node = document.createElement(tag);
+                node.textContent = text;
+                parent.append(node);
+                return node;
+            };
+            if (!parts.length) return add(list, 'p', '対象の予定に前回の部品交換記録はありません。');
+            const heading = add(list, 'strong', this.calendarLineCaption() + '　未完了分 ');
+            add(heading, 'span', days.length === 1 ? days[0] : days[0] + ' ～ ' + days.at(-1));
+            add(list, 'p', '前回使った数量で見積もり、同じ部品は合算します。入荷待ちを含めず、新品と中古を別々に確認します。在庫数は変わりません。');
+            for (const row of parts) {
+                const item = add(list, 'article', '');
+                const unknown = row.available == null;
+                item.dataset.kind = row.shortage || unknown ? 'short' : 'ready';
+                const info = add(item, 'div', '');
+                const quality = { used:'中古', unused:'新品' }[row.condition] || '区分不明';
+                add(info, 'strong', [row.name, row.model, quality, row.shelf && '棚 ' + row.shelf].filter(Boolean).join('　'));
+                add(info, 'small', '必要 ' + row.required + row.unit + ' ／ 現在庫 ' + (unknown ? '要確認（部品・単位を確認）' : row.available + row.unit));
+                const detail = add(info, 'details', '');
+                add(detail, 'summary', '作業と前回の実績 ' + row.uses.length + '件');
+                for (const use of row.uses) {
+                    const line = add(detail, 'small', use.date + '　' + use.equipment);
+                    add(line, 'span', [use.task, use.count + row.unit, '前回 ' + use.previous].join('　'));
+                }
+                add(item, 'b', unknown ? '要確認' : row.shortage ? row.shortOn + ' から不足 ／ 合計 ' + row.shortage + row.unit + '不足' : '在庫あり');
+            }
+        };
+        body.refreshCalendarDay = render;
+        render();
+    }
+
+    openCalendarCheckList(type, title) {
+        this.openModal(type, title);
+        document.getElementById('modal-save-btn').classList.add('hidden');
+        document.querySelector('#modal-container .modal-footer .secondary-btn').textContent = '閉じる';
+        const body = document.getElementById('modal-content');
+        const list = document.createElement('section');
+        list.className = 'cal-check-list';
+        body.append(list);
+        return list;
+    }
+
+    openCalendarUndated(previous = {}) {
+        const department = store.data.currentDepartmentId;
+        const current = () => this.currentView === 'calendar' && department === store.data.currentDepartmentId;
+        const list = this.openCalendarCheckList('calendar-undated', '日付未定の入荷・ToDo');
+        const body = list.parentElement;
+        const tools = document.createElement('div');
+        tools.className = 'calendar-agenda-tools';
+        tools.innerHTML = `<div class="calendar-agenda-search">
+            <input type="search" aria-label="日付未定を検索" placeholder="部品・仕入先・注文番号・ToDo・担当者">
+            <button type="button" class="calendar-agenda-reset">条件クリア</button></div>
+            <div class="calendar-agenda-scope"><span></span><strong role="status"></strong></div>`;
+        body.prepend(tools);
+        const input = tools.querySelector('input');
+        input.value = previous.query || '';
+        const more = document.createElement('button');
+        more.type = 'button';
+        more.className = 'secondary-btn calendar-overdue-more';
+        body.append(more);
+        const saved = index => ({ query: input.value, scroll: body.scrollTop, index, limit:list.children.length });
+        const render = (state = {}) => {
+            if (!current() || !list.isConnected || body.closest('#modal-overlay.hidden')) return;
+            const deliveries = [], todos = [];
+            this.indexCalendarDeliveries('', deliveries);
+            this.indexCalendarTodos('', todos);
+            const words = this.calendarAgendaWords(input.value);
+            const test = text => {
+                const normalized = text.normalize('NFKC').toLowerCase();
+                return words.every(word => normalized.includes(word));
+            };
+            tools.querySelector('span').textContent = '部署内　入荷予定日未定 ' + deliveries.length + '件 ／ '
+                + (this.calendarShowTodos === false ? 'ToDo非表示中' : '期限なしToDo ' + todos.length + '件');
+            list.replaceChildren();
+            let count = 0;
+            const limit = Math.max(30, state.limit || 0);
+            const add = (kind, title, info) => {
+                const item = document.createElement('article');
+                item.dataset.kind = kind;
+                const text = document.createElement('div');
+                const name = document.createElement('strong');
+                name.textContent = title;
+                const detail = document.createElement('small');
+                detail.textContent = info;
+                text.append(name, detail);
+                item.append(text);
+                list.append(item);
+                return item;
+            };
+            for (const { order, remaining } of deliveries) {
+                const title = '入荷　' + [order.name || '部品名未設定', order.model, remaining + (order.unit || '個')].filter(Boolean).join('　');
+                const info = [order.supplier, order.orderedBy, '発注 ' + order.date, '#' + order.id,
+                    order.systemOrderNumber && 'システム発注番号 ' + order.systemOrderNumber].filter(Boolean).join(' ／ ');
+                if (!test(title + ' ' + info)) continue;
+                const index = count++;
+                if (index >= limit) continue;
+                const item = add('delivery', title, info);
+                this.appendCalendarDeliveryActions(item, order, '', department, notice => {
+                    render(saved(index));
+                    this.showToast(notice);
+                });
+            }
+            for (const entry of todos) {
+                if (!test(entry.title + ' ' + entry.info)) continue;
+                const index = count++;
+                if (index >= limit) continue;
+                const item = add('todo', 'ToDo　' + entry.title, entry.info);
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'secondary-btn';
+                button.textContent = '期限を設定';
+                button.onclick = () => {
+                    const resume = saved(index);
+                    if (current()) this.openCalendarTodo(entry, () => { if (current()) this.openCalendarUndated(resume); });
+                };
+                item.append(button);
+            }
+            more.hidden = count <= limit;
+            more.textContent = 'さらに表示（残り' + Math.max(0,count - limit) + '件）';
+            more.onclick = () => {
+                render({ limit: limit + 30 });
+                list.children[limit]?.querySelector('button:last-child')?.focus();
+            };
+            tools.querySelector('[role=status]').textContent = '該当 ' + count + '件';
+            if (!count) list.textContent = words.length ? '条件に合う項目がありません。' : '日付未定の項目はありません。';
+            if (state.index != null) {
+                body.scrollTop = state.scroll;
+                (list.children[Math.min(count - 1, state.index)]?.querySelector('button:last-child') || input).focus({ preventScroll:true });
+            }
+        };
+        tools.querySelector('button').onclick = () => { input.value = ''; render(); input.focus(); };
+        this.bindCalendarListSearch(input, () => render(), () => list.querySelector('button:last-child')?.focus());
+        body.refreshCalendarDay = () => render({limit:list.children.length});
+        render(previous);
+    }
+
     openCalendarOverdueList(kind = 'plan', previous = null) {
         const department = store.data.currentDepartmentId;
         const line = this.calLineFilter;

@@ -4257,3 +4257,57 @@ button.rate-open, #cost-labor-rate-box button.rate-open {
 .backup-memo-choice { display:flex; align-items:center; gap:.6rem; font-weight:700; line-height:1.5; color:#183c61; margin:.8rem 0; }
 .backup-memo-choice input[type="checkbox"] { width:1.2rem; height:1.2rem; flex:none; }
 .memo-input-draft p { overflow-wrap:anywhere; white-space:pre-wrap; }
+
+/* The two calendar checks use the existing wrapping month/week/day toolbar. */
+.cal-check-btn:not([hidden]) {
+    display:inline-flex; align-items:center; gap:4px; font-size:.8rem; font-weight:800; cursor:pointer;
+    padding:5px 9px; min-height:32px; background:#e3eefc; color:#133b6c; border:1px solid #739acb; border-radius:8px;
+}
+#cal-undated:not([hidden]) { background:#e3f6f4; color:#055956; border-color:#5ba6a3; }
+.cal-check-btn.is-short:not([hidden]) { background:#fff0cd; border-color:#cd7318; color:#85380c; }
+.cal-check-btn:hover { text-decoration:underline; }
+.cal-check-btn:focus-visible { outline:3px solid #124da1; outline-offset:2px; }
+.cal-check-list { display:grid; gap:.55rem; color:#1a3656; overflow-wrap:anywhere; }
+.cal-check-list > article {
+    min-width:0; display:flex; flex-wrap:wrap; gap:.55rem; align-items:center; padding:.65rem .8rem;
+    background:#f0f6fe; border:1px solid #aac3e0; border-left:5px solid #4179b7; border-radius:9px;
+}
+.cal-check-list > article > div:first-child { flex:1 1 17rem; min-width:0; }
+.cal-check-list > article > div + div { display:flex; flex-wrap:wrap; gap:.35rem; max-width:100%; }
+.cal-check-list small { display:block; font-size:.83rem; margin-top:.22rem; color:#395477; }
+.cal-check-list article[data-kind=delivery] { border-left-color:#168878; background:#e6f7f6; }
+.cal-check-list article[data-kind=todo] { border-left-color:#7653a9; background:#f3edfd; }
+.cal-check-list article[data-kind=short], .backup-memo-warning:not([hidden]) {
+    color:#813507; background:#fff3da; border:1px solid #e9a95c; border-left:5px solid #b95209;
+}
+.cal-check-list summary { cursor:pointer; font-weight:700; color:#174d8f; margin-top:.35rem; }
+.cal-check-list p { margin:0; font-size:.9rem; }
+.cal-check-list b { font-variant-numeric:tabular-nums; }
+.cal-check-list > article button { font-size:.85rem; padding:.45rem .65rem; white-space:normal; }
+.backup-memo-warning:not([hidden]) { padding:.55rem .7rem; font-weight:700; border-radius:7px; overflow-wrap:anywhere; }
+
+.task-skill-picks:not([hidden]), .skill-guide-check {
+    background:#edf5ff; border:1px solid #9fbee4; border-radius:9px; padding:.55rem .65rem; margin:.35rem 0;
+    color:#12375e; font-size:.84rem; overflow-wrap:anywhere; min-width:0;
+}
+.task-skill-picks summary { cursor:pointer; font-weight:800; color:#164b8c; }
+.task-skill-person, .skill-guide-check div { display:flex; gap:.5rem; flex-wrap:wrap; align-items:center; margin-top:.45rem; }
+.task-skill-person button { padding:.3rem .5rem; font-size:.85rem; color:#0b4e96; max-width:100%; white-space:normal; }
+.task-skill-person button:disabled { color:#196147; opacity:1; cursor:default; background:#d6f3e5; }
+.task-skill-person small { flex:1 1 12rem; font-size:.8rem; }
+.skill-guide-flag {
+    background:#ffefbd; color:#813501; padding:.2rem .45rem; border:1px solid #b35f0e; font-size:.76rem;
+    border-radius:6px; font-weight:800; cursor:pointer; line-height:1.25;
+}
+.skill-guide-flag.is-checked { color:#05594d; background:#d8f8f1; border-color:#238570; }
+.skill-guide-check strong, .skill-guide-check b, .skill-guide-check small { display:block; margin-bottom:.28rem; }
+.skill-guide-check strong { font-size:1rem; }
+.skill-guide-check small { font-size:.85rem; }
+.skill-guide-check p { white-space:pre-wrap; max-height:32vh; overflow:auto; background:white; padding:.55rem; font-size:.95rem; }
+
+.task-skill-picks summary span { display:inline-block; color:#85410d; }
+.task-skill-person small span, .cal-check-list details small span { display:block; margin-top:.12rem; }
+.cal-check-list > strong span { display:inline-block; max-width:100%; }
+.cal-check-list details small { padding:.2rem 0; border-top:1px solid #a0b8cb; }
+.cal-check-list .po-row-actions .primary-btn { color:white; background:#1359c1; border-color:#1359c1; }
+.cal-check-list .po-row-actions .primary-btn:hover { background:#113d92; }

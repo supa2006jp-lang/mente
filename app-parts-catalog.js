@@ -1209,15 +1209,19 @@
             let selected;
             const actions = node('div');
             actions.className = 'part-supplier-actions';
-            const report = action(content, '仕入先別注文', () => {
+            const reports = node('div', content);
+            reports.className = 'po-supplier-shortcuts';
+            const openReport = showPerformance => {
                 if (departmentId !== store.data.currentDepartmentId) return showList();
                 this.openPartOrderers({
-                    bySupplier: true, initialSearch: orderQuery,
+                    bySupplier: true, initialSearch: orderQuery, showPerformance,
                     onChange: () => {
                         if (dialog.open) showList(selected?.id, '注文の変更を反映しました。');
                     }
                 });
-            });
+            };
+            const report = action(reports,'仕入先別注文',() => openReport(false));
+            action(reports,'業者別の納期実績',() => openReport(true)).classList.add('po-performance-open');
             report.classList.add('po-open-suppliers');
             report.title = '全仕入先の注文件数と明細を表示';
             if (contacts.length) {

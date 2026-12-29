@@ -1058,6 +1058,65 @@
         return app.exportPartsSheet('実入荷明細',rows,[16,34,20,22,16,28,18,32,24,16,10,18,18]);
     }
 
+    function supplierDeliveryReport(parent, expanded) {
+        const section = element(parent,'details',null,'po-vendor-performance');
+        const toggle = element(section,'summary','業者別の納期実績');
+        const help = element(section,'small','絞り込み中の入荷を1回ずつ集計します。平均は発注日から実入荷日までの暦日（当日は0日）。納期遵守率は予定日までに届いた回数の割合です。予定日不明は率と遅延回数から除きます。');
+        const list = element(section,'div',null,'po-performance-list');
+        section.open = expanded;
+        let draw;
+        section.ontoggle = () => { if (section.open) draw?.(); };
+        const days = n => n == null ? '不明' : n + '日';
+        return (entries, scheduled, receiptsFor, month, today) => {
+            section.hidden = scheduled;
+            list.replaceChildren();
+            draw = () => {
+                if (scheduled || !section.open || list.childElementCount) return;
+                const companies = new Map();
+                let missing = 0;
+                for (const {order,company} of entries) {
+                    if (!order.received) continue;
+                    const events = MaintenanceStore.datedPartReceipts(order,receiptsFor,today);
+                    if ((!month || !month.month) && events.reduce((n,r) => n+r.quantity,0) < order.received) missing++;
+                    for (const row of events) {
+                        if (month && row.day.slice(0,7) !== month.month) continue;
+                        if (!companies.has(company.key)) companies.set(company.key,{label:company.label || '仕入先未設定',rows:[]});
+                        companies.get(company.key).rows.push({...row,order});
+                    }
+                }
+                if (missing) element(list,'p','実入荷日を確認できない数量がある注文 ' + missing + '件。日付不明の入荷は集計対象外です。');
+                if (!companies.size) element(list,'p','この条件で実入荷日を確認できる記録はありません。');
+                for (const {label,rows} of [...companies.values()].sort((a,b)=>a.label.localeCompare(b.label,'ja'))) {
+                    const valid = rows.filter(r => r.leadDays !== null);
+                    const due = rows.filter(r => r.lateDays !== null);
+                    const late = due.filter(r => r.lateDays > 0).length;
+                    const rate = due.length ? ((due.length-late)*100/due.length).toFixed(1)+'%' : '—';
+                    const mean = valid.length ? days((valid.reduce((s,r)=>s+r.leadDays,0)/valid.length).toFixed(1)) : '—';
+                    const card = element(list,'details');
+                    const heading = element(card,'summary');
+                    element(heading,'strong',label + '　入荷 ' + rows.length + '回');
+                    const facts = element(heading,'span',null,'po-performance-data');
+                    element(facts,'span','平均入荷日数 ' + mean);
+                    element(facts,'span','納期遵守率 ' + rate + (due.length ? '（' + (due.length-late) + '/' + due.length + '回）' : ''));
+                    element(facts,'span','遅延 ' + late + '回',late ? 'po-performance-late' : '');
+                    if (due.length !== rows.length) element(facts,'span','予定日不明 ' + (rows.length-due.length) + '回');
+                    card.ontoggle = () => {
+                        if (!card.open || card.childElementCount > 1) return;
+                        const records = element(card,'ol');
+                        for (const r of rows.sort((a,b)=>b.day.localeCompare(a.day))) {
+                            const item = element(records,'li');
+                            element(item,'b',r.day + '　' + partLabel(r.order) + '　' + amount(r.quantity,r.order.unit));
+                            element(item,'small',[orderNumber(r.order), '発注 ' + r.order.date, '入荷まで ' + days(r.leadDays),
+                                r.dueDate ? '予定 ' + r.dueDate : '予定日不明',
+                                r.lateDays == null ? '' : r.lateDays ? days(r.lateDays) + '遅延' : '納期内'].filter(Boolean).join(' ／ '));
+                        }
+                    };
+                }
+            };
+            draw();
+        };
+    }
+
     function createOrderSpend(parent, app, isCurrent, selectMonth) {
         const box = element(parent,'details',null,'po-amount-report');
         const heading = element(box,'summary');
@@ -1577,7 +1636,7 @@
     }
 
     P.openPartOrderers = function ({ onChange, bySupplier = false, schedule = false,
-        initialGroup = null, initialStatus = 'all', initialSearch = '', startInCalendar = false } = {}) {
+        initialGroup = null, initialStatus = 'all', initialSearch = '', startInCalendar = false, showPerformance = false } = {}) {
         if (document.getElementById('part-orderers')) return;
         const app = this, departmentId = store.data.currentDepartmentId;
         const dialog = element(document.body, 'dialog', null, 'part-catalog-dialog');
@@ -1626,12 +1685,11 @@
         const hint = element(range, 'small');
         const month = field('発注月', 'month', 'month');
         const actualMonth = field('実入荷月', 'received-month');
-        actualMonth.title = month.title = '発注月と実入荷月はどちらか一方を指定します';
+        actualMonth.title = month.title = '発注月を指定してから実入荷月を選ぶと、両方に該当する注文に絞り込めます。';
         let receiptMonths = new Map();
         const activeMonth = () => !schedule && actualMonth.value ? receiptMonths.get(actualMonth.value) : null;
         function selectReceiptMonth(value) {
             actualMonth.value = value;
-            if (value) month.value = '';
             filtersChanged();
             if (value) actualSummary.scrollIntoView({block:'nearest'});
         }
@@ -1647,6 +1705,7 @@
             refresh();
             table.scrollTop = 0;
         });
+        const performanceReport = bySupplier ? supplierDeliveryReport(body,showPerformance) : null;
         const spend = createOrderSpend(body,app,current,selectReceiptMonth);
         const actualSummary = element(body,'div',null,'po-actual-summary');
         actualSummary.setAttribute('role','status');
@@ -1745,7 +1804,7 @@
             task.hidden = calendarView;
             task.textContent = schedule
                 ? '届いた注文の「入荷処理」で、今回届いた数だけ在庫に加えます。納期で探すときは「入荷予定日」で絞り込みます。'
-                : groupTitle + '・発注月・実入荷月で探せます。発注月と実入荷月はどちらか一方を選びます。';
+                : groupTitle + '・発注月・実入荷月で探せます。発注月を選んでから実入荷月を指定すると、両方で絞り込めます。';
             status.replaceChildren();
             for (const [key, label] of Object.entries(options)) status.add(new Option(label, key));
             status.value = Object.hasOwn(options, previous) ? previous : 'all';
@@ -1913,7 +1972,7 @@
                 toggle.textContent = '仕入先別の件数　' + total + '社' + (counts.get('').all ? '・未設定あり' : '');
             } else toggle.textContent = groups.title;
             guide.textContent = groups.help
-                + (activeMonth() ? '実入荷月' : '発注月') + 'と検索条件に合う注文を集計。分納も1件です。一部入荷と納期超過は入荷待ちの内訳です。';
+                + (activeMonth() ? month.value ? '発注月・実入荷月' : '実入荷月' : '発注月') + 'と検索条件に合う注文を集計。分納も1件です。一部入荷と納期超過は入荷待ちの内訳です。';
             const previousScroll = table.scrollTop;
             table.replaceChildren();
             renderOrderTable(table, tableCounts, groups, { name, status: status.value }, (group, key) => {
@@ -1931,11 +1990,13 @@
             if (!checkDepartment()) return;
             const terms = MaintenanceStore.normalizePartText(search.value).split(/\s+/).filter(Boolean);
             const group = activeMonth();
-            const scoped = entries.filter(entry => (group ? group.details.has(entry.order)
-                : !month.value || String(entry.order.date).slice(0, 7) === month.value)
+            // A month picked in the receipt report must drill into exactly the same orders.
+            const scoped = entries.filter(entry => (!group || group.details.has(entry.order))
+                && (!month.value || String(entry.order.date).slice(0, 7) === month.value)
                 && matchesOrder(entry.order, entry.text, terms));
             if (schedule) renderSchedule(scoped, selectedName());
             else renderOrders(scoped, selectedName());
+            performanceReport?.(results, schedule, byReceipt, group, today);
             spend(results, schedule || !!group, byReceipt);
             actualSummary.hidden = !group;
             download.textContent = schedule ? '予定表をExcel出力' : group ? '実入荷明細をExcel出力' : '明細をExcel出力';
@@ -1946,7 +2007,7 @@
                     if (line.amount == null) unknown++;
                     else total += BigInt(line.amount);
                 }
-                actualSummary.textContent = (group.month || '入荷日不明') + '　入荷 ' + results.length + '件　入荷額 '
+                actualSummary.textContent = (month.value ? '発注月 ' + month.value + ' ／ 実入荷月 ' : '') + (group.month || '入荷日不明') + '　入荷 ' + results.length + '件　入荷額 '
                     + (unknown && unknown === results.length ? '—' : yen(total))
                     + (unknown ? '（単価未入力 ' + unknown + '件を除く）' : '');
                 button(actualSummary,'実入荷月を解除',() => { selectReceiptMonth(''); actualMonth.focus(); },'secondary-btn');
@@ -2787,8 +2848,9 @@
         const snapshot = structuredClone(order);
         const open = action => this.openPartOrderDialog(part, action, snapshot, departmentId, '', { saved, deliveryDate: dueDate });
         const actions = element(card, 'div', null, 'po-row-actions');
-        button(actions, '入荷処理', () => open('receive'), 'primary-btn');
-        button(actions, '予定日変更', () => open('reschedule'));
+        const undated = !dueDate && card.closest('.cal-check-list');
+        button(actions, '入荷処理', () => open('receive'), undated ? 'secondary-btn' : 'primary-btn');
+        button(actions, undated ? '予定日を設定' : '予定日変更', () => open('reschedule'), undated ? 'primary-btn' : 'secondary-btn');
     };
 
     P.prependCalendarDeliveries = function (content, deliveries, refresh) {

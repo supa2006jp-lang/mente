@@ -98,7 +98,9 @@
         const tipsDrafts = includeDrafts && await this.collectTipsDraftBackup?.();
         const editDrafts = includeDrafts && this.collectEditDraftBackup?.();
         const stocktakeDrafts = includeDrafts ? this.collectStocktakeBackup?.() : undefined;
-        const memoDrafts = includeDrafts && options?.includeMemoDrafts !== false ? this.collectMemoDraftBackup?.() : null;
+        const memoWarnings = options?.memoWarnings || [];
+        const memoDrafts = includeDrafts && options?.includeMemoDrafts !== false ? this.collectMemoDraftBackup?.(store,memoWarnings) : null;
+        if (memoWarnings.length && !options?.memoWarnings) this.showToast?.(this.memoDraftBackupWarning(memoWarnings),'warning');
         const workspacePreferences = includeDrafts ? this.collectWorkspacePreferences?.() : undefined;
         if (tipsDrafts) this.assertEmbeddedMediaReferences(this.getSeparateMediaReferenceKeys(tipsDrafts), entries.map(item => item.key));
         return JSON.stringify({ ...payload, embeddedMedia: { version: 1, entries },
@@ -819,7 +821,7 @@
                     ${scope === 'all' ? `<label class="backup-memo-choice">
                         <input id="backup-include-memos" type="checkbox" checked onchange="app.updateBackupExportEstimates('all')">
                         完全バックアップに全部署の日別メモの下書きを含める
-                    </label>` : ''}
+                    </label><p id="backup-memo-warning" class="backup-memo-warning" role="status" hidden></p>` : ''}
                     <div class="backup-export-choices">
                         <button type="button" class="backup-export-choice recommended" onclick="app.exportOptimizedBackup('complete', '${scope}')">
                             <i class="fa-solid fa-box-archive"></i>
@@ -892,9 +894,15 @@
             const text = scope === 'dept'
                 ? store.exportCurrentDeptAsJSON({ optimizeImages: true, mode })
                 : store.exportAsJSON({ optimizeImages: true, mode });
+            const memoWarnings = [];
             const draftBytes = scope === 'all' && mode === 'complete'
                 ? (await this.estimateTipsDraftBytes?.() || 0) + new Blob([JSON.stringify(this.collectEditDraftBackup?.()) || '', JSON.stringify(this.collectStocktakeBackup?.()) || '',
-                    document.getElementById('backup-include-memos')?.checked === false ? '' : JSON.stringify(this.collectMemoDraftBackup?.()) || '']).size : 0;
+                    document.getElementById('backup-include-memos')?.checked === false ? '' : JSON.stringify(this.collectMemoDraftBackup?.(store,memoWarnings)) || '']).size : 0;
+            const warning = document.getElementById('backup-memo-warning');
+            if (mode === 'complete' && warning) {
+                warning.textContent = this.memoDraftBackupWarning?.(memoWarnings) || '';
+                warning.hidden = !warning.textContent;
+            }
             const element = document.getElementById(elementId);
             if (element) element.textContent = `予想 ${this.formatExportBytes(new Blob([text]).size + (mode === 'complete' ? mediaBytes + draftBytes : 0))}`;
         };
@@ -1076,7 +1084,9 @@
             const base = scope === 'dept' ? store.exportCurrentDeptAsJSON(options) : store.exportAsJSON(options);
             const omissions = store.lastExportWarnings?.join('、');
             if (full && omissions) throw new Error('一部の項目を読み取れないため完全バックアップを中止しました。' + omissions);
-            let data = full ? await this.buildCompleteBackupJson(base,{includeMemoDrafts}) : base;
+            const memoWarnings = [];
+            let data = full ? await this.buildCompleteBackupJson(base,{includeMemoDrafts,memoWarnings}) : base;
+            if (memoWarnings.length && !confirm(this.memoDraftBackupWarning(memoWarnings) + '\nこの内容でバックアップを続けますか？')) return;
             if (target) {
                 const result = await protection.saveBackupPair(this, target, data, { revision });
                 this._latestJsonTarget = result.target;

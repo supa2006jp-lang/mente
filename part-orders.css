@@ -1161,3 +1161,21 @@ button.calendar-delivery:focus-visible { outline: 2px solid var(--delivery-accen
 #part-orderers .po-actual-summary { display:flex; flex-wrap:wrap; gap:.4rem; align-items:center; justify-content:space-between; margin-block:.7rem; }
 #part-orderers .po-actual-line { margin-block:.45rem; font-size:.86rem; }
 #part-orderers .po-pick-month { padding:.4rem; font-size:.8rem; white-space:nowrap; color:#154c91; }
+
+/* Receipt reliability — shared by the supplier directory and order report. */
+.po-supplier-shortcuts { display:flex; gap:.55rem; flex-wrap:wrap; margin-block:.35rem .7rem; }
+#part-supplier-directory .po-supplier-shortcuts > button { width:auto; flex:1 1 10rem; margin:0; color:#104c66; border-color:#7ab4ca; background:#eaf8ff; white-space:normal; }
+.po-vendor-performance { margin-block:.8rem; background:#fff; border:1px solid #72b5ae; border-radius:.7rem; overflow:hidden; line-height:1.55; color:#15394a; }
+.po-vendor-performance[hidden] { display:none; }
+.po-vendor-performance summary { padding:.7rem .85rem; cursor:pointer; overflow-wrap:anywhere; }
+.po-vendor-performance > summary { color:#085750; background:#dff6f0; font-weight:800; }
+.po-vendor-performance small { display:block; font-size:.82rem; color:#385266; }
+.po-vendor-performance > small, .po-performance-list p { padding:.6rem .9rem; margin:0; }
+.po-performance-list { max-height:min(45vh,30rem); overflow:auto; }
+.po-performance-list details { border-top:1px solid #b7d6de; overflow-wrap:anywhere; }
+.po-performance-list summary:hover { background:#f0f8fb; }
+.po-performance-data { display:flex; flex-wrap:wrap; gap:.3rem .5rem; margin-top:.35rem; font-size:.85rem; font-variant-numeric:tabular-nums; }
+.po-performance-data span { background:#edf4fd; color:#174572; border-radius:.38rem; padding:.25rem .55rem; }
+.po-performance-data .po-performance-late { background:#ffebe2; color:#9a3312; font-weight:800; }
+.po-performance-list ol { margin:0; padding:.1rem 1rem .6rem 2rem; font-size:.88rem; }
+.po-performance-list li { border-top:1px dashed #bfd3de; padding-block:.45rem; }

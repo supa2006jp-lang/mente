@@ -574,33 +574,67 @@
         } };
     }
 
-    skillSearchRows(onlyKey) {
+    skillRatingTerms(query) {
+        // A mark may touch a person's name. Keep model numbers such as 10×20 intact.
+        return MaintenanceStore.normalizePartText(query).replace(/[◯〇]/g, '○')
+            .replace(/自動\s+○/g, '自動○').split(/\s+/).filter(Boolean)
+            .flatMap(term => {
+                const match = /^(自動○|経験あり|単独可能|未評価|[○△✕×])(.+)$|^(.+?)(自動○|経験あり|単独可能|未評価|[○△✕×])$/.exec(term);
+                if (!match || term === '自動○') return [term];
+                return match[1] ? [match[1], match[2]] : [match[3], match[4]];
+            });
+    }
+
+    skillSearchRows(onlyKey, query = '') {
         if (!this.getSkillMapData) return [];
         const { workers, allTaskMap, workerTasks, getEffectiveVal } = this.getSkillMapData({forSearch:true});
+        // Match a person's name and grade on the same assessment, before grouping for display.
+        const normalize = MaintenanceStore.normalizePartText;
+        const words = new Set(this.skillRatingTerms(query));
+        const auto = words.has('自動○') || words.has('経験あり');
+        const grade = words.has('未評価') ? '未評価' : auto ? '自動○ 経験あり'
+            : words.has('○') || words.has('単独可能') ? '○ 単独可能'
+            : words.has('△') ? '△' : words.has('✕') || words.has('×') ? '✕' : '';
+        const named = new Set(grade ? workers.filter(name => words.has(normalize(name))) : []);
         const rows = [];
         for (const [key,item] of Object.entries(allTaskMap)) {
             if ((onlyKey != null && onlyKey !== key) || store.isTaskArchived(key)) continue;
-            const groups = { '○ 単独可能':[], '△':[], '✕':[], '自動○ 経験あり':[] };
+            const makeGroups = () => ({ '○ 単独可能':[], '△':[], '✕':[], '自動○ 経験あり':[] });
+            const assessed = makeGroups();
+            const groups = grade ? makeGroups() : assessed;
+            if (grade === '未評価') groups['未評価'] = [];
+            let matchedNames = 0;
             for (const worker of workers) {
                 const val = getEffectiveVal(worker,key);
-                if (val === '○') groups['○ 単独可能'].push(worker);
-                else if (val === '△' || val === '✕') groups[val].push(worker);
-                else if (!val && workerTasks[worker]?.[key]?.count) groups['自動○ 経験あり'].push(worker);
+                const label = val === '○' ? '○ 単独可能' : val || (workerTasks[worker]?.[key]?.count ? '自動○ 経験あり' : '未評価');
+                if (Object.hasOwn(assessed, label)) assessed[label].push(worker);
+                if (!grade || (named.size && !named.has(worker))) continue;
+                if (grade === label || (grade === '未評価' && !val)) {
+                    groups[label].push(worker);
+                    if (named.has(worker)) matchedNames++;
+                }
             }
-            const ratings = Object.entries(groups).filter(([,names]) => names.length).map(([label,names]) => label + '　' + names.join('、'));
+            if (matchedNames !== named.size) continue;
+            const lines = (values, unrated = false) => Object.entries(values).filter(([,names]) => names.length)
+                .map(([label,names]) => (unrated && label === '自動○ 経験あり' ? '未評価・' : '') + label + '　' + names.join('、'));
+            const ratings = lines(groups, grade === '未評価');
+            if (grade && !ratings.length && (workers.length || grade !== '未評価')) continue;
+            if (!ratings.length) ratings.push('未評価');
             const line = item.lineNo ? this.getLineLabel(item.lineNo) : '';
             const model = item.model === '-' ? '' : item.model;
             const fields = { '作業名':item.label, '機械名':item.machine, '型式':model, 'ライン':line, '評価':ratings.join(' ／ ').replaceAll('✕','✕×') };
             const data = { id:key, resultKey:'skill:' + key, title:[item.machine,item.label].filter(Boolean).join(' ／ '),
-                sub:[line,model].filter(Boolean).join('　'), ratings:ratings.length ? ratings : ['未評価'] };
-            rows.push({fields,data});
+                sub:[line,model].filter(Boolean).join('　'), ratings };
+            // Read status and stale-row checks belong to the full skill, not just the matching people.
+            const revisionFields = { ...fields, '評価': lines(assessed).join(' ／ ').replaceAll('✕','✕×') };
+            rows.push({fields,data,revisionFields});
         }
         return rows;
     }
 
     openSearchSkill(hit, query, period) {
-        const row = this.skillSearchRows(hit.id)[0];
-        if (!row || revisionFor(row.fields) !== hit.revision) {
+        const row = this.skillSearchRows(hit.id,query)[0];
+        if (!row || revisionFor(row.revisionFields) !== hit.revision) {
             this.openShiftNotebookSearchResults(query,period);
             return this.showToast('評価や項目が変わったため検索結果を更新しました。','warning');
         }
@@ -640,7 +674,7 @@
         const normalize = MaintenanceStore.normalizePartText;
         const terms = normalize(query).split(/\s+/).filter(Boolean);
         if (!terms.length) return null;
-        const match = (type, fields, data) => {
+        const match = (type, fields, data, tokens = terms, revisionFields = fields) => {
             const entries = Object.entries(fields).filter(([, value]) => value != null && value !== '')
                 .map(([key, value]) => [key, value, normalize(value)]);
             const contains = ([key, , value], term) => value.includes(term)
@@ -648,26 +682,32 @@
                     : ['受取担当者', '担当者', '履歴番号'].includes(key) && (key + value).includes(term)))
                 || (key === 'システム発注番号' && ('システム発注番号' + value).includes(term))
                 || (['電話', '携帯', 'FAX'].includes(key) && /^\d{3,}$/.test(term) && value.replace(/\D/g, '').includes(term));
-            if (!terms.every(term => entries.some(entry => contains(entry, term)))) return;
-            const hits = entries.filter(entry => terms.some(term => contains(entry, term)));
+            if (!tokens.every(term => entries.some(entry => contains(entry, term)))) return;
+            const hits = entries.filter(entry => tokens.some(term => contains(entry, term)));
             const snippet = (hits.length ? hits : entries).map(([key, value]) => key + '：' + value).join(' / ');
             results.push({ type, typeLabel: extraKinds[type][0], departmentId, ...data,
                 revision: revisionFor(type === 'order' ? [
                     data.source.date, data.source.name, data.source.model, data.source.supplier, data.source.contact,
                     data.source.orderedBy, data.source.systemOrderNumber, data.source.quantity, data.source.unit,
                     data.source.received, data.source.cancelledOn, data.source.dueDate, data.source.memo,
-                    data.source.deliveryPlan?.map(line => [line.dueDate, line.quantity])
-                ] : fields),
+                    data.source.deliveryPlan?.map(line => [line.dueDate, line.quantity]), ...(data.receiptStamp ? [data.receiptStamp] : [])
+                ] : revisionFields),
                 snippet: this.getUnifiedSearchSnippet(snippet, query), matchLabels: hits.slice(0, 6).map(([key]) => key) });
         };
-        for (const {fields,data} of this.skillSearchRows()) match('skill', fields, data);
-        const byDelivery = orderBasis === 'delivery';
+        const skillTerms = this.skillRatingTerms(query);
+        for (const {fields,data,revisionFields} of this.skillSearchRows(null,query)) match('skill', fields, data, skillTerms, revisionFields);
+        const byDelivery = orderBasis === 'delivery', byReceipt = orderBasis === 'received';
+        const receiptIndex = (store.activeData.partOrders || []).some(o=>o?.received > 0) ? store.getPartReceiptIndex() : null;
+        const receiptToday = MaintenanceStore.toLocalDateString();
         for (const order of store.activeData.partOrders || []) {
             if (!order?.id) continue;
             // Count an order once. Only dated, outstanding portions belong in the arrival range.
             const arrivals = byDelivery ? MaintenanceStore.partDeliveryPlan(order)
                 .filter(row => row.dueDate && this.matchesNotebookSearchPeriod(row.dueDate, period, range)) : [];
-            if (byDelivery ? !arrivals.length : !this.matchesNotebookSearchPeriod(order.date, period, range)) continue;
+            const dated = receiptIndex && order.received > 0 ? MaintenanceStore.datedPartReceipts(order, receiptIndex, receiptToday) : [];
+            const receipts = byReceipt ? dated.filter(row => this.matchesNotebookSearchPeriod(row.day, period, range)) : [];
+            if (byReceipt ? !receipts.length : byDelivery ? !arrivals.length : !this.matchesNotebookSearchPeriod(order.date, period, range)) continue;
+            const receiptLabel = receipts.map(row => row.day + ' ' + row.quantity + (order.unit || '個')).join('、');
             const { label, remaining, overdue } = MaintenanceStore.partOrderStatus(order);
             const number = '#' + String(order.id).replace(/^po-/, '');
             const system = order.systemOrderNumber ? 'システム発注番号 ' + order.systemOrderNumber : '';
@@ -677,11 +717,13 @@
                 : [order.dueDate]).filter(Boolean).join(' ');
             match('order', {
                 'システム発注番号': order.systemOrderNumber, '注文番号': number + ' ' + order.id, '部品名': order.name, '型番': order.model,
-                '発注者': order.orderedBy, '仕入先': order.supplier, '連絡先': order.contact, '発注日': order.date, '入荷予定': dates, '状態': status
-            }, { id: order.id, source: order, resultKey: 'order:' + order.id, date: byDelivery ? arrivals[0].dueDate : order.date,
+                '発注者': order.orderedBy, '仕入先': order.supplier, '連絡先': order.contact, '発注日': order.date, '入荷予定': dates, '状態': status,
+                '実入荷日': receiptLabel
+            }, { id: order.id, source: order, resultKey: 'order:' + order.id, date: byReceipt ? receipts.at(-1).day : byDelivery ? arrivals[0].dueDate : order.date,
+                ...(dated.length && {receiptStamp:revisionFor(dated)}),
                 title: [system || number, order.name, order.model].filter(Boolean).join('　'),
-                sub: [byDelivery && '入荷予定 ' + arrivals.map(row => row.dueDate + ' ' + row.quantity + (order.unit || '個')).join('、'),
-                    byDelivery && '発注日 ' + order.date, system && number, status,
+                sub: [byReceipt && '実入荷 ' + receiptLabel, byDelivery && '入荷予定 ' + arrivals.map(row => row.dueDate + ' ' + row.quantity + (order.unit || '個')).join('、'),
+                    (byDelivery || byReceipt) && '発注日 ' + order.date, system && number, status,
                     remaining ? (byDelivery ? '未入荷合計 ' : '未入荷 ') + remaining + (order.unit || '') : '',
                     order.supplier, order.orderedBy && '発注者 ' + order.orderedBy].filter(Boolean).join(' / ') });
         }
@@ -735,6 +777,11 @@
         if (!records.includes(hit.source) || hit.id !== hit.source.id) {
             this.openShiftNotebookSearchResults(query, period);
             return this.showToast('対象が変わったため検索結果を更新しました。', 'warning');
+        }
+        if (hit.type === 'order' && hit.receiptStamp &&
+            hit.receiptStamp !== revisionFor(MaintenanceStore.datedPartReceipts(hit.source,store.getPartReceiptIndex()))) {
+            this.openShiftNotebookSearchResults(query,period);
+            return this.showToast('入荷記録が変わったため検索結果を更新しました。','warning');
         }
         this.markUnifiedSearchResultOpened(hit.resultKey);
         if (hit.type === 'supplier') {
@@ -1149,7 +1196,7 @@
         const basisSelect = document.getElementById('order-search-basis');
         const saved = this._restoreUnifiedSearchState;
         if (basisSelect && saved?.query === query && saved.period === period && saved.orderBasis) {
-            basisSelect.value = saved.orderBasis === 'delivery' ? 'delivery' : 'ordered';
+            basisSelect.value = ['delivery','received'].includes(saved.orderBasis) ? saved.orderBasis : 'ordered';
         }
         const basis = this.orderSearchBasis();
         if (saved?.query === query && saved.period === period && saved.guideBasis) this._guideSearchBasis = saved.guideBasis;
@@ -1300,15 +1347,16 @@
                                     ${label}${type === 'tips' ? this.escapeHtml(this.tipsScopeLabel()) : ''}<b>${typeCounts[type] || 0}</b>
                                 </label>
                             `).join('')}
-                            <small>発注は${basis === 'delivery' ? '期間内の入荷予定日（未入荷分のみ、予定日未定を除く）' : '発注日'}で絞り込みます。入出庫履歴は入出庫日が対象です。部品マスター・業者一覧・機械台帳・スキルマップは期間にかかわらず検索します。</small>
+                            <small>発注は${basis === 'received' ? '実入荷日（訂正後・日付ありのみ）' : basis === 'delivery' ? '期間内の入荷予定日（未入荷分のみ、予定日未定を除く）' : '発注日'}で絞り込みます。入出庫履歴は入出庫日が対象です。部品マスター・業者一覧・機械台帳・スキルマップは期間にかかわらず検索します。</small>
                         </div>
                     </details>
                     <label class="order-basis-picker">発注の期間
                         <select id="search-results-order-basis">
                             <option value="ordered">発注日</option>
                             <option value="delivery">入荷予定日</option>
+                            <option value="received">実入荷日</option>
                         </select>
-                        ${basis === 'delivery' ? '<small>未入荷・日付ありのみ</small>' : ''}
+                        ${basis === 'delivery' ? '<small>未入荷・日付ありのみ</small>' : basis === 'received' ? '<small>期間内の入荷分のみ</small>' : ''}
                     </label>
                     <label class="order-basis-picker guide-basis-picker">手順書の期間
                         <select id="search-results-guide-basis" title="単独で作成した手順書では作業日の代わりに登録日を使います">

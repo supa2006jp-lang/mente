@@ -44,8 +44,9 @@
     P.guideSearchBasis = function () { return guideBasis(this._guideSearchBasis); };
     const todoBasis = value => ['deadline', 'completed', 'either'].includes(value) ? value : 'priority';
     P.todoSearchBasis = function () { return todoBasis(this._todoSearchBasis); };
+    const orderDates = value => ['delivery', 'received'].includes(value) ? value : 'ordered';
     P.orderSearchBasis = function () {
-        return document.getElementById('order-search-basis')?.value === 'delivery' ? 'delivery' : 'ordered';
+        return orderDates(document.getElementById('order-search-basis')?.value);
     };
     const mediaIds = ['source', 'period', 'mark-filter', 'compression-filter', 'format-filter', 'circle-filter', 'tag-filter', 'sort', 'query'];
     const mediaControls = () => mediaIds.map(id => document.getElementById('photo-manager-' + id)).filter(Boolean);
@@ -123,7 +124,7 @@
             out.display = searchDisplay(preset.display, out.targets);
             out.guideBasis = guideBasis(preset.guideBasis);
             out.todoBasis = todoBasis(preset.todoBasis);
-            out.orderBasis = preset.orderBasis === 'delivery' ? 'delivery' : 'ordered';
+            out.orderBasis = orderDates(preset.orderBasis);
             out.period = typeof preset.period === 'string' && preset.period.length <= 32 ? preset.period : 'all';
             return out;
         }
@@ -444,7 +445,7 @@
                 period.value = preset.period || 'all';
                 this._guideSearchBasis = guideBasis(preset.guideBasis);
                 this._todoSearchBasis = todoBasis(preset.todoBasis);
-                document.getElementById('order-search-basis').value = preset.orderBasis === 'delivery' ? 'delivery' : 'ordered';
+                document.getElementById('order-search-basis').value = orderDates(preset.orderBasis);
                 const types = Array.isArray(preset.targets) && (preset.targets.length || preset.targetVersion >= 2)
                     ? readTargets(preset.targets, preset.targetVersion) : this.getSavedUnifiedSearchTargetTypes();
                 this.saveUnifiedSearchTargetTypes(types);
@@ -557,6 +558,7 @@
         }
         if (all) {
             if (this.orderSearchBasis() === 'delivery') conditions.push('発注：入荷予定日');
+        if (this.orderSearchBasis() === 'received') conditions.push('発注：実入荷日');
             if (this.todoSearchBasis() !== 'priority') conditions.push('ToDo：' + { deadline: '期限日', completed: '完了日', either: '期限日か完了日' }[this.todoSearchBasis()]);
             if (this.guideSearchBasis() !== 'either') conditions.push(this.guideSearchBasis() === 'updated' ? '手順書：更新日' : '手順書：作業日');
             const targets = this.getSavedUnifiedSearchTargetTypes?.();
