@@ -96,7 +96,14 @@ export async function organicDetails({page,assert,q,key,ready,preset,save,show,l
  const body=await sculpt('target').inputValue();
  assert(body&&body!==other.id);
  await page.locator('#forma-sculpt [data-view=top]').click();
- await sculpt('radius').fill('6');await sculpt('strength').fill('0.25');
+ const radius=sculpt('radius');
+ assert(await radius.evaluate(e=>e.validity.valid),'automatically chosen radius');
+ for(const n of ['0.1','8','5.37','6']){
+  await radius.fill(n);
+  assert(await radius.evaluate(e=>e.validity.valid),'valid radius '+n);
+ }
+ await sculpt('strength').fill('0.25');
+ assert.equal(await page.locator('#forma-sculpt').getByText(/入力の刻み幅/).count(),0);
  await page.screenshot({path:'tmp/organic-brush.png'});
  const canvas=await page.locator('#forma-sculpt canvas').boundingBox();
  for(const offset of [0,.11,.18,-.1,-.2,.25]){
@@ -110,7 +117,7 @@ export async function organicDetails({page,assert,q,key,ready,preset,save,show,l
  const project=await save(),[,shape,brush]=project.features;
  assert.deepEqual(project.features.map(f=>f.spec?.type??f.id),[other.id,'organic','sculpt']);
  assert.equal(brush.spec.target,shape.id);assert.equal(brush.spec.target,body);
- assert(brush.spec.strokes.length>0);assert(brush.outputs[0].brep);
+ assert(brush.spec.strokes.length>0);assert.equal(brush.spec.strokes[0].radius,6);assert(brush.outputs[0].brep);
  assert.notDeepEqual(brush.outputs[0].brep,shape.outputs[0].brep);
  assert.equal(shape.spec.branches[1].anchor.kind,'branch0');
  assert.equal(shape.spec.branches[1].points.at(-1)[3],7.5);
