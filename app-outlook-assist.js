@@ -6063,7 +6063,16 @@ var installOutlookAssistInlineBulkPanelSafe = function () {
         const textField = panel.querySelector('#outlook-inline-bulk-text');
         const preview = panel.querySelector('#outlook-inline-bulk-preview-list');
         preview.setAttribute('role', 'status');
-    const pending = outlookApp.outlookEditorTools().bulk;
+    const tools = outlookApp.outlookEditorTools();
+    const register = panel.querySelector('#outlook-inline-bulk-register');
+    panel.outlookBulkOwner = tools;
+    // The editor can be rebuilt, or another employee selected, while a save is in flight.
+    const activePanel = () => {
+        const live = document.getElementById('outlook-inline-bulk-name-email-panel');
+        return live?.outlookBulkOwner === tools ? live : null;
+    };
+    register.disabled = !!tools.bulkSaving;
+    const pending = tools.bulk;
     if (pending) {
         groupField.value = pending.group;
         textField.value = pending.text;
@@ -6072,6 +6081,7 @@ var installOutlookAssistInlineBulkPanelSafe = function () {
         textField.scrollTop = pending.scroll;
     }
     const resetPreview = () => {
+        if (tools.bulkSaving) tools.bulkSaving.edited = true;
         delete panel.dataset.preview;
         preview.textContent = '「プレビュー」で登録内容を確認できます。';
     };
@@ -6080,7 +6090,7 @@ var installOutlookAssistInlineBulkPanelSafe = function () {
     panel.querySelector('#outlook-inline-bulk-clear').onclick = () => {
         if ((groupField.value || textField.value) && !confirm('一括登録の入力を消しますか？ 登録済みの連絡先は残ります。')) return;
         groupField.value = textField.value = '';
-        delete outlookApp.outlookEditorTools().bulk;
+        delete tools.bulk;
         resetPreview();
         groupField.focus();
     };
@@ -6133,7 +6143,8 @@ var installOutlookAssistInlineBulkPanelSafe = function () {
         openOutlookAssistBulkTextExpandSafe(panel.querySelector('#outlook-inline-bulk-text'));
     });
     panel.querySelector('#outlook-inline-bulk-preview').addEventListener('click', renderPreview);
-        panel.querySelector('#outlook-inline-bulk-register').addEventListener('click', async function () {
+    register.addEventListener('click', async function () {
+        if (tools.bulkSaving || activePanel() !== panel) return;
         const { state, group, entries, counts, tally, mismatches } = renderPreview();
             if (!group || group === TXT.noGroup || /[,，、;；\r\n]/.test(group)) {
                 preview.textContent = 'グループ名を1つ入力してください。';
@@ -6149,7 +6160,9 @@ var installOutlookAssistInlineBulkPanelSafe = function () {
         if (mismatches.length && !confirm('氏名とメールアドレスが宛先帳と一致しません（' + mismatches.length +
             '件）。\n\n' + mismatches.slice(0, 5).join('\n\n') + '\n\n「' + group + '」にアドレスを基準に追加しますか？')) return;
         const snapshot = JSON.stringify(state.recipientContacts);
-            panel.inert = true;
+        const request = { group: groupField.value, text: textField.value, edited: false };
+        tools.bulkSaving = request;
+        panel.inert = true;
             try {
                 await store.runAtomicSaveBatch(() => {
                     if (state !== outlookApp.getOutlookAssistState() || snapshot !== JSON.stringify(state.recipientContacts)) {
@@ -6173,27 +6186,38 @@ var installOutlookAssistInlineBulkPanelSafe = function () {
                     state.recipientGroupUpdatedAt[group] = now;
                 });
             } catch {
-                preview.textContent = '保存できませんでした。連絡先と入力内容を確認してください。';
+                const failure = '保存できませんでした。連絡先と入力内容を確認してください。';
+                const live = activePanel();
+                if (live && !request.edited) live.querySelector('#outlook-inline-bulk-preview-list').textContent = failure;
+                else outlookApp.showToast(failure, 'error');
                 return;
             } finally {
+                delete tools.bulkSaving;
                 panel.inert = false;
+                const live = activePanel();
+                if (live) live.querySelector('#outlook-inline-bulk-register').disabled = false;
             }
-            const message = `「${group}」に ${changes.length}件追加しました。${counts}`;
-            outlookApp.showToast(message, 'success');
-            if (!panel.isConnected || state !== outlookApp.getOutlookAssistState()) return;
-            const skipped = entries.filter(e => e.status === 'full').map(e => e.email);
-        // Do not recapture successfully registered addresses when the composer rebuilds.
-        textField.value = '';
-        delete panel.dataset.preview;
-            outlookApp.renderOutlookAssist();
-            const next = installOutlookAssistInlineBulkPanelSafe();
-            if (!next) return;
-            next.hidden = false;
-            next.querySelector('#outlook-inline-bulk-group').value = group;
-            next.querySelector('#outlook-inline-bulk-text').value = '';
-            next.querySelector('#outlook-inline-bulk-preview-list').textContent = message +
-                (skipped.length ? '　上限のため未追加　' + skipped.join('、') : '');
-        });
+        // Clear only the submitted draft, including an inactive employee's in-memory copy.
+        if (request.edited) return;
+        if (tools.bulk?.group === request.group && tools.bulk.text === request.text) {
+            Object.assign(tools.bulk, { text: '', preview: false, start: 0, end: 0, scroll: 0 });
+        }
+        const live = activePanel();
+        if (!live || state !== outlookApp.getOutlookAssistState()) return;
+        const liveText = live.querySelector('#outlook-inline-bulk-text');
+        if (liveText.value !== request.text || live.querySelector('#outlook-inline-bulk-group').value !== request.group) return;
+        liveText.value = '';
+        delete live.dataset.preview;
+        const message = `「${group}」に ${changes.length}件追加しました。${counts}`;
+        const skipped = entries.filter(e => e.status === 'full').map(e => e.email);
+        outlookApp.showToast(message, 'success');
+        outlookApp.renderOutlookAssist();
+        const next = activePanel();
+        if (!next) return;
+        next.querySelector('#outlook-inline-bulk-group').value = group;
+        next.querySelector('#outlook-inline-bulk-preview-list').textContent = message +
+            (skipped.length ? '　上限のため未追加　' + skipped.join('、') : '');
+    });
     return panel;
 };
 

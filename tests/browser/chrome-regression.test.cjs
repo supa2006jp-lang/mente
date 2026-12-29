@@ -48996,7 +48996,14 @@ test('Outlook 195: pending bulk names and group survive the address book and wor
         const other=inspect();edit('group','別案');edit('text','秘密 <other@example.test>');
         app.selectOutlookAssistWorker('試験甲');await tick();open();
         const own=inspect(),privateState=!JSON.stringify(app.getOutlookAssistState()).includes('saved@example.test');
-        $('register').click();await store.waitForSaveQueueIdle();await tick();
+        const panel=$('name-email-panel');
+        $('register').click();
+        if(panel.inert)await new Promise(resolve=>{
+            const observer=new MutationObserver(()=>{
+                if(!panel.inert){observer.disconnect();resolve()}
+            });
+            observer.observe(panel,{attributes:true,attributeFilter:['inert']});
+        });
         const registered=app.getOutlookAssistState().recipientContacts.map(c=>c.email);
         app.renderOutlookAssist();await tick();open();
         return {back,other,own,privateState,registered,after:$('text').value};
@@ -49133,4 +49140,62 @@ test('Outlook 195: BCC visibility checks include verified previous addresses, ne
         return cases;
     });
     assert.match(result[0],/new@example.test/);assert.match(result[1],/new@example.test/);assert.equal(result[2],'');
+});
+test('Outlook 196: completing a bulk save clears only the submitted input across redraws and employee changes', async t => {
+    const {run}=await openOutlookDraftFixture(t);
+    const result=await run(async()=>{
+        const field=id=>document.getElementById('outlook-inline-bulk-'+id);
+        const open=()=>{if(!field('text')||field('name-email-panel').hidden)app.bulkRegisterOutlookAssistNameEmailGroup()};
+        const type=(key,value)=>{field(key).value=value;field(key).dispatchEvent(new Event('input',{bubbles:true}))};
+        const fill=(group,text)=>{open();type('group',group);type('text',text)};
+        const inspect=()=>[field('group').value,field('text').value];
+        const batch=store.runAtomicSaveBatch;
+        const submit=async(n,during,fail=false)=>{
+            fill('登録班','氏名'+n+' <person'+n+'@example.test>');
+            let resume,started;
+            const gate=new Promise(resolve=>resume=resolve);
+            const ready=new Promise(resolve=>started=resolve);
+            store.runAtomicSaveBatch=async function(mutate){
+                started();
+                await gate;
+                if(fail)throw Error('save rejected');
+                return batch.call(store,mutate);
+            };
+            const original=field('name-email-panel');
+            const finished=new Promise(resolve=>{
+                const observer=new MutationObserver(()=>{
+                    if(!original.inert){observer.disconnect();resolve()}
+                });
+                observer.observe(original,{attributes:true,attributeFilter:['inert']});
+            });
+            try{
+                field('register').click();
+                if(!original.inert)throw Error('Registration not started');
+                await ready;
+                during();
+                resume();
+                await finished;
+            }finally{store.runAtomicSaveBatch=batch;resume()}
+        };
+        await submit(1,()=>app.renderOutlookAssist());
+        const redrawn=inspect();
+        await submit(2,()=>{app.selectOutlookAssistWorker('試験乙');fill('別班','別人 <other@example.test>')});
+        const other=inspect();
+        app.selectOutlookAssistWorker('試験甲');open();
+        const back=inspect();
+        await submit(3,()=>{app.renderOutlookAssist();fill('次の班','次の人 <next@example.test>')});
+        app.renderOutlookAssist();open();
+        const later=inspect();
+        await submit(4,()=>app.renderOutlookAssist(),true);
+        const failed=inspect(),error=field('preview-list').textContent;
+        const retry=!field('register').disabled;
+        return {redrawn,other,back,later,failed,error,retry,emails:app.getOutlookAssistState().recipientContacts.map(c=>c.email)};
+    });
+    assert.deepEqual(result.redrawn,['登録班','']);
+    assert.deepEqual(result.back,['登録班','']);
+    assert.deepEqual(result.other,['別班','別人 <other@example.test>']);
+    assert.deepEqual(result.later,['次の班','次の人 <next@example.test>']);
+    assert.deepEqual(result.failed,['登録班','氏名4 <person4@example.test>']);
+    assert.match(result.error,/保存できません/);assert.equal(result.retry,true);
+    assert.deepEqual(result.emails,[1,2,3].map(n=>'person'+n+'@example.test'));
 });
