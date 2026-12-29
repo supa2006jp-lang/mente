@@ -4434,3 +4434,115 @@ button.rate-open, #cost-labor-rate-box button.rate-open {
     #view-outlookAssist .outlook-assist-worker { min-width: 0; flex: 0 0 min(13.5rem,80%); }
     #outlook-assist-main .outlook-personal-io-options { margin: 0; padding-inline: .6rem; }
 }
+/* Outlook recipient review, shared entries and personal pages */
+#outlook-assist-main .outlook-recipient-chip {
+    max-width: min(24rem, 100%); border-radius: .8rem; padding: .32rem .5rem;
+}
+#outlook-assist-main .outlook-recipient-chip b {
+    white-space: normal; overflow-wrap: anywhere; line-height: 1.4; overflow: visible; font-size: .79rem;
+}
+.outlook-recipient-set-item small { display: inline-block; margin-right: .4rem; color: #4c5f76; }
+#outlook-order-warning:not([hidden]), .outlook-review-alert, .outlook-import-error:not(:empty) {
+    border: 1px solid #edb26b; border-left: .32rem solid #b54d10; border-radius: .5rem;
+    padding: .65rem .8rem; margin-bottom: .6rem; color: #803009; background: #fff2df;
+    font-size: .91rem; line-height: 1.55; overflow-wrap: anywhere;
+}
+#outlook-order-warning ul { margin: .2rem 0 0 1.2rem; max-height: 10rem; overflow: auto; }
+dialog.outlook-review[open], dialog#outlook-draft-browser[open] {
+    box-sizing: border-box; position: fixed; inset: 0; margin: auto;
+    width: min(40rem, 94vw); max-width: 94vw; height: fit-content; max-height: 90dvh;
+    display: flex; flex-direction: column; padding: 0; overflow: auto; overscroll-behavior: contain;
+    background: #fff; color: #183352; border: 1px solid #8aacca; border-radius: 1rem;
+    box-shadow: 0 16px 50px #14294340; line-height: 1.5; font-size: .95rem; text-align: left; overflow-wrap: anywhere;
+}
+dialog.outlook-review::backdrop, dialog#outlook-draft-browser::backdrop { background: rgb(10 30 57 / 54%); }
+.outlook-review header, #outlook-draft-browser header {
+    padding: .8rem 1.15rem; color: #fff; background: #173f68; flex: none;
+}
+.outlook-review header small { font-weight: 600; color: #d4e8ff; }
+.outlook-review h3, #outlook-draft-browser h3 { margin: 0; color: inherit; font-size: 1.08rem; line-height: 1.45; }
+.outlook-review h4, .outlook-shared-choices h4 { margin: 0; font-size: .95rem; color: #113b69; }
+.outlook-review-content, .outlook-page-results {
+    padding: .95rem 1.1rem; overflow-y: auto; min-height: min(7rem,28dvh); min-width: 0;
+}
+.outlook-review-content p { margin: .5rem 0; font-size: .86rem; }
+.outlook-review-fields { display: grid; gap: .5rem; margin: .6rem 0 .85rem; }
+.outlook-review-fields section {
+    border: 1px solid #bfd2e6; border-radius: .65rem; overflow: hidden; background: white;
+}
+.outlook-review-fields h4 { background: #edf5ff; display: flex; justify-content: space-between; align-items: center; padding: .3rem .7rem; }
+.outlook-review-fields ul { list-style: none; margin: 0; padding: 0; }
+.outlook-review-fields li { color: #425c76; padding: .3rem .7rem; font-size: .88rem; }
+.outlook-review-fields li + li { border-top: 1px solid #e0e9f3; }
+.outlook-review-fields li b { display: inline-block; min-width: 3rem; font-size: .8rem; }
+.outlook-review-fields .is-added { color: #005747; background: #d9f6ea; }
+.outlook-review-fields .is-removed { color: #982717; background: #fff0ed; }
+.outlook-review .outlook-template-apply-preview { margin: 0; background: #f3f7fb; min-width: 0; grid-template-columns: minmax(0,1fr); }
+.outlook-review .outlook-template-apply-preview pre, .outlook-shared-choices pre {
+    font: inherit; font-size: .86rem; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere;
+    max-height: 11rem; overflow-y: auto; color: #183352; margin: 0;
+}
+.outlook-review footer {
+    flex: none; display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .45rem;
+    padding: .75rem 1rem; border-top: 1px solid #bbccdf; background: #f2f6fb;
+}
+.outlook-review footer button, #outlook-draft-browser header button, #outlook-draft-browser .outlook-page-search button {
+    min-width: 0; width: auto; font-size: .86rem; padding: .55rem .84rem; line-height: 1.45; min-height: 2.25rem; white-space: normal;
+}
+.outlook-review :focus-visible, #outlook-draft-browser :focus-visible { outline: 3px solid #2581dd; outline-offset: 2px; }
+.outlook-shared-choices section {
+    margin: .5rem 0; padding: .65rem .8rem; display: grid; gap: .55rem; align-items: center;
+    grid-template-columns: minmax(0,1fr) auto; border: 1px solid #adc9e8; border-radius: .65rem;
+    background: #edf5ff; color: #13385b; font-size: .9rem;
+}
+.outlook-shared-choices details, .outlook-shared-choices label { grid-column: 1/-1; }
+.outlook-shared-choices summary { cursor: pointer; color: #114f9d; font-weight: bold; }
+.outlook-shared-choices details b { display: block; margin-top: .45rem; }
+.outlook-shared-choices details pre { background: #fff; padding: .3rem .5rem; border: 1px solid #d0e1ef; }
+.outlook-shared-choices label[hidden], .outlook-import-error:empty, #outlook-draft-browser [hidden] { display: none; }
+.outlook-shared-choices label:not([hidden]) { display: grid; }
+.outlook-shared-choices select, .outlook-shared-choices label input[type=text], .outlook-page-search input, .outlook-page-search select {
+    box-sizing: border-box; min-width: 0; width: 100%; max-width: 100%; padding: .48rem .55rem; height: auto;
+    color: #13385b; background: #fff; border: 1px solid #90aac6; font: inherit; border-radius: .48rem;
+}
+.outlook-draft-page-count i { font-size: .74rem; margin: 0 .2rem; }
+dialog#outlook-draft-browser[open] { width: min(51rem,94vw); }
+#outlook-draft-browser header { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
+#outlook-draft-browser header h3 { margin-right: auto; }
+#outlook-draft-browser .outlook-page-search {
+    display: grid; grid-template-columns: minmax(0,1fr) auto auto auto; align-items: center;
+    gap: .5rem; padding: .7rem 1rem; background: #e7f0fb; border-bottom: 1px solid #b4cae3;
+}
+#outlook-draft-browser output { font-size: .82rem; color: #245585; font-weight: bold; }
+#outlook-draft-browser .outlook-draft-page-list-main { white-space: normal; text-align: left; }
+#outlook-draft-browser .outlook-page-color-presets { border: 0; background: transparent; padding: 0; gap: .22rem; }
+#outlook-draft-browser .outlook-page-color-presets button { width: 1.4rem; min-width: 1.4rem; height: 1.4rem; min-height: 1.4rem; padding: 0; }
+#outlook-draft-browser .outlook-draft-page-list-actions { min-width: 0; display: flex; gap: .35rem; flex-wrap: wrap; }
+#outlook-draft-browser .outlook-draft-page-list-row.active { border-left: 4px solid #195bb0; }
+#outlook-draft-browser .outlook-draft-page-list-row { border-bottom: 1px solid #c1d3e6; }
+.outlook-no-result { text-align: center; color: #425c76; margin: 1.25rem auto; }
+.outlook-page-undo {
+    display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; padding: .48rem .75rem;
+    border: 1px solid #9ac9c2; background: #e4f6f3; color: #07564a; font-weight: 700; font-size: .88rem;
+}
+.outlook-page-undo span { flex: 1 1 10rem; overflow-wrap: anywhere; }
+.outlook-page-undo button { color: #124c84; background: #fff; padding: .32rem .55rem; border: 1px solid #9cc0db; border-radius: .45rem; font: inherit; cursor: pointer; }
+@media(max-width: 880px) {
+    #outlook-draft-browser .outlook-draft-page-list-row { grid-template-columns: minmax(0,1fr); }
+    #outlook-draft-browser .outlook-draft-page-list-actions { justify-content: flex-start; }
+}
+@media(max-width: 580px) {
+    #outlook-draft-browser .outlook-page-search { grid-template-columns: minmax(0,1fr) auto auto; }
+    #outlook-draft-browser .outlook-page-search input { grid-column: 1/-1; }
+    #outlook-draft-browser header, #outlook-draft-browser .outlook-page-search, .outlook-page-results,
+    .outlook-review header, .outlook-review-content, .outlook-review footer { padding: .65rem .76rem; }
+    .outlook-review footer button { flex: 1 1 auto; padding: .5rem; }
+    .outlook-review footer button[value=new] { flex-basis: 100%; }
+    .outlook-shared-choices section { grid-template-columns: minmax(0,1fr); }
+    .outlook-import-actions { position: static; }
+}
+@media(max-height: 480px) {
+    #outlook-draft-browser[open], dialog.outlook-review[open] { max-height: 96dvh; display: block; }
+    #outlook-draft-browser .outlook-page-results, .outlook-review-content { max-height: none; overflow: visible; }
+    .outlook-import-actions { position: static; }
+}

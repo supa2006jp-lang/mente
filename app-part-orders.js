@@ -1662,9 +1662,80 @@
                 return { order, dueDate, quantity };
             })
             : pending.flatMap(order => MaintenanceStore.partDeliveryPlan(order).map(item => ({ ...item, order })));
-        return { company: groups[0].label, contacts, suggested: changed ? null : suggested, pending, deliveries };
+        return { company: groups[0].label, contacts, suggested: changed ? null : suggested, pending, deliveries, filtered: !!rows };
     }
 
+    // Keep a reference to the original order and only the installments included in this draft.
+    function partMailReference(source, contact) {
+        return {
+            departmentId: store.data.currentDepartmentId,
+            company: source.company,
+            contact: contact ? { id: contact.id, person: contact.contact || '', email: contact.email || '' } : null,
+            filtered: !!source.filtered,
+            orders: (source.pending || []).map(order => ({
+                id: order.id, description: partLabel(order), unit: order.unit, date: order.date,
+                number: order.systemOrderNumber || '', supplier: order.supplier || '',
+                contactId: order.supplierContactId || '',
+                deliveries: source.deliveries.filter(d => d.order.id === order.id)
+                    .map(d => ({ dueDate: d.dueDate || '', quantity: d.quantity }))
+            }))
+        };
+    }
+
+    P.outlookPartMailWarnings = function (draft) {
+        const ref = draft.partMail;
+        if (!ref) {
+            // Earlier versions saved only the visible text. Never guess an order from a 4-digit number.
+            return /^【納期確認】/.test(draft.subject) && draft.body.includes('下記の未入荷分について')
+                ? ['以前の下書きで注文と照合できません。最新の入荷状況と連絡先を確認してください。'] : [];
+        }
+        if (ref.departmentId !== store.data.currentDepartmentId || !Array.isArray(ref.orders)) {
+            return ['作成元の部署や注文を確認できません。'];
+        }
+        const problems = [];
+        const data = store.activeData;
+        if (ref.contact) {
+            const matches = (data.partSuppliers || []).filter(c => c.id === ref.contact.id);
+            const current = matches[0];
+            if (matches.length !== 1 || !this.getPartSupplierIndex().valid(current)) {
+                problems.push('作成時の担当者を業者一覧で特定できません。');
+            } else {
+                if (current.name !== ref.company && this.getPartSupplierIndex().resolve(current.name) !==
+                    this.getPartSupplierIndex().resolve(ref.company)) problems.push('仕入先が変わりました。現在は ' + current.name);
+                if ((current.contact || '') !== ref.contact.person) problems.push('現在の担当者　' + (current.contact || '未登録'));
+                if ((current.email || '').trim().toLowerCase() !== String(ref.contact.email || '').trim().toLowerCase()) {
+                    problems.push('メールアドレスが変わりました。現在は ' + (current.email || '未登録'));
+                }
+            }
+        }
+        if (!ref.orders.length) return problems;
+        const target = orderActionTarget();
+        const orders = new Map((data.partOrders || []).map(order => [order.id, order]));
+        for (const saved of ref.orders) {
+            const order = orders.get(saved?.id);
+            const label = String(saved?.description || '注文') + (saved?.number ? '（' + saved.number + '）' : '') + '　';
+            if (!order || !target(order) || !Array.isArray(saved?.deliveries) || !saved.deliveries.length) {
+                problems.push(label + '元の注文を特定できません。');
+                continue;
+            }
+            const plan = MaintenanceStore.partDeliveryPlan(order);
+            if (!plan.length) {
+                problems.push(label + '未入荷分はありません（入荷済み・取消済みなど）。');
+                continue;
+            }
+            if (saved.description !== partLabel(order) || saved.unit !== order.unit || saved.date !== order.date ||
+                saved.number !== (order.systemOrderNumber || '') || saved.supplier !== (order.supplier || '') ||
+                saved.contactId !== (order.supplierContactId || '')) {
+                problems.push(label + '発注内容または仕入先が変更されています。');
+            }
+            if ((!ref.filtered && saved.deliveries.length !== plan.length) ||
+                saved.deliveries.some(d => !plan.some(item => (item.dueDate || '') === d?.dueDate && item.quantity === d.quantity))) {
+                problems.push(label + '予定日・残数が変わりました。現在の未入荷分　' +
+                    plan.map(item => displayDate(item.dueDate) + ' ' + amount(item.quantity, order.unit)).join('、'));
+            }
+        }
+        return problems;
+    };
     function partMailMessage(source, contact, worker, quantity, dueDate) {
         const quote = !!source.part;
         const name = quote ? partLabel(source.part) : partLabel(source.pending[0]);
@@ -1686,7 +1757,7 @@
             '', ...lines, '', 'お手数をおかけしますが、よろしくお願いいたします。'
         ];
         if (worker) body.push('', worker);
-        return { to: String(contact?.email || '').trim(), subject, body: body.join('\n') };
+        return { to: String(contact?.email || '').trim(), subject, body: body.join('\n'), partMail: partMailReference(source, contact) };
     }
 
     P.openPartOutlookDraft = async function (request) {

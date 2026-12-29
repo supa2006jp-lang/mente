@@ -4373,7 +4373,8 @@ class MaintenanceStore {
         if ([...(d.deletedWorkers || []), ...(d.archivedWorkers || [])].some(n => exact(n, from)))
             throw Error('変更元は除外または削除された作業者です。作業者の設定を確認してください。');
         const maps = [d.shiftNotebookMemberTypes, d.skillEvaluations, d.outlookAssist?.draftsByWorker,
-            d.outlookAssist?.draftPagesByWorker, d.outlookAssist?.draftPageIndexByWorker].filter(Boolean);
+            d.outlookAssist?.draftPagesByWorker, d.outlookAssist?.draftPageIndexByWorker,
+            d.outlookAssist?.insertHistoryByWorker].filter(Boolean);
         if (maps.some(m => Object.keys(m).some(k => exact(k, to))) || (d.deletedWorkers || []).includes(to)
             || (d.archivedWorkers || []).includes(to)) duplicate();
         const edits = [], changes = [], counts = new Map();
@@ -4411,7 +4412,8 @@ class MaintenanceStore {
         for (const [label, map] of [['社員区分',d.shiftNotebookMemberTypes], ['スキル評価',d.skillEvaluations],
             ['入力補助の下書き',d.outlookAssist?.draftsByWorker],
             ['入力補助のページ',d.outlookAssist?.draftPagesByWorker],
-            ['入力補助の表示位置',d.outlookAssist?.draftPageIndexByWorker]]) {
+            ['入力補助の表示位置',d.outlookAssist?.draftPageIndexByWorker],
+            ['入力補助の差し込み履歴',d.outlookAssist?.insertHistoryByWorker]]) {
             if (map && Object.hasOwn(map,from)) add(label,map[from],()=>{map[to]=map[from];delete map[from];});
         }
         const flags = d.outlookAssist?.copyStatus || {};
