@@ -3484,13 +3484,18 @@
 
     // Reports and their drill-downs share one cut-off. The normal history
     // screen still exposes undated and future entries so they can be fixed.
-    actualHistoryRecords(history, issues, today = this.getLocalDateString()) {
+    actualHistoryRecords(history, details, today = this.getLocalDateString()) {
         const actual = [];
         for (const record of history) {
-            if (record.isManualGuide) continue;
+            if (record.isManualGuide) {
+                // Only the work-time evidence panel needs the excluded guide count.
+                // Keep its period and line filters without counting guides as work.
+                if (details?.includeGuideEvidence) actual.push(record);
+                continue;
+            }
             const { group, day } = this.historyDayForTotals(record.date, today);
             if (group !== 'actual') {
-                issues?.[group]?.push(record);
+                details?.[group]?.push(record);
                 continue;
             }
             actual.push(day === record.date ? record : { ...record, date:day });
@@ -3498,14 +3503,14 @@
         return actual;
     }
 
-    filterHistoryByPeriod(history, period, view = this.currentView || 'history', issues) {
+    filterHistoryByPeriod(history, period, view = this.currentView || 'history', details) {
         const source = view === 'history' ? this._historyPreview?.source : view;
         // The part cards count excluded quantities separately for new and used stock.
         // Keep their period controls shared with machine costs, including custom ranges.
         if (view === 'partUsage') view = 'analysis';
         const report = ['worktime', 'ranking', 'dashboard', 'analysis'].includes(source);
         const cutoff = report ? this.getLocalDateString() : '';
-        if (report) history = this.actualHistoryRecords(history, issues, cutoff);
+        if (report) history = this.actualHistoryRecords(history, details, cutoff);
         if (view === 'worktime') period = this.validWorkTimePeriod?.(period) || period;
         if (!period || period === 'all') return history;
 

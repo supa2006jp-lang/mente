@@ -82,7 +82,9 @@
         note.id = parent.closest('#part-order-batch') ? 'po-batch-system-hint' : 'po-system-hint';
         const warning = element(group, 'small', '', 'po-number-check');
         warning.id = note.id + '-check';
-        warning.setAttribute('role','status');
+        // The batch form's status is the selection total. Announce this field separately.
+        warning.setAttribute('aria-live','polite');
+        warning.setAttribute('aria-atomic','true');
         input.setAttribute('aria-describedby', note.id + ' ' + warning.id);
         function check(event) {
             if (event?.isComposing) return;

@@ -780,7 +780,7 @@
         const owners = this.getScheduledTaskOwners();
         const allRecords = store.getHistory({});
         const scopedRecords = this.filterWorkTimeDrillDown(allRecords, workTimeMachinesById, owners);
-        const periodRecords = this.filterHistoryByPeriod(scopedRecords, period, 'worktime');
+        const periodRecords = this.filterHistoryByPeriod(scopedRecords, period, 'worktime', { includeGuideEvidence:true });
         const evidenceHistory = this.filterWorkTimeRecordsByLine(periodRecords, lineVal, machines);
 
         const createWorkTimeStats = name => ({
