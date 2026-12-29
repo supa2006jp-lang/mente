@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {unzipSync} from 'three/addons/libs/fflate.module.js';
 
 export async function exerciseWorkshop({scenario,placedPair,load,desk,press,two,close,source,shot,retrieve,verifyOutput,confirmLoad,command}){
  const commandButton=(d,key)=>d.locator('.dd-tool-grid [data-tool="'+key+'"]');
@@ -181,6 +182,7 @@ export async function exerciseWorkshop({scenario,placedPair,load,desk,press,two,
   await shot(p,'divide');
   await press(d,'印刷配置');await d.getByLabel('表示プレート').selectOption('2');
   const output=await verifyOutput(p,d,4);assert.equal(output.plates.length,4);
+  assert(output.plates.every(plate=>plate.file.includes('-A1mini-')));
   await press(d,'分割して組立説明書を開く');await p.click('#forma-chat-preview [data-accept]');
   await d.getByText(/分割した部品の接合方向/).waitFor();
   assert.equal(await p.locator('#body-count').innerText(),'4');
@@ -222,6 +224,19 @@ export async function exerciseWorkshop({scenario,placedPair,load,desk,press,two,
   await press(d,'番号付きの枠を作る');
   await d.getByText('02',{exact:true}).waitFor();await shot(p,'runner');
   const out=await verifyOutput(p,d,1);assert.equal(out.members.length,2);
+  const format=d.getByRole('combobox',{name:'形式',exact:true});
+  assert.equal(await format.inputValue(),'bambuZip');
+  await format.selectOption('bambu');
+  const project=await retrieve(p,()=>d.locator('[data-trial-export]').click());
+  assert(project.file.endsWith('.3mf'));
+  const config=JSON.parse(new TextDecoder().decode(unzipSync(project.data)['Metadata/project_settings.config']));
+  assert.equal(config.printer_settings_id,'Bambu Lab A1 mini 0.6 nozzle');
+  assert.equal(config.layer_height,'0.24');
+  assert.deepEqual(config.filament_type,['PETG']);
+  await format.selectOption('3mf');
+  const generic=await retrieve(p,()=>d.locator('[data-trial-export]').click());
+  assert(generic.file.endsWith('.3mf'));
+  assert(!unzipSync(generic.data)['Metadata/project_settings.config']);
   await apply(p,d,'比較して設計に反映');
   assert.equal(await p.locator('#body-count').innerText(),'1');
   const {doc,data}=await fileFor(p);

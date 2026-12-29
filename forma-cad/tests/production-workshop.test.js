@@ -1,4 +1,7 @@
 import test from 'node:test';
+import {canExportA1Mini} from '../src/bambu-preview.js';
+import {defaultPrintProfile} from '../src/project-session.js';
+import presets from '../src/bambu-project-profiles.json' with {type:'json'};
 import assert from 'node:assert/strict';
 import * as T from 'three';
 import {footprint,balanceReport} from '../src/balance.js';
@@ -170,4 +173,19 @@ test('assembly guide joins pinned rows independently before mating the rows',()=
  assert.match(order[3].noteEn,/Plate 4.*P3.*from the back/);
  assert.equal(order[3].direction,'+X');
  assert.equal(suggestSplitSteps(order,{cells:[],seams,plates}),false);
+});
+
+test('workshop suggests A1 mini projects only within the supported printer, bed and stock layer ranges',()=>{
+ const profile=defaultPrintProfile();
+ assert.equal(canExportA1Mini(profile),true);
+ for(const [key,{project}] of Object.entries(presets.variants)){
+  const [material,nozzle]=key.split('-');
+  const value={...profile,material,nozzleDiameter:Number(nozzle),printer:'Bambu Lab A1 mini'};
+  const min=Number(project.min_layer_height[0]),max=Number(project.max_layer_height[0]);
+  for(const layerHeight of [min,max])assert.equal(canExportA1Mini({...value,layerHeight}),true);
+  for(const layerHeight of [min-.01,max+.01])assert.equal(canExportA1Mini({...value,layerHeight}),false);
+ }
+ for(const mismatch of [{printer:'A1'},{bed:[180,180,250]},{material:'TPU'},{nozzleDiameter:.2}])
+  assert.equal(canExportA1Mini({...profile,...mismatch}),false);
+ assert.equal(canExportA1Mini(null),false);
 });

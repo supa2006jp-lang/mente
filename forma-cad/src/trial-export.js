@@ -1,3 +1,4 @@
+import {canExportA1Mini} from './bambu-preview.js';
 import {savedCode,codedName} from './production-records.js';
 import {printPlacementMatrix} from './print-layout.js';
 import {button,select,field,row,el,stack} from './design-controls.js';
@@ -32,7 +33,9 @@ export async function makeTrialOutput(scope,session,data,format,signal){
  const check=()=>{if(!current())throw Error('出力を中止しました。条件を確認してください。');};
  if(!parts?.length)throw Error('出力する部品を選択してください。');
  const {packageZip}=await import('./design-package.js');
- const stl=format!=='3mf',color=format!=='stl';
+ const bambuA1Mini=format==='bambu'||format==='bambuZip';
+ const stl=format!=='3mf'&&format!=='bambu',color=format!=='stl';
+ if(bambuA1Mini&&!canExportA1Mini(profile))throw Error('A1 miniの印刷条件を確認するか、色付き3MFを選んでください。');
  const base=cleanName(api.name())+'-'+cleanName(data.title),entries=[],materials=[],files=[],plates=[];
  const plan=color?data.layout||printPlans(parts,profile.bed,data.sample?null:session.plan):null;
  for(const [i,p] of parts.entries()){
@@ -65,27 +68,37 @@ export async function makeTrialOutput(scope,session,data,format,signal){
    check();status('プレート '+(i+1)+' / '+plan.plates.length+' を作成中…');
    const arranged=placedParts(plate,materials,{positive:true});
    plateAudit(plate,arranged);
-   const {data:blob,colorCount}=await packColor3mfAsync(arranged,{asBlob:true,printProfile:profile,isCurrent:current,background:true});
+   const {data:blob,colorCount}=await packColor3mfAsync(arranged,{asBlob:true,bambuA1Mini,printProfile:profile,isCurrent:current,background:true});
    check();
-   const name=base+'-P'+String(i+1).padStart(2,'0')+'.3mf';
+   const name=base+(bambuA1Mini?'-A1mini':'')+'-P'+String(i+1).padStart(2,'0')+'.3mf';
    plates.push({file:name,colorCount,bed:plate.bed,parts:plate.placements.map(p=>p.id)});
    entries.push([name,blob]);
   }
  }
  const details={format:'forma-trial',version:1,units:'mm',title:data.title,profile,parts:files,plates,...data.meta};
- if(entries.length===1&&format!=='both'){
+ if(entries.length===1&&!(stl&&color)){
   const [name,content]=entries[0];check();
   api.download(content,color?name:base+'-'+name,color?'model/3mf':'model/stl');
  }else{
   entries.push([base+'-manifest.json',JSON.stringify(details,null,2)]);
-  const zip=await packageZip(entries,check);check();api.download(zip,base+'.zip','application/zip');
+  const zip=await packageZip(entries,check);check();api.download(zip,base+(bambuA1Mini?'-A1mini':'')+'.zip','application/zip');
  }
  status(parts.length+' 点'+(color?'・'+plates.length+' プレート':'')+' の出力が完了しました。');
  return details;
 }
 
-export function outputControls(scope,session,getData,title){
- const format=select([['both','個別STL ＋ 色付き3MF（ZIP）'],['stl','個別STL'],['3mf','色付き3MF']],'both');
+export function outputControls(scope,session,getData,title,{preferA1Mini=false}={}){
+ const choices=[['both','個別STL ＋ 色付き3MF（ZIP）'],['stl','個別STL'],['3mf','色付き3MF']];
+ const profile=preferA1Mini&&scope.api.profile();
+ if(canExportA1Mini(profile))choices.unshift(['bambuZip','A1 mini用3MF ＋ 個別STL（ZIP）'],['bambu','A1 mini用3MF']);
+ const format=select(choices,choices[0][0]),hint=el('small');
+ format.onchange=()=>{
+  const type=format.value;
+  hint.textContent='複数ファイルはZIPで保存します。'+(type==='stl'?'':type==='bambu'||type==='bambuZip'
+   ?'Bambu Studio用に '+profile.material+'・ノズル '+profile.nozzleDiameter+' mm・積層 '+profile.layerHeight+' mm の設定を含めます。'
+   :'色付き3MFはモデル用です。印刷条件はスライサーで確認してください。');
+ };
+ format.onchange();
  const box=stack();let active;
  const cancel=()=>{if(active){active.abort();session.cancel();}};
  const stop=button('出力を中止',cancel);stop.hidden=true;
@@ -96,7 +109,7 @@ export function outputControls(scope,session,getData,title){
   finally{active=null;stop.hidden=true;format.disabled=false;}
  }),'primary');
  save.dataset.trialExport='';
- box.append(row(field('形式',format),save,stop),el('small','複数ファイルはZIPで保存します。3MFはモデル用です。印刷条件はスライサーで確認してください。'));
+ box.append(row(field('形式',format),save,stop),hint);
  scope.onLeave(cancel);
  return {box,save,cancel};
 }

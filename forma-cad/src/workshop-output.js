@@ -20,7 +20,7 @@ export function previewPlates(scope,session,stage,job){
   summary.textContent=objects.map(o=>o.name).join(' ・ ');stage.show(objects,{bed:bed?plan.bed:undefined});
  }
  plate.onchange=()=>show(true);
- const output=outputControls(scope,session,()=>valid()&&{sample:true,parts,layout,title,meta,valid},title+'を出力');
+ const output=outputControls(scope,session,()=>valid()&&{sample:true,parts,layout,title,meta,valid},title+'を出力',{preferA1Mini:true});
  const apply=(text,thenOpen)=>{
   const b=button(text,()=>scope.run(b,()=>applyProduction(scope,session,title,operation,valid,{operation,data,bodyNames,thenOpen})),thenOpen?'':'primary');
   return b;

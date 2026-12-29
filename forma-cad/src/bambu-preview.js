@@ -4,6 +4,13 @@
 const widths={'PLA-0.4':[.42,.2,.2],'PETG-0.4':[.42,.2,.2],
  'PLA-0.6':[.62,.3,.24],'PETG-0.6':[.62,.3,.24]};
 const settings=profile=>profile&&widths[profile.material+'-'+profile.nozzleDiameter];
+// Keep unavailable project presets out of the suggested export formats.
+// The packer checks the full factory settings again before writing the 3MF.
+export function canExportA1Mini(profile){
+ if(!settings(profile)||!/^(Bambu Lab )?A1 mini$/i.test(profile.printer)||profile.bed?.length!==3||profile.bed.some(n=>n!==180))return false;
+ const [min,max]=profile.nozzleDiameter===.6?[.12,.42]:[.08,.28];
+ return profile.layerHeight>=min&&profile.layerHeight<=max;
+}
 export const bambuOuterLineWidth=profile=>settings(profile)?.[0]??.42;
 export function bambuLayerHeights(profile){
  const row=settings(profile);
