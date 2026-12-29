@@ -10,6 +10,8 @@ before(async()=>R.setOC(await init({wasmBinary:await readFile(new URL('../node_m
 
 
 import {organicProfile,organicPreset,profileValue} from '../src/organic-profile.js';
+import {symmetry,changeRow,insertAt,extend,erase,partner,addBlob,resized,strokePoints,hitSpan} from '../src/organic-edit.js';
+import {draftMesh} from '../src/organic-lattice.js';
 import {organicSurface,smoothUnion} from '../src/organic-field.js';
 import {probeSupports} from '../src/organic-probe.js';
 import {inspectSculptSurface} from '../src/sculpt-safety.js';
@@ -35,8 +37,8 @@ test('safe formula interpreter, full diameters, malformed numbers and variable-r
  assert.throws(()=>organicProfile(organicPreset('merge')));
 });
 
-test('all four examples are closed, repeatable single shells, including the U turn',()=>{
- for(const kind of ['tail','u','body','formula']){
+test('all eight examples are closed, repeatable single shells, including the U turn',()=>{
+ for(const kind of ['tail','u','body','formula','ear','limb','torso','grip']){
   const spec=organicPreset(kind);
   const first=organicSurface(spec);
   assert.equal(inspectSculptSurface(first).checked.shells.length,1);
@@ -96,4 +98,57 @@ test('round and square supports find the earliest contact, including tapered rod
  assert.equal(probeSupports(mesh,{...s,axis:'Y'})[0].miss,true);
  assert.equal(probeSupports(mesh,{...s,offset:80})[0].miss,true);
  assert.throws(()=>probeSupports(mesh,{...s,diameters:[0]}));
+});
+
+test('mirror follows edit, width, paired insert, paired delete and extension',()=>{
+ const s=organicPreset('u'),h={kind:'points',i:0};
+ symmetry(s,h,true);
+ changeRow(s,h,[-34,-28,10,14]);
+ assert.deepEqual(s.points.at(-1),[34,-28,10,14]);
+ const snapshot=structuredClone(s.points);
+ const left=insertAt(s,1,[-33,-10,10,13]);
+ assert.deepEqual(s.points.at(-2),[33,-10,10,13]);
+ erase(s,left);assert.deepEqual(s.points,snapshot);
+ const right=extend(s);assert.equal(right.i,8);
+ assert.equal(s.points[8][0],-s.points[0][0]);
+ erase(s,right);assert.deepEqual(s.points,snapshot);
+ changeRow(s,{kind:'points',i:3},[8,25,11,14]);
+ assert.equal(s.points[3][0],0);
+ symmetry(s,h,false);changeRow(s,h,[-31,-28,10,10]);
+ assert.equal(s.points.at(-1)[3],14);
+ const p=organicPreset('tail');symmetry(p,{kind:'points',i:4},true);
+ const c=insertAt(p,3,[0,2,8,9]);assert.equal(p.points.length,7);erase(p,c);
+ const mid=insertAt(p,3,[3,2,8,9]);assert.equal(p.points.length,8);assert.equal(p.points[mid.i][0],3);
+ assert.equal(p.points[7-mid.i][0],-3);
+});
+test('a hand-drawn stroke is simplified and stays editable in 3D',()=>{
+ const trace=Array.from({length:161},(_,i)=>[-40+i*.5,12*Math.sin(i/27),8]);
+ const s=organicPreset('tail');
+ for(const sym of [true,false]){
+  s.points=strokePoints(trace,10,1,sym);
+  assert.ok(s.points.length>=5&&s.points.length<=32);
+  if(sym)s.points.forEach(([x,y,z,d],i)=>{
+   const p=s.points[s.points.length-i-1];assert.ok(p[0]===-x&&p[1]===y&&p[2]===z&&p[3]===d);
+  });
+  const curve=organicProfile(s);
+  assert.ok(draftMesh(curve).triangles.length);
+  assert.equal(inspectSculptSurface(organicSurface(s)).checked.shells.length,1);
+  const line=organicProfile({...s,roundness:0});
+  assert.notDeepEqual(line.path,curve.path);
+  assert.deepEqual(curve.path,organicProfile({...s,roundness:1}).path);
+ }
+ assert.throws(()=>organicProfile({...s,roundness:4}));
+ assert.throws(()=>strokePoints([[1,0,0]],10,.2,false));
+ const hit=hitSpan([[0,0,0,6],[10,4,6,12]],[[0,0],[100,0]],2,50,.5);
+ assert.deepEqual(hit.row,[5,2,3,9]);assert.equal(hit.index,1);
+});
+test('symmetric ellipsoids keep their aspect and the centre plane',()=>{
+ const s=organicPreset('ear');
+ symmetry(s,null,true);
+ const h={kind:'blobs',i:3},mate=partner(s,h);
+ assert.ok(mate>3);
+ changeRow(s,h,resized(s.blobs[3],12));
+ assert.deepEqual(s.blobs[mate],[-3,0,23,12,9,13.5]);
+ const n=s.blobs.length,a=addBlob(s,h);assert.equal(s.blobs.length,n+2);
+ erase(s,a);assert.equal(s.blobs.length,n);
 });

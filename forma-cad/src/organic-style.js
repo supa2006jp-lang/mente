@@ -1,5 +1,5 @@
 export const organicStyle=String.raw`
-#organic-dialog{padding:0;margin:auto;border:1px solid #cdd7de;border-radius:15px;background:#fff;color:#1c3344;box-shadow:0 24px 95px #0f273645;width:min(1150px,96vw);height:min(804px,94dvh);max-width:98vw;max-height:96dvh;overflow:hidden;font:13px/1.55 system-ui,"Meiryo",sans-serif;text-align:left}
+#organic-dialog{color-scheme:light;padding:0;margin:auto;border:1px solid #cdd7de;border-radius:15px;background:#fff;color:#1c3344;box-shadow:0 24px 95px #0f273645;width:min(1150px,96vw);height:min(804px,94dvh);max-width:98vw;max-height:96dvh;overflow:hidden;font:13px/1.55 system-ui,"Meiryo",sans-serif;text-align:left}
 #organic-dialog[open]{display:grid;grid-template-rows:auto auto minmax(0,1fr) auto}
 #organic-dialog::backdrop{background:#0e233c60}
 #organic-dialog *{box-sizing:border-box;letter-spacing:normal}
@@ -70,5 +70,85 @@ export const organicStyle=String.raw`
  #organic-dialog .og-foot{padding:7px;gap:4px}
  #organic-dialog .og-foot button{font-size:12px;padding:6px}
  #organic-dialog .og-edit{padding:10px 8px}
+}
+#organic-dialog{width:min(1270px,96vw);height:min(858px,94dvh)}
+#organic-dialog .og-body{grid-template-columns:minmax(0,1fr) 398px}
+#organic-dialog .og-edit{padding:14px 17px}
+#organic-dialog .og-edit section+section{margin-top:13px;padding-top:12px}
+#organic-dialog .og-overlay{position:absolute;inset:0;display:block;width:100%;height:100%;pointer-events:none;overflow:hidden}
+#organic-dialog .og-view{background:radial-gradient(circle,#a4bac443 1px,transparent 1.3px) 50% 50%/20px 20px,radial-gradient(ellipse at 50% 38%,#f9fbfa,#e3ecef)}
+#organic-dialog .og-views,#organic-dialog .og-direct{display:flex;align-items:center;gap:2px;padding:3px;background:#fffffff2;box-shadow:0 2px 5px #2749580d;border:1px solid #cedce2;border-radius:10px;z-index:2;max-width:calc(100% - 12px)}
+#organic-dialog .og-direct{position:absolute;top:14px;right:14px}
+#organic-dialog :is(.og-direct,.og-views) button{border-color:transparent;margin:0;background:none;font-size:12px;white-space:nowrap;padding:6px 8px}
+#organic-dialog .og-direct [data-direct=undo],#organic-dialog .og-direct [data-direct=redo]{font:600 19px/17px system-ui}
+#organic-dialog .og-view button[aria-pressed=true]{background:#0a716a;color:white;border-color:#0a716a}
+#organic-dialog .og-view button[aria-pressed=true]:hover{background:#0d655f;color:white}
+#organic-dialog .og-view [data-direct=guides][aria-pressed=true]{background:#e2f4ef;color:#06665c;border-color:transparent}
+#organic-dialog .og-presets{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+#organic-dialog .og-presets button{padding:6px 0 5px;display:flex;align-items:center;flex-direction:column;gap:3px;font-size:12px;background:#f9fbfb;border-color:#d9e4e7;border-radius:9px}
+#organic-dialog .og-presets svg{color:#348985;pointer-events:none;display:block;height:23px}
+#organic-dialog .og-presets [data-preset=formula] svg{color:#7163a9}
+#organic-dialog .og-selection,#organic-dialog .og-slider>span,#organic-dialog .og-detail label{display:flex;align-items:center;gap:6px}
+#organic-dialog .og-selection{padding:6px 8px;border-radius:9px;background:#eef5f5}
+#organic-dialog .og-selection button{width:28px;height:27px;font-size:18px;padding:0}
+#organic-dialog .og-selection strong{font-size:12px;white-space:nowrap;color:#125f5b}
+#organic-dialog [data-coords]{font-size:11px;color:#456168;font-variant-numeric:tabular-nums;margin-left:auto;text-align:right;white-space:pre-wrap}
+#organic-dialog label.og-slider{color:#324e5b;margin:10px 0;gap:1px}
+#organic-dialog .og-slider output{margin-left:auto;color:#086e65;font-size:13px;font-weight:650;font-variant-numeric:tabular-nums}
+#organic-dialog .og-slider input[type=range]{padding:0;cursor:pointer;height:22px;border:none;appearance:auto;background:none;accent-color:#0b8276;box-shadow:none;touch-action:pan-y}
+#organic-dialog .og-command{gap:5px}
+#organic-dialog .og-command button{flex:auto;font-size:12px}
+#organic-dialog .og-command [data-direct=erase]{color:#a1442a}
+#organic-dialog .og-check.og-sym{margin:9px 0;padding:3px 0;font-weight:600;cursor:pointer}
+#organic-dialog .og-sym span{color:#776398;font-weight:500;font-size:11px}
+#organic-dialog .og-detail label{flex-direction:row;justify-content:space-between}
+#organic-dialog .og-detail select{width:106px}
+#organic-dialog .og-values{margin-top:12px;border-top:1px solid #dce6e7;padding-top:9px}
+#organic-dialog .og-values summary{cursor:pointer;font-weight:600;color:#32556a;padding:3px 0}
+#organic-dialog .og-values[open] summary{margin-bottom:7px}
+#organic-dialog .og-values .og-flex{margin:6px 0}
+#organic-dialog .og-values label{margin-top:6px}
+#organic-dialog .og-values tr.og-selected{background:#ffebd9}
+#organic-dialog .og-legend span{background:#fffffff2}
+@media(max-width:1040px) and (min-width:756px){
+ #organic-dialog .og-body{grid-template-columns:minmax(0,1fr) 345px}
+ #organic-dialog .og-edit{padding:12px}
+ #organic-dialog .og-direct{top:7px;right:7px}
+ #organic-dialog .og-views{top:7px;left:7px}
+ #organic-dialog :is(.og-direct,.og-views) button{padding:5px 6px;font-size:11px}
+}
+@media(max-width:870px) and (min-width:756px){
+ #organic-dialog .og-direct{top:49px;right:auto;left:7px}
+}
+@media(max-width:755px){
+ #organic-dialog .og-body{grid-template-columns:minmax(0,1fr);grid-template-rows:46% minmax(0,1fr)}
+ #organic-dialog .og-views,#organic-dialog .og-direct{top:5px;left:50%;right:auto;transform:translateX(-50%);padding:2px;border-radius:8px}
+ #organic-dialog .og-direct{top:auto;bottom:5px}
+ #organic-dialog :is(.og-direct,.og-views) button{font-size:11px;padding:5px 7px}
+ #organic-dialog .og-view:has(.og-direct:not([hidden])) .og-legend{display:none}
+ #organic-dialog .og-edit{border-top:1px solid #dbe4e8;border-left:0;padding:11px}
+ #organic-dialog .og-command button{padding:6px 4px}
+ #organic-dialog .og-presets button{padding:4px 0;gap:1px}
+ #organic-dialog .og-presets svg{height:21px}
+ #organic-dialog .og-title{height:37px}
+ #organic-dialog .og-tabs{gap:0;padding:0 3px}
+ #organic-dialog .og-tabs button{white-space:nowrap;font-size:clamp(10px,2.84vw,12px);padding:7px 2px;flex:1 0 auto}
+ #organic-dialog .og-status{font-size:11px;max-height:53px}
+ #organic-dialog .og-foot button{white-space:nowrap;font-size:12px;padding:6px}
+ #organic-dialog .og-edit section+section{margin-top:8px;padding-top:8px}
+}
+@media(max-width:375px){
+ #organic-dialog .og-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+ #organic-dialog .og-tabs button{font-size:12px;padding:4px}
+ #organic-dialog .og-tabs button:only-child{grid-column:1/-1}
+}
+@media(max-height:550px){
+ #organic-dialog .og-title{padding:3px 8px}
+ #organic-dialog .og-tabs button{padding-block:5px}
+ #organic-dialog .og-foot{padding:5px 8px}
+ #organic-dialog .og-legend{display:none}
+}
+@media(max-height:550px) and (max-width:755px) and (min-width:570px){
+ #organic-dialog .og-body{grid-template-columns:minmax(0,1fr) 46%;grid-template-rows:1fr}
 }
 `;

@@ -16,7 +16,8 @@ export function organicView(host){
  for(const [pos,power] of [[[4,-5,9],2.25],[[-5,2,1],1.1]]){
   const light=new T.DirectionalLight(0xfff8f1,power);light.position.set(...pos);scene.add(light);
  }
- const draw=()=>renderer.render(scene,camera);
+ let onRedraw;
+ const draw=()=>{renderer.render(scene,camera);onRedraw?.();};
  controls.addEventListener('change',draw);
  let range=90,direction=[.78,-1.45,1.3],first=true;
  function resize(){
@@ -29,10 +30,10 @@ export function organicView(host){
  const observer=new ResizeObserver(resize);observer.observe(host);
  function frame(orient=null){
   const box=new T.Box3().setFromObject(solids);
-  if(box.isEmpty())return;
+  if(box.isEmpty())box.set(new T.Vector3(-32,-24,0),new T.Vector3(32,24,16));
   const mid=box.getCenter(new T.Vector3());
-  range=Math.max(.1,box.getSize(new T.Vector3()).length())*1.15;
-  const dir=orient==='top'?[0,-.00001,1]:orient==='front'?[0,-1,0]:direction;
+  range=Math.max(.1,box.getSize(new T.Vector3()).length())*(host.clientHeight<330?1.5:1.24);
+  const dir=orient==='top'?[0,-.00001,1]:orient==='front'?[0,-1,0]:orient==='side'?[1,0,0]:direction;
   controls.target.copy(mid);
   camera.position.copy(mid).addScaledVector(new T.Vector3(...dir).normalize(),range*3);
   camera.zoom=1;camera.near=range/1000;camera.far=range*30;
@@ -57,7 +58,8 @@ export function organicView(host){
    const geometry=o.geometry?.clone()||new T.BufferGeometry();
    if(!o.geometry){
     geometry.setAttribute('position',new T.Float32BufferAttribute(o.vertices,3));
-    geometry.setIndex(Array.from(o.triangles));geometry.computeVertexNormals();
+    geometry.setIndex(Array.from(o.triangles));
+    geometry.computeVertexNormals();
    }
    add(solids,geometry,colors[i%colors.length]);
   }
@@ -85,5 +87,5 @@ export function organicView(host){
   observer.disconnect();controls.dispose();clear(solids);clear(overlay);
   renderer.dispose();renderer.forceContextLoss();canvas.remove();
  }
- return {show,frame,probe,highlight,dispose};
+ return {show,frame,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;}};
 }

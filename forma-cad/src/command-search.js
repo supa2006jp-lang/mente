@@ -12,7 +12,7 @@ const displayNames={
  'new-text':'文字','direct-mirror':'立体のミラー','sketch-mirror-tool':'スケッチのミラー',
 };
 const hints={
- 'organic-tool':'可変径の曲線、しっぽ、楕円体、数式、なめらか結合、はめ合い、サイズ展開、接触位置、干渉検査',
+ 'organic-tool':'手描き、線を描く、左右対称、太さ、制御点、可変径の曲線、しっぽ、耳、手足、胴体、U字、グリップ、楕円体、数式、なめらか結合、はめ合い、サイズ展開、接触位置、干渉検査',
  'split-tool':'平面でボディを2つに分けます。',
  'workspace-parts-open':'部品を分けてファイルに保存し、あとで読み込みます。',
  'direct-enclose':'選んだ部品を囲むケースや、蓋付きの箱を作ります。',

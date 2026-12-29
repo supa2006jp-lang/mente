@@ -2311,6 +2311,9 @@ let escapePressed=false;
 function handleToolEscape(e){
  if(document.querySelector("#surface-relief-dialog[open],#surface-sketch-details[open],#forma-sculpt[open],.workspace-hub[open],#batch-visibility-dialog[open],#view-bookmarks-dialog[open],#completion-criteria-dialog[open],#forma-chat-preview[open],#save-conflict-dialog[open],#linked-copies-dialog[open],.usability-dialog[open]"))return;
  if(!['Escape','Esc'].includes(e.key)&&e.code!=='Escape')return;
+ // The organic editor cancels the active stroke first. Consume the matching
+ // keyup here if the dialog itself closes before that event is delivered.
+ if($('organic-dialog')?.open){escapePressed=e.type==='keydown';return;}
  if(e.isComposing||e.keyCode===229){e.stopImmediatePropagation();return;}
  e.preventDefault();e.stopImmediatePropagation();
  if(e.type==='keydown'){if(e.repeat)return;escapePressed=true;}
@@ -8154,7 +8157,7 @@ function openOrganicTool(feature=null){
 }
 const organicButton=document.createElement('button');
 organicButton.id='organic-tool';organicButton.type='button';organicButton.textContent='有機造形';
-organicButton.title='可変径の曲線・楕円体・なめらか結合・はめ合い・サイズ展開・接触位置・干渉検査';
+organicButton.title='線を描いて立体にし、点と輪をドラッグして曲がりや太さを調整します。左右対称・なめらか結合・はめ合い・サイズ展開・接触位置・干渉検査にも対応します。';
 organicButton.dataset.overflowPriority='2';organicButton.onclick=()=>openOrganicTool();
 formButton.after(organicButton);
 $('cad-command').add(new Option('有機造形','organic'));

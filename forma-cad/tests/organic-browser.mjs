@@ -1,3 +1,4 @@
+import {gestures} from './organic-gestures.mjs';
 import {defaults} from '../src/geometry.js';
 import {chromium} from 'playwright';
 import http from 'node:http';
@@ -39,6 +40,7 @@ async function save(){const event=page.waitForEvent('download');await page.locat
  try{
   await show();await ready();
   await page.screenshot({path:'tmp/organic.png'});
+  await gestures({page,assert,q,key,ready,preset,save,commit,show});
   await preset('body');await ready();await preset('formula');await ready();
   await key('equations.3').fill('1/0');
   await q('[data-error=true]').waitFor();assert.equal(await q('#organic-apply').isEnabled(),false);
@@ -48,7 +50,7 @@ async function save(){const event=page.waitForEvent('download');await page.locat
   console.log('Shape created and saved',f.name,f.spec.mode);
   await load(project.features);
   await page.locator('[data-history-feature="'+f.id+'"] .row-label').first().dispatchEvent('click');await ready();
-  await key('points.3.3').fill('11');await commit();
+  await q('.og-values summary').click();await key('points.3.3').fill('11');await commit();
   assert.equal((await save()).features.at(-1).spec.points[3][3],11);
   await show();await tab('probe');await q('[data-show="1"]').click();assert.equal(await q('.og-active').count(),1);
   await page.screenshot({path:'tmp/organic-probe.png'});
@@ -66,6 +68,11 @@ async function save(){const event=page.waitForEvent('download');await page.locat
   await show();await page.setViewportSize({width:390,height:810});await preset('body');await ready();
   await page.screenshot({path:'tmp/organic-mobile.png'});
   assert.equal(await d.evaluate(e=>e.scrollWidth-e.clientWidth),0);
+  for(const width of [390,360]){
+   await page.setViewportSize({width,height:810});
+   assert.equal(await q('.og-tabs').evaluate(el=>[...el.children].length===6&&el.scrollWidth<=el.clientWidth&&
+    [...el.children].every(b=>b.getBoundingClientRect().right<=el.getBoundingClientRect().right+1)),true);
+  }
   await page.keyboard.press('Escape');await d.waitFor({state:'hidden'});
   assert.deepEqual(errors,[]);
   console.log('PASS organic UI including audit, blend and narrow layout.');

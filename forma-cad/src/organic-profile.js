@@ -6,6 +6,10 @@ export function organicPreset(name){
  const common={type:'organic',mode:'shape',targets:[],blend:4,detail:'normal',points:[],blobs:[],keep:false};
  switch(name){
   case 'tail':return {...common,points:[[-28,0,8,14],[-12,-4,8,16],[6,-5,8,12],[21,1,8,9],[23,14,8,7],[14,19,8,4]]};
+  case 'ear':return {...common,blend:4,blobs:[[0,0,6,26,12,13],[1,0,12,20,10,13],[2,0,18,14,8,12],[3,0,23,8,6,9]]};
+  case 'limb':return {...common,blend:5,points:[[0,0,31,16],[0,0,19,13],[0,-1,9,11],[0,-5,6,11]],blobs:[[0,-8,5,17,18,10]]};
+  case 'torso':return {...common,blend:7,blobs:[[0,-13,14,28,29,28],[0,1,13,26,35,25],[0,17,15,33,32,30]]};
+  case 'grip':return {...common,points:[[-53,0,9,16],[-40,1,9,22],[-19,3,10,19],[0,4,10,24],[19,3,10,19],[40,1,9,22],[53,0,9,16]]};
   case 'body':return {...common,blend:7,blobs:[[-7,0,12,41,25,24],[13,0,18,24,24,23],[21,0,16,14,17,12]]};
   case 'u':return {...common,points:[[-30,-21,8,16],[-30,8,8,14],[-22,22,8,13],[0,24,8,10],[22,22,8,13],[30,8,8,14],[30,-21,8,16]]};
   case 'formula':return {...common,equations:['50*(t-0.5)','10*sin(2*pi*t)','8+5*t','6+8*sin(pi*t)']};
@@ -64,6 +68,7 @@ function pathSamples(spec){
  if(!points.length)return [];
  const pts=points.map(q=>control(q,4)),xyz=pts.map(p=>new Vector3(...p.slice(0,3)));
  if(xyz.some((v,i)=>i&&v.distanceTo(xyz[i-1])<.01))throw Error('隣り合う制御点は0.01 mm以上離してください。');
+ const roundness=numberIn(spec.roundness??1,0,1,'曲がりの丸み');
  const path=new CatmullRomCurve3(xyz,false,'centripetal');
  const d=pts.map(p=>p[3]),tangent=d.map((v,i)=>{
   if(i===0)return d[1]-v;
@@ -75,7 +80,9 @@ function pathSamples(spec){
  for(let i=0;i<pts.length-1;i++)for(let j=0;j<count;j++){
   const t=j/count,u=1-t;
   const diameter=d[i]*u*u*(1+2*t)+d[i+1]*t*t*(1+2*u)+t*u*(u*tangent[i]-t*tangent[i+1]);
-  rows.push([...path.getPoint((i+t)/(pts.length-1)).toArray(),diameter]);
+  const v=path.getPoint((i+t)/(pts.length-1));
+  if(roundness!==1)v.lerp(xyz[i].clone().lerp(xyz[i+1],t),1-roundness);
+  rows.push([...v.toArray(),diameter]);
  }
  return [...rows,pts.at(-1)];
 }
