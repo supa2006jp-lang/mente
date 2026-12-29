@@ -1179,3 +1179,6 @@ button.calendar-delivery:focus-visible { outline: 2px solid var(--delivery-accen
 .po-performance-data .po-performance-late { background:#ffebe2; color:#9a3312; font-weight:800; }
 .po-performance-list ol { margin:0; padding:.1rem 1rem .6rem 2rem; font-size:.88rem; }
 .po-performance-list li { border-top:1px dashed #bfd3de; padding-block:.45rem; }
+
+.po-performance-list :is(.po-initial-delay,.po-initial-due) { display:block; padding:.32rem .5rem; margin-top:.3rem; background:#eaf3fa; color:#174572; border-radius:.35rem; }
+.po-performance-list .po-initial-delay { color:#8a340b; background:#fff0da; font-weight:700; }

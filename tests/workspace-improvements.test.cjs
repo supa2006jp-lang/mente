@@ -223,3 +223,27 @@ test('Workspace 188: seven-day risk includes a pre-delivery gap, counts usable a
     assert.deepEqual([later.week,later.runsOut,later.risk],[false,'2026-11-23','2026-11-24']);
     assert.equal(calc(3,{...lot(15,100),unit:'kg'}).week,true);
 });
+
+test('Workspace 189: compare original and rescheduled deliveries per receipt without guessing pooled lots',()=>{
+    const order={id:'order',date:'2024-02-01',quantity:10,received:7,dueDate:'2024-03-10'};
+    const plan=(dueDate,quantity=10)=>({dueDate,quantity});
+    const first='2024-02-28',second='2024-03-02',last='2024-03-05',day='2024-03-03';
+    const change=(from,to,n)=>({from,to,changedAt:'2024-02-'+n+'T03:00:00Z'});
+    const check=(history,due=last,at='2024-03-04T03:00:00Z')=>{
+        const move={scheduledDueDate:due,occurredAt:at};
+        const r=MaintenanceStore.receiptScheduleComparison({...order,deliveryHistory:history},move,day,due);
+        return [r.initialDueDate,r.initialLateDays,r.postponements?.length??null];
+    };
+    const one=change([plan(first)],[plan(second)],10);
+    const two=change([plan(second,8)],[plan(last,8)],15);
+    assert.deepEqual(check([one,two]),[first,4,2]);
+    assert.deepEqual(check([one,two],second,'2024-02-13T00:00:00Z'),[first,4,1]);
+    assert.deepEqual(check([],second),[second,1,0]);
+    assert.deepEqual(check([change([plan(last)],[plan(second)],11)],second),[last,0,0]);
+    assert.deepEqual(check([change([plan(first)],[plan(second,6),plan(last,4)],13)]),[first,4,1]);
+    assert.deepEqual(check([change([plan(first,4),plan(second,6)],[plan(last)],12)]),['',null,null]);
+    assert.deepEqual(check([change([plan(first,4),plan(second,6)],[plan(last,4),plan(second,6)],12)],second),[second,1,0]);
+    assert.deepEqual(check([change([plan('')],[plan(last)],10)]),['',null,null]);
+    assert.deepEqual(check([{}]),['',null,null]);
+    assert.deepEqual(check([],''),['',null,null]);
+});

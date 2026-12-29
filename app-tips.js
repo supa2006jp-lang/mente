@@ -346,7 +346,7 @@
         return manifest.drafts;
     };
 
-    async function packDraftFiles(app, draft, estimate = false) {
+    async function packDraftFiles(app, draft, estimate = false, onBroken = null) {
         const { key, entry } = draft;
         const pending = pendingDraftFiles(draft);
         const saved = pending ? { files: pending } : entry.media ? await draftPhotoRequest('get', entry.media) : null;
@@ -354,50 +354,113 @@
             throw new Error('TIPSの下書きの添付を読み取れません。下書きから再開し、添付をご確認ください。');
         }
         if (!saved) return null;
-        const files = draftAttachments(app, saved.files)?.files;
-        if (!files) return null;
+        // Copy each list without running the editor's photo classifier. A damaged
+        // edit descriptor must not prevent recovery of an unrelated local file.
+        const files = {};
+        for (const list of draftFileLists) {
+            const items = saved.files[list] ?? [];
+            if (!Array.isArray(items)) {
+                if (!onBroken) invalidDraft();
+                onBroken();
+                files[list] = [];
+            } else files[list] = items.slice();
+        }
+        if (!draftFileLists.some(list => files[list].length)) return null;
+        if (files._tipsClonedAttachments.length && saved.files._tipsCloningSourceId != null) {
+            if (typeof saved.files._tipsCloningSourceId === 'string') files._tipsCloningSourceId = saved.files._tipsCloningSourceId;
+            else if (onBroken) onBroken();
+            else invalidDraft();
+        }
         const local = [];
-        for (const file of files._tipsLocalFiles) {
-            local.push({ name: file.name, type: file.type, size: file.size, lastModified: file.lastModified,
-                duration: Number(file.tipsDuration || saved.durations?.[local.length]) || 0,
-                bytes: estimate ? '' : await app.blobToBackupBase64(file) });
+        for (const [i, file] of files._tipsLocalFiles.entries()) {
+            try {
+                if (!(file instanceof Blob)) invalidDraft();
+                const duration = Number(file.tipsDuration || saved.durations?.[i]) || 0;
+                if (!Number.isFinite(duration) || duration < 0) {
+                    if (!onBroken) invalidDraft();
+                    onBroken();
+                }
+                local.push({ name: file.name || '添付', type: file.type, size: file.size, lastModified: file.lastModified,
+                    duration: Number.isFinite(duration) && duration >= 0 ? duration : 0,
+                    bytes: estimate ? '' : await app.blobToBackupBase64(file) });
+            } catch (error) {
+                if (!onBroken) throw error;
+                onBroken();
+            }
         }
         files._tipsLocalFiles = local;
         return files;
     }
 
-    proto.estimateTipsDraftBytes = async function () {
-        // Do not turn large recordings into base64 just to show the estimated size.
+    // Only the explicit rescue download may omit a damaged attachment. Scheduled
+    // and pre-import copies continue to require a complete, stable snapshot.
+    async function tipsBackupRow(app, database, row, { estimate = false, warnings, mediaKeys } = {}) {
+        const entry = portableEntry(row.entry);
+        let lost = false;
+        const markLost = () => { lost = true; };
+        let files;
+        try {
+            files = await packDraftFiles(app, row, estimate, warnings ? markLost : null);
+            if (files && warnings) {
+                for (const key of draftFileLists.slice(1)) {
+                    files[key] = files[key].filter(item => {
+                        try {
+                            if (key === '_tipsAttachmentEdits') {
+                                if (!Number.isInteger(item?.index) || item.index < 0) invalidDraft();
+                                validateDraftAttachment(item.before);
+                                if (item.after) validateDraftAttachment(item.after);
+                            } else validateDraftAttachment(item);
+                            if (mediaKeys && [...app.getSeparateMediaReferenceKeys(item)].some(k => !mediaKeys.has(k))) invalidDraft();
+                            return true;
+                        } catch { markLost(); return false; }
+                    });
+                }
+                if (!draftFileLists.some(key => files[key].length)) files = null;
+            }
+            if (!estimate && files) app.inspectTipsDraftBackup({version:1,drafts:[{department:row.department,entry,files}]},database.data);
+        } catch (error) {
+            if (!warnings) throw error;
+            files = null;
+            markLost();
+        }
+        if (row.entry.photoPending && !pendingDraftFiles(row)) {
+            entry.photos = row.entry.durablePhotos;
+            entry.partial = true;
+        }
+        if (entry.files && !files) entry.partial = true;
+        if (lost || entry.partial && !files) {
+            // Photo positions from the original set must never attach to different images.
+            delete entry.photos;
+            entry.partial = true;
+        }
+        if (warnings && entry.partial) {
+            const department = database.data.departments.find(d => String(d.id) === row.department)?.name || '部署不明';
+            warnings.push(department + '・TIPS「' + (entry.group || '未分類').slice(0,32) + '」の添付に未保存・読取不能の項目があります。本文と読める添付は残します。');
+        }
+        return { department:row.department, entry, ...(files ? {files} : {}) };
+    }
+
+    proto.estimateTipsDraftBytes = async function (warnings) {
         let bytes = 0;
         for (const row of readTipsDrafts(this, { database: store, strict: true })) {
-            const files = await packDraftFiles(this, row, true);
-            const body = { department: row.department, entry: portableEntry(row.entry), ...(files ? { files } : {}) };
+            const body = await tipsBackupRow(this, store, row, {estimate:true,warnings});
             bytes += new Blob([JSON.stringify(body)]).size;
-            for (const item of files?._tipsLocalFiles || []) bytes += Math.ceil(item.size / 3) * 4;
+            for (const item of body.files?._tipsLocalFiles || []) bytes += Math.ceil(item.size / 3) * 4;
         }
         return bytes;
     };
 
-    proto.collectTipsDraftBackup = async function (database = store) {
+    proto.collectTipsDraftBackup = async function (database = store, warnings, mediaKeys) {
         const scan = () => readTipsDrafts(this, { database, strict: true });
         const same = (a, b) => a.length === b.length && a.every((item, i) => item.key === b[i].key && item.raw === b[i].raw);
         await Promise.all(scan().map(d => draftFiles.get(d.key)?.media?.write));
         const rows = scan(), drafts = [];
-        for (const row of rows) {
-            const entry = portableEntry(row.entry);
-            const files = await packDraftFiles(this, row);
-            if (row.entry.photoPending && !pendingDraftFiles(row)) {
-                entry.photos = row.entry.durablePhotos;
-                entry.partial = true;
-            }
-            if (entry.files && !files) entry.partial = true;
-            drafts.push({ department: row.department, entry, ...(files ? { files } : {}) });
-        }
+        for (const row of rows) drafts.push(await tipsBackupRow(this, database, row, {warnings,mediaKeys}));
         if (!same(rows, scan())) throw new Error('TIPSの下書きが変更されました。もう一度バックアップしてください。');
         if (!drafts.length) return null;
         const manifest = { version: 1, drafts };
         this.inspectTipsDraftBackup(manifest, database.data);
-        if (drafts.some(d => d.entry.partial)) this.showToast?.('一部の下書きに未保存の添付があります。端末に残っている内容を保管します。', 'warning');
+        if (!warnings && drafts.some(d => d.entry.partial)) this.showToast?.('一部の下書きに未保存の添付があります。端末に残っている内容を保管します。', 'warning');
         return manifest;
     };
 
@@ -670,7 +733,7 @@
         saveTipsFormDraft(app);
         app.focusTipsBodyInput();
         app.showToast(entry.files && !pending ? '本文を復元しました。追加中だった添付はもう一度選んでください。'
-            : partial ? '写真付きの下書きを復元しました。写真以外の添付を確認してください。' : '下書きを入力欄に復元しました。', 'info');
+            : partial ? '読み取れた添付を復元しました。不足している添付を確認してください。' : '下書きを入力欄に復元しました。', 'info');
     }
 
     function draftAttachmentLabel(draft) {

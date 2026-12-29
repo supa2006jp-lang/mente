@@ -726,7 +726,7 @@
         return manifest.drafts.map(item => portableCount(item, departments, seen));
     };
 
-    P.collectStocktakeBackup = function (database = store) {
+    P.collectStocktakeBackup = function (database = store, warnings) {
         const drafts = [];
         for (const {id, name} of database.data.departments || []) {
             if (!Object.hasOwn(database.data.deptData || {}, id)) continue;
@@ -739,7 +739,7 @@
                     const {entries,at} = JSON.parse(raw);
                     drafts.push(portableCount({department:id,condition,at,entries}, new Set([id]), new Set()));
                 } catch {
-                    (database.lastExportWarnings ??= []).push(name + '・' + conditions[condition] + 'の棚卸一時保存を読み取れませんでした。');
+                    (warnings ?? (database.lastExportWarnings ??= [])).push(name + '・' + conditions[condition] + 'の棚卸一時保存を読み取れませんでした。');
                 }
             }
         }

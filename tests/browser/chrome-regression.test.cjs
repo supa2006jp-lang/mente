@@ -46441,3 +46441,351 @@ test('Workspace 188: a revised guide can be checked, persisted, reopened and inv
     });
     assert.deepEqual(result,['手順改訂・要再確認',true,true,'手順改訂・要再確認',marks,grades]);
 });
+
+test('Workspace 189: damaged stocktake and TIPS attachment offer a separate rescue with the good drafts, never replace the pair', async t=>{
+    const {seed,run}=await openMaintenanceLedgerFixture(t);
+    await seed({memos:{'2024-04-01':'確定メモ'}});
+    const result=await run(async()=>{
+        const id=store.data.currentDepartmentId;
+        const current='maintenance-stocktake-v2:'+JSON.stringify([store.DB_NAME,id,'unused']);
+        const prefix='maintenance_tips_draft_v1:audit189';
+        const item={scope:JSON.stringify([store.DB_NAME,id]),kind:'add',at:new Date().toISOString(),owner:'',group:'備品',branch:'棚',child:'',body:'伝達'};
+        localStorage.setItem(prefix,JSON.stringify(item));
+        localStorage.setItem(prefix+'2',JSON.stringify({...item,body:'添付あり',files:true,media:'missing-draft-189'}));
+        localStorage.setItem(current,'{');
+        app.writeCalendarDraft(app.calendarDrafts(),'2024-04-02','下書き','');
+        const base=()=>store.exportAsJSON({mode:'complete',optimizeImages:true});
+        let strict=false;
+        try { await app.buildCompleteBackupJson(base()); } catch (error) { strict=error.message.includes('添付'); }
+        await app.openBackupExportModal('all'); await app.updateBackupExportEstimates('all');
+        const warning=document.getElementById('backup-memo-warning');
+        const view=!warning.hidden && ['棚卸','TIPS','救出用'].every(label=>warning.textContent.includes(label));
+        const allowed=[],files=[],targets=[],notices=[],updates=[];
+        window.alert=m=>notices.push(m);
+        window.confirm=m=>{allowed.push(m);return allowed.length>1;};
+        app.getLatestJsonTarget=async()=>{targets.push(1);return {};};
+        window.maintenanceRecovery.saveBackupPair=async()=>{updates.push('pair');throw Error('pair');};
+        app.recordLatestJsonExport=()=>updates.push('date');
+        const blobs=new Map(),create=URL.createObjectURL.bind(URL);
+        URL.createObjectURL=blob=>{const url=create(blob);blobs.set(url,blob);return url;};
+        HTMLAnchorElement.prototype.click=function(){files.push([this.download,blobs.get(this.href)]);};
+        await app.exportOptimizedBackup('complete','all');
+        const cancelled=files.length===0;
+        await warning.querySelector('button').onclick();
+        const [name,blob]=files[0]||[];
+        if(!blob)return {failed:true,allowed,notices,updates};
+        const text=await blob.text(),data=JSON.parse(text),preview=app.getImportPreviewInfo(text,name);
+        const light=JSON.parse(await app.buildCompleteBackupJson(store.exportAsJSON({mode:'light',optimizeImages:true}),{draftWarnings:[]}));
+        return [strict,view,cancelled,allowed.length,allowed.every(m=>m.includes('棚卸')&&m.includes('TIPS')),files.length,name.startsWith('rescue-'),
+            preview.draftRescueCount,preview.tipsPartialCount,preview.memoDraftCount,data.tipsDrafts.drafts.map(d=>d.entry.body).sort(),
+            data.mainData.deptData[id].memos['2024-04-01'],updates,targets.length,!!light.tipsDrafts,localStorage.getItem(current),!!localStorage.getItem(prefix+'2')];
+    });
+    assert.deepEqual(result,[true,true,true,2,true,1,true,2,1,1,['伝達','添付あり'],'確定メモ',[],1,false,'{',true]);
+});
+
+test('Workspace 189: a mismatched memo day stays out of both editors and the backup even on reopen',async t=>{
+    const {seed,run,page}=await openMaintenanceLedgerFixture(t);
+    await seed({memos:{'2024-04-03':'同文'}});
+    const load=init=>run(async init=>{
+        const prefix=app.dayMemoKeys(store,store.data.currentDepartmentId).prefix;
+        if(init){
+            for(const [key,date,value] of [['2024-04-01','2024-05-01','異日'],['2024-04-02','2024-04-03','同文'],['2024-04-04','2024-04-04','正しい下書き']]){
+                localStorage.setItem(prefix+key+':validation',JSON.stringify({date,base:'',at:10,value}));
+            }
+            app._dayMemoDraftCache?.clear();
+        }
+        app.switchView('calendar');app.openCalendarMemoEditor('2024-05-01',null);
+        const field=document.querySelector('.calendar-memo-editor-text');
+        const warnings=[],data=app.collectMemoDraftBackup(store,warnings);
+        return [field.value,[...app.calendarDrafts().map.keys()],warnings.length,data.drafts.map(d=>d.value),
+            Object.keys(localStorage).filter(k=>k.startsWith(prefix)&&k.endsWith(':validation')).length];
+    },init);
+    const expected=['',['2024-04-04'],2,['正しい下書き'],3];
+    assert.deepEqual(await load(true),expected);
+    await reloadApp(page,'verify memo quarantine');
+    assert.deepEqual(await load(false),expected);
+});
+
+test('Workspace 189: every revised guide for the same skill is checked independently even after a new first edition',async t=>{
+    const {seed,run,page}=await openMaintenanceLedgerFixture(t);
+    const key='m__油圧計交換', marks={佐藤:{[key]:'△'}};
+    const record=(id,version,day)=>({id,machineId:'m',isManualGuide:true,date:day,errorContent:'油圧計交換',
+        guide:{version,updatedAt:day+'T02:00:00Z',title:id+'の表題',text:id,changeNote:'交換時の処置'}});
+    await seed({history:[record('手順甲','v1.1','2020-01-01'),record('手順乙','v1.2','2020-02-02'),
+        record('初版','v1.0','2020-03-03')],skillEvaluations:marks});
+    const view=()=>run(async()=>{
+        app.switchView('workers');await app.renderWorkers();
+        return [document.getElementById('skill-guide-checks')?.textContent||'',document.querySelector('.skill-guide-flag')?.textContent];
+    });
+    assert.deepEqual(await view(),['手順改訂・要再確認 2件','手順改訂・要再確認 2件']);
+    const doCheck=()=>run(async()=>{
+        document.querySelector('#skill-guide-checks').click();
+        const cards=[...document.querySelectorAll('.skill-guide-check')];
+        const before=cards.map(card=>{
+            const title=card.querySelector('strong').textContent;
+            const body=card.querySelector('p').textContent;
+            return title.endsWith(body+'の表題') && card.querySelector('small').textContent.includes('油圧計交換') ? body : title;
+        });
+        await cards[0].querySelector('.primary-btn').onclick();
+        app.closeModal();
+        return before;
+    });
+    assert.deepEqual(await doCheck(),['手順乙','手順甲']);
+    await reloadApp(page,'two distinct guide versions');
+    assert.deepEqual(await view(),['手順改訂・要再確認 1件','手順改訂・要再確認 1件']);
+    assert.deepEqual(await doCheck(),['手順甲']);
+    assert.deepEqual(await view(),['','✓ 改訂確認済み 2件']);
+    assert.deepEqual(await run(async()=>{
+        document.querySelector('.skill-guide-flag').click();
+        await document.querySelector('.skill-guide-check .primary-btn').onclick();
+        return [store.activeData.history.filter(h=>h.skillGuideReview).map(h=>h.id),store.activeData.skillEvaluations];
+    }),[['手順甲'],marks]);
+});
+
+test('Workspace 189: changing the search period or date syntax keeps an opened task, changing its worker reopens it',async t=>{
+    const {run,seed,page}=await openMaintenanceLedgerFixture(t);
+    const date=await run(()=>app.getLocalDateString());
+    await seed({tasks:[{id:'same',machineId:'m',content:'軸点検',periodDays:7,startDate:date,workers:['佐藤']}]});
+    const r=await run(()=>{
+        const today=app.getLocalDateString(), q=(period,word='軸点検')=>app.collectUnifiedSearchResults(word,period).find(x=>x.type==='task'&&x.date===today);
+        const a=q('all'),b=q('today'),c=q('all','軸点検 '+today.replaceAll('-','/'));
+        const checked=hit=>app.getOpenedUnifiedSearchKeys([hit]).has(hit.resultKey);
+        app.markUnifiedSearchResultOpened(a.resultKey,a.previousRevision);
+        const legacy=checked(b);
+        app.markUnifiedSearchResultOpened(b.resultKey,b.revision);
+        return [legacy,checked(a),checked(c),checked(b),a.revision===c.revision];
+    });
+    assert.deepEqual(r,[true,true,true,true,true]);
+    await reloadApp(page,'task flags saved');
+    assert.deepEqual(await run(async()=>{
+        await maintenanceLazyFeatures.loadNotebook();
+        const checked=()=>{
+            const x=app.collectUnifiedSearchResults('軸点検','today').find(x=>x.type==='task');
+            return app.getOpenedUnifiedSearchKeys([x]).has(x.resultKey);
+        };
+        const before=checked();store.activeData.tasks[0].workers=['鈴木'];
+        return [before,checked()];
+    }),[true,false]);
+});
+
+test('Workspace 189: Japanese dates, slashes, full-width and unpadded days find the same day across modules and highlight the original',async t=>{
+    const {run,seed,p,o}=await openPartsInventoryFixture(t);
+    const date='2024-02-03';
+    await seed({history:[{id:'fix',machineId:'m',isSudden:true,date,errorContent:'クランプ調整'}],
+        partOrders:[{...o,date,dueDate:'2024-02-09'}],partsMaster:[p],memos:{[date]:'備品記録','2024-02-04':'次の日'},
+        localTodos:[{id:'todo',title:'対象日',status:'todo',deadlineDate:date}],
+        shiftNotebooks:{[date]:{early:{rows:[{id:'row',text:'班の記録'}]}}}});
+    const result=await run(()=>{
+        const all=['2024-02-03','2024/2/3','２０２４／０２／３','2024年2月3日','2024-2-3'].map(q=>
+            app.collectUnifiedSearchResults(q).map(h=>h.type).sort());
+        return {all,valid:app.getSearchTerms('2024/02/29 試験'),invalid:app.getSearchTerms('2023/2/29 B2024/2/3 10/20'),
+            text:app.highlightUnifiedSearchText('ｶﾞ 2024年2月3日 点検','2024/02/03'),
+            mixed:app.collectUnifiedSearchResults('クランプ 2024/2/3').map(h=>h.resultKey)};
+    });
+    for (const types of result.all) assert.deepEqual(types,result.all[0]);
+    for (const type of ['memo','order','todo','history','notebook']) assert.ok(result.all[0].includes(type),JSON.stringify(result));
+    assert.deepEqual(result.valid,['2024-02-29','試験']);
+    assert.deepEqual(result.invalid,['2023/2/29','b2024/2/3','10/20']);
+    assert.match(result.text,/>2024年2月3日<\//);
+    assert.deepEqual(result.mixed,['history:fix']);
+});
+
+test('Workspace 189: the skill matrix and global search agree on worker and grade, with named columns first',async t=>{
+    const {seed,run}=await openMaintenanceLedgerFixture(t);
+    await seed({history:[{id:'h',machineId:'m',date:'2020-03-01',isSudden:true,errorContent:'ベルト交換',workers:['佐藤','伊藤']}],
+        manualSkills:[{id:'A',label:'点検',machine:'共通'}],skillEvaluations:{佐藤:{'m__ベルト交換':'△'},鈴木:{'m__ベルト交換':'○'},田中:{'m__ベルト交換':'✕'}}});
+    const values=await run(async()=>{
+        app.switchView('workers');await app.renderWorkers();
+        const el=document.getElementById('skill-search');
+        return ['佐藤 △','佐藤○','鈴木 〇','伊藤 自動○','田中 ×','田中 未評価','佐藤 未評価 ベルト','ベルト'].map(q=>{
+            el.value=q;el.dispatchEvent(new Event('input',{bubbles:true}));
+            const local=[...document.querySelectorAll('#workers-container [data-skill-row]')].map(el=>el.dataset.skillRow).sort();
+            const global=app.collectUnifiedSearchResults(q).filter(h=>h.type==='skill').map(h=>h.id).sort();
+            return [local,global,document.querySelector('th[data-worker].skill-query-worker')?.dataset.worker||''];
+        });
+    });
+    for (const [local,global] of values) assert.deepEqual(local,global);
+    assert.deepEqual(values.map(x=>x[0].length),[1,0,1,1,1,1,0,1]);
+    assert.equal(values[0][2],'佐藤');
+    assert.equal(values[4][2],'田中');
+});
+
+test('Workspace 189: month boundaries share the same stock and exclude adjacent-only parts, other lines and completed work',async t=>{
+    const {run,seed,p,page}=await openPartsInventoryFixture(t);
+    const tasks=['2039-12-31','2040-01-01','2040-01-02','2040-01-01'].map((startDate,i)=>({
+        id:'r'+i,machineId:i===3?'other':'m',content:'点検'+i,periodDays:365,startDate}));
+    const history=tasks.map((task,i)=>({id:'prev'+i,machineId:task.machineId,taskId:task.id,date:'2020-01-01',scheduledDate:'2020-01-01',
+        replacedParts:[{name:i===2?'別部品':p.name,model:p.model,count:2}]}));
+    await seed({machines:[{id:'m',name:'甲機',lineNo:'2'},{id:'other',name:'乙機',lineNo:'3'}],
+        tasks,history,partsMaster:[{...p,stock:3,usedStock:7}],partOrders:[]});
+    await page.send('Emulation.setDeviceMetricsOverride',{width:360,height:740,deviceScaleFactor:1,mobile:false});
+    const result=await run(()=>{
+        app.switchView('calendar');app.calLineFilter='2';app.calendarSpan='month';
+        const view=(y,m)=>{
+            app.currentDate=new Date(y,m,1);app.renderCalendar();
+            const button=document.querySelector('#cal-preparation');button.click();
+            const list=document.querySelector('.cal-check-list'), row=list.querySelector('article');
+            const facts=[button.textContent,list.children.length,row.dataset.kind,row.textContent.includes('必要 4個'),
+                row.textContent.includes('2040-01-01 から不足 ／ 合計 1個不足'),list.textContent.includes('乙機'),
+                list.querySelectorAll('article').length,row.querySelector('.cal-adjacent-uses')?.textContent||'',list.scrollWidth<=list.clientWidth+1];
+            app.closeModal();return facts;
+        };
+        const left=view(2039,11),right=view(2040,0);
+        store.activeData.history.push({id:'done',machineId:'m',taskId:'r1',date:'2040-01-01',scheduledDate:'2040-01-01'});
+        return [left,right,view(2039,11)[2],store.activeData.partsMaster[0].stock];
+    });
+    for (const row of result.slice(0,2)) {
+        assert.equal(row[0],'部品準備 不足 1件');
+        assert.deepEqual(row.slice(2,6),['short',true,true,false]);
+        assert.ok(row[8]);
+    }
+    assert.equal(result[0][6],1);assert.equal(result[1][6],2);
+    assert.match(result[0][7],/2040-01-01/);assert.match(result[1][7],/2039-12-31/);
+    assert.deepEqual(result.slice(2),['ready',3]);
+});
+
+test('Workspace 189: calendar assigns an undated recurring start in place, scoped by line and equipment and safe on stale or failed saves',async t=>{
+    const {seed,run,page}=await openMaintenanceLedgerFixture(t);
+    const task={id:'rep',machineId:'m',content:'潤滑点検',workers:['佐藤'],periodDays:7,startDate:''};
+    await seed({machines:[{id:'m',name:'甲機',model:'PT-002',lineNo:'2'}, {id:'other',name:'乙機',lineNo:'3'}],
+        tasks:[task,{...task,machineId:'other'},{...task,id:'dead',deleted:true},{...task,id:'stop',scheduleCancelled:true}]});
+    await page.send('Emulation.setDeviceMetricsOverride',{width:360,height:740,deviceScaleFactor:1,mobile:false});
+    const result=await run(async()=>{
+        app.switchView('calendar');app.currentDate=new Date(2040,1,1);app.calLineFilter='2';app.renderCalendar();
+        const q=s=>document.querySelector(s),btn=q('#cal-undated'),state=[btn.textContent];
+        btn.click();const filter=q('.calendar-agenda-search input');
+        filter.value='潤滑 佐藤';filter.oninput();
+        const form=q('.cal-plan-start'),field=form.querySelector('input');
+        const list=q('.cal-check-list');
+        filter.focus();filter.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+        state.push(list.textContent.includes('7日周期'),list.textContent.includes('甲機'),list.scrollWidth<=list.clientWidth+1,
+            document.activeElement===field, list.textContent.split('PT-002').length-1);
+        field.value='2040-02-29';field.oninput();
+        const save=()=>form.onsubmit(new Event('submit',{cancelable:true}));
+        const batch=store.runAtomicSaveBatch;
+        store.runAtomicSaveBatch=async()=>{throw Error('offline');};
+        try{await save();}finally{store.runAtomicSaveBatch=batch;}
+        state.push(!field.disabled,field.value,store.activeData.tasks[0].startDate);
+        store.activeData.tasks[0].periodDays=14;
+        await save();
+        state.push(store.activeData.tasks[0].startDate,form.textContent.includes('最新'));
+        store.activeData.tasks[0].periodDays=7;
+        await save();
+        return [...state,btn.hidden,filter.value,list.textContent.includes('条件に合う項目がありません'),store.activeData.tasks[1].startDate];
+    });
+    assert.deepEqual(result,['日付未定 1件',true,true,true,true,1,true,'2040-02-29','','',true,true,'潤滑 佐藤',true,'']);
+    await reloadApp(page,'saved leap-day schedule');
+    assert.deepEqual(await run(()=>{
+        const a=store.activeData.tasks[0];
+        return [a.startDate,a.periodDays,a.workers,app.getTaskScheduledDatesBetween(a,'2040-02-28','2040-03-07'),store.activeData.history.length];
+    }),['2040-02-29',7,['佐藤'],['2040-02-29','2040-03-07'],0]);
+});
+
+test('Workspace 189: supplier report counts a single extension once across two partial receipts and shows the original delay',async t=>{
+    const {run,seed,p,o,page}=await openPartsInventoryFixture(t);
+    const from='2020-01-05',to='2020-01-10';
+    const order={...o,date:'2020-01-01',quantity:2,received:2,dueDate:to,deliveryHistory:[{
+        changedAt:'2020-01-04T02:00:00Z',from:[{dueDate:from,quantity:2}],to:[{dueDate:to,quantity:2}]
+    }]};
+    const moves=['2020-01-07','2020-01-09'].map((date,i)=>({id:'arrive'+i,sourceId:o.id,date,scheduledDueDate:to,
+        occurredAt:date+'T02:00:00Z',source:'part-order',type:'in',delta:1,quantity:1,unit:p.unit,partName:p.name,partModel:p.model}));
+    await seed({partsMaster:[p],partOrders:[order],partStockMovements:moves});
+    await page.send('Emulation.setDeviceMetricsOverride',{width:360,height:740,deviceScaleFactor:1,mobile:false});
+    const result=await run(()=>{
+        app.openPartSupplierDirectory();
+        document.querySelector('#part-supplier-directory .po-performance-open').click();
+        const report=document.querySelector('#part-orderers .po-vendor-performance'),card=report.querySelector('details');
+        card.open=true;card.ontoggle();
+        const summary=card.querySelector('summary').innerText;
+        return [summary,card.querySelector('ol').innerText,report.scrollWidth<=report.clientWidth+1];
+    });
+    assert.match(result[0],/当初予定の遵守率 0.0%/);
+    assert.match(result[0],/入荷時の納期遵守率 100.0%/);
+    assert.match(result[0],/延期 1回/);
+    assert.match(result[1],/当初予定 2020-01-05/);assert.match(result[1],/入荷時の予定 2020-01-10/);
+    assert.match(result[1],/当初から 4日遅延/);assert.match(result[1],/当初から 2日遅延/);
+    assert.ok(result[2]);
+});
+
+test('Workspace 189: 5S reassigns declined requests in place without duplicates, preserving due date, logs and the linked notebook',async t=>{
+    const {run,seed,page}=await openMaintenanceLedgerFixture(t);
+    const day='2024-01-05', source=rowId=>({rowId,dateStr:day,shift:'early',shared:true});
+    const todo={id:'declined',title:'清掃の依頼',status:'todo',priority:'high',assignedTo:['a'],requestedBy:'b',isRequest:true,
+        rejectedBy:['a'],deadlineDate:'2040-01-05',shiftRequestSource:source('1')};
+    await seed({localTodoWorkers:[{id:'a',name:'佐藤'}, {id:'b',name:'鈴木'}, {id:'c',name:'田中'}],
+        shiftNotebookGroupPresets:[{name:'1班',members:['佐藤','鈴木','田中']}],
+        shiftNotebooks:{[day]:{sharedRows:['1','2','3','4'].map(id=>({id,text:'確認'+id,fiveS:true,fiveSAssigneeId:'a'}))}},
+        localTodos:[todo,{...todo,id:'mixed',assignedTo:['a','c'],shiftRequestSource:source('2')},
+            {...todo,id:'done',status:'done',shiftRequestSource:source('3')},
+            {...todo,id:'closed',archived:true,shiftRequestSource:source('4')}]});
+    await page.send('Emulation.setDeviceMetricsOverride',{width:375,height:770,deviceScaleFactor:1,mobile:false});
+    const actions=await run(async()=>{
+        app.switchView('dashboard');app.renderDashboard();
+        const q=s=>document.querySelector(s),button=q('[data-five-s-review="reissue"]');
+        button.click();
+        const form=q('.five-s-reissue'),select=form.querySelector('select'),submit=form.querySelector('button');
+        const states=[button.querySelector('b').textContent,q('#fiveS-filter-review').value,
+            app.getCurrentFiveSManagementRows().length,!select.querySelector('option[value="a"]'),
+            !!select.querySelector('option[value="c"]'),submit.disabled,form.scrollWidth<=form.clientWidth+1];
+        select.value='c';select.onchange();
+        const issue=()=>form.onsubmit(new Event('submit',{cancelable:true}));
+        const save=store.save;store.save=async()=>{throw new Error('busy');};
+        try{await issue();}finally{store.save=save;}
+        states.push(store.activeData.localTodos[0].assignedTo,submit.disabled,form.textContent.includes('保存できません'));
+        await Promise.all([issue(),issue()]);
+        return [...states,app.getCurrentFiveSManagementRows().length,form.isConnected,form.querySelector('small').textContent];
+    });
+    assert.deepEqual(actions.slice(0,10),['1件','reissue',1,true,true,true,true,['a'],false,true]);
+    assert.deepEqual(actions.slice(10,12),[0,false],JSON.stringify(actions));
+    await reloadApp(page,'reassigned 5S request');
+    const after=await run(()=>{
+        const d=store.activeData,t=d.localTodos.find(t=>t.id==='declined'),row=d.shiftNotebooks['2024-01-05'].sharedRows[0];
+        return [d.localTodos.length,t.assignedTo,t.rejectedBy,t.priority,t.deadlineDate,t.requestedBy,t.shiftRequestSource.rowId,
+            t.changeLog.filter(c=>c.action==='再依頼').length,row.fiveSAssigneeId,row.text.includes('田中'),d.localTodos.find(t=>t.id==='mixed').assignedTo];
+    });
+    assert.deepEqual(after,[4,['c'],[],'high','2040-01-05','b','1',1,'c',true,['a','c']]);
+});
+
+test('Workspace 189: rescue keeps the other file in a mixed TIPS draft and restores it without replacing the original',async t=>{
+    const {seed,run}=await openMaintenanceLedgerFixture(t);
+    await seed({});
+    const result=await run(async()=>{
+        const id=store.data.currentDepartmentId, scope=JSON.stringify([store.DB_NAME,id]);
+        const prefix='maintenance_tips_draft_v1:',key=prefix+'mixed189',media='mixed-content';
+        const original=JSON.stringify({scope,kind:'add',at:new Date().toISOString(),owner:'',group:'検査',branch:'記録',child:'',
+            body:'添付と本文',files:true,hasFiles:true,media,photos:[{caption:'元の添付位置'}]});
+        const db=await new Promise((resolve,reject)=>{
+            const req=indexedDB.open('maintenance_tips_draft_photos_v1',1);
+            req.onupgradeneeded=()=>req.result.createObjectStore('photos');
+            req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+        });
+        const get=key=>new Promise((resolve,reject)=>{
+            const req=db.transaction('photos').objectStore('photos').get(key);
+            req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+        });
+        await new Promise((resolve,reject)=>{
+            const tx=db.transaction('photos','readwrite');
+            tx.objectStore('photos').put({key,scope,files:{
+                _tipsLocalFiles:[{name:'壊れた添付'},new File(['点検済み'],'点検表.txt',{type:'text/plain'})],
+                _tipsAudioDatabaseAttachments:[{name:'未保存',mediaKey:'missing-audio-189'}],
+                _tipsAttachmentEdits:[null]
+            }},media);
+            tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error);
+        });
+        localStorage.setItem(key,original);
+        const warnings=[],base=store.exportAsJSON({mode:'complete',optimizeImages:true});
+        const payload=JSON.parse(await app.buildCompleteBackupJson(base,{draftWarnings:warnings}));
+        const draft=payload.tipsDrafts.drafts[0];
+        const restored=await app.restoreTipsDraftBackup(payload.tipsDrafts);
+        const added=Object.keys(localStorage).find(k=>k!==key&&k.startsWith(prefix));
+        const restoredMedia=JSON.parse(localStorage.getItem(added)).media;
+        const good=restoredMedia && (await get(restoredMedia))?.files?._tipsLocalFiles[0];
+        await restored.rollback();
+        const kept=await get(media);
+        db.close();
+        return [draft.entry.body,draft.entry.partial,!!draft.entry.photos,warnings.length,
+            draft.files?._tipsLocalFiles.length,draft.files?._tipsAudioDatabaseAttachments.length,
+            restored.count,good?.name,await good?.text(),localStorage.getItem(key)===original,kept.files._tipsLocalFiles.length,!localStorage.getItem(added)];
+    });
+    assert.deepEqual(result,['添付と本文',true,false,1,1,0,1,'点検表.txt','点検済み',true,2,true]);
+});

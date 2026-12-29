@@ -74,6 +74,7 @@
             const review = {
                 previous: !!todoStatus.openCount && row.dateStr < monthStart && MaintenanceStore.validOrderDay(row.dateStr),
                 overdue: !!firstLate,
+                reissue: todoStatus.key === 'rejected',
                 unrequested: todoStatus.key === 'none'
             };
             return { ...row, related, todoStatus, review, overdueLabel: firstLate
@@ -237,6 +238,88 @@
             store.save();
         }
         return { dayData, rows, row, rowId: row.id };
+    }
+
+    bindFiveSReissue(form, row, todo) {
+        const department = store.data.currentDepartmentId;
+        const select = form.querySelector('select'), submit = form.querySelector('button'), status = form.querySelector('small');
+        const rejected = this.getKanbanRequestRecipients(todo).rejected;
+        const choices = () => this.getShiftCoreWorkerOptions().filter(w => w.id && !['default','all','__all__'].includes(w.id)
+            && !rejected.includes(w.id));
+        const targets = choices();
+        const identity = JSON.stringify(todo);
+        // A failed atomic save restores fresh row objects. Check stable identifiers
+        // and displayed values so that a retry works, even after rollback.
+        const rowStamp = r => JSON.stringify([r?.id, r?.fiveSAssigneeId, r?.group, r?.text, r?.html]);
+        const original = rowStamp(row.sourceRow);
+        const source = { ...todo.shiftRequestSource };
+        const title = todo.title || '無題';
+        form.querySelector('strong').textContent = title;
+        select.setAttribute('aria-label',title + 'の再依頼先');
+        form.querySelector('span').textContent = '辞退　' + rejected.map(id => this.getKanbanTodoWorkerName(id)).join('、');
+        for (const candidate of targets) select.add(new Option(candidate.name,candidate.id));
+        if (!targets.length) {
+            select.disabled = true;
+            status.textContent = '他の基幹社員がいません。元の依頼先に再依頼する場合はToDoを開いてください。';
+        } else if (row.fiveSAssigneeId && !rejected.includes(row.fiveSAssigneeId)) {
+            status.textContent = '個別に設定した5S担当は変わりません。';
+        }
+        select.onchange = () => { submit.disabled = !select.value; };
+        const live = () => department === store.data.currentDepartmentId && this.currentView === 'fiveS' && form.isConnected;
+        form.onsubmit = async event => {
+            event.preventDefault();
+            if (submit.disabled || !live()) return;
+            const chosen = targets.find(w => String(w.id) === select.value);
+            if (!chosen) return;
+            select.disabled = submit.disabled = true;
+            status.textContent = '保存中…';
+            let saved, stale = false;
+            try {
+                await store.runAtomicSaveBatch(() => {
+                    const data = store.activeData;
+                    const found = data.localTodos.filter(t => t.id === todo.id);
+                    const current = found[0];
+                    const day = data.shiftNotebooks?.[row.dateStr];
+                    const rows = row.shared ? day?.sharedRows || [] : this.getShiftNotebookRowsAndMembers(day?.[row.shift]).rows;
+                    const matching = rows.filter(r => r?.id != null && String(r.id) === String(row.rowId));
+                    const origin = this.findShiftNotebookRowByTodoSource(source);
+                    if (!live() || !origin?.fiveS || matching.length !== 1 || matching[0] !== origin
+                        || rowStamp(origin) !== original || found.length !== 1
+                        || !choices().some(w => w.id === chosen.id && w.name === chosen.name)
+                        || JSON.stringify(current) !== identity || !current.isRequest
+                        || !this.getKanbanRequestRecipients(current).needsReissue
+                        || !this.getFiveSRowRelatedTodos(row,[current]).length) {
+                        stale = true;
+                        throw new Error('依頼内容または再依頼先が変更されています。');
+                    }
+                    const now = new Date().toISOString();
+                    const from = rejected.map(id => this.getKanbanTodoWorkerName(id)).join('、');
+                    this.setKanbanTodoAssignees(current,[chosen.id]);
+                    current.updatedAt = now;
+                    current.changeLog = [{ at:now, by:'5S管理', action:'再依頼', fields:['担当者', from + ' → ' + chosen.name] },
+                        ...(Array.isArray(current.changeLog) ? current.changeLog : [])].slice(0,50);
+                    if (!origin.fiveSAssigneeId || rejected.includes(origin.fiveSAssigneeId)) this.syncFiveSAssigneeFromTodoRequest(current);
+                    this.appendShiftTodoFeedback(current,'overwrite',data,this.kanbanTodoWorkerId,'stored');
+                    this.addKanbanTodoLog('5Sから再依頼「' + title + '」 ' + from + ' → ' + chosen.name,data,now);
+                    saved = current;
+                });
+            } catch {
+                if (live()) {
+                    status.textContent = stale ? '依頼または社員が変更されています。5S管理を開き直してください。'
+                        : '保存できませんでした。もう一度お試しください。';
+                    select.disabled = submit.disabled = stale;
+                }
+                return;
+            }
+            if (department !== store.data.currentDepartmentId) return;
+            this.copySavedKanbanFeedbackToEditor(saved);
+            this.updateTodoRequestCountBadge();
+            if (this.currentView === 'fiveS') {
+                this.renderFiveSManagement();
+                document.getElementById('fiveS-filter-review')?.focus({preventScroll:true});
+                this.showToast?.(chosen.name + 'さんに再依頼しました。');
+            }
+        };
     }
 
     openFiveSTodoRequest(dateStr, shift, rowId = '', sourceIndex = -1, shared = false) {
@@ -481,7 +564,7 @@
             return;
         }
         const previews = [];
-        const notebookTargets = [];
+        const notebookTargets = [], reissues = [];
         const renderFiveSCard = (row, options = {}) => {
             const renderImage = (photo, label) => {
                 const index = previews.push({ row, photo }) - 1;
@@ -543,6 +626,13 @@
                             ${statusLabelsHtml}
                         </div>
                         <div class="five-s-text">${this.renderFiveSCompactText(row)}</div>
+                        ${relatedTodos.filter(todo => todo.isRequest && this.getKanbanRequestRecipients(todo).needsReissue).map(todo => `
+                            <form class="five-s-reissue" data-reissue="${reissues.push({row,todo})-1}">
+                                <div><strong></strong><span></span></div>
+                                <select required><option value="">再依頼先を選択</option></select>
+                                <button type="submit" class="primary-btn" disabled>再依頼する</button>
+                                <small role="status"></small>
+                            </form>`).join('')}
                         ${photosHtml}
                         ${compareHtml}
                     </div>
@@ -564,6 +654,10 @@
         const targetRow = this.getFiveSManagementHighlightRow(rows);
         const pinnedHtml = targetRow ? `<div class="five-s-pinned-wrap">${renderFiveSCard(targetRow, { pinned: true })}</div>` : '';
         list.innerHTML = `${pinnedHtml}${rows.map(row => renderFiveSCard(row)).join('')}`;
+        for (const form of list.querySelectorAll('.five-s-reissue')) {
+            const { row, todo } = reissues[Number(form.dataset.reissue)];
+            this.bindFiveSReissue(form,row,todo);
+        }
         for (const button of list.querySelectorAll('[data-five-s-notebook]')) {
             const target = notebookTargets[Number(button.dataset.fiveSNotebook)];
             button.onclick = () => this.openFiveSNotebookRow(target);

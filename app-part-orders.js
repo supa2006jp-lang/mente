@@ -1061,7 +1061,7 @@
     function supplierDeliveryReport(parent, expanded) {
         const section = element(parent,'details',null,'po-vendor-performance');
         const toggle = element(section,'summary','業者別の納期実績');
-        const help = element(section,'small','絞り込み中の入荷を1回ずつ集計します。平均は発注日から実入荷日までの暦日（当日は0日）。納期遵守率は予定日までに届いた回数の割合です。予定日不明は率と遅延回数から除きます。');
+        element(section,'small','入荷1回ごとに、当初予定と入荷処理時の予定を比較します。平均は発注から入荷までの暦日です。遵守率は各予定日までに届いた割合で、日付不明分は除きます。延期は同じ注文の同じ変更を1回と数えます。');
         const list = element(section,'div',null,'po-performance-list');
         section.open = expanded;
         let draw;
@@ -1076,7 +1076,7 @@
                 let missing = 0;
                 for (const {order,company} of entries) {
                     if (!order.received) continue;
-                    const events = MaintenanceStore.datedPartReceipts(order,receiptsFor,today);
+                    const events = MaintenanceStore.datedPartReceipts(order,receiptsFor,today,{compareSchedule:true});
                     if ((!month || !month.month) && events.reduce((n,r) => n+r.quantity,0) < order.received) missing++;
                     for (const row of events) {
                         if (month && row.day.slice(0,7) !== month.month) continue;
@@ -1090,6 +1090,10 @@
                     const valid = rows.filter(r => r.leadDays !== null);
                     const due = rows.filter(r => r.lateDays !== null);
                     const late = due.filter(r => r.lateDays > 0).length;
+                    const initial = rows.filter(r => r.initialLateDays != null);
+                    const initiallyLate = initial.filter(r => r.initialLateDays > 0).length;
+                    const postponed = new Set(initial.flatMap(r => r.postponements.map(i => JSON.stringify([r.order.id,i]))));
+                    const firstRate = initial.length ? ((1 - initiallyLate/initial.length)*100).toFixed(1)+'%' : '—';
                     const rate = due.length ? ((due.length-late)*100/due.length).toFixed(1)+'%' : '—';
                     const mean = valid.length ? days((valid.reduce((s,r)=>s+r.leadDays,0)/valid.length).toFixed(1)) : '—';
                     const card = element(list,'details');
@@ -1097,7 +1101,10 @@
                     element(heading,'strong',label + '　入荷 ' + rows.length + '回');
                     const facts = element(heading,'span',null,'po-performance-data');
                     element(facts,'span','平均入荷日数 ' + mean);
-                    element(facts,'span','納期遵守率 ' + rate + (due.length ? '（' + (due.length-late) + '/' + due.length + '回）' : ''));
+                    element(facts,'span','当初予定の遵守率 ' + firstRate + (initial.length ? '（' + (initial.length-initiallyLate) + '/' + initial.length + '回）' : ''));
+                    element(facts,'span','延期 ' + (initial.length ? postponed.size + '回' : '—'),postponed.size ? 'po-performance-late' : '');
+                    if (initial.length !== rows.length) element(facts,'span','当初予定不明 ' + (rows.length-initial.length) + '回');
+                    element(facts,'span','入荷時の納期遵守率 ' + rate + (due.length ? '（' + (due.length-late) + '/' + due.length + '回）' : ''));
                     element(facts,'span','遅延 ' + late + '回',late ? 'po-performance-late' : '');
                     if (due.length !== rows.length) element(facts,'span','予定日不明 ' + (rows.length-due.length) + '回');
                     card.ontoggle = () => {
@@ -1107,8 +1114,13 @@
                             const item = element(records,'li');
                             element(item,'b',r.day + '　' + partLabel(r.order) + '　' + amount(r.quantity,r.order.unit));
                             element(item,'small',[orderNumber(r.order), '発注 ' + r.order.date, '入荷まで ' + days(r.leadDays),
-                                r.dueDate ? '予定 ' + r.dueDate : '予定日不明',
+                                r.dueDate ? '入荷時の予定 ' + r.dueDate : '予定日不明',
                                 r.lateDays == null ? '' : r.lateDays ? days(r.lateDays) + '遅延' : '納期内'].filter(Boolean).join(' ／ '));
+                            const original = r.initialDueDate ? ['当初予定 ' + r.initialDueDate,
+                                '延期 ' + r.postponements.length + '回',
+                                r.initialLateDays ? '当初から ' + days(r.initialLateDays) + '遅延' : '当初の納期内'].join(' ／ ')
+                                : '当初予定を特定できないため、当初の遵守率・延期回数から除外';
+                            element(item,'small',original,r.initialLateDays ? 'po-initial-delay' : 'po-initial-due');
                         }
                     };
                 }

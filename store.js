@@ -3763,9 +3763,52 @@ class MaintenanceStore {
         return { plan, dueDate, row, maximum: MaintenanceStore.receiptQuantity(move) + (row?.quantity || 0) };
     }
 
+    // Follow the selected installment back through balance-only changes. A
+    // merged delivery can contain different promises. Never assign it a
+    // guessed original date, or count an edit made after that receipt.
+    static receiptScheduleComparison(order, move, day, dueDate) {
+        const unknown = { initialDueDate:'', initialLateDays:null, postponements:null };
+        const history = order.deliveryHistory ?? [];
+        if (!dueDate || !Array.isArray(history)) return unknown;
+        const recorded = Date.parse(move.occurredAt);
+        const originalDay = move.dateCorrections?.[0]?.from || day;
+        const postponements = [];
+        let target = dueDate;
+        for (let i = history.length - 1; i >= 0; i--) {
+            const change = history[i], time = Date.parse(change?.changedAt);
+            if (!Number.isFinite(time)) return unknown;
+            if (Number.isFinite(recorded)) {
+                if (time > recorded) continue;
+            } else {
+                const changed = MaintenanceStore.toLocalDateString(new Date(time));
+                if (changed > originalDay) continue;
+                if (changed === originalDay) return unknown;
+            }
+            let before, after;
+            try {
+                const total = change.from.reduce((sum,r) => sum + MaintenanceStore.orderCount(r.quantity),0);
+                if (!(total > 0) || total > order.quantity) return unknown;
+                before = MaintenanceStore.checkedDeliveryPlan(change.from, order.date, total);
+                after = MaintenanceStore.checkedDeliveryPlan(change.to, order.date, total);
+            } catch { return unknown; }
+            const qty = after.find(r => r.dueDate === target)?.quantity;
+            if (!qty) return unknown;
+            const retained = before.find(r => r.dueDate === target)?.quantity || 0;
+            if (retained >= qty) continue;
+            if (retained) return unknown;
+            const remaining = new Map(after.map(r => [r.dueDate,r.quantity]));
+            const sources = before.filter(r => r.quantity > (remaining.get(r.dueDate) || 0));
+            if (sources.length !== 1 || !sources[0].dueDate) return unknown;
+            const old = sources[0].dueDate;
+            if (old < target) postponements.push(i);
+            target = old;
+        }
+        return { initialDueDate:target, initialLateDays:Math.max(0,(Date.parse(day)-Date.parse(target))/86400000), postponements };
+    }
+
     // The original stock movement owns the effective (possibly corrected) delivery.
     // Untraceable opening balances and correction transactions have no separate receipt day.
-    static datedPartReceipts(order, receiptsFor, today = MaintenanceStore.toLocalDateString()) {
+    static datedPartReceipts(order, receiptsFor, today = MaintenanceStore.toLocalDateString(), { compareSchedule = false } = {}) {
         const received = Number(order.received || 0);
         if (!(received > 0)) return [];
         let recorded = 0;
@@ -3781,7 +3824,9 @@ class MaintenanceStore {
             // An explicitly blank original due date must stay unknown, even if the balance was rescheduled.
             const due = move.scheduledDueDate ?? (!order.deliveryHistory?.length && order.deliveryPlan == null ? order.dueDate : '');
             const dueDate = MaintenanceStore.validOrderDay(due) && ordered && due >= order.date ? due : '';
-            rows.push({ day, quantity, dueDate, leadDays:ordered ? (Date.parse(day) - Date.parse(order.date)) / 86400000 : null,
+            rows.push({ day, quantity, dueDate,
+                ...(compareSchedule && MaintenanceStore.receiptScheduleComparison(order,move,day,dueDate)),
+                leadDays:ordered ? (Date.parse(day) - Date.parse(order.date)) / 86400000 : null,
                 lateDays:dueDate ? Math.max(0,(Date.parse(day) - Date.parse(dueDate)) / 86400000) : null });
         }
         return rows.sort((a,b) => a.day.localeCompare(b.day));

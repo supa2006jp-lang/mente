@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261229-maintenance188">
+    <meta name="maintenance-build" content="20261229-maintenance189">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -15,8 +15,8 @@
     <!-- FontAwesome -->
     <link rel="stylesheet" href="all.min.css?v=6.5.1-embedded3">
     <link rel="stylesheet" href="style.css?v=20261226-maintenance167">
-    <link rel="stylesheet" href="workspace-improvements.css?v=20261229-maintenance188">
-    <link rel="stylesheet" href="part-orders.css?v=20261229-maintenance188">
+    <link rel="stylesheet" href="workspace-improvements.css?v=20261229-maintenance189">
+    <link rel="stylesheet" href="part-orders.css?v=20261229-maintenance189">
     <link rel="stylesheet" href="part-inventory.css?v=20261217-maintenance142">
     <!-- Chart.js -->
     <script src="assets/vendor/chart.js/4.6.1/chart.umd.min.js"></script>
@@ -580,6 +580,7 @@
                             <option value="all">対応状況すべて</option>
                             <option value="previous">前月以前の未完了ToDo</option>
                             <option value="overdue">期限超過</option>
+                            <option value="reissue">再依頼待ち</option>
                             <option value="unrequested">未依頼</option>
                         </select>
                         <select id="fiveS-filter-shift" onchange="app.renderFiveSManagement()">
@@ -1109,7 +1110,7 @@
                             <p class="subtitle">各担当者の習熟度とスキル評価の記録</p>
                         </div>
                         <div class="filter-bar" style="margin-top:0; display:flex; gap:8px; flex-wrap:wrap;">
-                            <input type="text" id="skill-search" placeholder="スキル・機械・型式で検索..." style="font-size:0.8rem; padding:6px 14px; border-radius:99px; width:200px;" oninput="app.onSkillSearch(this.value)">
+                            <input type="text" id="skill-search" aria-label="作業・機械・型式・氏名と評価で検索" placeholder="作業・機械・氏名と評価（例 佐藤 △）" style="font-size:0.8rem; padding:6px 14px; border-radius:99px; width:200px;" oninput="app.onSkillSearch(this.value)">
                             <button class="secondary-btn" id="btn-risk-filter" style="padding: 6px 12px; font-size:0.75rem; border-radius:99px;" onclick="app.toggleSkillRiskFilter()">
                                 <i class="fa-solid fa-triangle-exclamation"></i> リスク項目(○なし)
                             </button>
@@ -1284,35 +1285,35 @@
     <script src="assets/vendor/kuromoji/0.1.2/kuromoji.js"></script>
     <script src="assets/vendor/kuroshiro/1.2.0/kuroshiro.min.js"></script>
     <script src="assets/vendor/kuroshiro-analyzer-kuromoji/1.1.0/kuroshiro-analyzer-kuromoji.min.js"></script>
-    <script src="store.js?v=20261229-maintenance188"></script>
+    <script src="store.js?v=20261229-maintenance189"></script>
     <script src="app.js?v=20261229-maintenance186"></script>
     <script src="app-storage-protection.js?v=20261214-maintenance104"></script>
     <script src="app-settings.js?v=20261213-maintenance89"></script>
     <script src="app-todos.js?v=20261229-maintenance186"></script>
     <script src="app-shift-notebook-settings.js"></script>
-    <script src="app-calendar.js?v=20261229-maintenance188"></script>
-    <script src="app-calendar-details.js?v=20261229-maintenance188"></script>
+    <script src="app-calendar.js?v=20261229-maintenance189"></script>
+    <script src="app-calendar-details.js?v=20261229-maintenance189"></script>
     <script src="app-shift-notebook-editor.js?v=20261129-ledger6"></script>
-    <script src="app-calendar-support.js?v=20261229-maintenance188"></script>
+    <script src="app-calendar-support.js?v=20261229-maintenance189"></script>
     <script src="app-departments.js?v=20261227-maintenance174"></script>
     <script src="app-machines.js?v=20261227-maintenance177"></script>
     <script src="app-maintenance-forms.js?v=20261229-maintenance188"></script>
     <script src="app-history.js?v=20261229-maintenance187"></script>
-    <script src="app-analysis-dashboard.js?v=20261229-maintenance188"></script>
+    <script src="app-analysis-dashboard.js?v=20261229-maintenance189"></script>
     <script src="app-ranking-guides.js?v=20261229-maintenance184"></script>
-    <script src="app-tips.js?v=20261227-maintenance171"></script>
-    <script src="app-skills.js?v=20261229-maintenance188"></script>
+    <script src="app-tips.js?v=20261229-maintenance189"></script>
+    <script src="app-skills.js?v=20261229-maintenance189"></script>
     <script src="app-outlook-assist.js?v=20261114-fix123"></script>
     <script src="app-worktime.js?v=20261229-maintenance187"></script>
     <script src="app-archives.js?v=20261213-maintenance95"></script>
     <script src="app-hard-delete.js?v=20261229-maintenance186"></script>
-    <script src="app-persistence.js?v=20261229-maintenance188"></script>
+    <script src="app-persistence.js?v=20261229-maintenance189"></script>
     <script src="app-recovery.js?v=20261229-maintenance186"></script>
     <script src="app-recovery-diagnostics.js?v=20261214-maintenance104"></script>
     <script src="app-csv.js?v=20261229-maintenance184"></script>
     <script src="app-parts-catalog.js?v=20261229-maintenance188"></script>
-    <script src="app-part-orders.js?v=20261229-maintenance188"></script>
-    <script src="app-part-inventory.js?v=20261228-maintenance183"></script>
+    <script src="app-part-orders.js?v=20261229-maintenance189"></script>
+    <script src="app-part-inventory.js?v=20261229-maintenance189"></script>
     <script src="app-import-input.js?v=20261205-maintenance61"></script>
     <script src="app-import-undo.js?v=20261213-maintenance89"></script>
     <script src="app-import-review.js?v=20261228-maintenance181"></script>
@@ -1324,7 +1325,7 @@
     <script src="app-record-assist.js?v=20261213-maintenance89"></script>
     <script src="app-worktime-evidence.js?v=20261228-maintenance183"></script>
     <script src="app-search-presets.js?v=20261229-maintenance188"></script>
-    <script src="app-boot.js?v=20261229-maintenance188"></script>
+    <script src="app-boot.js?v=20261229-maintenance189"></script>
 </body>
 </html>
 

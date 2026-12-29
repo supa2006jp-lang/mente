@@ -10,6 +10,30 @@
         return String(value ?? '').normalize('NFKC').toLowerCase();
     }
 
+    // Compare whole calendar dates without reinterpreting a model, ratio or invalid day.
+    function canonicalDays(text) {
+        if (!/[0-9]{4}[-/年]/.test(text)) return text;
+        return text.replace(/(?<![a-z0-9])(\d{4})(?:([/-])(\d{1,2})\2(\d{1,2})|年(\d{1,2})月(\d{1,2})日)(?![a-z0-9])/gi,
+            (raw,year,separator,month,day,m,d) => {
+                const iso = year + '-' + (month || m).padStart(2,'0') + '-' + (day || d).padStart(2,'0');
+                return MaintenanceStore.validOrderDay(iso) ? iso : raw;
+            });
+    }
+
+    function highlightTerms(terms) {
+        const expanded = new Set(terms);
+        for (const term of terms) {
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(term) || !MaintenanceStore.validOrderDay(term)) continue;
+            const [year,mm,dd] = term.split('-');
+            for (const m of [mm, Number(mm)]) for (const d of [dd, Number(dd)]) {
+                expanded.add(year + '/' + m + '/' + d);
+                expanded.add(year + '-' + m + '-' + d);
+                expanded.add(year + '年' + m + '月' + d + '日');
+            }
+        }
+        return expanded;
+    }
+
     // Source offsets are UTF-16 positions. A match for ガ in ｶﾞ must include both characters.
     let segmenter;
     function searchRanges(raw, terms) {
@@ -17,9 +41,10 @@
         const text = searchText(raw);
         const hits = [];
         let offsets;
-        for (const term of new Set(terms)) {
+        for (const term of highlightTerms(terms)) {
             if (!term) continue;
             for (let i = text.indexOf(term); i !== -1; i = text.indexOf(term, i + term.length)) {
+                if (/^\d{4}[-/年]/.test(term) && /\d/.test(text[i+term.length] || '')) continue;
                 if (!offsets && raw.length !== text.length) {
                     offsets = [];
                     const segments = Intl.Segmenter
@@ -292,11 +317,11 @@
     }
 
     getSearchTerms(query = '') {
-        return searchText(query).split(/[\s　]+/).filter(Boolean);
+        return canonicalDays(searchText(query)).split(/[\s　]+/).filter(Boolean);
     }
 
     matchesSearchTerms(searchable = '', terms = []) {
-        const normalized = searchText(searchable);
+        const normalized = canonicalDays(searchText(searchable));
         return terms.every(term => normalized.includes(term));
     }
 
@@ -381,7 +406,7 @@
                 revisions.set(key, revision);
                 if (!opened.has(key) || opened.get(key) === revision) continue;
                 // Existing versions only saved keys. Establish their baseline on first encounter.
-                if (!opened.get(key)) opened.set(key, revision);
+                if (!opened.get(key) || (hit.type === 'task' && opened.get(key) === hit.previousRevision)) opened.set(key, revision);
                 else opened.delete(key);
                 changed = true;
             }
@@ -574,64 +599,6 @@
         } };
     }
 
-    skillRatingTerms(query) {
-        // A mark may touch a person's name. Keep model numbers such as 10×20 intact.
-        return MaintenanceStore.normalizePartText(query).replace(/[◯〇]/g, '○')
-            .replace(/自動\s+○/g, '自動○').split(/\s+/).filter(Boolean)
-            .flatMap(term => {
-                const match = /^(自動○|経験あり|単独可能|未評価|[○△✕×])(.+)$|^(.+?)(自動○|経験あり|単独可能|未評価|[○△✕×])$/.exec(term);
-                if (!match || term === '自動○') return [term];
-                return match[1] ? [match[1], match[2]] : [match[3], match[4]];
-            });
-    }
-
-    skillSearchRows(onlyKey, query = '') {
-        if (!this.getSkillMapData) return [];
-        const { workers, allTaskMap, workerTasks, getEffectiveVal } = this.getSkillMapData({forSearch:true});
-        // Match a person's name and grade on the same assessment, before grouping for display.
-        const normalize = MaintenanceStore.normalizePartText;
-        const words = new Set(this.skillRatingTerms(query));
-        const auto = words.has('自動○') || words.has('経験あり');
-        const grade = words.has('未評価') ? '未評価' : auto ? '自動○ 経験あり'
-            : words.has('○') || words.has('単独可能') ? '○ 単独可能'
-            : words.has('△') ? '△' : words.has('✕') || words.has('×') ? '✕' : '';
-        const named = new Set(grade ? workers.filter(name => words.has(normalize(name))) : []);
-        const rows = [];
-        for (const [key,item] of Object.entries(allTaskMap)) {
-            if ((onlyKey != null && onlyKey !== key) || store.isTaskArchived(key)) continue;
-            const makeGroups = () => ({ '○ 単独可能':[], '△':[], '✕':[], '自動○ 経験あり':[] });
-            const assessed = makeGroups();
-            const groups = grade ? makeGroups() : assessed;
-            if (grade === '未評価') groups['未評価'] = [];
-            let matchedNames = 0;
-            for (const worker of workers) {
-                const val = getEffectiveVal(worker,key);
-                const label = val === '○' ? '○ 単独可能' : val || (workerTasks[worker]?.[key]?.count ? '自動○ 経験あり' : '未評価');
-                if (Object.hasOwn(assessed, label)) assessed[label].push(worker);
-                if (!grade || (named.size && !named.has(worker))) continue;
-                if (grade === label || (grade === '未評価' && !val)) {
-                    groups[label].push(worker);
-                    if (named.has(worker)) matchedNames++;
-                }
-            }
-            if (matchedNames !== named.size) continue;
-            const lines = (values, unrated = false) => Object.entries(values).filter(([,names]) => names.length)
-                .map(([label,names]) => (unrated && label === '自動○ 経験あり' ? '未評価・' : '') + label + '　' + names.join('、'));
-            const ratings = lines(groups, grade === '未評価');
-            if (grade && !ratings.length && (workers.length || grade !== '未評価')) continue;
-            if (!ratings.length) ratings.push('未評価');
-            const line = item.lineNo ? this.getLineLabel(item.lineNo) : '';
-            const model = item.model === '-' ? '' : item.model;
-            const fields = { '作業名':item.label, '機械名':item.machine, '型式':model, 'ライン':line, '評価':ratings.join(' ／ ').replaceAll('✕','✕×') };
-            const data = { id:key, resultKey:'skill:' + key, title:[item.machine,item.label].filter(Boolean).join(' ／ '),
-                sub:[line,model].filter(Boolean).join('　'), ratings };
-            // Read status and stale-row checks belong to the full skill, not just the matching people.
-            const revisionFields = { ...fields, '評価': lines(assessed).join(' ／ ').replaceAll('✕','✕×') };
-            rows.push({fields,data,revisionFields});
-        }
-        return rows;
-    }
-
     openSearchSkill(hit, query, period) {
         const row = this.skillSearchRows(hit.id,query)[0];
         if (!row || revisionFor(row.revisionFields) !== hit.revision) {
@@ -671,7 +638,7 @@
 
     collectWorkspaceResults(query, period, range, results, orderBasis = 'ordered') {
         const departmentId = store.data.currentDepartmentId;
-        const normalize = MaintenanceStore.normalizePartText;
+        const normalize = value => canonicalDays(MaintenanceStore.normalizePartText(value));
         const terms = normalize(query).split(/\s+/).filter(Boolean);
         if (!terms.length) return null;
         const match = (type, fields, data, tokens = terms, revisionFields = fields) => {
@@ -797,7 +764,8 @@
 
     collectUnifiedSearchResults(query, period = 'all', orderBasis = this.orderSearchBasis(), guideBasis = this.guideSearchBasis(), todoBasis = this.todoSearchBasis()) {
         const terms = this.getSearchTerms(query);
-        const historyTerms = this.getHistorySearchTerms(query);
+        const historyQuery = canonicalDays(searchText(query));
+        const historyTerms = this.getHistorySearchTerms(historyQuery);
         const results = this.collectPartSearchResults(query, period);
         const range = this.getNotebookSearchDateRange(period);
         for (const hit of this.collectTipsSearchResults(query)) {
@@ -856,8 +824,10 @@
             if (!this.matchesNotebookSearchPeriod(h.date || '', period)) return;
             const machine = historyMachine(h);
             const fields = this.getHistorySearchFields(h, machine);
-            if (!this.matchesHistorySearch(fields, historyTerms)) return;
-            const matchLabels = this.getHistorySearchMatchLabels(h, machine, query, fields);
+            const lookup = historyTerms.some(term => /^\d{4}-\d\d-\d\d$/.test(term))
+                ? Object.fromEntries(Object.entries(fields).map(([name,value]) => [name, canonicalDays(searchText(value))])) : fields;
+            if (!this.matchesHistorySearch(lookup, historyTerms)) return;
+            const matchLabels = this.getHistorySearchMatchLabels(h, machine, historyQuery, lookup);
             const workers = fields['作業者'];
             const typeLabel = this.getHistoryTypeInfo(h).label;
             const title = this.getHistoryDisplayText(h);
@@ -952,14 +922,19 @@
                 const cycle = days > 0 ? `${days}日周期` : '単発予定';
                 const assigned = this.splitWorkerText(task.workers).join('、');
                 const representative = !range.end && !requestedDate;
-                const status = date < today ? (representative ? '期限切れ・直近の未完了予定' : '期限切れ・未完了予定')
-                    : representative ? '次の未完了予定' : '未完了予定';
-                const details = [task.content, cycle, machine.name, machine.model, machine.lineNo,
-                    assigned && '担当者: ' + assigned, status].filter(Boolean).join(' ');
+                const state = date < today ? '期限切れ・未完了予定' : '未完了予定';
+                const extended = date < today ? '期限切れ・直近の未完了予定' : '次の未完了予定';
+                const status = representative ? extended : state;
+                const info = [task.content, cycle, machine.name, machine.model, machine.lineNo,
+                    assigned && '担当者: ' + assigned].filter(Boolean).join(' ');
+                const details = info + ' ' + status;
                 if (!this.matchesSearchTerms(`${date} 定期メンテ 予定 ${details}`, terms)) continue;
                 results.push({
                     type: 'task',
-                    resultKey: taskResultKey(task.machineId, task.id, date), revision: revisionFor([details, task.workers]),
+                    resultKey: taskResultKey(task.machineId, task.id, date),
+                    // Migrate marks made by earlier open-ended searches, but still flag real changes.
+                    revision: revisionFor([info + ' ' + state, task.workers]),
+                    previousRevision: revisionFor([info + ' ' + extended, task.workers]),
                     typeLabel: '定期メンテ',
                     date,
                     title: task.content || '定期メンテ',
@@ -1014,7 +989,7 @@
                 + (completed ? ' 完了日 ' + completed : '');
             if (!this.matchesSearchTerms(searchable, terms.filter(term => !(term === '未完了' && this.isPendingKanbanTodo(todo))))) return;
             const hasCommentHit = value => {
-                const normalized = searchText(value);
+                const normalized = canonicalDays(searchText(value));
                 return terms.some(term => normalized.includes(term));
             };
             const commentMatches = comment && hasCommentHit(comment);

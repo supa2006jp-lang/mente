@@ -577,9 +577,10 @@
             const todoDays = this.indexCalendarTodos('', undated);
             const unplanned = document.getElementById('cal-undated');
             if (unplanned) {
-                unplanned.hidden = !undated.length;
-                unplanned.textContent = '日付未定 ' + undated.length + '件';
-                unplanned.title = showTodos ? '部署内の入荷予定日とToDo期限の未設定分' : '部署内の入荷予定日が未設定の注文';
+                const count = undated.length + this.calendarUndatedPlans().length;
+                unplanned.hidden = !count;
+                unplanned.textContent = '日付未定 ' + count + '件';
+                unplanned.title = '定期メンテの開始日と、部署内の入荷予定日' + (showTodos ? '・ToDo期限' : '') + 'の未設定分';
                 unplanned.onclick = () => this.openCalendarUndated();
             }
             if (this._calendarDeadlineTimer) clearTimeout(this._calendarDeadlineTimer);

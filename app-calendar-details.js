@@ -534,6 +534,18 @@
         });
     }
 
+    // Both the editor and the exporter must agree on which day owns a draft.
+    readStoredMemoDraft(item, slotDay) {
+        const value = item?.value ?? item?.text;
+        const stamp = item?.at ?? 0;
+        const at = typeof stamp === 'number' || typeof stamp === 'string' ? Number(stamp) : NaN;
+        if (typeof value !== 'string' || typeof item?.base !== 'string'
+            || typeof item.date !== 'string' || !MaintenanceStore.validOrderDay(item.date)
+            || (slotDay !== undefined && slotDay !== item.date)
+            || !Number.isSafeInteger(at) || at < 0 || at > 8640000000000000) return null;
+        return { date:item.date, value, base:item.base, at };
+    }
+
     memoDraftIdentity(row) {
         return JSON.stringify([row.department,row.date,row.value]);
     }
@@ -553,15 +565,12 @@
             const unreadable = new Set();
             const warn = date => warnings.push(dept.name + ' ' + (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '日付不明'));
             const add = (item, slotDay) => {
-                const value = item?.value ?? item?.text;
-                const stamp = item?.at ?? 0;
-                const at = typeof stamp === 'number' || typeof stamp === 'string' ? Number(stamp) : NaN;
-                if (!item || typeof value !== 'string' || typeof item.base !== 'string'
-                    || typeof item.date !== 'string' || !MaintenanceStore.validOrderDay(item.date)
-                    || (slotDay && slotDay !== item.date) || !Number.isSafeInteger(at) || at < 0 || at > 8640000000000000) {
+                const stored = this.readStoredMemoDraft(item,slotDay);
+                if (!stored) {
                     warn(slotDay || item?.date);
                     return false;
                 }
+                const {value,at} = stored;
                 if ((notes[item.date] || '') === value) return;
                 const row = {department,departmentName:dept.name,date:item.date,value,base:item.base,at};
                 const id = this.memoDraftIdentity(row);
@@ -569,7 +578,7 @@
             };
             for (const slot of slots || []) {
                 if (!slot.startsWith(keys.prefix)) continue;
-                const day = slot.slice(keys.prefix.length,keys.prefix.length + 10);
+                const day = slot.slice(keys.prefix.length).split(':',1)[0];
                 // Keep unreadable slots intact and rescue every other draft independently.
                 try {
                     const raw = localStorage.getItem(slot);
@@ -587,7 +596,9 @@
             if (loaded) for (const draft of [...loaded.map.values(), ...[...loaded.other.values()].flat()]) {
                 // Rescue the still-open editor's copy only for that exact damaged slot.
                 // A mirror of a slot deliberately deleted in another tab stays excluded.
-                if (draft.unsaved || !slots || unreadable.has(draft.slot)) add(draft);
+                if (draft.unsaved || !slots || unreadable.has(draft.slot)) {
+                    add(draft, draft.slot?.slice(keys.prefix.length).split(':',1)[0]);
+                }
             }
         }
         if (!unique.size) return null;
@@ -683,15 +694,16 @@
         cache.set(key,entry);
         const notes = store.data.deptData?.[departmentId]?.memos || {};
         const loaded = [];
+        let damaged = 0;
         const read = (item,slot,raw) => {
-            const value = item?.value ?? item?.text;
-            if (typeof value !== 'string' || typeof item?.base !== 'string'
-                || typeof item.date !== 'string' || !MaintenanceStore.validOrderDay(item.date)) return;
+            const stored = this.readStoredMemoDraft(item,slot?.slice(prefix.length).split(':',1)[0]);
+            if (!stored) { damaged++; return; }
+            const { value } = stored;
             if (value === (notes[item.date] || '')) {
                 if (slot && localStorage.getItem(slot) === raw) localStorage.removeItem(slot);
                 return;
             }
-            loaded.push({ value, base:item.base, date:item.date, at:Number(item.at) || 0, slot, raw, state:'recovered' });
+            loaded.push({ ...stored, slot, raw, state:'recovered' });
         };
         let available = false;
         try {
@@ -699,7 +711,7 @@
             available = true;
             for (const slot of slots) {
                 const raw = localStorage.getItem(slot);
-                try { read(JSON.parse(raw),slot,raw); } catch { entry.failed = true; }
+                if (raw !== null) try { read(JSON.parse(raw),slot,raw); } catch { damaged++; }
             }
         } catch { entry.failed = true; }
         for (const name of [key,entry.legacy]) {
@@ -710,6 +722,7 @@
                 }
             } catch { /* The persistent copy remains usable. */ }
         }
+        if (damaged) this.showToast?.(`日別メモの下書き${damaged}件は日付や内容を確認できず、表示を保留しました。元の下書きは端末に残しています。`, 'warning');
         loaded.sort((a,b) => a.at - b.at);
         for (const item of loaded) {
             const previous = map.get(item.date);

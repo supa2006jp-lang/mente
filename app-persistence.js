@@ -89,21 +89,30 @@
         return entries;
     }
 
+    backupDraftWarning(drafts, memos) {
+        const extra = drafts.length > 3 ? [`ほか${drafts.length - 3}件`] : [];
+        return [...drafts.slice(0,3), ...extra, this.memoDraftBackupWarning?.(memos)].filter(Boolean).join('\n');
+    }
+
     async buildCompleteBackupJson(data, options) {
         const payload = typeof data === 'string' ? JSON.parse(data) : data;
         const entries = await this.collectCompleteBackupMediaEntries(payload.mainData || payload, options);
         // A department transfer, initialization file or lightweight export must not carry private drafts.
         const includeDrafts = payload.mainData?.deptData && !options?.referencedOnly && payload.type !== 'single_department_backup'
             && payload.type !== 'maintenance_initialization_json' && payload.imageExportMeta?.mode !== 'light';
-        const tipsDrafts = includeDrafts && await this.collectTipsDraftBackup?.();
+        const warnings = options?.draftWarnings;
+        const tipsDrafts = includeDrafts && await this.collectTipsDraftBackup?.(store,warnings,new Set(entries.map(item => item.key)));
         const editDrafts = includeDrafts && this.collectEditDraftBackup?.();
-        const stocktakeDrafts = includeDrafts ? this.collectStocktakeBackup?.() : undefined;
+        const stockWarnings = warnings || [];
+        const stocktakeDrafts = includeDrafts ? this.collectStocktakeBackup?.(store,stockWarnings) : undefined;
+        if (!warnings && stockWarnings.length) throw new Error(stockWarnings.join('\n') + '\nデータ出力で救出用ファイルを保存できます。');
         const memoWarnings = options?.memoWarnings || [];
         const memoDrafts = includeDrafts && options?.includeMemoDrafts !== false ? this.collectMemoDraftBackup?.(store,memoWarnings) : null;
         if (memoWarnings.length && !options?.memoWarnings) this.showToast?.(this.memoDraftBackupWarning(memoWarnings),'warning');
         const workspacePreferences = includeDrafts ? this.collectWorkspacePreferences?.() : undefined;
         if (tipsDrafts) this.assertEmbeddedMediaReferences(this.getSeparateMediaReferenceKeys(tipsDrafts), entries.map(item => item.key));
-        return JSON.stringify({ ...payload, embeddedMedia: { version: 1, entries },
+        const rescueCount = warnings ? warnings.length + memoWarnings.length : 0;
+        return JSON.stringify({ ...payload, embeddedMedia: { version: 1, entries }, draftRescueCount:rescueCount || undefined,
             tipsDrafts: tipsDrafts || undefined, editDrafts: editDrafts || undefined, stocktakeDrafts: stocktakeDrafts || undefined, memoDrafts: memoDrafts || undefined, workspacePreferences });
     }
 
@@ -356,6 +365,7 @@
             isSingleDept: imported?.type === 'single_department_backup',
             isLegacyDepartment: !!legacyState,
             mediaBackup: { present: mediaBackup.present, count: mediaBackup.count, bytes: mediaBackup.bytes },
+            draftRescueCount: Number.isSafeInteger(imported?.draftRescueCount) && imported.draftRescueCount > 0 ? imported.draftRescueCount : 0,
             tipsDraftCount: drafts.length, tipsPartialCount: drafts.filter(d => d.entry.partial).length,
             editDraftCount: edits.length, memoDraftCount:memoDrafts.length, stocktakeDraftCount: counts.reduce((n,d) => n + d.entries.length, 0),
             workspacePreferences: imported.mainData?.deptData && mediaBackup.present && imported.type !== 'single_department_backup'
@@ -433,6 +443,9 @@
                             : 'このJSONには音声・動画の本体が含まれていません。旧形式の取込は続行できます。'}</p>
                     </div>
                     <div id="workspace-import-settings"></div>
+                    ${preview.draftRescueCount ? `<div class="admin-preview-note" role="alert">
+                        <b>救出用ファイル</b><p>出力時に下書き・添付の警告が${preview.draftRescueCount}件ありました。復元できる内容を確認してください。</p>
+                    </div>` : ''}
                     ${preview.memoDraftCount ? `<div class="admin-preview-note">
                         <b>日別メモの下書き ${preview.memoDraftCount}件</b>
                         <p>カレンダーとダッシュボードの未保存メモです。同じ日の別の下書きは残し、同じ内容は重複させません。</p>
@@ -894,14 +907,23 @@
             const text = scope === 'dept'
                 ? store.exportCurrentDeptAsJSON({ optimizeImages: true, mode })
                 : store.exportAsJSON({ optimizeImages: true, mode });
-            const memoWarnings = [];
+            const memoWarnings = [], draftWarnings = [];
             const draftBytes = scope === 'all' && mode === 'complete'
-                ? (await this.estimateTipsDraftBytes?.() || 0) + new Blob([JSON.stringify(this.collectEditDraftBackup?.()) || '', JSON.stringify(this.collectStocktakeBackup?.()) || '',
+                ? (await this.estimateTipsDraftBytes?.(draftWarnings) || 0) + new Blob([JSON.stringify(this.collectEditDraftBackup?.()) || '', JSON.stringify(this.collectStocktakeBackup?.(store,draftWarnings)) || '',
                     document.getElementById('backup-include-memos')?.checked === false ? '' : JSON.stringify(this.collectMemoDraftBackup?.(store,memoWarnings)) || '']).size : 0;
             const warning = document.getElementById('backup-memo-warning');
             if (mode === 'complete' && warning) {
-                warning.textContent = this.memoDraftBackupWarning?.(memoWarnings) || '';
-                warning.hidden = !warning.textContent;
+                const detail = this.backupDraftWarning(draftWarnings,memoWarnings);
+                warning.textContent = detail ? detail + '\n読み取れる内容を救出用ファイルに別名保存できます。元のバックアップは更新しません。' : '';
+                warning.hidden = !detail;
+                if (detail) {
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.className = 'secondary-btn';
+                    button.textContent = '救出用ファイルを別名保存';
+                    button.onclick = () => this.exportOptimizedBackup('complete','all',{downloadOnly:true});
+                    warning.append(document.createElement('br'),button);
+                }
             }
             const element = document.getElementById(elementId);
             if (element) element.textContent = `予想 ${this.formatExportBytes(new Blob([text]).size + (mode === 'complete' ? mediaBytes + draftBytes : 0))}`;
@@ -1084,9 +1106,14 @@
             const base = scope === 'dept' ? store.exportCurrentDeptAsJSON(options) : store.exportAsJSON(options);
             const omissions = store.lastExportWarnings?.join('、');
             if (full && omissions) throw new Error('一部の項目を読み取れないため完全バックアップを中止しました。' + omissions);
-            const memoWarnings = [];
-            let data = full ? await this.buildCompleteBackupJson(base,{includeMemoDrafts,memoWarnings}) : base;
-            if (memoWarnings.length && !confirm(this.memoDraftBackupWarning(memoWarnings) + '\nこの内容でバックアップを続けますか？')) return;
+            const memoWarnings = [], draftWarnings = [];
+            let data = full ? await this.buildCompleteBackupJson(base,{includeMemoDrafts,memoWarnings,draftWarnings}) : base;
+            const rescue = draftWarnings.length + memoWarnings.length > 0;
+            if (rescue) {
+                const warning = this.backupDraftWarning(draftWarnings,memoWarnings);
+                if (!confirm(warning + '\n\n読み取れた内容を救出用ファイルとしてダウンロードしますか？\n端末の元データと latest.json・previous.json は変更しません。')) return;
+                target = null;
+            }
             if (target) {
                 const result = await protection.saveBackupPair(this, target, data, { revision });
                 this._latestJsonTarget = result.target;
@@ -1117,7 +1144,7 @@
                 const stamp = new Date().toISOString().replace(/\D/g, '');
                 const filename = scope === 'dept'
                     ? `maintenance_${deptName}_${options.mode}_${this.getLocalDateString()}.json`
-                    : full ? `latest-${stamp}.json` : `maintenance_light_${stamp}.json`;
+                    : rescue ? `rescue-${stamp}.json` : full ? `latest-${stamp}.json` : `maintenance_light_${stamp}.json`;
                 const blob = new Blob([data], { type: 'application/json' });
                 const url = URL.createObjectURL(blob);
                 try {
@@ -1126,7 +1153,9 @@
                     a.download = filename;
                     a.click();
                 } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
-                if (full) {
+                if (rescue) {
+                    alert(`救出用ファイル ${filename} のダウンロードを開始しました。\n完全バックアップの最終保存日は更新していません。`);
+                } else if (full) {
                     this.recordLatestJsonExport('download', { filename });
                     const message = downloadOnly ? '別名保存を選択しました。' : 'フォルダーへの二重保存はこの環境では利用できません。';
                     alert(`${message}\n${filename} のダウンロードを開始しました。保存先を確認してください。latest.json と previous.json は更新していません。`);

@@ -1343,7 +1343,7 @@
         const fiveSAll = this.fiveSReviewedRows?.(this.collectFiveSNotebookRows('all', false, true),todayDate) || [];
         const fiveSRows = fiveSAll.filter(row => row.dateStr.slice(0,7) === todayStr.slice(0,7));
         const fiveSPendingRows = fiveSRows.filter(row => row.todoStatus.openCount);
-        const fiveSAlerts = [['previous','前月以前の未完了ToDo'],['overdue','期限超過'],['unrequested','未依頼']]
+        const fiveSAlerts = [['previous','前月以前の未完了ToDo'],['overdue','期限超過'],['reissue','再依頼待ち'],['unrequested','未依頼']]
             .map(([key,label]) => ({key,label,count:fiveSAll.filter(row => row.review[key]).length}))
             .filter(alert => alert.count);
         const lowStockParts = store.getLowStockParts();

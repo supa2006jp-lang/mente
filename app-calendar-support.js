@@ -734,11 +734,19 @@
     }
 
     calendarPartPreparation(dates, today = this.getLocalDateString()) {
-        const days = dates.filter(date => date >= today);
+        const days = [...new Set(dates.filter(date => date >= today))].sort();
         const cache = this._calendarRenderCache || this.buildCalendarRenderCache();
-        if (!this._calendarRenderCache) {
-            for (const month of new Set(days.map(day => day.slice(0, 7)))) {
-                this.indexCalendarScheduledTasks(Number(month.slice(0, 4)), Number(month.slice(5)) - 1, cache);
+        // A month grid may already be indexed. Fill any adjacent days just once.
+        const missing = days.filter(day => !cache.scheduledByDate.has(day));
+        if (missing.length) {
+            for (const day of missing) cache.scheduledByDate.set(day, []);
+            const wanted = new Set(missing);
+            for (const task of this.getVisibleCalendarTasks()) {
+                for (const day of this.getTaskScheduledDatesBetween(task, missing[0], missing.at(-1))) {
+                    if (wanted.has(day) && !this.isScheduledTaskOccurrenceDone(task,day,undefined,cache)) {
+                        cache.scheduledByDate.get(day).push(task);
+                    }
+                }
             }
         }
         const machines = new Map(store.getMachines().map(machine => [String(machine.id), machine]));
@@ -798,16 +806,35 @@
         return { days, parts };
     }
 
+    calendarPreparationForView(dates) {
+        const today = this.getLocalDateString();
+        if (!dates.length || dates.at(-1) < today) return { days:[], parts:[] };
+        if ((this.calendarSpan || 'month') !== 'month') return this.calendarPartPreparation(dates,today);
+        // Compare the same stock across each month boundary. Never show parts
+        // used exclusively outside the selected month, nor reserve any stock.
+        const first = this.parseTaskScheduleDate(dates[0]), last = this.parseTaskScheduleDate(dates.at(-1));
+        const window = [...dates];
+        for (let i = 1; i <= 7; i++) {
+            for (const t of [first - 86400000*i,last + 86400000*i]) {
+                const stamp = new Date(t).toISOString().split('T')[0];
+                if (stamp.length === 10 && stamp >= '1000-01-01') window.push(stamp);
+            }
+        }
+        const { days, parts } = this.calendarPartPreparation(window, today);
+        const month = dates[0].slice(0,7);
+        return { days, month, parts:parts.filter(r => r.uses.some(use => use.date.startsWith(month))) };
+    }
+
     renderCalendarPreparation(dates) {
         const button = document.getElementById('cal-preparation');
         if (!button) return;
-        const { parts } = this.calendarPartPreparation(dates);
+        const { parts, month } = this.calendarPreparationForView(dates);
         const short = parts.filter(row => row.shortOn).length;
         const missing = parts.filter(row => row.available == null).length;
         button.hidden = !parts.length;
         button.classList.toggle('is-short', !!(short || missing));
         button.textContent = '部品準備 ' + (short ? '不足 ' + short : missing ? '要確認 ' + missing : parts.length) + '件';
-        button.title = '表示期間の定期メンテ（本日以降）　不足 ' + short + '件 ／ 在庫要確認 ' + missing + '件';
+        button.title = (month ? '表示月と前後7日間の同じ部品' : '表示期間の定期メンテ') + '（本日以降）　不足 ' + short + '件 ／ 在庫要確認 ' + missing + '件';
         button.onclick = () => this.openCalendarPreparation();
     }
 
@@ -817,7 +844,7 @@
         const department = store.data.currentDepartmentId;
         const render = () => {
             if (!list.isConnected || body.closest('#modal-overlay.hidden') || department !== store.data.currentDepartmentId) return;
-            const { days, parts } = this.calendarPartPreparation(this.calendarSpanRange().days.map(date => this.getLocalDateString(date)));
+            const { days, parts, month } = this.calendarPreparationForView(this.calendarSpanRange().days.map(date => this.getLocalDateString(date)));
             list.replaceChildren();
             const add = (parent, tag, text) => {
                 const node = document.createElement(tag);
@@ -828,6 +855,7 @@
             if (!parts.length) return add(list, 'p', '対象の予定に前回の部品交換記録はありません。');
             const heading = add(list, 'strong', this.calendarLineCaption() + '　未完了分 ');
             add(heading, 'span', days.length === 1 ? days[0] : days[0] + ' ～ ' + days.at(-1));
+            if (month) add(list,'p','表示月に使う部品は、月の前後7日間に予定している分も合算します（本日以降）。');
             add(list, 'p', '前回使った数量で見積もり、同じ部品は合算します。入荷待ちを含めず、新品と中古を別々に確認します。在庫数は変わりません。');
             for (const row of parts) {
                 const item = add(list, 'article', '');
@@ -837,13 +865,25 @@
                 const quality = { used:'中古', unused:'新品' }[row.condition] || '区分不明';
                 add(info, 'strong', [row.name, row.model, quality, row.shelf && '棚 ' + row.shelf].filter(Boolean).join('　'));
                 add(info, 'small', '必要 ' + row.required + row.unit + ' ／ 現在庫 ' + (unknown ? '要確認（部品・単位を確認）' : row.available + row.unit));
+                if (month) {
+                    const extra = row.uses.filter(u => !u.date.startsWith(month));
+                    if (extra.length) {
+                        const days = [...new Set(extra.map(u => u.date))].sort();
+                        const when = days.length <= 2 ? days.join('、') : days[0] + '〜' + days.at(-1) + ' のうち' + days.length + '日';
+                        const qty = extra.reduce((n,u) => MaintenanceStore.addStockQuantities(n,u.count),0);
+                        add(info,'small','うち前後の月 ' + qty + row.unit + '（' + when + '）').className = 'cal-adjacent-uses';
+                    }
+                }
                 const detail = add(info, 'details', '');
                 add(detail, 'summary', '作業と前回の実績 ' + row.uses.length + '件');
                 for (const use of row.uses) {
                     const line = add(detail, 'small', use.date + '　' + use.equipment);
                     add(line, 'span', [use.task, use.count + row.unit, '前回 ' + use.previous].join('　'));
                 }
-                add(item, 'b', unknown ? '要確認' : row.shortage ? row.shortOn + ' から不足 ／ 合計 ' + row.shortage + row.unit + '不足' : '在庫あり');
+                if (row.shortage && !unknown) {
+                    const shortage = add(item, 'b', row.shortOn + ' から不足 ／ ');
+                    add(shortage, 'span', '合計 ' + row.shortage + row.unit + '不足').className = 'cal-shortage-total';
+                } else add(item, 'b', unknown ? '要確認' : '在庫あり');
             }
         };
         body.refreshCalendarDay = render;
@@ -861,15 +901,89 @@
         return list;
     }
 
+    calendarUndatedPlans() {
+        const machines = new Map(store.getMachines().map(machine => [String(machine.id),machine]));
+        const plans = [];
+        for (const task of this.getVisibleCalendarTasks(machines)) {
+            if (task.startDate || !(Number(task.periodDays) > 0) || task.id == null || task.id === '') continue;
+            const machine = machines.get(String(task.machineId));
+            if (!this.matchesCalendarLineFilter(task,machine)) continue;
+            // Historical, closed segments survive clearing a start date in the machine editor.
+            if (this.getTaskScheduleSegments(task).some(s => !s.untilDate)) continue;
+            plans.push({ task, machine });
+        }
+        return plans;
+    }
+
+    appendCalendarPlanStart(item, task, title, current, onSaved, pending) {
+        const dept = store.data.currentDepartmentId;
+        const { id, machineId } = task;
+        const key = JSON.stringify([String(machineId),String(id)]);
+        const original = JSON.stringify(task);
+        const form = document.createElement('form');
+        form.className = 'cal-plan-start';
+        form.innerHTML = '<label>開始日<input type="date" required min="1000-01-01" max="9999-12-31"></label>'
+            + '<button type="submit" class="primary-btn">開始日を設定</button><small role="status"></small>';
+        const field = form.querySelector('input'), submit = form.querySelector('button'), status = form.querySelector('small');
+        field.setAttribute('aria-label', title + 'の開始日');
+        field.value = pending.get(key) || '';
+        field.oninput = () => {
+            pending.set(key,field.value);
+            status.textContent = field.value && field.value < this.getLocalDateString()
+                ? '過去の日を選ぶと、未完了の予定が期限切れになります。' : '';
+        };
+        item.append(form);
+        const active = () => current() && form.isConnected && !form.closest('#modal-overlay.hidden') && dept === store.data.currentDepartmentId;
+        form.onsubmit = async event => {
+            event.preventDefault();
+            if (submit.disabled || !active()) return;
+            const start = field.value;
+            if (this.parseTaskScheduleDate(start) == null || !field.checkValidity()) {
+                field.focus(); field.reportValidity(); return;
+            }
+            field.disabled = submit.disabled = true;
+            status.textContent = '保存中…';
+            let stale = false;
+            try {
+                await store.runAtomicSaveBatch(() => {
+                    const matches = (store.activeData.tasks || []).filter(t => String(t.id) === String(id) && String(t.machineId) === String(machineId));
+                    const found = matches[0];
+                    if (!active() || matches.length !== 1 || JSON.stringify(found) !== original
+                        || !this.calendarUndatedPlans().some(row => row.task === found)) {
+                        stale = true;
+                        throw new Error('予定が変更されているか、同じ機械に同じIDの予定があります。');
+                    }
+                    this.updateTaskScheduleFromEditor(found, start, found.periodDays);
+                    if (found.startDate !== start) throw new Error('開始日を反映できませんでした。');
+                });
+            } catch {
+                if (active()) {
+                    field.disabled = submit.disabled = false;
+                    status.textContent = stale ? '予定を特定できません。機械台帳で最新の内容を確認してください。'
+                        : '開始日を保存できませんでした。もう一度お試しください。';
+                    field.focus();
+                }
+                return;
+            }
+            pending.delete(key);
+            if (current()) this.renderCalendar();
+            if (active()) {
+                onSaved();
+                this.showToast?.(title + 'の開始日を ' + start + ' に設定しました。');
+            }
+        };
+    }
+
     openCalendarUndated(previous = {}) {
         const department = store.data.currentDepartmentId;
         const current = () => this.currentView === 'calendar' && department === store.data.currentDepartmentId;
-        const list = this.openCalendarCheckList('calendar-undated', '日付未定の入荷・ToDo');
+        const list = this.openCalendarCheckList('calendar-undated', '日付未定の定期メンテ・入荷・ToDo');
+        const pending = previous.pending || new Map();
         const body = list.parentElement;
         const tools = document.createElement('div');
         tools.className = 'calendar-agenda-tools';
         tools.innerHTML = `<div class="calendar-agenda-search">
-            <input type="search" aria-label="日付未定を検索" placeholder="部品・仕入先・注文番号・ToDo・担当者">
+            <input type="search" aria-label="日付未定を検索" placeholder="機械・作業・部品・仕入先・注文番号・ToDo・担当者">
             <button type="button" class="calendar-agenda-reset">条件クリア</button></div>
             <div class="calendar-agenda-scope"><span></span><strong role="status"></strong></div>`;
         body.prepend(tools);
@@ -879,7 +993,7 @@
         more.type = 'button';
         more.className = 'secondary-btn calendar-overdue-more';
         body.append(more);
-        const saved = index => ({ query: input.value, scroll: body.scrollTop, index, limit:list.children.length });
+        const saved = index => ({ query: input.value, scroll: body.scrollTop, index, limit:list.children.length, pending });
         const render = (state = {}) => {
             if (!current() || !list.isConnected || body.closest('#modal-overlay.hidden')) return;
             const deliveries = [], todos = [];
@@ -890,7 +1004,9 @@
                 const normalized = text.normalize('NFKC').toLowerCase();
                 return words.every(word => normalized.includes(word));
             };
-            tools.querySelector('span').textContent = '部署内　入荷予定日未定 ' + deliveries.length + '件 ／ '
+            const plans = this.calendarUndatedPlans();
+            tools.querySelector('span').textContent = this.calendarLineCaption() + '　定期メンテ ' + plans.length
+                + '件 ／ 部署内　入荷予定日未定 ' + deliveries.length + '件 ／ '
                 + (this.calendarShowTodos === false ? 'ToDo非表示中' : '期限なしToDo ' + todos.length + '件');
             list.replaceChildren();
             let count = 0;
@@ -908,6 +1024,16 @@
                 list.append(item);
                 return item;
             };
+            for (const { task, machine } of plans) {
+                const title = '定期メンテ　' + (task.content || '点検');
+                const info = [this.calendarEquipmentLabel(task,machine),task.periodDays + '日周期',
+                    this.splitWorkerText(task.workers).join('、')].filter(Boolean).join(' ／ ');
+                if (!test(title + ' ' + info)) continue;
+                const index = count++;
+                if (index >= limit) continue;
+                const item = add('plan',title,info);
+                this.appendCalendarPlanStart(item,task,title,current,() => render(saved(index)),pending);
+            }
             for (const { order, remaining } of deliveries) {
                 const title = '入荷　' + [order.name || '部品名未設定', order.model, remaining + (order.unit || '個')].filter(Boolean).join('　');
                 const info = [order.supplier, order.orderedBy, '発注 ' + order.date, '#' + order.id,
@@ -940,17 +1066,17 @@
             more.textContent = 'さらに表示（残り' + Math.max(0,count - limit) + '件）';
             more.onclick = () => {
                 render({ limit: limit + 30 });
-                list.children[limit]?.querySelector('button:last-child')?.focus();
+                list.children[limit]?.querySelector('.cal-plan-start input, button:last-child')?.focus();
             };
             tools.querySelector('[role=status]').textContent = '該当 ' + count + '件';
             if (!count) list.textContent = words.length ? '条件に合う項目がありません。' : '日付未定の項目はありません。';
             if (state.index != null) {
                 body.scrollTop = state.scroll;
-                (list.children[Math.min(count - 1, state.index)]?.querySelector('button:last-child') || input).focus({ preventScroll:true });
+                (list.children[Math.min(count - 1, state.index)]?.querySelector('.cal-plan-start input, button:last-child') || input).focus({ preventScroll:true });
             }
         };
         tools.querySelector('button').onclick = () => { input.value = ''; render(); input.focus(); };
-        this.bindCalendarListSearch(input, () => render(), () => list.querySelector('button:last-child')?.focus());
+        this.bindCalendarListSearch(input, () => render(), () => list.querySelector('.cal-plan-start input, button:last-child')?.focus());
         body.refreshCalendarDay = () => render({limit:list.children.length});
         render(previous);
     }
