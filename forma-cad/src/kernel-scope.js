@@ -5,7 +5,7 @@ import {allExtrusionTargets} from './extrusion-targets.js';
 // Contact searches, assembly checks, history edits and global cutters still
 // receive the entire document. Never rewrite the editor's live feature list.
 const local=new Set(['fillet','chamfer','shell','simpleBoss','pull','nutPocketOpenings',
- 'circularPatternInfo','circularPatternSpacing','svgWrapInfo','cylinderHingeInfo',
+ 'join','split','enclose','coilJoint','circularPatternInfo','circularPatternSpacing','svgWrapInfo','cylinderHingeInfo',
  'printSupportHoleOpenings','snapLidSamples','snapLidRim','deleteBodies']);
 const noShape=f=>f.kind==='plane'||f.kind==='sketch'||f.kind==='referenceImage';
 function reads(f){
@@ -22,12 +22,14 @@ function globalExtent(f){
   f.region?.gapFill||fillsSource||f.holesOnly||allExtrusionTargets(f);
 }
 function inputs(s){
- if(s?.type==='preview'||s?.type==='filletRadiusSearch')s=s.operation;
+ if(s?.type==='preview'||s?.type==='filletRadiusSearch'||s?.type==='machiningValueTrial')s=s.operation;
  if(!s||s.editingId||s.sourceRibs?.length)return;
  if(s.type==='thread'&&s.target)return new Set([s.target]);
  if(s.type==='printLayoutInfo')return Array.isArray(s.targets)?new Set(s.targets):null;
  if(s.type==='drawingCoordinates')return !s.sources?.length&&Array.isArray(s.targets)?new Set(s.targets):null;
  if(local.has(s.type)){
+  if(s.type==='split'&&!['XY','XZ','YZ'].includes(s.plane)&&!s.splitFrame)return;
+  if(s.type==='join'&&(!s.target||!s.other&&!s.others?.length))return;
   if(s.type==='shell'&&s.extrusionOnly)return;
   return featureReads({spec:s});
  }

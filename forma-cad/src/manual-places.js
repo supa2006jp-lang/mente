@@ -41,7 +41,7 @@ const places={
  threadMate:'thread-mate-destination|thread-mate-body thread-mate-pick thread-mate-length thread-mate-clearance thread-mate-apply',
  nutPocket:'nut-pocket-mode|nut-pocket-target nut-pocket-repick nut-pocket-clearance nut-pocket-apply',
  simpleBoss:'simple-boss-role simple-boss-diameter simple-boss-apply',
- bossJoint:'boss-joint-mode boss-joint-count boss-joint-section boss-joint-apply',
+ bossJoint:'boss-joint-mode boss-joint-pinStyle|boss-joint-count boss-joint-keyFit|boss-joint-pinStyle boss-joint-b4-sample|boss-joint-pinStyle boss-joint-section boss-joint-apply',
  ballJoint:'ball-joint-ballDiameter ball-joint-clearance ball-joint-section ball-joint-mountThread|ball-joint-apply',
  dovetail:'@target @width @showExploded :apply',
  ratchet:'@mode @teeth @preload|@springThickness :apply',

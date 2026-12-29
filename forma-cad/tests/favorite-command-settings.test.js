@@ -5,7 +5,7 @@ const settings={favorites:['move-tool','solid-tool'],hidden:['direct-chamfer'],c
 test('command configuration round-trips ordering, visibility, colors and usage without sharing mutable state',()=>{
  const file=exportCommandSettings(settings,{'solid-tool':5,'move-tool':2});
  const imported=importCommandSettings(JSON.stringify(file));assert.deepEqual(imported,file);
- imported.settings.favorites.reverse();imported.settings.colors['solid-tool']='#000000';assert.deepEqual(file.settings,settings);
+ imported.settings.favorites.reverse();imported.settings.colors['solid-tool']='#000000';assert.deepEqual(file.settings,{...settings,shortcuts:{'new-line':'L','solid-tool':'E'}});
  assert.deepEqual(importCommandSettings({...file,usage:undefined}).usage,{});
 });
 test('invalid configuration files are rejected instead of partially applying their contents',()=>{

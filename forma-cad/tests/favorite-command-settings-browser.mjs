@@ -47,6 +47,9 @@ try{
  await page.setViewportSize({width:1720,height:1000});await page.waitForTimeout(250);
  const favoriteHeight=await page.locator('#favorite-commands').evaluate(el=>el.getBoundingClientRect().height);assert(favoriteHeight<50,'short favorites use one row');
  await open();await dialog.getByRole('button',{name:'すべて登録',exact:true}).click();await save();await page.waitForTimeout(250);
+ assert.equal(await page.locator('#favorite-commands .command-row:visible').count(),1,'single-row preference');
+ await page.getByLabel('ツールバーの段数').selectOption('2');
+ await page.waitForFunction(()=>[...document.querySelectorAll('#favorite-commands .command-row')].every(el=>el.offsetHeight>=30));
  const rows=await page.locator('#favorite-commands .command-row').evaluateAll(rows=>rows.map(el=>el.getBoundingClientRect().height));assert(rows.every(height=>height>=30),'large favorites keep two rows');
  await page.screenshot({path:'.sites-runtime/command-workspace-compact.png'});assert.deepEqual(errors,[]);
  const report={pass:true,bulkColorSelection:true,bulkReset:true,selectionPersistsAfterReorder:true,exportImportRoundTrip:true,usagePreserved:true,invalidImportPreservesSettings:true,importCancelPreservesSettings:true,unknownCommandsSkipped:true,compactSingleRow:true,twoRowsForManyCommands:true,dialogMetrics:metrics,errors};

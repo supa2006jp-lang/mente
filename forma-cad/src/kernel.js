@@ -40,6 +40,7 @@ import {makeSupportContactTrials} from './print-support-contact-trials.js';
 import {enclosureHistoryBody} from './enclosure-history-body.js';
 import {assemblyLinks,assemblyTargets,copiedAssemblyLinks} from './assembly-state.js';
 import {assemblyReference,assemblyPlan} from './assembly-mate.js';
+import {inspectRoute} from './assembly-route.js';
 import {inspectAssemblyClearances,inspectAssemblyContact} from './assembly-contact.js';
 import {printSupportSteps,validatePrintSupport} from './print-support.js';
 import {supportOverlapVolume} from './print-support-boolean.js';
@@ -701,11 +702,22 @@ function* computeOperation(features,spec,onProgress,context={}){
   try{return makeTSlotFrame(measureFrameGeometry(bodies.get(spec.target)?.geometry),spec,onProgress);}
   finally{bodies.forEach(body=>body.geometry.dispose());}
  }
+ if(spec.type==='assemblyRoute'){
+  const bodies=kernelBodies(features);
+  try{return inspectRoute(bodies,spec,onProgress);}finally{bodies.forEach(s=>s.delete());}
+ }
  if(['assemblyAudit','assemblyAuditPair'].includes(spec.type))return auditAssembly(features,spec,onProgress);
  if(spec.type==='machiningValueTrial'){
   const operation=spec.operation;
   if(!['shell','fillet','chamfer'].includes(operation?.type))throw Error('この加工は寸法候補を検査できません');
-  return runOperation(features,operation,onProgress);
+  const result=runOperation(features,operation,onProgress);
+  const reports=result.analysis?.geometryHealth?.rows;
+  if(reports?.length&&result.outputs.every(o=>reports.some(r=>r.id===o.id&&r.valid)))return result;
+  // Fast native paths may supply mass properties without a health report.
+  // Trial candidates need an explicit BREP check before being offered.
+  const bodies=kernelBodies(features);
+  try{return diagnoseOutputHealth(bodies,result,operation);}
+  finally{bodies.forEach(shape=>shape.delete());}
  }
  if(spec.type==='nativeExtrusionProbe')return nativeExtrusionProbe(features,spec,{bodies:kernelBodies,solid:featureSolid,onProgress});
  if(spec.type==='interiorEdges'||spec.type==='exteriorVerticalEdges'){const bodies=kernelBodies(features);try{return inspectInteriorEdges(bodies,spec,onProgress);}finally{bodies.forEach(shape=>shape.delete());}}

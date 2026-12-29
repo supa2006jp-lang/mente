@@ -1,13 +1,31 @@
 export function fitCommandToolbar(bar,{singleRowWhenFits=false}={}){
  if(!bar)return;
  const rows=Array.from({length:2},()=>{const row=document.createElement('div');row.className='command-row';return row;});
- let pending=false;
+ let pending=false,recommended=[],serial=0;
+ const initial=new WeakMap();
+ bar.addEventListener('forma-command-order',event=>{recommended=event.detail;schedule();});
  const mutations=new MutationObserver(schedule);
  function observe(){mutations.observe(bar,{childList:true,subtree:true,characterData:true});}
  function fit(){
   pending=false;mutations.disconnect();
   // Re-read commands so tools installed after startup also participate.
   const items=[...bar.children].flatMap(el=>rows.includes(el)?[...el.children]:[el]);
+  for(const item of items)if(!initial.has(item))initial.set(item,serial++);
+  const rank=new Map(recommended.map((id,i)=>[id,i]));
+  // The extrusion tools and hole command share a flex group. Keep the
+  // wrapper intact, rank it by its first recommendation and move the
+  // suggested buttons to the start of that group.
+  const priority=new Map();
+  for(const item of items){
+   let index=rank.get(item.id)??Infinity;
+   if(item.classList.contains('toolset'))for(const child of item.children){
+    const place=rank.get(child.id);
+    if(place===undefined)child.style.removeProperty('order');
+    else{index=Math.min(index,place);child.style.order=String(place-rank.size-1);}
+   }
+   priority.set(item,index);
+  }
+  items.sort((a,b)=>priority.get(a)-priority.get(b)||initial.get(a)-initial.get(b));
   for(const item of items)if(item.hasAttribute('data-overflow-priority')){
    const hidden=item.hasAttribute('data-user-hidden');
    if(item.hidden!==hidden)item.hidden=hidden;
