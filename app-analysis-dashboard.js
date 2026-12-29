@@ -228,16 +228,20 @@
             }
             available += dates.get(date);
         }
-        return { days, risk, skipped, unit, rate, scheduled: dates.size, shortage, runsOut };
+        // A schedule can end before the week does. Only count confirmed,
+        // compatible deliveries and keep the first pre-delivery gap separate.
+        const coverage = available / rate;
+        const week = !risk && coverage <= 7 + 1e-9;
+        if (week) runsOut = new Date(Date.parse(today) + Math.floor(coverage + 1e-9) * 86400000).toISOString().slice(0,10);
+        return { days, risk, skipped, unit, rate, scheduled: dates.size, shortage, runsOut, week, coverage };
     }
 
-    getDashboardPartRisks(today = this.getLocalDateString()) {
+    getDashboardPartRisks(today = this.getLocalDateString(), scope = 'all') {
         const orders = store.getOpenPartOrders().filter(order => !order.detachedPart);
-        if (!orders.length) return [];
         const incoming = store.getOpenPartOrderIndex(orders);
         const retired = store.getRetiredPartFilter();
         const cards = store.activeData.partsMaster || [];
-        const candidates = cards.filter(part => incoming(part).length && !retired(part.name, part.model));
+        const candidates = cards.filter(part => !retired(part.name, part.model));
         if (!candidates.length) return [];
         const partIndex = MaintenanceStore.indexPartCards(cards);
         const history = (store.activeData.history || []).filter(h => !h.isManualGuide && h.replacedParts?.length);
@@ -249,50 +253,62 @@
             const [usage] = this.getPartConsumptionByUnit(part,partIndex,range);
             const orders = incoming(master);
             const outlook = this.partStockOutlook(stock,usage,orders,today);
-            if (!outlook?.risk) continue;
-            const suppliers = orders.filter(o => MaintenanceStore.partDeliveryPlan(o).some(d => d.dueDate === outlook.risk))
+            if (!outlook?.risk && !outlook?.week) continue;
+            if (scope === 'week' && !outlook.week || scope === 'arrival' && !outlook.risk) continue;
+            const suppliers = orders.filter(o => outlook.week || MaintenanceStore.partDeliveryPlan(o).some(d => d.dueDate === outlook.risk))
                 .map(o => o.supplier).filter(Boolean);
-            risks.push({ master, stock, ...outlook, supplier:[...new Set(suppliers)].join('、') || master.supplier || '',
+            const state = !orders.length ? '未発注'
+                : orders.some(o => MaintenanceStore.partDeliveryPlan(o).some(d => d.dueDate && d.dueDate < today)) ? '納期超過'
+                : orders.some(o => MaintenanceStore.partDeliveryPlan(o).some(d => !d.dueDate)) ? '納期未定'
+                : outlook.scheduled ? '入荷後も不足の見込み' : '注文の単位を確認';
+            risks.push({ master, stock, ...outlook, state, supplier:[...new Set(suppliers)].join('、') || master.supplier || '',
                 observation:usage.observation });
         }
         return risks.sort((a,b) => a.runsOut.localeCompare(b.runsOut) || a.risk.localeCompare(b.risk)
             || a.master.name.localeCompare(b.master.name,'ja'));
     }
 
-    openDashboardPartRisks() {
+    openDashboardPartRisks(scope = 'arrival') {
         const department = store.data.currentDepartmentId;
-        const rows = this.getDashboardPartRisks();
+        const rows = this.getDashboardPartRisks(this.getLocalDateString(),scope);
+        const weekly = scope === 'week';
         const fmt = value => value.toLocaleString('ja-JP',value < 0.01 ? {maximumSignificantDigits:2} : {maximumFractionDigits:2});
-        this.openModal('part-shortfalls','入荷前の欠品予測',() => {
+        this.openModal('part-shortfalls',weekly ? '7日以内の在庫切れ予測' : '入荷前の欠品予測',() => {
             const root = document.getElementById('modal-content');
             root.innerHTML = '<p class="stock-risk-scope">部署全体・本日までの累計で計算します。新品の初回使用日を含めて7日以上の記録があり、使用日が2日以上ある部品が対象です。分納は予定日の朝に入荷すると仮定し、中古・納期超過・予定日未定の分は補充に含めません。不足数は1個・1g単位で切り上げます。</p>';
-            if (!rows.length) root.insertAdjacentHTML('beforeend','<p>現在、入荷前に不足する見込みの部品はありません。</p>');
+            if (weekly) root.querySelector('.stock-risk-scope').textContent = '部署全体の新品の使用実績（7日以上・使用日が2日以上）から、あと7日以内に在庫がなくなる部品を推定します。中古・納期未定・納期超過は補充に含めません。次の入荷より前に不足する部品は「入荷前の欠品予測」に表示します。';
+            if (!rows.length) root.insertAdjacentHTML('beforeend','<p>現在、該当する部品はありません。</p>');
             for (const row of rows) {
                 const {master,stock,unit,observation} = row;
                 const needed = unit === '個' || unit === 'g' ? Math.ceil(row.shortage - 1e-9) : row.shortage;
                 const label = [master.name,master.model].filter(Boolean).join('　');
                 const explain = [row.supplier,master.shelf && '棚番 ' + master.shelf].filter(Boolean).join(' ／ ');
+                const canOrder = row.state === '未発注';
                 const item = document.createElement('article');
                 item.className = 'stock-risk-item';
                 item.innerHTML = `<div><b>${this.escapeHtml(label)}</b>
                     <small>${this.escapeHtml(explain)}</small></div>
                     <strong>${row.runsOut.replaceAll('-', '/')} 頃に欠品の見込み</strong>
-                    <p>${row.risk.replaceAll('-', '/')} の入荷前に約${fmt(needed)}${this.escapeHtml(unit)}不足</p>
+                    <p>${weekly ? row.state + ' ／ ' + (row.coverage < 1 ? (row.coverage === 0 ? '在庫なし' : '残り1日未満') : '残り約' + fmt(row.coverage) + '日')
+                        : `${row.risk.replaceAll('-', '/')} の入荷前に約${fmt(needed)}${this.escapeHtml(unit)}不足`}</p>
                     <small>新品 ${stock.toLocaleString('ja-JP',{maximumFractionDigits:10})}${this.escapeHtml(unit)} ／ 1日あたり約${fmt(row.rate)}${this.escapeHtml(unit)}
                         （${observation.days}日間で${observation.usedDays}日使用）</small>
                     <div><button type="button" class="secondary-btn">部品を確認</button>
-                    <button type="button" class="primary-btn">入荷予定を確認</button></div>`;
+                    <button type="button" class="primary-btn">${canOrder ? '発注を記録' : '入荷予定を確認'}</button></div>`;
                 const open = action => {
                     if (department !== store.data.currentDepartmentId || !item.isConnected || document.getElementById('modal-container')?.dataset.modalType !== 'part-shortfalls') return;
-                    if (!this.getDashboardPartRisks().some(r => r.master === master && r.risk === row.risk)) {
+                    if (!this.getDashboardPartRisks(this.getLocalDateString(),scope).some(r => r.master === master && r.risk === row.risk
+                        && r.state === row.state && r.stock === stock && r.rate === row.rate && r.coverage === row.coverage)) {
                         this.showToast('在庫または注文が変わりました。更新した予測を確認してください。','warning');
-                        return this.openDashboardPartRisks();
+                        return this.openDashboardPartRisks(scope);
                     }
                     this.closeModal();
                     action();
                 };
                 item.querySelector('.secondary-btn').onclick = () => open(() => this.openPartMasterModal(master.name, master.model || ''));
-                item.querySelector('.primary-btn').onclick = () => open(() => this.openPartOrderers({
+                item.querySelector('.primary-btn').onclick = () => open(() => canOrder
+                    ? this.openPartOrderDialog(master, 'place', null, department)
+                    : this.openPartOrderers({
                     bySupplier:true, schedule:true, initialSearch:label, onChange:() => this.renderDashboard()
                 }));
                 root.append(item);
@@ -443,7 +459,7 @@
         this.renderCommonFilterBadgeSlot?.('analysis');
 
         let history = store.getHistory({}).filter(h => !h.isManualGuide);
-        history = this.filterHistoryByPeriod(history, period, 'analysis');
+        history = this.filterHistoryByPeriod(history, period, this.analysisMode === 'machines' ? 'analysis' : 'partUsage');
         history = this.filterHistoryRecordsByLine(history, lineFilter);
 
         if (this.analysisMode === 'machines') {
@@ -1241,6 +1257,12 @@
         `;
     }
 
+    openDashboardDateIssues() {
+        const issues = { future:[], undated:[] };
+        this.actualHistoryRecords(store.activeData.history || [], issues);
+        this.openEvidenceRecords([...issues.future, ...issues.undated], '実績集計の対象外（未来日・日付要確認）');
+    }
+
     openDashboardTimeHistory(type) {
         const period = this.dashboardPeriod || 'this_month';
         this.beginHistoryPreview('dashboard', this.getPeriodDateState('dashboard'));
@@ -1266,7 +1288,8 @@
         this.updateViewSubtitle('view-dashboard', period);
 
         const allHistory = (store.activeData.history || []).filter(h => !h.isManualGuide);
-        const history = this.filterHistoryByPeriod(allHistory, period, 'dashboard');
+        const dateIssues = { future:[], undated:[] };
+        const history = this.filterHistoryByPeriod(allHistory, period, 'dashboard', dateIssues);
 
         const timeTypes = ['planned', 'sudden', 'nonProductionStop', 'dokatei'];
         const times = Object.fromEntries(timeTypes.map(type => [type, { minutes: 0, count: 0, missing: 0 }]));
@@ -1325,13 +1348,15 @@
             .filter(alert => alert.count);
         const lowStockParts = store.getLowStockParts();
         const orders = this.getPartOrderSummary(lowStockParts, todayStr);
+        const forecasts = this.getDashboardPartRisks(todayStr);
         const alertItems = [
             ['today-overdue-regular', 'danger', 'fa-list-check', '期限切れのToDo', actionSummary.overdueRegular.length],
             ['today-overdue-requests', 'danger', 'fa-clock', '期限切れの依頼', actionSummary.overdueTodos.length],
             ['today-overdue-inspections', 'danger', 'fa-calendar-days', '未実施の点検', actionSummary.overdueTasks.length],
             ['low', 'warn', 'fa-box-open', '在庫不足', lowStockParts.length],
             ['short', 'danger', 'fa-box-open', '入荷後も不足', orders.short.length],
-            ['stock-risk', 'danger', 'fa-triangle-exclamation', '入荷前の欠品予測', this.getDashboardPartRisks(todayStr).length],
+            ['stock-risk', 'danger', 'fa-triangle-exclamation', '入荷前の欠品予測', forecasts.filter(row => row.risk).length],
+            ['stock-week', 'warn', 'fa-hourglass-half', '7日以内の在庫切れ予測', forecasts.filter(row => row.week).length],
             ['overdue', 'danger', 'fa-truck', '部品の納期超過', orders.overdue.length],
             ['dokatei', 'danger', 'fa-bolt', 'ドカ停', times.dokatei.count],
             ['today-important-notices', 'warn', 'fa-star', '重要連絡', actionSummary.importantRows.length]
@@ -1428,6 +1453,7 @@
                         </select>
                     </div>
                 </div>
+                        ${dateIssues.future.length || dateIssues.undated.length ? `<button type="button" class="secondary-btn report-date-issues" onclick="app.openDashboardDateIssues()"><span>実績対象外（全期間）</span> <span>未来日 ${dateIssues.future.length}件 ／ 日付要確認 ${dateIssues.undated.length}件</span></button>` : ''}
                 <div style="display:grid; grid-template-columns: 1fr 1fr; gap:10px;">
                     <div class="card dashboard-metric-card dashboard-clickable" style="padding:10px; border-top:4px solid var(--primary); cursor:pointer;" onclick="app.openDashboardTimeHistory('plannedBundle')">
                         <div style="font-size:0.65rem; font-weight:800; color:var(--text-light); margin-bottom:4px;">定期・単発メンテ 合計</div>
@@ -1635,6 +1661,7 @@
                 if (department !== store.data.currentDepartmentId) return;
                 const id = link.dataset.dashboardAlert;
                 if (id === 'stock-risk') return this.openDashboardPartRisks();
+                if (id === 'stock-week') return this.openDashboardPartRisks('week');
                 if (id === 'dokatei') return this.openDashboardTimeHistory(id);
                 if (['low', 'short', 'overdue'].includes(id)) return this.openLowStockParts(null, id);
                 if (!id) {

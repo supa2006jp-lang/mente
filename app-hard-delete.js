@@ -1,4 +1,4 @@
-﻿(function () {
+(function () {
     if (typeof MaintenanceApp === 'undefined') return;
 
     class MaintenanceAppHardDeleteMethods extends MaintenanceApp {
@@ -45,7 +45,11 @@
     }
 
     async hardDeleteTask(tk, label) {
-        if (this.requireDangerConfirm?.(`スキルマップ項目「${label}」を完全に削除しますか？`, 'この操作は取り消せません。') ?? confirm(`スキルマップ項目「${label}」を完全に削除しますか？\nこの操作は取り消せません。`)) {
+        const ratings = Object.values(store.activeData.skillEvaluations || {}).filter(row => Object.hasOwn(row,tk) && row[tk]).length;
+        const history = (store.activeData.skillEvaluationHistory || []).filter(entry => String(entry.taskKey) === String(tk)).length;
+        const title = `スキルマップ項目「${label}」を完全に削除しますか？`;
+        const warning = `手入力評価 ${ratings}件・評価履歴 ${history}件も削除されます。この操作は取り消せません。`;
+        if (this.requireDangerConfirm?.(title, warning) ?? confirm(title + '\n' + warning)) {
             return this.saveHardDelete(() => store.hardDeleteTask(tk), () => {
                 this.tryRecordHardDeleteLog('delete', 'スキル項目を完全削除', label, { tab: 'archive', search: label });
                 this.renderWorkerMaintenanceModal();

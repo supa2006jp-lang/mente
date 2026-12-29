@@ -183,15 +183,19 @@
     };
     P.restoreBackupDrafts = async function (payload, database) {
         const tips = payload.tipsDrafts && await this.restoreTipsDraftBackup(payload.tipsDrafts, database);
-        let edits, stocktake;
+        let edits, stocktake, memos;
         const rollback = async () => {
-            try { stocktake?.rollback(); }
-            finally { try { edits?.rollback(); } finally { await tips?.rollback(); } }
+            try { memos?.rollback(); }
+            finally {
+                try { stocktake?.rollback(); }
+                finally { try { edits?.rollback(); } finally { await tips?.rollback(); } }
+            }
         };
         try {
             edits = payload.editDrafts && this.restoreEditDraftBackup(payload.editDrafts, database);
             stocktake = payload.stocktakeDrafts && this.restoreStocktakeBackup(payload.stocktakeDrafts, database);
-            return { tips, edits, stocktake, rollback };
+            memos = payload.memoDrafts && this.restoreMemoDraftBackup(payload.memoDrafts, database);
+            return { tips, edits, stocktake, memos, rollback };
         } catch (error) {
             await rollback();
             throw error;
@@ -252,7 +256,7 @@
             b = button(host, '', () => window.app.openEditDrafts()); b.id = 'edit-drafts-button';
         }
         const tips = window.app?.listTipsInputDrafts?.().length || 0;
-        const n = listDrafts().length + tips;
+        const n = listDrafts().length + tips + (window.app?.currentMemoDrafts?.().length || 0);
         b.textContent = n ? '下書き ' + n + '件' : '下書き'; b.hidden = false;
         b.title = '入力途中の下書きを開く・ファイルから復元（現在のTIPS表示先 ' + tips + '件）';
     }
@@ -402,7 +406,8 @@
         el('p', '下書きはこのブラウザーの管理帳ごとに保存されます。全部署の完全バックアップから戻す場合は、メニューの「取込」を選びます。', d);
         const tipsDrafts = this.listTipsInputDrafts?.() || [];
         const editDrafts = listDrafts();
-        if (!tipsDrafts.length && !editDrafts.length) el('p', '表示できる下書きはありません。', d).className = 'draft-empty';
+        const memos = this.currentMemoDrafts?.() || [];
+        if (!memos.length && !tipsDrafts.length && !editDrafts.length) el('p', '表示できる下書きはありません。', d).className = 'draft-empty';
         input.onchange = async () => {
             const file = input.files[0];
             if (!file) return;
@@ -416,6 +421,13 @@
                 alert(error instanceof SyntaxError ? '下書きのJSONファイルを選択してください。' : error.message);
             } finally { input.value = ''; }
         };
+        for (const draft of memos) {
+            const row = el('div','',d);
+            row.className = 'edit-safety-note memo-input-draft';
+            el('p','日別メモ ／ ' + draft.date + (draft.at ? ' ／ ' + new Date(draft.at).toLocaleString('ja-JP') : ''),row);
+            el('p',draft.value.trim().slice(0,120) || '本文を空欄に変更',row);
+            button(row,'開く',() => this.resumeMemoDraft(draft,d));
+        }
         for (const draft of tipsDrafts) {
             const row = el('div', '', d);
             row.className = 'edit-safety-note tips-input-draft';

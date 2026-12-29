@@ -1,4 +1,4 @@
-﻿(function () {
+(function () {
     if (typeof MaintenanceApp === 'undefined') return;
 
     class MaintenanceAppMiscAnalysisMethods extends MaintenanceApp {
@@ -152,7 +152,7 @@
             document.getElementById('compare-range-' + side).textContent = `${range.start} 〜\n${range.end}（${range.days}日間）`;
         }
         const line = document.getElementById('compare-line').dataset.line;
-        const history = this.filterWorkTimeRecordsByLine(store.activeData.history, line, store.getMachines(true))
+        const history = this.filterWorkTimeRecordsByLine(this.actualHistoryRecords(store.activeData.history), line, store.getMachines(true))
             .filter(h => !h.isManualGuide && !this.isPlannedHistory(h));
         const getStats = (range) => {
             const troubles = history.filter(h => h.date >= range.start && h.date <= range.end && MaintenanceStore.validOrderDay(h.date));

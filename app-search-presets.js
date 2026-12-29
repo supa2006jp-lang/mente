@@ -4,10 +4,10 @@
     // Primary ledgers keep the original keys, including pre-v4 saved selections.
     const ledgerKey = (name, database = store.DB_NAME) => database && database !== store.primaryDatabase
         ? 'maintenance-search-ledger:' + JSON.stringify([database, name]) : name;
-    const targetKey = 'unified_search_target_types_v5';
+    const targetKey = 'unified_search_target_types_v6';
     const additions = { order: '発注', supplier: '業者一覧', machine: '機械台帳', fiveS: '5S管理' };
     P.unifiedSearchTargets = Object.freeze({
-        history: '履歴', guide: '手順書', notebook: '連絡帳', todo: 'ToDo', memo: 'メモ', task: '定期メンテ', part: '部品', tips: 'TIPS', ...additions, movement: '入出庫履歴'
+        history: '履歴', guide: '手順書', notebook: '連絡帳', todo: 'ToDo', memo: 'メモ', task: '定期メンテ', part: '部品', tips: 'TIPS', ...additions, movement: '入出庫履歴', skill: 'スキルマップ'
     });
     const allTargets = Object.keys(P.unifiedSearchTargets);
     const searchDisplay = (value, targets) => ({
@@ -20,14 +20,14 @@
         const types = allTargets.filter(type => saved.includes(type));
         // Only a previous "all" gains new types. Preserve individual choices and intentional empty selections.
         if (version < 2 && !types.length) return allTargets.slice();
-        if (version < 5 && allTargets.every(type => type === 'movement' || (version < 4 && type in additions)
+        if (version < 6 && allTargets.every(type => type === 'skill' || (version < 5 && type === 'movement') || (version < 4 && type in additions)
             || (version < 3 && type === 'tips')
             || (version < 2 && type === 'part') || types.includes(type))) return allTargets.slice();
         return types;
     }
     P.getSavedUnifiedSearchTargetTypes = function () {
         try {
-            for (const [key, version] of [[targetKey, 5], ['unified_search_target_types_v4', 4], ['unified_search_target_types_v3', 3], ['unified_search_target_types_v2', 2], ['unified_search_target_types', 1]]) {
+            for (const [key, version] of [[targetKey, 6], ['unified_search_target_types_v5', 5], ['unified_search_target_types_v4', 4], ['unified_search_target_types_v3', 3], ['unified_search_target_types_v2', 2], ['unified_search_target_types', 1]]) {
                 const raw = localStorage.getItem(ledgerKey(key));
                 if (raw != null) return readTargets(JSON.parse(raw), version);
             }
@@ -74,7 +74,7 @@
         machines: ['machineMaintenanceListMode', 'machineMaintenanceListFilters'],
         workers: ['skillSearchQuery', 'skillModelFilter', 'skillRiskFilter', 'skillSoloFilter'],
         guides: ['guideTagFilter', 'guideLineFilter'],
-        todos: ['kanbanTodoWorkerId', 'kanbanOverdueOnly', 'kanbanRequesterOnly', 'kanbanTodoPriorityFilter']
+        todos: ['kanbanTodoWorkerId', 'kanbanOverdueOnly', 'kanbanNoDeadlineFilter', 'kanbanRequesterOnly', 'kanbanTodoPriorityFilter']
     };
     const clone = value => value == null ? null : JSON.parse(JSON.stringify(value));
     const historyMatch = context => {
@@ -114,7 +114,7 @@
         requireSetting(typeof name === 'string' && name.trim() && name.length <= 80
             && typeof view === 'string' && (Object.hasOwn(viewProps, view) || ['tips','photos','outlookAssist'].includes(view))
             && ['all','view'].includes(scope) && typeof preset.query === 'string' && preset.query.length <= 10000);
-        const out = {name, view, scope, query:preset.query, fields:{}, props:{}, targetVersion:5,
+        const out = {name, view, scope, query:preset.query, fields:{}, props:{}, targetVersion:6,
             targets:readTargets(preset.targets, preset.targetVersion),
             dates:pickValues(preset.dates, ['since','start','end'])};
         for (const value of Object.values(out.dates)) requireSetting(!value || MaintenanceStore.validOrderDay(value));
@@ -354,7 +354,7 @@
         const display = scope === 'all' && last?.owner === key() && last.query === query.trim()
             && last.period === period && last.orderBasis === orderBasis && guideBasis(last.guideBasis) === guideDates
             && todoBasis(last.todoBasis) === todoDates ? last : null;
-        const targets = explicit ? readTargets(results.types, 5) : this.getSavedUnifiedSearchTargetTypes();
+        const targets = explicit ? readTargets(results.types, 6) : this.getSavedUnifiedSearchTargetTypes();
         const fields = {};
         const tips = scope === 'view' && this.currentView === 'tips' ? this.captureTipsSearch() : null;
         if (scope === 'view' && !tips) for (const field of filterControls(this.currentView)) fields[field.id] = field.type === 'checkbox' ? field.checked : field.value;
@@ -365,7 +365,7 @@
             ...(scope === 'view' && this.currentView === 'history' ? { historyMatch: historyMatch(this.historyReturnContext) } : {}),
             query, period,
             ...(scope === 'all' ? { orderBasis, guideBasis: guideDates, todoBasis: todoDates, display: searchDisplay(display, targets) } : {}),
-            targetVersion: 5, targets,
+            targetVersion: 6, targets,
             dates: explicit ? results.dates : this.getPeriodDateState(scope === 'all' ? 'all' : this.currentView),
             props: Object.fromEntries((scope === 'view' ? viewProps[this.currentView] || [] : []).map(p => [p, clone(this[p])])) };
     };
@@ -431,6 +431,8 @@
             }
             if (scope === 'view' && preset.view === 'todos') {
                 this.ensureKanbanTodoState();
+                const age = preset.props?.kanbanNoDeadlineFilter;
+                this.kanbanNoDeadlineFilter = !this.kanbanOverdueOnly && ['none','7','30','unknown'].includes(age) ? age : 'all';
                 this.saveBoardFilters();
             }
             if (scope === 'view' && preset.view === 'worktime') { this.saveWorkTimePeriodSelection(); this.saveWorkTimeGroupSelection(); this.updateWorkTimeGroupUI(this.workTimeGroupBy); }
@@ -566,7 +568,7 @@
                 workers: [['skillModelFilter','型式'],['skillRiskFilter','リスク'],['skillSoloFilter','単独対応']],
                 worktime: [['workTimeDrillDownCategory','内訳'],['excludePeriodicInTrend','定期除外']],
                 guides: [['guideTagFilter','タグ']],
-                todos: [['kanbanTodoWorkerId','担当者'],['kanbanOverdueOnly','期限超過'],['kanbanRequesterOnly','自分の依頼'],['kanbanTodoPriorityFilter','優先度']]
+                todos: [['kanbanTodoWorkerId','担当者'],['kanbanOverdueOnly','期限超過'],['kanbanNoDeadlineFilter','期限なし'],['kanbanRequesterOnly','自分の依頼'],['kanbanTodoPriorityFilter','優先度']]
             }[this.currentView] || [];
             for (const [key,label] of extras) if (this[key] && this[key] !== 'all') conditions.push(label);
             if (this.currentView === 'machines' && this.machineMaintenanceListMode) {

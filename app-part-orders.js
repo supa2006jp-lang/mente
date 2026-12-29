@@ -80,8 +80,41 @@
         input.autocapitalize = 'off';
         const note = element(group, 'small', hint);
         note.id = parent.closest('#part-order-batch') ? 'po-batch-system-hint' : 'po-system-hint';
-        input.setAttribute('aria-describedby', note.id);
-        return input;
+        const warning = element(group, 'small', '', 'po-number-check');
+        warning.id = note.id + '-check';
+        warning.setAttribute('role','status');
+        input.setAttribute('aria-describedby', note.id + ' ' + warning.id);
+        function check(event) {
+            if (event?.isComposing) return;
+            const edited = input.value !== value;
+            if (edited) {
+                const digits = input.value.replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xfee0));
+                if (digits !== input.value) {
+                    const {selectionStart,selectionEnd} = input;
+                    input.value = digits;
+                    input.setSelectionRange(selectionStart,selectionEnd);
+                }
+            }
+            const number = input.value.trim();
+            const unusual = number !== '' && !/^[0-9]{4}$/.test(number);
+            warning.hidden = !unusual;
+            warning.textContent = !unusual ? '' : !edited ? '登録済みの番号です。変更しない限りそのまま残ります。'
+                : '数字4桁で入力してください（例：0123）。空欄でも登録できます。';
+            input.classList.toggle('po-number-unusual',unusual && edited);
+            return {number, confirmChange:unusual && edited};
+        }
+        input.addEventListener('input',check);
+        input.addEventListener('compositionend',check);
+        input.addEventListener('change',check);
+        check();
+        return {input, read() {
+            const {number,confirmChange} = check();
+            if (confirmChange && !confirm(`システム発注番号「${number}」は数字4桁ではありません。\nこの番号のまま登録しますか？`)) {
+                input.focus(); input.select();
+                return null;
+            }
+            return number;
+        }};
     }
 
     function systemNumberAction(parent, order, open) {
@@ -595,7 +628,7 @@
         function requestClose() {
             if (busy || discard) return;
             if (!items.some(item => item.dirty()) && date.value === (rescheduling ? '' : today) && !reason?.value && !undated?.checked
-                && !buyer?.value && !systemNumber?.value.trim() && !common?.value && !notes?.read().worker && !notes?.read().memo) return dialog.close();
+                && !buyer?.value && !systemNumber?.input.value.trim() && !common?.value && !notes?.read().worker && !notes?.read().memo) return dialog.close();
             const focus = document.activeElement;
             discard = element(dialog, 'div', null, 'part-review-notice');
             discard.setAttribute('role', 'alertdialog');
@@ -728,7 +761,8 @@
                 search.value = ''; search.oninput(); edit.reportValidity();
                 return;
             }
-            const orderedBy = buyer?.value, day = date.value, systemOrderNumber = systemNumber?.value.trim();
+            const orderedBy = buyer?.value, day = date.value, systemOrderNumber = systemNumber?.read();
+            if (systemOrderNumber === null) return;
             const selected = chosen.map(item => {
                 const row = item.read();
                 return receipt ? row : { ...row, dueDate: row.dueDate || common.value };
@@ -1011,7 +1045,18 @@
         return counts;
     }
 
-    function createOrderSpend(parent, app, isCurrent) {
+    function exportMonthlyReceipts(app, entries, group) {
+        const rows = [['実入荷月','入荷日','注文番号','システム発注番号','発注日','仕入先','発注者','部品名','型番','当月入荷数','単位','発注単価(円)','当月入荷額(円)']];
+        for (const {order} of entries) {
+            const line = group.details.get(order);
+            rows.push([group.month || '入荷日不明', line.dates.join(' ／ '), orderNumber(order), order.systemOrderNumber || '',
+                order.date, order.supplier || '', order.orderedBy || '', order.name, order.model || '',
+                line.quantity, order.unit, line.unitPrice ?? '', line.amount ?? '']);
+        }
+        return app.exportPartsSheet('実入荷明細',rows,[16,34,20,22,16,28,18,32,24,16,10,18,18]);
+    }
+
+    function createOrderSpend(parent, app, isCurrent, selectMonth) {
         const box = element(parent,'details',null,'po-amount-report');
         const heading = element(box,'summary');
         const toolbar = element(box,'div',null,'po-amount-choices');
@@ -1054,7 +1099,7 @@
             if (!entries.length || !box.open || box.hidden) return;
             exportButton.hidden = mode !== 'receipt';
             note.textContent = mode === 'receipt'
-                ? '表示中の注文を訂正後の入荷日で集計。発注月の絞り込みも有効です。同じ月の分納は注文ごとに1件。入荷日不明は別枠です。入荷額は発注時の単価で計算し、注文ごとの累計を円に丸めた差額を各月に配分します。発注残額は未入荷分のみです。'
+                ? '表示中の注文を訂正後の入荷日で集計。発注月の絞り込みも有効です。月を押すと実入荷明細が開きます。同じ月の分納は注文ごとに1件。入荷日不明は別枠です。入荷額は発注時の単価で計算し、注文ごとの累計を円に丸めた差額を各月に配分します。発注残額は未入荷分のみです。'
                 : '表示中の注文を発注日で集計します。分納も1件。未入力の単価は金額に含めません。取消後は取り消した残数を除きます。';
             if (mode === 'receipt') {
                 const table = element(tableWrap,'table',null,'po-receipt-months');
@@ -1064,7 +1109,12 @@
                 const body = element(table,'tbody');
                 for (const group of receipts.months) {
                     const tr = element(body,'tr');
-                    element(tr,'th',group.month || '入荷日不明').scope='row';
+                    const cell = element(tr,'th');
+                cell.scope = 'row';
+                const pick = button(cell,group.month || '入荷日不明',() => {
+                    if (isCurrent('絞り込み')) selectMonth(group.month || 'unknown');
+                }, 'secondary-btn po-pick-month');
+                pick.title = 'この月の実入荷明細を表示';
                     element(tr,'td',group.count + '件');
                     element(tr,'td',missing(group.amount,group.count,group.unknown));
                     element(tr,'td',group.unknown + '件');
@@ -1573,11 +1623,21 @@
         const clearDates = button(range, '期間クリア', () => { from.value = to.value = ''; filtersChanged(); });
         const hint = element(range, 'small');
         const month = field('発注月', 'month', 'month');
+        const actualMonth = field('実入荷月', 'received-month');
+        actualMonth.title = month.title = '発注月と実入荷月はどちらか一方を指定します';
+        let receiptMonths = new Map();
+        const activeMonth = () => !schedule && actualMonth.value ? receiptMonths.get(actualMonth.value) : null;
+        function selectReceiptMonth(value) {
+            actualMonth.value = value;
+            if (value) month.value = '';
+            filtersChanged();
+            if (value) actualSummary.scrollIntoView({block:'nearest'});
+        }
         const search = field('注文を検索', 'search', 'search');
         search.placeholder = '注文番号・システム発注番号・部品名・型番・仕入先・発注者・棚番';
         search.value = initialSearch;
         button(controls, '条件クリア', () => {
-            month.value = search.value = from.value = to.value = '';
+            actualMonth.value = month.value = search.value = from.value = to.value = '';
             if (desk) desk.clear();
             status.value = 'all';
             buyer.selectedIndex = 0;
@@ -1585,7 +1645,9 @@
             refresh();
             table.scrollTop = 0;
         });
-        const spend = createOrderSpend(body,app,current);
+        const spend = createOrderSpend(body,app,current,selectReceiptMonth);
+        const actualSummary = element(body,'div',null,'po-actual-summary');
+        actualSummary.setAttribute('role','status');
         const report = element(body, 'details', null, 'po-buyer-report');
         report.open = !window.matchMedia('(max-width: 740px)').matches;
         const toggle = element(report, 'summary');
@@ -1681,7 +1743,7 @@
             task.hidden = calendarView;
             task.textContent = schedule
                 ? '届いた注文の「入荷処理」で、今回届いた数だけ在庫に加えます。納期で探すときは「入荷予定日」で絞り込みます。'
-                : groupTitle + 'や発注月で注文を探せます。届いた分を記録するときは「入荷予定表」を開きます。';
+                : groupTitle + '・発注月・実入荷月で探せます。発注月と実入荷月はどちらか一方を選びます。';
             status.replaceChildren();
             for (const [key, label] of Object.entries(options)) status.add(new Option(label, key));
             status.value = Object.hasOwn(options, previous) ? previous : 'all';
@@ -1693,6 +1755,7 @@
             setFiltersOpen(!calendarView);
             report.hidden = back.hidden = schedule;
             period.hidden = !schedule;
+            actualMonth.parentElement.hidden = schedule;
             list.classList.toggle('po-due-list', schedule);
             download.textContent = schedule ? '予定表をExcel出力' : '明細をExcel出力';
             if (!first) {
@@ -1739,6 +1802,14 @@
             buyer.selectedIndex = previous === null ? 0 : groups.names.indexOf(previous) + 1;
             entries = reportOrders(structuredClone(source));
             byReceipt = store.getPartReceiptIndex();
+            const selected = actualMonth.value;
+            const reportMonths = MaintenanceStore.receiptSpend(entries.map(e => e.order), byReceipt).months;
+            receiptMonths = new Map(reportMonths.map(row => [row.month || 'unknown',row]));
+            // Keep the month selected even when a correction removed its last receipt.
+            if (selected && !receiptMonths.has(selected)) receiptMonths.set(selected,{month:selected === 'unknown' ? '' : selected,details:new Map()});
+            actualMonth.replaceChildren(new Option('指定なし',''));
+            for (const [key,group] of receiptMonths) actualMonth.add(new Option(group.month || '入荷日不明',key));
+            actualMonth.value = selected;
             target = orderActionTarget();
             message.textContent = notice;
             render(show);
@@ -1840,7 +1911,7 @@
                 toggle.textContent = '仕入先別の件数　' + total + '社' + (counts.get('').all ? '・未設定あり' : '');
             } else toggle.textContent = groups.title;
             guide.textContent = groups.help
-                + '発注月と検索条件に合う注文を集計。分納も1件です。一部入荷と納期超過は入荷待ちの内訳です。';
+                + (activeMonth() ? '実入荷月' : '発注月') + 'と検索条件に合う注文を集計。分納も1件です。一部入荷と納期超過は入荷待ちの内訳です。';
             const previousScroll = table.scrollTop;
             table.replaceChildren();
             renderOrderTable(table, tableCounts, groups, { name, status: status.value }, (group, key) => {
@@ -1857,11 +1928,27 @@
         function render(show = 20) {
             if (!checkDepartment()) return;
             const terms = MaintenanceStore.normalizePartText(search.value).split(/\s+/).filter(Boolean);
-            const scoped = entries.filter(entry => (!month.value || String(entry.order.date).slice(0, 7) === month.value)
+            const group = activeMonth();
+            const scoped = entries.filter(entry => (group ? group.details.has(entry.order)
+                : !month.value || String(entry.order.date).slice(0, 7) === month.value)
                 && matchesOrder(entry.order, entry.text, terms));
             if (schedule) renderSchedule(scoped, selectedName());
             else renderOrders(scoped, selectedName());
-            spend(results, schedule, byReceipt);
+            spend(results, schedule || !!group, byReceipt);
+            actualSummary.hidden = !group;
+            download.textContent = schedule ? '予定表をExcel出力' : group ? '実入荷明細をExcel出力' : '明細をExcel出力';
+            if (group) {
+                let total = 0n, unknown = 0;
+                for (const {order} of results) {
+                    const line = group.details.get(order);
+                    if (line.amount == null) unknown++;
+                    else total += BigInt(line.amount);
+                }
+                actualSummary.textContent = (group.month || '入荷日不明') + '　入荷 ' + results.length + '件　入荷額 '
+                    + (unknown && unknown === results.length ? '—' : yen(total))
+                    + (unknown ? '（単価未入力 ' + unknown + '件を除く）' : '');
+                button(actualSummary,'実入荷月を解除',() => { selectReceiptMonth(''); actualMonth.focus(); },'secondary-btn');
+            }
             download.disabled = exporting || !results.length;
             list.replaceChildren();
             if (!results.length) element(list, 'p', schedule ? '条件に合う入荷予定はありません。' : '条件に合う注文はありません。');
@@ -1877,6 +1964,11 @@
                     const { order, company, plan } = item;
                     const article = element(list, 'article');
                     element(article, 'h4', partLabel(order));
+                    if (group) {
+                        const line = group.details.get(order);
+                        element(article,'p',(line.dates.join(' ／ ') || '入荷日不明') + '　入荷 ' + amount(line.quantity,order.unit)
+                            + '　入荷額 ' + (line.amount == null ? '単価未入力' : yen(line.amount)), 'po-actual-line');
+                    }
                     if (company && (!order.supplier || company.note || company.label !== order.supplier)) {
                         element(article, 'small', '集計先 ' + company.label + (company.note ? '（' + company.note + '）' : ''));
                     }
@@ -1917,12 +2009,13 @@
         }
         async function exportRows() {
             if (exporting || !results.length || !current()) return;
-            const rows = results, planned = schedule;
+            const rows = results, planned = schedule, group = activeMonth();
             exporting = download.disabled = true;
             try {
                 if (planned) await exportSchedule(app, rows);
+                else if (group) await exportMonthlyReceipts(app, rows, group);
                 else await exportOrderDetails(app, rows, bySupplier);
-                message.textContent = (planned ? '入荷予定を' : '注文の明細を') + rows.length + '件出力しました。';
+                message.textContent = (planned ? '入荷予定を' : group ? '実入荷明細を' : '注文の明細を') + rows.length + '件出力しました。';
             } catch (error) {
                 message.textContent = 'Excel出力に失敗しました。' + error.message;
             } finally {
@@ -1948,7 +2041,9 @@
         };
         status.onchange = filtersChanged;
         from.onchange = to.onchange = filtersChanged;
-        month.onchange = search.oninput = () => {
+        actualMonth.onchange = () => selectReceiptMonth(actualMonth.value);
+        month.onchange = search.oninput = function () {
+            if (this === month && month.value) actualMonth.value = '';
             filtersChanged();
             if (bySupplier) revealBuyer();
         };
@@ -2588,9 +2683,11 @@
             const correction = readCorrection?.();
             const schedule = plan?.read();
             if (!form.reportValidity()) return;
+            const systemOrderNumber = systemNumber?.read();
+            if (systemOrderNumber === null) return;
             const request = { ...base, ...correction, ...schedule, ...arrival?.read(), ...notes?.read(),
                 date: date?.value || today, quantity: quantity?.valueAsNumber,
-                orderedBy: orderedBy?.value, orderUnitPrice:price?.value, systemOrderNumber: systemNumber?.value.trim(),
+                orderedBy: orderedBy?.value, orderUnitPrice:price?.value, systemOrderNumber,
                 confirmOldModel: confirmOldModel?.checked ? successorKey : '',
                 confirmDuplicate: !!confirmDuplicate?.checked };
             saving = close.disabled = submit.disabled = true;

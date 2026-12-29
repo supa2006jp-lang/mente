@@ -3242,13 +3242,17 @@ class MaintenanceStore {
             if (receivedAmount == null) overall.missingReceived++;
             else overall.received += BigInt(receivedAmount);
             let recorded = 0;
-            const split = new Map();
+            const split = new Map(), days = new Map();
             for (const move of receiptsFor(order)) {
                 const quantity = MaintenanceStore.receiptQuantity(move);
                 if (!(quantity > 0)) continue;
                 const date = MaintenanceStore.partStockMovementDay(move);
                 const bucket = MaintenanceStore.validOrderDay(date) ? date.slice(0,7) : '';
                 split.set(bucket, (split.get(bucket) || 0) + quantity);
+                if (bucket) {
+                    if (!days.has(bucket)) days.set(bucket, new Set());
+                    days.get(bucket).add(date);
+                }
                 recorded += quantity;
             }
             // A legacy opening balance has no evidence for a particular month.
@@ -3256,13 +3260,16 @@ class MaintenanceStore {
             if (recorded < received) split.set('', (split.get('') || 0) + received - recorded);
             let cumulative = 0, booked = 0;
             for (const [month, quantity] of [...split].sort(([a],[b]) => a.localeCompare(b))) {
-                if (!months.has(month)) months.set(month, { month, count:0, amount:0n, unknown:0 });
+                if (!months.has(month)) months.set(month, { month, count:0, amount:0n, unknown:0, details:new Map() });
                 const group = months.get(month);
                 group.count++;
+                const line = {quantity, dates:[...(days.get(month) || [])].sort(), unitPrice:pricing?.orderUnitPrice ?? null, amount:null};
+                group.details.set(order,line);
                 if (!pricing) { group.unknown++; continue; }
                 cumulative += quantity;
                 const total = MaintenanceStore.orderPricing(pricing.orderUnitPrice,cumulative).orderAmount;
-                group.amount += BigInt(total - booked);
+                line.amount = total - booked;
+                group.amount += BigInt(line.amount);
                 booked = total;
             }
         }
@@ -4488,6 +4495,7 @@ class MaintenanceStore {
 
     hardDeleteTask(taskKey) {
         const dept = this.activeData;
+        if (dept.manualSkills) dept.manualSkills = dept.manualSkills.filter(item => String(item.id) !== String(taskKey));
         dept.deletedSkillKeys = [...new Set([...(dept.deletedSkillKeys || []), taskKey])];
         dept.archivedTasks = (dept.archivedTasks || []).filter(key => String(key) !== String(taskKey));
         for (const ratings of Object.values(dept.skillEvaluations || {})) delete ratings[taskKey];
@@ -5231,7 +5239,10 @@ class MaintenanceStore {
             if (!Array.isArray(entry.ratingEdits) || !entry.ratingEdits.every(item =>
                 typeof item?.at === 'string' && Number.isFinite(Date.parse(item.at))
                 && grades.includes(item.before) && grades.includes(item.after)
-                && ['rate', 'undo', 'restore'].includes(item.action))) return false;
+                && ['rate', 'undo', 'restore'].includes(item.action)
+                && ((item.restoreId == null && item.restoreSize == null) ||
+                    (item.action === 'restore' && typeof item.restoreId === 'string' && item.restoreId.length > 0
+                        && Number.isSafeInteger(item.restoreSize) && item.restoreSize > 1)))) return false;
         }
         const time = Date.parse(entry.date + 'T00:00:00Z');
         return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === entry.date;
@@ -5254,7 +5265,8 @@ class MaintenanceStore {
                 history.splice(history.indexOf(day), 1);
                 history.push(day);
             }
-            (day.ratingEdits ??= []).push({ at: new Date().toISOString(), before: edit.before, after: value, action: edit.action });
+            (day.ratingEdits ??= []).push({ at: new Date().toISOString(), before: edit.before, after: value, action: edit.action,
+                ...(edit.restoreId ? {restoreId:edit.restoreId, restoreSize:edit.restoreSize} : {}) });
         }
     }
 

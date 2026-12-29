@@ -1,4 +1,4 @@
-﻿(function () {
+(function () {
     if (typeof MaintenanceApp === 'undefined') return;
 
     class MaintenanceAppPersistenceMethods extends MaintenanceApp {
@@ -98,10 +98,11 @@
         const tipsDrafts = includeDrafts && await this.collectTipsDraftBackup?.();
         const editDrafts = includeDrafts && this.collectEditDraftBackup?.();
         const stocktakeDrafts = includeDrafts ? this.collectStocktakeBackup?.() : undefined;
+        const memoDrafts = includeDrafts && options?.includeMemoDrafts !== false ? this.collectMemoDraftBackup?.() : null;
         const workspacePreferences = includeDrafts ? this.collectWorkspacePreferences?.() : undefined;
         if (tipsDrafts) this.assertEmbeddedMediaReferences(this.getSeparateMediaReferenceKeys(tipsDrafts), entries.map(item => item.key));
         return JSON.stringify({ ...payload, embeddedMedia: { version: 1, entries },
-            tipsDrafts: tipsDrafts || undefined, editDrafts: editDrafts || undefined, stocktakeDrafts: stocktakeDrafts || undefined, workspacePreferences });
+            tipsDrafts: tipsDrafts || undefined, editDrafts: editDrafts || undefined, stocktakeDrafts: stocktakeDrafts || undefined, memoDrafts: memoDrafts || undefined, workspacePreferences });
     }
 
     inspectEmbeddedMedia(manifest) {
@@ -220,6 +221,11 @@
         const dataToLoad = imported.mainData || imported;
         const drafts = imported.tipsDrafts ? this.inspectTipsDraftBackup(imported.tipsDrafts, imported.mainData) : [];
         const edits = imported.editDrafts != null ? this.inspectEditDraftBackup(imported.editDrafts, imported.mainData) : [];
+        if (imported.memoDrafts != null && (!mediaBackup.present || imported.type === 'single_department_backup'
+            || imported.type === 'maintenance_initialization_json' || imported.imageExportMeta?.mode === 'light')) {
+            throw new Error('日別メモの下書きは全部署の完全バックアップから取り込んでください。');
+        }
+        const memoDrafts = imported.memoDrafts != null ? this.inspectMemoDraftBackup(imported.memoDrafts, imported.mainData) : [];
         const counts = imported.stocktakeDrafts != null ? this.inspectStocktakeBackup(imported.stocktakeDrafts, imported.mainData) : [];
         if (imported.stocktakeDrafts != null && (!mediaBackup.present || imported.type === 'single_department_backup'
             || imported.type === 'maintenance_initialization_json' || imported.imageExportMeta?.mode === 'light')) {
@@ -349,7 +355,7 @@
             isLegacyDepartment: !!legacyState,
             mediaBackup: { present: mediaBackup.present, count: mediaBackup.count, bytes: mediaBackup.bytes },
             tipsDraftCount: drafts.length, tipsPartialCount: drafts.filter(d => d.entry.partial).length,
-            editDraftCount: edits.length, stocktakeDraftCount: counts.reduce((n,d) => n + d.entries.length, 0),
+            editDraftCount: edits.length, memoDraftCount:memoDrafts.length, stocktakeDraftCount: counts.reduce((n,d) => n + d.entries.length, 0),
             workspacePreferences: imported.mainData?.deptData && mediaBackup.present && imported.type !== 'single_department_backup'
                 && imported.type !== 'maintenance_initialization_json' && imported.imageExportMeta?.mode !== 'light'
                 ? this.inspectWorkspacePreferences?.(imported.workspacePreferences, imported.mainData) : null,
@@ -425,6 +431,11 @@
                             : 'このJSONには音声・動画の本体が含まれていません。旧形式の取込は続行できます。'}</p>
                     </div>
                     <div id="workspace-import-settings"></div>
+                    ${preview.memoDraftCount ? `<div class="admin-preview-note">
+                        <b>日別メモの下書き ${preview.memoDraftCount}件</b>
+                        <p>カレンダーとダッシュボードの未保存メモです。同じ日の別の下書きは残し、同じ内容は重複させません。</p>
+                        <button type="button" id="restore-only-memo-drafts" class="secondary-btn">日別メモの下書きだけを復元</button>
+                    </div>` : ''}
                     ${preview.stocktakeDraftCount ? `<div class="admin-preview-note">
                         <b>棚卸の途中入力 ${preview.stocktakeDraftCount}件</b>
                         <p>部署別・新品と中古の区分別に復元します。同じ区分に一時保存がある場合は端末の入力を優先します。在庫は棚卸の確定まで変わりません。</p>
@@ -477,19 +488,20 @@
                 } catch (error) { alert(error.message); }
                 finally { onlySkills.disabled = false; }
             };
-            for (const onlyDrafts of content.querySelectorAll('#restore-only-edit-drafts, #restore-only-tips-drafts, #restore-only-stocktake-drafts')) {
+            for (const onlyDrafts of content.querySelectorAll('#restore-only-edit-drafts, #restore-only-tips-drafts, #restore-only-stocktake-drafts, #restore-only-memo-drafts')) {
                 onlyDrafts.onclick = async () => {
                     const tips = onlyDrafts.id === 'restore-only-tips-drafts';
                     const stocktake = onlyDrafts.id === 'restore-only-stocktake-drafts';
+                    const memos = onlyDrafts.id === 'restore-only-memo-drafts';
                     if (onlyDrafts.disabled || this._fullImportInProgress || this._draftImportInProgress) return;
                     if (store.storageLock || store.recoveryFile) return alert('保存状態から復元を選んでください。');
-                    if (!stocktake && !confirm('現在の記録を置き換えず、同じ部署の' + (tips ? 'TIPSの' : '入力途中の') + '下書きだけを追加しますか？')) return;
+                    if (!stocktake && !confirm('現在の記録を置き換えず、同じ部署の' + (tips ? 'TIPSの' : memos ? '日別メモの' : '入力途中の') + '下書きだけを追加しますか？')) return;
                     this._draftImportInProgress = onlyDrafts.disabled = true;
                     try {
                         const database = { data: store.data, DB_NAME: store.DB_NAME };
                         await this.inspectProtectedCopy(preview.jsonText, preview.fileName);
                         const source = JSON.parse(preview.jsonText);
-                        const manifest = stocktake ? source.stocktakeDrafts : tips ? source.tipsDrafts : source.editDrafts;
+                        const manifest = memos ? source.memoDrafts : stocktake ? source.stocktakeDrafts : tips ? source.tipsDrafts : source.editDrafts;
                         const sameDepartments = () => {
                             const names = data => new Map(data.departments.map(d => [String(d.id), d.name]));
                             const incoming = names(source.mainData), current = names(store.data);
@@ -518,10 +530,12 @@
                                 throw new Error('確認中に在庫または途中入力が変わりました。もう一度確認してください。');
                             }
                         }
-                        const restored = stocktake ? this.restoreStocktakeBackup(plan.manifest, database)
+                        const restored = memos ? this.restoreMemoDraftBackup(manifest,database)
+                            : stocktake ? this.restoreStocktakeBackup(plan.manifest, database)
                             : tips ? await this.restoreTipsDraftBackup(manifest, database)
                             : this.restoreEditDraftBackup(manifest, database);
                         if (!current()) { await restored.rollback(); return; }
+                        if (memos) restored.show();
                         if (tips && this.currentView === 'tips') this.renderTips();
                         if (stocktake) {
                             this.showToast(`棚卸の途中入力を${restored.count}件復元しました（端末優先${plan.existing + restored.skipped}件・在庫等の変更${plan.changed}件を除外）。在庫数は変わりません。`, 'success');
@@ -609,7 +623,7 @@
                 mediaWritten = true;
             }
             this.assertSafetyBackupSourceUnchanged(backupDataRef, backupSaveRevision);
-            if (incoming.tipsDrafts || incoming.editDrafts || incoming.stocktakeDrafts) {
+            if (incoming.tipsDrafts || incoming.editDrafts || incoming.stocktakeDrafts || incoming.memoDrafts) {
                 restoredDrafts = await this.restoreBackupDrafts(incoming,
                     { data: incoming.mainData, DB_NAME: store.DB_NAME });
                 this.assertSafetyBackupSourceUnchanged(backupDataRef, backupSaveRevision);
@@ -641,6 +655,7 @@
                     settings: restoredSettings ? this.describeWorkspaceRestore(restoredSettings) : undefined,
                     tipsAdded: restoredDrafts?.tips?.count || 0, tipsSkipped: restoredDrafts?.tips?.skipped || 0,
                     stocktakeAdded: restoredDrafts?.stocktake?.count || 0, stocktakeSkipped: restoredDrafts?.stocktake?.skipped || 0,
+                    memosAdded: restoredDrafts?.memos?.count || 0, memosSkipped: restoredDrafts?.memos?.skipped || 0,
                     editsAdded: restoredDrafts?.edits?.count || 0, editsSkipped: restoredDrafts?.edits?.skipped || 0,
                     mediaCount: mediaRecords.length
                 }));
@@ -710,7 +725,8 @@
                         ${result.settings ? '<p>' + this.escapeHtml(result.settings) + '</p>' : ''}
                         ${result.tipsAdded || result.tipsSkipped ? `<p>TIPSの下書き　復元 ${Number(result.tipsAdded)}件 ／ 重複を除外 ${Number(result.tipsSkipped)}件</p>` : ''}
                         ${result.stocktakeAdded || result.stocktakeSkipped ? `<p>棚卸の途中入力　復元 ${Number(result.stocktakeAdded)}件 ／ 端末の入力を優先して除外 ${Number(result.stocktakeSkipped)}件。「部品管理」→「在庫一覧・棚卸」から再開できます。</p>` : ''}
-                    ${result.editsAdded || result.editsSkipped ? `<p>入力途中の下書き　復元 ${Number(result.editsAdded)}件 ／ 重複を除外 ${Number(result.editsSkipped)}件</p>` : ''}
+                    ${result.memosAdded || result.memosSkipped ? `<p>日別メモの下書き　復元 ${Number(result.memosAdded)}件 ／ 重複を除外 ${Number(result.memosSkipped)}件</p>` : ''}
+                ${result.editsAdded || result.editsSkipped ? `<p>入力途中の下書き　復元 ${Number(result.editsAdded)}件 ／ 重複を除外 ${Number(result.editsSkipped)}件</p>` : ''}
                         <p>機械 ${result.incomingCounts?.machines || 0}件、履歴 ${result.incomingCounts?.history || 0}件、周期設定 ${result.incomingCounts?.tasks || 0}件、スキル評価 ${result.incomingCounts?.skillEvaluations || 0}件を読み込みました。</p>
                     </div>
                 </div>
@@ -800,6 +816,10 @@
                         <div class="backup-capacity-head"><span>保存場所</span><b>画像数</b><strong>画像実容量</strong></div>
                         ${this.renderBackupCapacityRows(analysis)}
                     </div>
+                    ${scope === 'all' ? `<label class="backup-memo-choice">
+                        <input id="backup-include-memos" type="checkbox" checked onchange="app.updateBackupExportEstimates('all')">
+                        完全バックアップに全部署の日別メモの下書きを含める
+                    </label>` : ''}
                     <div class="backup-export-choices">
                         <button type="button" class="backup-export-choice recommended" onclick="app.exportOptimizedBackup('complete', '${scope}')">
                             <i class="fa-solid fa-box-archive"></i>
@@ -873,7 +893,8 @@
                 ? store.exportCurrentDeptAsJSON({ optimizeImages: true, mode })
                 : store.exportAsJSON({ optimizeImages: true, mode });
             const draftBytes = scope === 'all' && mode === 'complete'
-                ? (await this.estimateTipsDraftBytes?.() || 0) + new Blob([JSON.stringify(this.collectEditDraftBackup?.()) || '', JSON.stringify(this.collectStocktakeBackup?.()) || '']).size : 0;
+                ? (await this.estimateTipsDraftBytes?.() || 0) + new Blob([JSON.stringify(this.collectEditDraftBackup?.()) || '', JSON.stringify(this.collectStocktakeBackup?.()) || '',
+                    document.getElementById('backup-include-memos')?.checked === false ? '' : JSON.stringify(this.collectMemoDraftBackup?.()) || '']).size : 0;
             const element = document.getElementById(elementId);
             if (element) element.textContent = `予想 ${this.formatExportBytes(new Blob([text]).size + (mode === 'complete' ? mediaBytes + draftBytes : 0))}`;
         };
@@ -1038,6 +1059,7 @@
         choiceButtons.forEach(button => { button.disabled = true; });
         const protection = window.maintenanceRecovery;
         const full = scope === 'all' && mode === 'complete';
+        const includeMemoDrafts = document.getElementById?.('backup-include-memos')?.checked !== false;
         try {
             store.assertStorageWritable();
             const revision = scope === 'all' ? protection.assertExportable() : null;
@@ -1054,7 +1076,7 @@
             const base = scope === 'dept' ? store.exportCurrentDeptAsJSON(options) : store.exportAsJSON(options);
             const omissions = store.lastExportWarnings?.join('、');
             if (full && omissions) throw new Error('一部の項目を読み取れないため完全バックアップを中止しました。' + omissions);
-            let data = full ? await this.buildCompleteBackupJson(base) : base;
+            let data = full ? await this.buildCompleteBackupJson(base,{includeMemoDrafts}) : base;
             if (target) {
                 const result = await protection.saveBackupPair(this, target, data, { revision });
                 this._latestJsonTarget = result.target;

@@ -6347,6 +6347,7 @@ test('password-free startup defaults to global parts search and opens the matchi
     await reloadApp(page, 'saved search types');
     assert.equal(await run(() => app.getSavedUnifiedSearchTargetTypes().includes('part')), false);
     assert.deepEqual(await run(() => {
+        localStorage.removeItem('unified_search_target_types_v6');
         localStorage.removeItem('unified_search_target_types_v5');
         localStorage.removeItem('unified_search_target_types_v4');
         localStorage.removeItem('unified_search_target_types_v3');
@@ -15199,7 +15200,7 @@ test('maintenance ledger: saved drill-downs, insufficient stock, duration search
         }), [true, 'w', 'high', 0, [[false, 'todo'], [false, 'done']]]);
     });
 
-    await t.test('manual skill deletion via the map removes numeric keys and preserves a distinct padded key', async () => {
+    await t.test('manual skills are hidden reversibly and only explicit deletion removes numeric keys, protecting padded keys', async () => {
         await seed({ manualSkills: [7, 0, '07'].map(id => ({ id, label: '手動' + id, machine: '試験機' })),
             skillEvaluations: { '佐藤': { 7: '○', 0: '△', '07': '✕' }, '山本': { 7: '△', '07': '○' } },
             skillEvaluationHistory: ['7', '0', '07'].map(taskKey => ({ worker: '佐藤', taskKey, date: day, value: '△' })) });
@@ -15214,6 +15215,17 @@ test('maintenance ledger: saved drill-downs, insufficient stock, duration search
                     await new Promise(requestAnimationFrame);
                 }
             } finally { window.confirm = dialog; }
+        });
+        await reloadApp(page, 'numeric manual skill archive');
+        assert.deepEqual(await run(() => {
+            const d=store.activeData;
+            return [d.archivedTasks.map(String), d.manualSkills.map(s=>s.id), d.skillEvaluations.佐藤, d.skillEvaluationHistory.length >= 3];
+        }), [['7','0'],[7,0,'07'],{'7':'○','0':'△','07':'✕'},true]);
+        await run(async () => {
+            window.confirm = () => true;
+            window.prompt = () => '実行';
+            for (const id of ['7','0']) await app.hardDeleteTask(id,'手動'+id);
+            await store.waitForSaveQueueIdle();
         });
         await reloadApp(page, 'numeric manual skill removal');
         const result = await run(() => [store.activeData.manualSkills.map(skill => skill.id), store.activeData.skillEvaluations,
@@ -31338,6 +31350,7 @@ test('system order number: separate literal reference survives split delivery, r
         const form = document.querySelector('#part-order-dialog form'), e = form.elements;
         if (e.systemOrderNumber.type !== 'text' || e.systemOrderNumber.required || e.systemOrderNumber.value
             || e.systemOrderNumber.placeholder !== '例：0123' || e.systemOrderNumber.inputMode !== 'numeric') return null;
+        window.confirm = message => message.includes('数字4桁');
         e.quantity.value = '4'; e.orderedBy.value = '注文担当'; e.systemOrderNumber.value = '  ' + number + '  ';
         e.date.value = '2020-01-01'; e.date.oninput(); e.dueDate.value = '2020-01-04';
         form.querySelector('.po-plan-controls button').click();
@@ -31408,6 +31421,7 @@ test('system order number: amend and clear a legacy reference without changing a
         const changed = read().systemOrderNumber;
         const stale = open();
         await store.runAtomicSaveBatch(() => { read().systemOrderNumber = '別の記録'; });
+        window.confirm = message => message.includes('数字4桁');
         await save(stale, '上書き禁止');
         const rejected = [read().systemOrderNumber, stale.closest('dialog')?.open, stale.querySelector('[role=alert]').textContent];
         stale.closest('dialog').close(); stale.closest('dialog').remove();
@@ -37563,7 +37577,7 @@ test('TIPS access: v2 all gains TIPS while v2 subset, empty selections and new o
         app.saveUnifiedSearchTargetTypes(old);
         const preset = app.captureNamedSearch('確認');
         return [...values,preset.targetVersion,preset.targets.includes('tips')];
-    }),[true,['part'],[],5,false]);
+    }),[true,['part'],[],6,false]);
     await reloadApp(page,'persist TIPS opt out');
     assert.equal(await run(()=>app.getSavedUnifiedSearchTargetTypes().includes('tips')),false);
 });
@@ -37583,7 +37597,7 @@ test('TIPS access: named searches migrate old targets and preserve intentionally
             app.closeModal();
         }
         return values;
-    }),[[true,13],[false,0],[true,1],[false,1]]);
+    }),[[true,14],[false,0],[true,1],[false,1]]);
 });
 
 test('TIPS access: open from global search before visiting TIPS, keep the result list, sort and viewed mark',async t=>{
@@ -40470,7 +40484,7 @@ test('Workspace safety: isolate draft, query, target, date and opened state betw
             app.getOpenedUnifiedSearchKeys().has('order:x')];
     }), [0, null, false, '', [
         'fiveS', 'guide', 'history', 'machine', 'memo', 'movement', 'notebook',
-        'order', 'part', 'supplier', 'task', 'tips', 'todo'
+        'order', 'part', 'skill', 'supplier', 'task', 'tips', 'todo'
     ], false]);
 });
 
@@ -41045,7 +41059,7 @@ test('Workspace release: search opens system numbers, standalone contacts, machi
         return [Object.keys(app.unifiedSearchTargets).length, count('清掃', 'fiveS'), count('５Ｓ 検査員', 'fiveS'),
             count('0120000456', 'supplier'), count('０１９２', 'order', 'today'), count('機械検査Ｘ２１', 'machine')];
     });
-    assert.deepEqual(coverage, [13, 2, 1, 1, 0, 1]);
+    assert.deepEqual(coverage, [14, 2, 1, 1, 0, 1]);
     await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 770, deviceScaleFactor: 1, mobile: false });
     assert.deepEqual(await run(async () => {
         await app.openShiftNotebookSearchResults('点検', 'all');
@@ -41062,7 +41076,7 @@ test('Workspace release: search opens system numbers, standalone contacts, machi
         check.click();
         app.closeModal();
         return [inView, onlyOrders, active, caption];
-    }), [true, ['order', 'order'], 'all', '12/13種類']);
+    }), [true, ['order', 'order'], 'all', '13/14種類']);
     for (const [term, type, destination] of [['機械検査X21', 'machine', 'equipment-workspace'], ['０１９２', 'order', 'low-stock-parts'],
         ['独立取引先928', 'supplier', 'part-supplier-directory'], ['５Ｓ 清掃点検', 'fiveS', 'shift-notebook']]) {
         await run(async (term, type) => {
@@ -44101,6 +44115,7 @@ test('Workspace accuracy: only all-target v4 searches gain the ledger, and stale
     const result = await run(() => {
         const types = Object.keys(app.unifiedSearchTargets).filter(v=>v!=='movement');
         const read=list=>{
+            localStorage.removeItem('unified_search_target_types_v6');
             localStorage.removeItem('unified_search_target_types_v5');
             localStorage.setItem('unified_search_target_types_v4', JSON.stringify(list));
             return app.getSavedUnifiedSearchTargetTypes();
@@ -45834,4 +45849,306 @@ test('Workspace 185: receipt month report apportions split yen, ignores cancelle
         const rows=[...box.querySelectorAll('tbody tr')].map(r=>[...r.cells].map(c=>c.textContent));
         return [exported,rows.find(r=>r[0]==='2020-01')?.[2]];
     }),[false,'50円']);
+});
+
+test('Workspace 186: cumulative reports, chart drill-downs and normal history keep distinct date scopes', async t => {
+    const {run,seed}=await openMaintenanceLedgerFixture(t);
+    const today=await run(()=>app.getLocalDateString());
+    await seed({history:[[today,25],['2099-01-01',90],['',45],['2024-02-31',12]].map(([date,workTime],i)=>
+        ({id:'d'+i,date,workTime,isSudden:true,machineId:'m',errorContent:'点検',workers:['整備担当']}))});
+    const result=await run(()=>{
+        app.switchView('dashboard');app.dashboardPeriod='all';app.renderDashboard();
+        const q=s=>document.querySelector(s), all=store.activeData.history;
+        const time=q('[data-dashboard-card=time]');
+        const excluded=time.querySelector('.report-date-issues').textContent;
+        const totals=['dashboard','analysis','worktime','ranking','history'].map(v=>app.filterHistoryByPeriod(all,'all',v).map(h=>h.id));
+        const minutes=app.getEquipmentWorkspace('m').minutes;
+        let evidence=[];
+        const open=app.openEvidenceRecords;
+        try {app.openEvidenceRecords=rows=>evidence=rows.map(x=>x.id).sort();time.querySelector('.report-date-issues').click();}
+        finally {app.openEvidenceRecords=open;}
+        app.openDashboardTimeHistory('sudden');
+        const detail=app.getFilteredHistoryContext('').filtered.map(r=>r.id);
+        return [totals,minutes,excluded,evidence,detail,all.length];
+    });
+    assert.deepEqual(result[0],[['d0'],['d0'],['d0'],['d0'],['d0','d1','d2','d3']]);
+    assert.equal(result[1],25);assert.match(result[2],/未来日 1件.*日付要確認 2件/);
+    assert.deepEqual(result.slice(3),[['d1','d2','d3'],['d0'],4]);
+});
+
+test('Workspace 186: conflicting lines and models stay out of the restore, batch undo is durable and atomic',async t=>{
+    const {run,page,seed}=await openMaintenanceLedgerFixture(t);
+    await seed({manualSkills:['a','b','c','d'].map(id=>({id,label:'課題'+id,machine:'包装機',model:'AX',lineNo:'4'})),
+        history:[{id:'hx',date:'2023-01-01',machineId:'m',errorContent:'定期外の点検',isSudden:true,workers:['佐藤']}],
+        skillEvaluations:{佐藤:{a:'△',c:'✕'},高橋:{d:'○'}}});
+    const result=await run(async()=>{
+        app.switchView('workers');
+        const copy=structuredClone(store.data),dept=copy.deptData[copy.currentDepartmentId];
+        dept.skillEvaluations.佐藤.m__定期外の点検='○';
+        const check=()=>app.skillRestoreRows({mainData:structuredClone(copy)}).rows.find(row=>row.key==='m__定期外の点検').reason;
+        const allowed=check();
+        dept.history[0].lineNo='７';
+        const lineConflict=check();
+        delete dept.history[0].lineNo;
+        dept.machines[0].model='X2';
+        dept.manualSkills[0].model='BX';dept.manualSkills[1].lineNo='5';
+        dept.skillEvaluations={佐藤:{a:'○',b:'○',c:'△',d:'△',m__定期外の点検:'○'},高橋:{d:'✕'}};
+        const file=JSON.stringify({mainData:copy});
+        await app.previewSkillRestore(file,'評価.json');
+        const labels=[...document.querySelectorAll('.skill-check-list label')];
+        const blocked=labels.filter(l=>l.querySelector('input').disabled).map(l=>l.textContent);
+        for(const label of labels) if(!label.querySelector('input').disabled) label.click();
+        window.confirm=()=>true;await document.getElementById('skill-restore-confirm').onclick();
+        return [blocked,store.activeData.skillEvaluations,app.latestSkillRatingEdit().batch?.length,document.getElementById('skill-undo').textContent,allowed,lineConflict];
+    });
+    assert.equal(result[0].length,3);assert.match(result[0].join(''),/AX.*BX/);assert.match(result[0].join(''),/ライン 4.*ライン 5/);
+    assert.match(result[0].join(''),/X1.*X2/);
+    assert.equal(result[4],'');assert.match(result[5],/ライン 2.*ライン 7/);
+    assert.deepEqual(result.slice(1,4),[{佐藤:{a:'△',c:'△',d:'△'},高橋:{d:'✕'}},3,'まとめて元に戻す']);
+    await reloadApp(page,'reload multiple restored ratings');
+    assert.deepEqual(await run(async()=>{
+        app.switchView('workers');await app.renderWorkers();
+        const latest=app.latestSkillRatingEdit(), d=store.activeData;
+        d.skillEvaluations.佐藤.c='○';
+        const protectedEdit=await app.undoSkillRating(latest);
+        const still=d.skillEvaluations.高橋.d;
+        store.activeData.skillEvaluations.佐藤.c='△';
+        await app.renderWorkers();
+        window.confirm=()=>false;
+        await document.getElementById('skill-undo').onclick();
+        const unchanged=store.activeData.skillEvaluations.佐藤.d;
+        window.confirm=()=>true;
+        await document.getElementById('skill-undo').onclick();
+        return [protectedEdit,still,unchanged,store.activeData.skillEvaluations,app.latestSkillRatingEdit().action];
+    }),[false,'✕','△',{佐藤:{a:'△',c:'✕'},高橋:{d:'○'}},'undo']);
+    await reloadApp(page,'undo persists');
+    assert.deepEqual(await run(()=>store.activeData.skillEvaluations),{佐藤:{a:'△',c:'✕'},高橋:{d:'○'}});
+});
+
+test('Workspace 186: a manual skill keeps its grades and history when hidden and can be restored from management', async t=>{
+    const {run,seed,page}=await openMaintenanceLedgerFixture(t);
+    await seed({manualSkills:[{id:'s',machine:'混合機',label:'清掃'}],skillEvaluations:{担当:{s:'△'}},
+        skillEvaluationHistory:[{taskKey:'s',worker:'担当',date:'2020-04-20',value:'△'}]});
+    assert.deepEqual(await run(async()=>{
+        window.confirm=()=>true;app.switchView('workers');
+        await app.archiveSkillTask('s','清掃',true);
+        return [app.getSkillMapData().allTaskEntries.length,store.activeData.manualSkills.length,store.activeData.skillEvaluationHistory.length];
+    }),[0,1,1]);
+    await reloadApp(page,'archived manually entered skill');
+    assert.deepEqual(await run(async()=>{
+        app.switchView('workers');app.openWorkerMaintenance();app.setAdminManagementTab('archive');
+        const button=[...document.querySelectorAll('button[onclick*="toggleTaskArchive"]')].find(b=>b.closest('tr').textContent.includes('清掃'));
+        button.click();await store.waitForSaveQueueIdle();
+        return [app.getSkillMapData().allTaskEntries.map(([k])=>k),store.activeData.skillEvaluations.担当.s,store.activeData.skillEvaluationHistory.length];
+    }),[['s'],'△',1]);
+});
+
+test('Workspace 186: global skill results show manual marks separately from experience and jump to the right filtered row', async t=>{
+    const {run,seed,page}=await openMaintenanceLedgerFixture(t);
+    await seed({history:[{id:'h',date:'2021-04-01',isSudden:true,errorContent:'ベルト交換',machineId:'m',workers:['佐藤','鈴木','退職']}],
+        skillEvaluations:{佐藤:{'m__ベルト交換':'△'},伊藤:{'m__ベルト交換':'○'},田中:{'m__ベルト交換':'✕'}},archivedWorkers:['退職']});
+    await page.send('Emulation.setDeviceMetricsOverride',{width:375,height:730,mobile:true,deviceScaleFactor:1});
+    const r=await run(async()=>{
+        const q=s=>document.querySelector(s),old=Object.keys(app.unifiedSearchTargets).filter(t=>t!=='skill');
+        localStorage.setItem('unified_search_target_types_v5',JSON.stringify(old));
+        const enabled=app.getSavedUnifiedSearchTargetTypes().includes('skill');
+        app.saveUnifiedSearchTargetTypes(['history']);
+        const restricted=app.getSavedUnifiedSearchTargetTypes();
+        app.saveUnifiedSearchTargetTypes([...old,'skill']);
+        app.skillRiskFilter=true;app.skillSearchQuery='別の作業';
+        const hits=app.collectUnifiedSearchResults('試験機 佐藤 ベルト交換','this_month').filter(r=>r.type==='skill');
+        await app.openShiftNotebookSearchResults('試験機 ベルト交換','all');
+        app.filterUnifiedSearchTab('skill');
+        const card=q('[data-search-type="skill"]'),text=card.innerText;
+        card.querySelector('[data-workspace-result]').click();
+        await new Promise(requestAnimationFrame);
+        const row=q('.skill-search-match');
+        const mark=[app.currentView,row?.dataset.skillRow,document.activeElement===row];
+        q('.skill-search-back').click();
+        return [enabled,restricted,hits.length,text,mark,q('[data-search-tab="skill"]').getAttribute('aria-pressed')];
+    });
+    assert.deepEqual(r.slice(0,3),[true,['history'],1]);
+    assert.match(r[3],/○ 単独可能\s+伊藤/);assert.match(r[3],/△\s+佐藤/);assert.match(r[3],/✕\s+田中/);
+    assert.match(r[3],/自動○ 経験あり\s+鈴木/);assert.doesNotMatch(r[3],/退職/);
+    assert.deepEqual(r.slice(4),[['workers','m__ベルト交換',true],'true']);
+});
+
+test('Workspace 186: only a complete ledger includes unsaved day memos, with draft-only restore, deduplication and conflict recovery',async t=>{
+    const {run,seed,page}=await openMaintenanceLedgerFixture(t);
+    const date='2024-10-05';
+    await seed({memos:{[date]:'保存済みの本文'}});
+    const result=await run(async date=>{
+        window.confirm=()=>true;window.alert=m=>{throw Error(m)};
+        app.switchView('calendar');
+        const cache=app.calendarDrafts();
+        app.writeCalendarDraft(cache,date,'未保存＜入荷予定＞','保存済みの本文');
+        const base=mode=>store.exportAsJSON({mode,optimizeImages:true});
+        const full=await app.buildCompleteBackupJson(base('complete'));
+        const partial=await app.buildCompleteBackupJson(base('complete'),{includeMemoDrafts:false});
+        const light=await app.buildCompleteBackupJson(base('light'));
+        const single=await app.buildCompleteBackupJson(store.exportCurrentDeptAsJSON());
+        const preview=app.getImportPreviewInfo(full,'test.json');
+        const payload=JSON.parse(full);
+        const wrong=structuredClone(payload);wrong.memoDrafts.drafts[0].departmentName='異なる部署';
+        let protectedDept=false;
+        try{app.getImportPreviewInfo(JSON.stringify(wrong),'test.json');}catch(e){protectedDept=e.message.includes('部署');}
+        app.writeCalendarDraft(cache,date,'端末の別案','保存済みの本文');
+        const restore=async()=>{
+            app.openImportPreviewModal(app.getImportPreviewInfo(full,'test.json'));
+            await document.getElementById('restore-only-memo-drafts').onclick();
+        };
+        await restore();await restore();
+        app.openEditDrafts();
+        const rows=[...document.querySelectorAll('.memo-input-draft')];
+        const row=rows.find(r=>r.textContent.includes('未保存＜入荷予定＞'));
+        row.querySelector('button').click();
+        const editor=app._calendarMemoEditor;
+        return [preview.memoDraftCount,payload.memoDrafts.drafts.length,
+            [partial,light,single].map(s=>!!JSON.parse(s).memoDrafts),protectedDept,rows.length,
+            editor.querySelector('textarea').value,cache.other.get(date).map(x=>x.value),store.activeData.memos[date]];
+    },date);
+    assert.deepEqual(result,[1,1,[false,false,false],true,2,'未保存＜入荷予定＞',['端末の別案'],'保存済みの本文']);
+    await reloadApp(page,'reload competing day memo drafts');
+    assert.deepEqual(await run(date=>[app.currentMemoDrafts().map(d=>d.value).sort(),store.activeData.memos[date]],date),
+        [['未保存＜入荷予定＞','端末の別案'].sort(),'保存済みの本文']);
+});
+
+test('Workspace 186: a failed day memo import rolls back fresh slots only and rejects invalid dates or foreign ledgers',async t=>{
+    const {run,seed}=await openMaintenanceLedgerFixture(t);
+    await seed({memos:{'2024-08-11':'台帳本文'}});
+    const result=await run(async()=>{
+        const d=store.data.currentDepartmentId, cache=app.calendarDrafts();
+        app.writeCalendarDraft(cache,'2024-08-11','保護する下書き','台帳本文');
+        const initial=app.collectMemoDraftBackup(), row=initial.drafts[0];
+        const manifest={version:1,drafts:[row,{...row,value:'復元案1'},{...row,value:'復元案2'}]};
+        const write=Storage.prototype.setItem;
+        let count=0,failed=false,badDate=false;
+        Storage.prototype.setItem=function(key,value){
+            if (key.startsWith(cache.prefix) && ++count===2) throw Error('テスト容量不足');
+            return write.call(this,key,value);
+        };
+        try{await app.restoreBackupDrafts({memoDrafts:manifest},store);}
+        catch(e){failed=e.message.includes('容量');}finally{Storage.prototype.setItem=write;}
+        const left=app.collectMemoDraftBackup().drafts.map(d=>d.value);
+        try{app.inspectMemoDraftBackup({version:1,drafts:[{...row,date:'2025-02-29'}]},store.data);}catch{badDate=true;}
+        const other={DB_NAME:store.DB_NAME+'_test',data:structuredClone(store.data)};
+        const empty=app.collectMemoDraftBackup(other);
+        const additions=await app.restoreBackupDrafts({memoDrafts:manifest},other);
+        const before=app.collectMemoDraftBackup(other).drafts.length;
+        await additions.rollback();
+        return [failed,left,badDate,empty,before,app.collectMemoDraftBackup(other),app.currentMemoDrafts().length,store.activeData.memos['2024-08-11']];
+    });
+    assert.deepEqual(result,[true,['保護する下書き'],true,null,3,null,1,'台帳本文']);
+});
+
+test('Workspace 186: month drill-down and export use actual receipts across order months including split rounding',async t=>{
+    const {run,seed,p,o,downloadDir,page}=await openPartsInventoryFixture(t);
+    const split={...o,id:'line1',orderedBy:'甲',received:3,systemOrderNumber:'0012',orderUnitPrice:100.5,orderAmount:402};
+    const other={...o,id:'line2',orderedBy:'乙',received:1,date:'2020-02-01',dueDate:'2020-02-10'};
+    const move=(id,sourceId,date)=>({id,sourceId,date,source:'part-order',type:'in',delta:1,quantity:1,unit:p.unit,partName:p.name,partModel:p.model});
+    await seed({partsMaster:[p],history:[],partOrders:[split,other],partStockMovements:[
+        move('a','line1','2020-01-12'),move('b','line1','2020-02-03'),move('c','line1','2020-02-09'),move('d','line2','2020-03-08')]});
+    await page.send('Emulation.setDeviceMetricsOverride',{width:360,height:720,mobile:true,deviceScaleFactor:1});
+    const result=await run(async()=>{
+        app.openPartOrderers({bySupplier:true});
+        const q=s=>document.querySelector('#part-orderers '+s),box=q('.po-amount-report'),month=q('#po-buyer-month'),actual=q('#po-buyer-received-month');
+        const panel=document.getElementById('part-orderers');
+        month.value='2020-02';month.onchange();
+        const ordered=q('.po-buyer-orders').textContent.includes('line2');
+        month.value='';month.onchange();box.open=true;box.ontoggle();box.querySelectorAll('.po-amount-choices button')[3].click();
+        [...box.querySelectorAll('.po-pick-month')].find(b=>b.textContent==='2020-02').click();
+        const out=[ordered,actual.value,month.value,q('.po-actual-summary').textContent,q('.po-actual-line').textContent,
+            q('.po-buyer-orders').textContent.includes('line2'),panel.scrollWidth<=panel.clientWidth+1];
+        await q('.po-buyer-bar .primary-btn').onclick();
+        actual.value='2020-03';actual.onchange();
+        out.push(q('.po-actual-summary').textContent);
+        month.value='2020-01';month.onchange();out.push(actual.value,q('.po-actual-summary').hidden);
+        return out;
+    });
+    assert.deepEqual(result.slice(0,3),[true,'2020-02','']);
+    assert.match(result[3],/入荷 1件.*201円/);assert.match(result[4],/2020-02-03.*2020-02-09.*2 個.*201円/);
+    assert.deepEqual(result.slice(5,7),[false,true]);assert.match(result[7],/単価未入力 1件/);assert.deepEqual(result.slice(8),['',true]);
+    const file=await readInventoryExport(run,downloadDir,'実入荷明細');
+    assert.equal(file.rows.length,2);
+    assert.deepEqual(file.rows[1].slice(0,5).map(String),['2020-02','2020-02-03 ／ 2020-02-09','#line1','0012','2020-01-01']);
+    assert.deepEqual(file.rows[1].slice(-4).map(String),['2','個','100.5','201']);
+});
+
+test('Workspace 186: the four-digit prompt keeps leading zeros, cancels typos and never rewrites historical numbers',async t=>{
+    const {run,seed,p,o,page}=await openPartsInventoryFixture(t);
+    await seed({partsMaster:[p],history:[],partStockMovements:[],partOrders:[{...o,received:o.quantity,systemOrderNumber:'旧-A００８'}]});
+    const result=await run(async()=>{
+        const master=store.activeData.partsMaster[0],id=store.data.currentDepartmentId;
+        app.openPartOrderDialog(master,'place',null,id);
+        const form=document.querySelector('#part-order-dialog form'), n=form.elements.systemOrderNumber;
+        const enter=value=>{n.value=value;n.dispatchEvent(new Event('input'));};
+        const save=()=>form.onsubmit(new Event('submit',{cancelable:true}));
+        const prompts=[];window.confirm=text=>{prompts.push(text);return false;};
+        form.elements.quantity.value='2';enter('０１Ａ');
+        const visible=!form.querySelector('.po-number-check').hidden;
+        await save();
+        const stopped=[store.activeData.partOrders.length,form.closest('dialog').open,prompts.length];
+        enter('００１２');
+        const valid=[n.value,form.querySelector('.po-number-check').hidden];
+        await save();
+        return [visible,stopped,valid,prompts.length,store.activeData.partOrders.map(o=>o.systemOrderNumber).sort()];
+    });
+    assert.deepEqual(result,[true,[1,true,1],['0012',true],1,['0012','旧-A００８']]);
+    await reloadApp(page,'stored reference after reload');
+    assert.deepEqual(await run(()=>store.activeData.partOrders.map(o=>o.systemOrderNumber).sort()),['0012','旧-A００８']);
+});
+
+test('Workspace 186: week warnings cover unordered and unconfirmed new stock, exclude used stock, recheck on action',async t=>{
+    const {run,seed}=await openPartsInventoryFixture(t);
+    const [now,from]=await run(()=>[0,-9].map(n=>{const d=new Date();d.setDate(d.getDate()+n);return app.getLocalDateString(d);}));
+    const parts=['未発注部品','納期待ち部品','余裕あり','中古のみ'].map((name,i)=>({name,unit:'個',stock:[7,2,8,0][i],usedStock:99,minStock:0}));
+    const history=[from,now].map((date,i)=>({id:'use'+i,date,machineId:'m',isSudden:true,
+        replacedParts:parts.map(({name},index)=>({name,count:5,unit:'個',stockCondition:index===3?'used':'unused'}))}));
+    await seed({partsMaster:parts,history,partOrders:[{id:'u',date:from,quantity:30,unit:'個',name:parts[1].name,received:0,dueDate:''}]});
+    const result=await run(()=>{
+        app.switchView('dashboard');app.renderDashboard();
+        const q=s=>document.querySelector(s);
+        q('[data-dashboard-alert="stock-week"]').click();
+        const rows=app.getDashboardPartRisks().map(r=>[r.master.name,r.state,r.coverage]);
+        const first=q('.stock-risk-item').innerText;
+        store.activeData.partsMaster[1].stock=90;
+        q('.stock-risk-item .primary-btn').click();
+        const left=document.querySelectorAll('.stock-risk-item').length;
+        q('.stock-risk-item .primary-btn').click();
+        return [rows,first,left,q('#part-order-dialog')?.textContent.includes('未発注部品'),store.activeData.partOrders.length];
+    });
+    assert.deepEqual(result[0],[['納期待ち部品','納期未定',2],['未発注部品','未発注',7]]);
+    assert.match(result[1],/納期未定/);assert.deepEqual(result.slice(2),[1,true,1]);
+});
+
+test('Workspace 186: no-deadline tasks can be triaged by age and dismissed by assigning a deadline',async t=>{
+    const {run,seed,page}=await openMaintenanceLedgerFixture(t);
+    const days=await run(()=>[0,-6,-7,-30].map(i=>{const d=new Date();d.setDate(d.getDate()+i);return app.getLocalDateString(d);}));
+    const rows=days.map((createdAt,i)=>({id:'t'+i,createdAt,title:'依頼'+i,status:'todo',priority:'medium',assignedTo:['w']}));
+    await seed({localTodoWorkers:[{id:'w',name:'作業者'}],localTodos:[...rows,
+        {...rows[3],title:'日付なし',createdAt:'',id:'blank'},
+        {...rows[3],title:'完了',status:'done',id:'done',completedAt:new Date().toISOString()},
+        {...rows[3],id:'due',deadlineDate:days[1]}, {...rows[3],id:'closed',archived:true}]});
+    assert.deepEqual(await run(()=>{
+        app.switchView('todos');app.resetBoardFilters();
+        const f=document.getElementById('kt-no-deadline');
+        return ['none','unknown','30','7'].map(value=>{
+            f.value=value;f.onchange();
+            return [...document.querySelectorAll('#kt-list-todo .kt-task-card')].map(el=>el.dataset.todoId);
+        });
+    }),[['t3','t2','t1','t0','blank'],['blank'],['t3'],['t3','t2']]);
+    await reloadApp(page,'stored age filter');
+    const result=await run(async date=>{
+        app.switchView('todos');await app.renderKanbanLocalTodos();
+        const q=s=>document.querySelector(s),f=q('#kt-no-deadline');
+        const before=[f.value,q('.kt-no-date').textContent];
+        q('#kt-list-todo .kt-no-date button').click();
+        const input=q('#kt-task-deadline-date');const focused=document.activeElement===input;
+        input.value=date;await app.saveKanbanTodoFromModal();
+        await store.waitForSaveQueueIdle();
+        const left=[...document.querySelectorAll('#kt-list-todo .kt-task-card')].map(el=>el.dataset.todoId);
+        app.toggleKanbanOverdueOnly(true);
+        return [before,focused,left,store.activeData.localTodos.find(r=>r.id==='t3').deadlineDate,f.value];
+    },days[0]);
+    assert.equal(result[0][0],'7');assert.match(result[0][1],/登録から30日/);assert.deepEqual(result.slice(1),[true,['t2'],days[0],'all']);
 });

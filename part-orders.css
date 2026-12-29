@@ -1141,3 +1141,23 @@ button.calendar-delivery:focus-visible { outline: 2px solid var(--delivery-accen
     .po-amount-scroll .po-receipt-months th:first-child { min-width:5.2rem; }
     .po-amount-scroll .po-receipt-months thead th { white-space:normal; }
 }
+
+/* Order entry and actual receipt detail */
+.po-system-field .po-number-check:not([hidden]) { color:#8c3608; font-weight:750; border-left:3px solid #cf6418; padding-left:.5rem; }
+.po-system-field .po-number-check[hidden], #part-orderers .po-buyer-controls label[hidden],
+#part-orderers .po-actual-summary[hidden] { display:none; }
+#part-order-dialog .po-system-field input.po-number-unusual, #part-order-batch .po-system-field input.po-number-unusual {
+    background:#fff6e6; border-color:#bd580a;
+}
+@media (min-width:881px) {
+    #part-orderers .po-buyer-controls:has(label:not([hidden]) #po-buyer-received-month) {
+        grid-template-columns:minmax(0,1fr) minmax(0,1fr) 9.8rem minmax(7.4rem,.78fr) minmax(0,1.2fr) auto;
+    }
+}
+#part-orderers .po-actual-summary, #part-orderers .po-actual-line {
+    padding:.6rem .8rem; color:#075647; background:#e1f6ee; border-left:4px solid #08745d;
+    font-weight:800; line-height:1.6; font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+}
+#part-orderers .po-actual-summary { display:flex; flex-wrap:wrap; gap:.4rem; align-items:center; justify-content:space-between; margin-block:.7rem; }
+#part-orderers .po-actual-line { margin-block:.45rem; font-size:.86rem; }
+#part-orderers .po-pick-month { padding:.4rem; font-size:.8rem; white-space:nowrap; color:#154c91; }

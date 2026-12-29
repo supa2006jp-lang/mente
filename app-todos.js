@@ -1,4 +1,4 @@
-﻿(function () {
+(function () {
     if (typeof MaintenanceApp === 'undefined') return;
 
     function monthOfTimestamp(value) {
@@ -295,6 +295,46 @@
             .filter(worker => !activeIds.has(worker.id));
     }
 
+    kanbanAgeDays(todo, now = new Date()) {
+        const created = todo.createdAt;
+        if (!created) return null;
+        const raw = String(created);
+        const day = raw.slice(0,10);
+        if (/^\d{4}-\d\d-\d\d/.test(raw) && !MaintenanceStore.validOrderDay(day)) return null;
+        const start = raw === day && MaintenanceStore.validOrderDay(day) ? day : MaintenanceStore.toLocalDateString(new Date(created));
+        const days = (Date.parse(MaintenanceStore.toLocalDateString(now)) - Date.parse(start)) / 86400000;
+        return Number.isFinite(days) && days >= 0 ? days : null;
+    }
+
+    matchesKanbanNoDeadline(todo, now) {
+        const filter = this.kanbanNoDeadlineFilter;
+        if (!filter || filter === 'all') return true;
+        if (!this.isPendingKanbanTodo(todo) || kanbanDeadlineFields(todo).date) return false;
+        const age = this.kanbanAgeDays(todo,now);
+        if (filter === 'unknown') return age === null;
+        return filter === 'none' || (age !== null && age >= Number(filter));
+    }
+
+    changeKanbanNoDeadline(value) {
+        this.kanbanNoDeadlineFilter = ['none','7','30','unknown'].includes(value) ? value : 'all';
+        if (this.kanbanNoDeadlineFilter !== 'all') this.kanbanOverdueOnly = false;
+        this.saveBoardFilters();
+        this.renderKanbanLocalTodos();
+    }
+
+    openKanbanDeadline(button) {
+        const card = button.closest('article');
+        const todo = store.activeData.localTodos.find(row => String(row.id) === card?.dataset.todoId);
+        if (!card?.isConnected || !todo || !this.isPendingKanbanTodo(todo)) return;
+        const old = document.getElementById('kt-todo-modal-overlay');
+        this.openKanbanTodoModal(todo.status || 'todo', todo.id);
+        const date = document.getElementById('kt-task-deadline-date');
+        if (date && !old?.contains(date)) {
+            date.focus();
+            date.scrollIntoView({block:'center'});
+        }
+    }
+
     renderKanbanLocalTodos() {
         const now = new Date();
         const d = this.ensureKanbanTodoState();
@@ -311,6 +351,11 @@
         }
         document.getElementById('kt-overdue-only-btn')?.classList.toggle('active', this.kanbanOverdueOnly);
         document.getElementById('kt-overdue-only-btn')?.setAttribute('aria-pressed', String(!!this.kanbanOverdueOnly));
+        const noDeadline = document.getElementById('kt-no-deadline');
+        if (noDeadline) {
+            noDeadline.value = this.kanbanNoDeadlineFilter || 'all';
+            noDeadline.classList.toggle('active', noDeadline.value !== 'all');
+        }
         const priorityFilter = document.getElementById('kt-priority-filter');
         if (priorityFilter) priorityFilter.value = this.kanbanTodoPriorityFilter || 'all';
         const requesterOnlyBtn = document.getElementById('kt-requester-only-btn');
@@ -324,6 +369,7 @@
         const filterBanner = document.getElementById('kt-filter-banner');
         if (filterBanner) {
             const filters = [];
+            if (noDeadline && noDeadline.value !== 'all') filters.push(this.escapeHtml(noDeadline.selectedOptions[0].textContent) + '・未完了のみ（古い順）');
             if (this.kanbanOverdueOnly) filters.push('<i class="fa-solid fa-triangle-exclamation"></i> 期限切れのみ表示中');
             if (this.kanbanRequesterOnly) filters.push('<i class="fa-solid fa-paper-plane"></i> 自分が依頼したものだけ表示中');
             if (this.kanbanTodoWorkerId === '__all__') filters.push('<i class="fa-solid fa-users"></i> 全員を表示中');
@@ -334,7 +380,7 @@
             if (this.kanbanTodoWorkerId !== '__all__') filters.unshift('担当者 ' + this.escapeHtml(this.getKanbanTodoWorkerName(this.kanbanTodoWorkerId)));
             filterBanner.hidden = filters.length === 0;
             filterBanner.innerHTML = filters.join('<span class="kt-filter-sep"></span>');
-            if (this.kanbanTodoWorkerId !== '__all__' || this.kanbanOverdueOnly || this.kanbanRequesterOnly
+            if (this.kanbanTodoWorkerId !== '__all__' || this.kanbanOverdueOnly || this.kanbanRequesterOnly || (noDeadline && noDeadline.value !== 'all')
                 || (this.kanbanTodoPriorityFilter || 'all') !== 'all') {
                 const clear = document.createElement('button');
                 clear.id = 'kt-clear-filters'; clear.type = 'button'; clear.className = 'secondary-btn';
@@ -372,8 +418,13 @@
                 .filter(todo => (todo.status || 'todo') === status)
                 .filter(todo => (!todo.archived && String(todo.id) === revealId) ||
                     (this.isKanbanTodoVisible(todo) && this.isKanbanRequesterOnlyVisible(todo) &&
-                    this.isKanbanTodoPriorityVisible(todo) && (!this.kanbanOverdueOnly || this.getKanbanDeadlineStatus(todo, now) === 'overdue')))
-                .sort((a, b) => this.compareKanbanTodosForBoard(a, b));
+                    this.isKanbanTodoPriorityVisible(todo) && this.matchesKanbanNoDeadline(todo,now)
+                        && (!this.kanbanOverdueOnly || this.getKanbanDeadlineStatus(todo, now) === 'overdue')))
+                .sort((a, b) => {
+                    const ageOrder = this.kanbanNoDeadlineFilter && this.kanbanNoDeadlineFilter !== 'all'
+                        ? (this.kanbanAgeDays(b,now) ?? -1) - (this.kanbanAgeDays(a,now) ?? -1) : 0;
+                    return ageOrder || this.compareKanbanTodosForBoard(a,b);
+                });
             document.getElementById(`kt-count-${status}`)?.replaceChildren(document.createTextNode(String(items.length)));
             const emptyText = this.kanbanOverdueOnly ? '期限切れタスクはありません' : `${statusLabels[status]} は空です`;
             list.innerHTML = items.length ? items.map(todo => this.renderKanbanTodoCard(todo, now)).join('') : `<div class="kt-empty">${emptyText}</div>`;
@@ -426,6 +477,11 @@
     renderKanbanOverduePin(d = this.ensureKanbanTodoState(), now = new Date()) {
         const container = document.getElementById('kt-overdue-pin');
         if (!container) return;
+        if (this.kanbanNoDeadlineFilter && this.kanbanNoDeadlineFilter !== 'all') {
+            container.hidden = true;
+            container.replaceChildren();
+            return;
+        }
         const overdue = (d.localTodos || [])
             .filter(todo => !todo.archived && (todo.status || 'todo') !== 'done')
             .filter(todo => this.isKanbanTodoVisible(todo))
@@ -472,6 +528,7 @@
             ['kanbanTodoWorkerId', this.kanbanTodoWorkerId ?? '__all__'],
             ['kanban_todo_priority_filter', this.kanbanTodoPriorityFilter || 'all'],
             ['kanban_overdue_only', !!this.kanbanOverdueOnly],
+            ['kanban_no_deadline', this.kanbanNoDeadlineFilter || 'all'],
             ['kanban_requester_only', !!this.kanbanRequesterOnly]
         ]) this.writePreference(this.departmentPreferenceKey(key), value);
     }
@@ -479,6 +536,7 @@
     resetBoardFilters(render = true) {
         this.kanbanTodoWorkerId = '__all__';
         this.kanbanOverdueOnly = this.kanbanRequesterOnly = false;
+        this.kanbanNoDeadlineFilter = 'all';
         this.kanbanTodoPriorityFilter = 'all';
         this.saveBoardFilters();
         if (render) this.renderKanbanLocalTodos();
@@ -486,7 +544,8 @@
 
     toggleKanbanOverdueOnly(force = null) {
         this.kanbanOverdueOnly = force === null ? !this.kanbanOverdueOnly : !!force;
-        this.writePreference(this.departmentPreferenceKey('kanban_overdue_only'), String(this.kanbanOverdueOnly));
+        if (this.kanbanOverdueOnly) this.kanbanNoDeadlineFilter = 'all';
+        this.saveBoardFilters();
         document.getElementById('kt-overdue-only-btn')?.classList.toggle('active', this.kanbanOverdueOnly);
         this.renderKanbanLocalTodos();
     }
@@ -699,6 +758,8 @@
         const hasFiveSSource = hasShiftSource && this.isKanbanTodoFiveSRequest(todo);
         const cardDescription = String(todo.description || '').split(/\r?\n/)[0];
         const archiveNotice = this.getKanbanDoneArchiveNotice(todo);
+        const withoutDate = !deadlineLabel && this.isPendingKanbanTodo(todo);
+        const age = withoutDate ? this.kanbanAgeDays(todo,now) : null;
         const archive = todo.status === 'done' && this._kanbanArchiveStates?.get(todo);
         const sourceClass = hasFiveSSource ? 'source-five-s' : (hasShiftSource ? 'source-shift' : 'source-normal');
         const completionCommentHtml = todo.status === 'done' && todo.completionComment
@@ -735,8 +796,12 @@
                 ${archive?.pending ? '<span role="status">履歴への移動を保存中…</span>' : ''}
                 ${archive?.error ? `<div role="alert">履歴へ移動できませんでした。${this.escapeHtml(archive.error)}
                     <button type="button" class="secondary-btn kt-archive-retry" onclick="event.stopPropagation(); ${archive.automatic ? 'app.autoArchiveCompletedKanbanTodos(true)' : 'app.archiveKanbanTodo(this.closest(\'article\').dataset.todoId)'}">履歴への移動を再試行</button></div>` : ''}
+                ${withoutDate ? `<div class="kt-no-date${age >= 7 ? ' kt-aging' : ''}">
+                    <span>期限なし · ${age === null ? '登録日不明' : age ? '登録から' + age + '日' : '本日登録'}</span>
+                    <button type="button" onclick="event.stopPropagation();app.openKanbanDeadline(this)">期限を設定</button>
+                </div>` : ''}
                 <div class="kt-card-meta">
-                    ${deadlineLabel ? `<span><i class="fa-solid fa-clock"></i> ${this.escapeHtml(deadlineLabel)}</span>` : '<span class="kt-muted">期限なし</span>'}
+                    ${deadlineLabel ? `<span><i class="fa-solid fa-clock"></i> ${this.escapeHtml(deadlineLabel)}</span>` : withoutDate ? '' : '<span class="kt-muted">期限なし</span>'}
                     ${archiveNotice}
                     <span class="kt-card-actions">
                         ${hasShiftSource ? `<button type="button" class="kt-card-calendar" onclick="event.stopPropagation(); app.openShiftNotebookFromTodoCard('${this.escapeJs(todo.id)}')" title="依頼元の連絡帳へ戻る"><i class="fa-solid fa-calendar-days"></i></button>` : ''}

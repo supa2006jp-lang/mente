@@ -3482,11 +3482,34 @@
         return { day, group: day > today ? 'future' : 'actual' };
     }
 
-    filterHistoryByPeriod(history, period, view = this.currentView || 'history') {
+    // Reports and their drill-downs share one cut-off. The normal history
+    // screen still exposes undated and future entries so they can be fixed.
+    actualHistoryRecords(history, issues, today = this.getLocalDateString()) {
+        const actual = [];
+        for (const record of history) {
+            if (record.isManualGuide) continue;
+            const { group, day } = this.historyDayForTotals(record.date, today);
+            if (group !== 'actual') {
+                issues?.[group]?.push(record);
+                continue;
+            }
+            actual.push(day === record.date ? record : { ...record, date:day });
+        }
+        return actual;
+    }
+
+    filterHistoryByPeriod(history, period, view = this.currentView || 'history', issues) {
+        const source = view === 'history' ? this._historyPreview?.source : view;
+        // The part cards count excluded quantities separately for new and used stock.
+        // Keep their period controls shared with machine costs, including custom ranges.
+        if (view === 'partUsage') view = 'analysis';
+        const report = ['worktime', 'ranking', 'dashboard', 'analysis'].includes(source);
+        const cutoff = report ? this.getLocalDateString() : '';
+        if (report) history = this.actualHistoryRecords(history, issues, cutoff);
         if (view === 'worktime') period = this.validWorkTimePeriod?.(period) || period;
         if (!period || period === 'all') return history;
 
-        const todayVal = new Date();
+        const todayVal = report ? new Date(cutoff + 'T12:00:00') : new Date();
         const formatDate = (d) => {
             const y = d.getFullYear();
             const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -3494,7 +3517,7 @@
             return `${y}-${m}-${day}`;
         };
         const todayStr = formatDate(todayVal);
-        const yestVal = new Date(); yestVal.setDate(yestVal.getDate() - 1);
+        const yestVal = new Date(todayVal); yestVal.setDate(yestVal.getDate() - 1);
         const yestStr = formatDate(yestVal);
 
         if (period === 'today') return history.filter(h => h.date === todayStr);

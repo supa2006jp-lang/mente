@@ -13,6 +13,7 @@ function runtime(values = new Map()) {
         localStorage:{getItem:key=>values.get(key)||null,setItem:(key,value)=>values.set(key,value)},
         prompt:()=>prompts.shift()
     });
+    vm.runInContext(fs.readFileSync(path.join(__dirname,'..','store.js'),'utf8').split('// Global instance')[0],context);
     for(const file of ['app-history.js','app-worktime.js']) vm.runInContext(fs.readFileSync(path.join(__dirname,'..',file),'utf8'),context);
     const app=new MaintenanceApp(); app.currentView='history';app.getLocalDateString=()=> '2026-11-15';app.updateHistoryPeriodOptions=()=>{};app.showToast=m=>messages.push(m);
     return {app,store,values,prompts,messages};

@@ -364,6 +364,8 @@ class MaintenanceApp {
         this.workTimeGroupBy = 'worker';
         this.kanbanTodoWorkerId = get('kanbanTodoWorkerId') ?? undefined;
         this.kanbanOverdueOnly = get('kanban_overdue_only') === 'true';
+        const noDeadline = get('kanban_no_deadline');
+        this.kanbanNoDeadlineFilter = !this.kanbanOverdueOnly && ['none','7','30','unknown'].includes(noDeadline) ? noDeadline : 'all';
         this.kanbanRequesterOnly = get('kanban_requester_only') === 'true';
         const priority = get('kanban_todo_priority_filter');
         this.kanbanTodoPriorityFilter = ['high', 'medium', 'low'].includes(priority) ? priority : 'all';

@@ -1,4 +1,4 @@
-﻿(function () {
+(function () {
     if (typeof MaintenanceApp === 'undefined') return;
 
     class MaintenanceAppCalendarDetailMethods extends MaintenanceApp {
@@ -510,16 +510,152 @@
         });
     }
 
+    dayMemoKeys(database,department) {
+        const scope = JSON.stringify([database.DB_NAME,String(department)]);
+        return { key:'maintenance.day-note.v1:' + scope, prefix:'maintenance.memo.v2:' + scope + ':',
+            legacy:'maintenance.dashboard.memo.v1:' + scope };
+    }
+
+    inspectMemoDraftBackup(manifest, data) {
+        if (!manifest || manifest.version !== 1 || !Array.isArray(manifest.drafts) || !Array.isArray(data?.departments)) {
+            throw new Error('日別メモの下書きの形式を確認してください。');
+        }
+        const departments = new Map(data.departments.map(row => [String(row.id),row.name]));
+        return manifest.drafts.map(row => {
+            const id = row?.department;
+            if (typeof id !== 'string' || !departments.has(id) || !Object.hasOwn(data.deptData || {},id)
+                || departments.get(id) !== row.departmentName) throw new Error('メモ下書きの部署名または部署IDが一致しません。');
+            const {date,value,base,at} = row;
+            if (typeof date !== 'string' || !MaintenanceStore.validOrderDay(date) || typeof value !== 'string'
+                || typeof base !== 'string' || !Number.isSafeInteger(at) || at < 0 || at > 8640000000000000) {
+                throw new Error('メモ下書きの日付・本文・更新日時を確認してください。');
+            }
+            return { department:id, departmentName:row.departmentName, date,value,base,at };
+        });
+    }
+
+    memoDraftIdentity(row) {
+        return JSON.stringify([row.department,row.date,row.value]);
+    }
+
+    // Read all departments and all tabs without opening an editor, deleting a slot
+    // or starting autosave. A stale session mirror must not revive a deleted slot.
+    collectMemoDraftBackup(database = store) {
+        const unique = new Map();
+        let slots = [];
+        try { slots = Object.keys(localStorage).filter(key => key.startsWith('maintenance.memo.v2:')); }
+        catch { slots = null; }
+        for (const dept of database.data.departments || []) {
+            const department = String(dept.id);
+            if (!Object.hasOwn(database.data.deptData || {}, department)) continue;
+            const keys = this.dayMemoKeys(database,department);
+            const notes = database.data.deptData[department].memos || {};
+            const add = item => {
+                const value = item?.value ?? item?.text;
+                if (!item || typeof value !== 'string' || typeof item.base !== 'string'
+                    || !MaintenanceStore.validOrderDay(item.date) || (notes[item.date] || '') === value) return;
+                const row = {department,departmentName:dept.name,date:item.date,value,base:item.base,at:Number(item.at) || 0};
+                const id = this.memoDraftIdentity(row);
+                if (!unique.has(id) || unique.get(id).at < row.at) unique.set(id,row);
+            };
+            for (const slot of slots || []) {
+                if (slot.startsWith(keys.prefix)) add(JSON.parse(localStorage.getItem(slot)));
+            }
+            for (const key of [keys.key,keys.legacy]) {
+                try {
+                    const session = JSON.parse(sessionStorage.getItem(key) || '[]');
+                    if (Array.isArray(session)) for (const item of session) if (!slots || !item?.durable) add(item);
+                } catch { /* private windows may only support the in-memory copy */ }
+            }
+            const loaded = this._dayMemoDraftCache?.get(keys.key);
+            if (loaded) for (const draft of [...loaded.map.values(), ...[...loaded.other.values()].flat()]) {
+                if (draft.unsaved || !slots) add(draft);
+            }
+        }
+        if (!unique.size) return null;
+        const result = { version:1, drafts:[...unique.values()] };
+        this.inspectMemoDraftBackup(result,database.data);
+        return result;
+    }
+
+    restoreMemoDraftBackup(manifest, database = store) {
+        const drafts = this.inspectMemoDraftBackup(manifest,database.data);
+        const known = new Set((this.collectMemoDraftBackup(database)?.drafts || []).map(row => this.memoDraftIdentity(row)));
+        const added = [];
+        const rollback = () => {
+            for (const {slot,raw} of added) if (localStorage.getItem(slot) === raw) localStorage.removeItem(slot);
+        };
+        try {
+            for (const row of drafts) {
+                const {department,date,value,base,at} = row;
+                const fingerprint = this.memoDraftIdentity(row);
+                const saved = database.data.deptData[department].memos?.[date] || '';
+                if (known.has(fingerprint) || saved === value) continue;
+                const {key,prefix} = this.dayMemoKeys(database,department);
+                const id = globalThis.crypto?.randomUUID?.() || Date.now() + '-' + Math.random().toString(36).slice(2);
+                const slot = prefix + date + ':' + id;
+                const raw = JSON.stringify({date,value,base,at});
+                if (localStorage.getItem(slot) != null) throw new Error('保存先が重複しました。');
+                localStorage.setItem(slot,raw);
+                added.push({key,slot,raw,date,value,base,at,state:'recovered'});
+                if (localStorage.getItem(slot) !== raw) throw new Error('書き込みを確認できませんでした。');
+                known.add(fingerprint);
+            }
+        } catch (error) {
+            rollback();
+            throw new Error('メモ下書きを保存できませんでした。端末の空き容量を確認してください。' + error.message);
+        }
+        // Only the draft-only importer keeps the current page. Do not touch a live
+        // editor while a full restore is pending or may still roll back.
+        const show = () => {
+            for (const item of added) {
+                const entry = this._dayMemoDraftCache?.get(item.key);
+                if (!entry) continue;
+                if (entry.map.has(item.date)) {
+                    if (!entry.other.has(item.date)) entry.other.set(item.date,[]);
+                    entry.other.get(item.date).push(item);
+                } else entry.map.set(item.date,item);
+            }
+            this.refreshEditDrafts?.();
+            this.renderCalendarMemoDrafts();
+            this.updateDashboardMemoSaveStatus?.();
+        };
+        return {count:added.length,skipped:drafts.length - added.length,rollback,show};
+    }
+
+    currentMemoDrafts() {
+        if (!store.data?.currentDepartmentId || !store.activeData) return [];
+        const entry = this.calendarDrafts();
+        return [...entry.map.values(), ...[...entry.other.values()].flat()].filter(row => row.state === 'recovered'
+            && (store.activeData.memos?.[row.date] || '') !== row.value).sort((a,b) => b.at-a.at);
+    }
+
+    resumeMemoDraft(item,dialog) {
+        const entry = this.calendarDrafts();
+        const current = entry.map.get(item.date);
+        if (this._calendarMemoEditor || !current || current.state !== 'recovered' || !this.currentMemoDrafts().includes(item)) {
+            return this.showToast('開いているメモを確認してから、下書き一覧を開き直してください。','warning');
+        }
+        if (item !== current) {
+            const other = entry.other.get(item.date);
+            const index = other.indexOf(item);
+            other[index] = current;
+            entry.map.set(item.date,item);
+            this.mirrorMemoDrafts(entry);
+        }
+        dialog.close();
+        this.switchView('calendar');
+        this.openCalendarMemoEditor(item.date,null);
+    }
+
     // Both editors use one map. Each draft has its own slot so that saving a
     // note never clears another date or a newer copy from a different tab.
     calendarDrafts(departmentId = store.data.currentDepartmentId) {
-        const scope = JSON.stringify([store.DB_NAME, String(departmentId)]);
-        const key = 'maintenance.day-note.v1:' + scope;
+        const {key,prefix,legacy} = this.dayMemoKeys(store,departmentId);
         const cache = this._dayMemoDraftCache ??= new Map();
         if (cache.has(key)) return cache.get(key);
         const map = new Map();
-        const entry = { key, map, departmentId, prefix:'maintenance.memo.v2:' + scope + ':',
-            other:new Map(), failed:false, legacy:'maintenance.dashboard.memo.v1:' + scope };
+        const entry = { key,map,departmentId,prefix,other:new Map(),failed:false,legacy };
         cache.set(key,entry);
         const notes = store.data.deptData?.[departmentId]?.memos || {};
         const loaded = [];
@@ -623,6 +759,8 @@
             if (state === 'recovered') entry.map.recoveredDate = date;
         }
         this.mirrorMemoDrafts(entry);
+        clearTimeout(this._memoBadgeTimer);
+        this._memoBadgeTimer = setTimeout(() => this.refreshEditDrafts?.(), 350);
         return entry.map.get(date);
     }
 

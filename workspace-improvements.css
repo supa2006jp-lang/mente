@@ -3918,14 +3918,14 @@ button.rate-open, #cost-labor-rate-box button.rate-open {
 
 /* 入出庫や手順書の結果で操作ボタンに日付や部品名を押しつぶされないようにする */
 @media (max-width: 690px) {
-    .notebook-search-result:is(.guide,.movement,.task,.todo) .notebook-search-meta { flex-wrap:wrap; gap:6px; }
-    .notebook-search-result:is(.guide,.movement,.task,.todo) .notebook-search-meta > div:not(.notebook-search-actions) {
+    .notebook-search-result:is(.guide,.movement,.task,.todo,.skill) .notebook-search-meta { flex-wrap:wrap; gap:6px; }
+    .notebook-search-result:is(.guide,.movement,.task,.todo,.skill) .notebook-search-meta > div:not(.notebook-search-actions) {
         order:1; flex:1 0 100%; min-width:0; line-height:1.55; overflow-wrap:anywhere;
     }
-    .notebook-search-result:is(.guide,.movement,.task,.todo) .notebook-search-actions {
+    .notebook-search-result:is(.guide,.movement,.task,.todo,.skill) .notebook-search-actions {
         min-width:0; max-width:100%; flex-wrap:wrap; justify-content:flex-end;
     }
-    .notebook-search-result:is(.guide,.movement,.task,.todo) .notebook-search-open {
+    .notebook-search-result:is(.guide,.movement,.task,.todo,.skill) .notebook-search-open {
         min-height:34px; height:auto; padding:4px 9px;
     }
 }
@@ -3950,7 +3950,7 @@ button.rate-open, #cost-labor-rate-box button.rate-open {
     .shift-notebook-search-modal .notebook-search-summary { margin-bottom:5px; }
     .shift-notebook-search-modal:has(.notebook-search-tabs [data-search-tab].active:not([data-search-tab="all"])) .unified-search-result-section { display:none; }
     .shift-notebook-search-modal .notebook-search-summary > span:not([data-hit-count]) { display:none; }
-    .shift-notebook-search-modal .notebook-search-result:is(.guide,.movement,.task,.todo) { padding:8px; }
+    .shift-notebook-search-modal .notebook-search-result:is(.guide,.movement,.task,.todo,.skill) { padding:8px; }
 }
 
 .pi-part-card .pi-excluded-usage {
@@ -4229,3 +4229,31 @@ button.rate-open, #cost-labor-rate-box button.rate-open {
 .stock-risk-item div { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem; justify-content:space-between; }
 .stock-risk-item div:last-child { justify-content:flex-end; }
 .stock-risk-item button { padding:.5rem .65rem; font-size:.82rem; white-space:normal; }
+
+.dashboard-time-section .report-date-issues {
+    display:flex; flex-wrap:wrap; justify-content:space-between; gap:.15rem .5rem;
+    width:100%; margin:0 0 .55rem; color:#823607; background:#fff2d9; border-color:#c67c26;
+    white-space:normal; font-size:.81rem; text-align:left; line-height:1.5;
+}
+.notebook-search-result.skill .unified-search-type { background:#e0f4ea; color:#095c44; }
+.notebook-search-result.skill .notebook-search-text { display:block; max-height:none; white-space:normal; }
+.skill-result-grade { color:#153555; font-weight:700; overflow-wrap:anywhere; }
+#workers-container .skill-search-match > td { box-shadow:inset 0 2px #1e63b0,inset 0 -2px #1e63b0; }
+#workers-container .skill-search-match { outline-offset:-2px; }
+
+#kt-no-deadline.active { color:#713607; background:#fff0ce; border-color:#b5651f; }
+.kt-task-card .kt-no-date {
+    display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.35rem;
+    color:#445873; font-size:.76rem; font-weight:700; line-height:1.45; margin-block:.35rem;
+}
+.kt-no-date.kt-aging { color:#8a3904; }
+.kt-no-date.kt-aging span { background:#ffefcc; padding:.13rem .35rem; border-radius:.3rem; }
+.kt-no-date button {
+    border:1px solid #6386ac; border-radius:.42rem; color:#124c86; background:#f1f7ff;
+    cursor:pointer; padding:.3rem .55rem; min-height:2rem; font:inherit;
+}
+.kt-no-date button:hover, .kt-no-date button:focus-visible { color:white; background:#155797; }
+
+.backup-memo-choice { display:flex; align-items:center; gap:.6rem; font-weight:700; line-height:1.5; color:#183c61; margin:.8rem 0; }
+.backup-memo-choice input[type="checkbox"] { width:1.2rem; height:1.2rem; flex:none; }
+.memo-input-draft p { overflow-wrap:anywhere; white-space:pre-wrap; }

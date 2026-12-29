@@ -1,4 +1,4 @@
-﻿(function () {
+(function () {
     if (typeof MaintenanceApp === 'undefined') return;
 
     class MaintenanceAppWorkTimeMethods extends MaintenanceApp {
@@ -985,7 +985,7 @@
             months.push({ label: `${d.getFullYear()}/${d.getMonth() + 1}`, year: d.getFullYear(), month: d.getMonth() });
         }
         
-        let history = store.getHistory({}).filter(h => !h.isManualGuide);
+        let history = this.actualHistoryRecords(store.getHistory({}));
         const lineVal = document.getElementById('worktime-filter-line')?.value || 'all';
         history = this.filterWorkTimeRecordsByLine(history, lineVal, machines);
         if (this.workTimeSearchQuery) {

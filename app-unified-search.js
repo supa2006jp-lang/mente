@@ -147,7 +147,8 @@
         movement: ['入出庫履歴', 'fa-right-left', '履歴を開く'],
         supplier: ['業者一覧', 'fa-address-book', '業者を確認'],
         machine: ['機械台帳', 'fa-gears', '機械カルテ'],
-        fiveS: ['5S管理', 'fa-broom', '5S記録を開く']
+        fiveS: ['5S管理', 'fa-broom', '5S記録を開く'],
+        skill: ['スキルマップ', 'fa-users', '評価を開く']
     };
 
     class MaintenanceUnifiedSearchMethods extends MaintenanceApp {
@@ -573,6 +574,67 @@
         } };
     }
 
+    skillSearchRows(onlyKey) {
+        if (!this.getSkillMapData) return [];
+        const { workers, allTaskMap, workerTasks, getEffectiveVal } = this.getSkillMapData({forSearch:true});
+        const rows = [];
+        for (const [key,item] of Object.entries(allTaskMap)) {
+            if ((onlyKey != null && onlyKey !== key) || store.isTaskArchived(key)) continue;
+            const groups = { '○ 単独可能':[], '△':[], '✕':[], '自動○ 経験あり':[] };
+            for (const worker of workers) {
+                const val = getEffectiveVal(worker,key);
+                if (val === '○') groups['○ 単独可能'].push(worker);
+                else if (val === '△' || val === '✕') groups[val].push(worker);
+                else if (!val && workerTasks[worker]?.[key]?.count) groups['自動○ 経験あり'].push(worker);
+            }
+            const ratings = Object.entries(groups).filter(([,names]) => names.length).map(([label,names]) => label + '　' + names.join('、'));
+            const line = item.lineNo ? this.getLineLabel(item.lineNo) : '';
+            const model = item.model === '-' ? '' : item.model;
+            const fields = { '作業名':item.label, '機械名':item.machine, '型式':model, 'ライン':line, '評価':ratings.join(' ／ ').replaceAll('✕','✕×') };
+            const data = { id:key, resultKey:'skill:' + key, title:[item.machine,item.label].filter(Boolean).join(' ／ '),
+                sub:[line,model].filter(Boolean).join('　'), ratings:ratings.length ? ratings : ['未評価'] };
+            rows.push({fields,data});
+        }
+        return rows;
+    }
+
+    openSearchSkill(hit, query, period) {
+        const row = this.skillSearchRows(hit.id)[0];
+        if (!row || revisionFor(row.fields) !== hit.revision) {
+            this.openShiftNotebookSearchResults(query,period);
+            return this.showToast('評価や項目が変わったため検索結果を更新しました。','warning');
+        }
+        this.markUnifiedSearchResultOpened(hit.resultKey);
+        const list = document.querySelector('.notebook-search-results');
+        const saved = {...this.currentUnifiedSearchDisplay(query,period), scrollTop:list?.scrollTop || 0};
+        this.closeModal();
+        this.skillModelFilter = null;
+        this.skillSearchQuery = '';
+        this.skillRiskFilter = this.skillSoloFilter = false;
+        document.getElementById('skill-search').value = '';
+        this.updateSkillFilterButtons?.();
+        this.switchView('workers');
+        const root = document.getElementById('workers-container');
+        const tr = [...root.querySelectorAll('[data-skill-row]')].find(el => el.dataset.skillRow === hit.id);
+        if (!tr) return this.showToast('項目を表示できませんでした。もう一度検索してください。','warning');
+        const back = document.createElement('button');
+        back.type = 'button'; back.className = 'secondary-btn skill-search-back';
+        back.textContent = '検索結果に戻る';
+        back.onclick = () => {
+            if (store.data.currentDepartmentId !== hit.departmentId) return;
+            this._restoreUnifiedSearchState = saved;
+            this.openShiftNotebookSearchResults(query,period);
+        };
+        root.querySelector('.skill-review-bar')?.prepend(back);
+        tr.tabIndex = -1;
+        tr.classList.add('skill-search-match');
+        requestAnimationFrame(() => {
+            if (!tr.isConnected || this.currentView !== 'workers') return;
+            tr.focus({preventScroll:true});
+            tr.scrollIntoView({block:'center',inline:'nearest'});
+        });
+    }
+
     collectWorkspaceResults(query, period, range, results, orderBasis = 'ordered') {
         const departmentId = store.data.currentDepartmentId;
         const normalize = MaintenanceStore.normalizePartText;
@@ -598,6 +660,7 @@
                 ] : fields),
                 snippet: this.getUnifiedSearchSnippet(snippet, query), matchLabels: hits.slice(0, 6).map(([key]) => key) });
         };
+        for (const {fields,data} of this.skillSearchRows()) match('skill', fields, data);
         const byDelivery = orderBasis === 'delivery';
         for (const order of store.activeData.partOrders || []) {
             if (!order?.id) continue;
@@ -655,6 +718,7 @@
 
     openWorkspaceSearchResult(hit, query, period, button) {
         if (!button.isConnected || store.data.currentDepartmentId !== hit.departmentId) return;
+        if (hit.type === 'skill') return this.openSearchSkill(hit,query,period);
         if (hit.type === 'fiveS') return this.openNotebookSearchResult(hit, query, period, button);
         const data = store.activeData;
         if (hit.type === 'movement') {
@@ -1142,7 +1206,7 @@
                             <div class="notebook-search-meta">
                                 <span class="unified-search-type ${this.escapeHtml(result.type)}"><i class="fa-solid ${iconMap[result.type] || extraKinds[result.type]?.[1] || 'fa-circle-info'}"></i> ${this.escapeHtml(result.typeLabel)}</span>
                                 <div>
-                                    <div class="notebook-search-date">${result.dateLabel ? this.escapeHtml(result.dateLabel) + ' ' : ''}${['part','supplier','machine'].includes(result.type) ? '' : this.escapeHtml(result.date || '日付なし') + ' '}${result.type === 'tips' ? this.highlightTipsText(result.title, tipsTerms) : this.escapeHtml(result.title || '')}</div>
+                                    <div class="notebook-search-date">${result.dateLabel ? this.escapeHtml(result.dateLabel) + ' ' : ''}${['part','supplier','machine','skill'].includes(result.type) ? '' : this.escapeHtml(result.date || '日付なし') + ' '}${result.type === 'tips' ? this.highlightTipsText(result.title, tipsTerms) : this.escapeHtml(result.title || '')}</div>
                                     ${result.sub ? `<div class="notebook-search-members">${result.type === 'tips' ? this.highlightTipsText(result.sub, tipsTerms) : this.escapeHtml(result.sub)}</div>` : ''}
                                     ${Array.isArray(result.tags) && result.tags.length ? `<div class="unified-search-tags">${result.tags.map(tag => `<span><i class="fa-solid fa-tag"></i> ${this.escapeHtml(tag)}</span>`).join('')}</div>` : ''}
                                 </div>
@@ -1161,7 +1225,7 @@
                             ${Array.isArray(result.matchLabels) && result.matchLabels.length ? `<div class="unified-search-match-labels">${result.matchLabels.map(label => `<span>${this.escapeHtml(label)}に一致</span>`).join('')}</div>` : ''}
                             <div class="notebook-search-body single">
                                 <div class="notebook-search-text">
-                                    ${result.type === 'tips' ? this.highlightTipsText(result.snippet, tipsTerms) : this.highlightUnifiedSearchText(result.snippet || result.text || result.title || '', query)}
+                                    ${result.type === 'skill' ? result.ratings.map(line => `<div class="skill-result-grade">${this.highlightUnifiedSearchText(line, query)}</div>`).join('') : result.type === 'tips' ? this.highlightTipsText(result.snippet, tipsTerms) : this.highlightUnifiedSearchText(result.snippet || result.text || result.title || '', query)}
                                 </div>
                             </div>
                         </article>
@@ -1236,7 +1300,7 @@
                                     ${label}${type === 'tips' ? this.escapeHtml(this.tipsScopeLabel()) : ''}<b>${typeCounts[type] || 0}</b>
                                 </label>
                             `).join('')}
-                            <small>発注は${basis === 'delivery' ? '期間内の入荷予定日（未入荷分のみ、予定日未定を除く）' : '発注日'}で絞り込みます。入出庫履歴は入出庫日が対象です。部品マスター・業者一覧・機械台帳は期間にかかわらず検索します。</small>
+                            <small>発注は${basis === 'delivery' ? '期間内の入荷予定日（未入荷分のみ、予定日未定を除く）' : '発注日'}で絞り込みます。入出庫履歴は入出庫日が対象です。部品マスター・業者一覧・機械台帳・スキルマップは期間にかかわらず検索します。</small>
                         </div>
                     </details>
                     <label class="order-basis-picker">発注の期間
@@ -1460,7 +1524,7 @@
         const list = document.querySelector('.notebook-search-results');
         if (!list) return;
         list.rememberDisplay?.();
-        const priority = { history: 1, guide: 2, task: 3, todo: 4, notebook: 5, memo: 6, part: 7, tips: 8, order: 9, movement: 10, supplier: 11, machine: 12, fiveS: 13 };
+        const priority = { history: 1, guide: 2, task: 3, todo: 4, notebook: 5, memo: 6, part: 7, tips: 8, order: 9, movement: 10, supplier: 11, machine: 12, fiveS: 13, skill: 14 };
         const items = Array.from(list.querySelectorAll('.notebook-search-result[data-search-type]'));
         items.sort((a, b) => {
             if (mode === 'type') {
