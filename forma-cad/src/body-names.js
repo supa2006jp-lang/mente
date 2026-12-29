@@ -12,6 +12,13 @@ export function bodyIndex(features){
  for(const f of features){
   if(!original.has(f.id))original.set(f.id,f);
   const type=f.spec?.type;
+  if(type==='organic'&&Array.isArray(f.analysis?.organic?.rows)){
+   for(const row of f.analysis.organic.rows){
+    if(!row?.id||typeof row.label!=='string')continue;
+    if(row.pin)original.set(row.pin,{name:'ピン '+row.label});
+    original.set(row.id,{name:(row.pin?'穴 ':'サイズ ')+row.label});
+   }
+  }
   if(type==='fillet')hasFillets=true;
   if(!['sketch','plane','cadop'].includes(f.kind)&&(f.profile==='circle'||f.profile==='region')){
    const id=f.operation==='new'?f.id:f.target;

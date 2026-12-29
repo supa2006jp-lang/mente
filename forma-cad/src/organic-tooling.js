@@ -1,0 +1,81 @@
+import * as R from 'replicad';
+import {organicSurface} from './organic-field.js';
+import {numberIn,series} from './organic-profile.js';
+import {cadMesh} from './cad-mesh.js';
+
+function solidFromSurface(mesh){
+ const faces=[];let solid,check;
+ try{
+  for(let i=0;i<mesh.triangles.length;i+=3)
+   faces.push(R.makePolygon(mesh.triangles.slice(i,i+3).map(v=>mesh.vertices.slice(v*3,v*3+3))));
+  solid=R.makeSolid(faces);
+  check=new (R.getOC().BRepCheck_Analyzer)(solid.wrapped,true,false);
+  if(!check.IsValid()||!(R.measureVolume(solid)>1e-5))throw Error('閉じた立体になりません。中心線と直径を見直してください。');
+  const result=solid;solid=null;return result;
+ }finally{check?.delete();solid?.delete();for(const f of faces)f.delete();}
+}
+function bounds(shape){
+ const b=shape.boundingBox;
+ try{return b.bounds;}finally{b.delete();}
+}
+function requireBody(bodies,id){
+ const shape=bodies.get(id);
+ if(!shape)throw Error('対象の部品を選び直してください。');
+ return shape;
+}
+function copies(bodies,s,emit){
+ const shape=requireBody(bodies,s.target),[lo,hi]=bounds(shape);
+ const gap=numberIn(s.gap,0,1000,'間隔'),sizes=series(s.sizes,1,1000,12,'倍率（%）');
+ let left=hi[0]+gap;
+ const rows=sizes.map((size,i)=>{
+  const k=size/100,width=(hi[0]-lo[0])*k;
+  if(Math.max(...hi.map((v,j)=>(v-lo[j])*k))>10000||left+width>50000)throw Error('倍率または間隔を小さくしてください。');
+  const copy=shape.clone().scale(k,lo).translate([left-lo[0],0,0]);
+  left+=width+gap;
+  const id=s.id+'-copy-'+i;
+  try{emit(id,copy,s.target);}finally{copy.delete();}
+  return {id,label:size+'%',size:hi.map((v,j)=>(v-lo[j])*k)};
+ });
+ return {rows};
+}
+function fits(s,emit){
+ const diameter=numberIn(s.diameter,1,100,'ピン寸法'),depth=numberIn(s.depth,1,150,'差し込み長さ');
+ if(!Array.isArray(s.origin)||s.origin.length!==3)throw Error('原点を指定してください。');
+ const [ox,oy,z]=s.origin.map(v=>numberIn(v,-10000,10000,'原点'));
+ const play=series(s.clearances,-.25,3,8,'片側すきま');
+ const width=diameter+2*Math.max(0,...play)+6,r=diameter/2;
+ const rows=play.map((gap,i)=>{
+  const x=ox+i*(width+4),y=oy+width+4,d=width/2;
+  const shaft=(a,b,c,h)=>s.square?R.makeBox([x-a,b-a,c],[x+a,b+a,c+h]):R.makeCylinder(a,h,[x,b,c]);
+  const flange=R.makeCylinder(d,2,[x,oy,z]);
+  const post=shaft(r,oy,z+1.8,depth+.2);
+  const blank=R.makeBox([x-d,y-d,z],[x+d,y+d,z+depth+2.35]);
+  const tool=shaft(r+gap,y,z+2,depth+.7);
+  const pin=s.id+'-pin-'+i,hole=s.id+'-hole-'+i;
+  let plug,socket;
+  try{
+   plug=flange.fuse(post);socket=blank.cut(tool);
+   emit(pin,plug);emit(hole,socket);
+  }finally{for(const obj of [plug,socket,flange,post,blank,tool])obj?.delete();}
+  return {id:hole,pin,label:'片側 '+gap+' mm',gap,hole:diameter+2*gap};
+ });
+ return {rows};
+}
+export function makeOrganic(bodies,s,emit,progress,preview=false){
+ if(s.mode==='fit')return fits(s,emit);
+ if(s.mode==='sizes')return copies(bodies,s,emit);
+ if(!['merge','shape'].includes(s.mode))throw Error('有機造形の操作を選んでください。');
+ const mesh=organicSurface(s,id=>cadMesh(requireBody(bodies,id),{tolerance:.04,angularTolerance:.14}),progress);
+ const info={pitch:mesh.pitch,faces:mesh.triangles.length/3};
+ if(preview)return {...info,mesh};
+ progress?.({stage:'接続と面の向きを検査してソリッドに変換しています'});
+ const body=solidFromSurface(mesh);
+ try{emit(s.id,body);}finally{body.delete();}
+ return info;
+}
+export function previewOrganic(bodies,s,progress){
+ const outputs=[];
+ const {mesh,...info}=makeOrganic(bodies,s,(id,shape)=>outputs.push({id,...cadMesh(shape)}),progress,true);
+ if(mesh)outputs.push({id:s.id,...mesh});
+ return {outputs,info};
+}

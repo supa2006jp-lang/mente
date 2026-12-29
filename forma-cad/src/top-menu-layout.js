@@ -194,7 +194,7 @@ export function installTopMenuLayout(){
   details.append(...tasks.querySelectorAll('[data-tools],[data-guide],[data-action-guide]'));tasks.append(details);
  }
  tabs.append(support,options,bar);
- bar.prepend(...[bar.querySelector('#advanced-tools'),bar.querySelector('#forma-chat-toggle'),bar.querySelector('#form-tool')].filter(Boolean));
+ bar.prepend(...[bar.querySelector('#advanced-tools'),bar.querySelector('#forma-chat-toggle'),bar.querySelector('#form-tool'),bar.querySelector('#organic-tool')].filter(Boolean));
  // Selection modes already sit above the ribbon. Keep their detailed controls accessible at its far end.
  bar.append(...[bar.querySelector('.selection-mode-label'),bar.querySelector('#selection-summary')].filter(Boolean));
  toolRail(bar,'solid','立体ツール');toolRail(document.getElementById('favorite-commands'),'favorites','お気に入り');

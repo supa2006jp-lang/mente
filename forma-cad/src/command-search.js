@@ -3,7 +3,7 @@ import {catalogButtons,hingeCommandName,legacyHingeName} from './tool-catalog.js
 // A toolbar button and its entry in the command dropdown start the same
 // operation. Keep the button's availability and preserve both search names.
 const menuIds={
- 'offset-plane-tool':'offset','sketch-offset-tool':'sketchOffset','form-tool':'form',
+ 'offset-plane-tool':'offset','sketch-offset-tool':'sketchOffset','form-tool':'form','organic-tool':'organic',
  'surface-pattern-tool':'surfacePattern','image-relief-tool':'imageRelief','svg-wrap-tool':'svgWrap',
  'honeycomb-tool':'honeycomb','new-spline':'spline','t-slot-frame-tool':'tSlotFrame',
  'ratchet-tool':'ratchet','dovetail-tool':'dovetail','storageTray-tool':'storageTray','motionSetup-tool':'motionSetup',
@@ -12,6 +12,7 @@ const displayNames={
  'new-text':'文字','direct-mirror':'立体のミラー','sketch-mirror-tool':'スケッチのミラー',
 };
 const hints={
+ 'organic-tool':'可変径の曲線、しっぽ、楕円体、数式、なめらか結合、はめ合い、サイズ展開、接触位置、干渉検査',
  'split-tool':'平面でボディを2つに分けます。',
  'workspace-parts-open':'部品を分けてファイルに保存し、あとで読み込みます。',
  'direct-enclose':'選んだ部品を囲むケースや、蓋付きの箱を作ります。',

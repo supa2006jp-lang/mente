@@ -117,6 +117,7 @@ const tools=[
  ['shape','direct-rectangular','矩形状パターン','single','配列 複製'],
  ['shape','linked-copies-open','連動コピー','single'],
  ['shape','form-tool','フォーム','single'],
+ ['shape','organic-tool','有機造形','whole','可変径 曲線 楕円体 なめらか結合 はめ合い サイズ展開 接触位置 干渉検査'],
  ['shape','forma-sculpt-toggle','スカルプト','single'],
  ['shape','honeycomb-tool','ハニカム格子','single'],
  ['shape','t-slot-frame-tool','T溝フレーム','single'],

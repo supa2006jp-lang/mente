@@ -1,0 +1,77 @@
+import {defaults} from '../src/geometry.js';
+import {chromium} from 'playwright';
+import http from 'node:http';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+
+const prefix='/mente/forma-cad/',root=path.resolve('dist');
+const types={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.wasm':'application/wasm'};
+const server=http.createServer(async(req,res)=>{
+ try{
+  let url=decodeURIComponent(new URL(req.url,'http://localhost').pathname);
+  if(!url.startsWith(prefix)){res.writeHead(404);return res.end();}
+  let relative=url.slice(prefix.length)||'index.html';if(relative.endsWith('/'))relative+='index.html';
+  const file=path.resolve(root,relative);if(!file.startsWith(root+path.sep)){res.writeHead(403);return res.end();}
+  const data=await fs.readFile(file);res.writeHead(200,{'Content-Type':types[path.extname(file)]||'application/octet-stream'});res.end(data);
+ }catch{res.writeHead(404);res.end();}
+});
+await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+const browser=await chromium.launch({channel:'msedge',headless:true,args:['--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+try{
+ const context=await browser.newContext({viewport:{width:1600,height:1020},acceptDownloads:true}),page=await context.newPage(),errors=[];page.on('pageerror',e=>{errors.push(e.message);console.error(e.message)});page.on('dialog',d=>d.accept(d.defaultValue()));
+ await page.addInitScript(()=>Object.defineProperty(window,'showSaveFilePicker',{value:undefined,configurable:true}));
+ page.on('console',m=>{if(m.type()==='error')console.log(m.text().slice(0,190))});
+ page.on('requestfailed',r=>console.log('Failed',r.url(),r.failure()?.errorText));
+ page.on('response',r=>{if(r.status()>399)console.log('HTTP',r.status(),r.url())});
+
+ await page.goto(process.env.FORMA_TEST_URL||'http://127.0.0.1:'+server.address().port+prefix);await page.locator('canvas[data-engine]').waitFor();
+async function load(features){await page.locator('#file').setInputFiles({name:'organic.forma.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({format:'forma-cad',version:1,features}))});await page.locator('#project-preview-open').click();await page.waitForFunction(()=>!document.getElementById('project-load-preview').open);await page.locator('#fit').click();await page.locator('[data-view=iso]').dispatchEvent('click');}
+async function save(){const event=page.waitForEvent('download');await page.locator('#save').click();return JSON.parse(await fs.readFile(await(await event).path(),'utf8'));}
+
+ const d=page.locator('#organic-dialog'),q=s=>d.locator(s),key=k=>q('[data-key="'+k+'"]');
+ page.setDefaultTimeout(15000);
+ const ready=async()=>{await page.waitForFunction(()=>{const el=document.getElementById('organic-apply');return el&&(!el.disabled||document.querySelector('.og-status')?.dataset.error==='true')},null,{timeout:35000});assert.equal(await q('.og-status').getAttribute('data-error'),'false',await q('.og-status').innerText());};
+ const show=async()=>{await page.locator('#organic-tool').dispatchEvent('click');await d.waitFor();};
+ const tab=k=>q('[data-tab="'+k+'"]').click();
+ const preset=k=>q('[data-preset="'+k+'"]').click();
+ const commit=async()=>{await ready();await q('#organic-apply').click();await d.waitFor({state:'hidden',timeout:50000});};
+ try{
+  await show();await ready();
+  await page.screenshot({path:'tmp/organic.png'});
+  await preset('body');await ready();await preset('formula');await ready();
+  await key('equations.3').fill('1/0');
+  await q('[data-error=true]').waitFor();assert.equal(await q('#organic-apply').isEnabled(),false);
+  await preset('u');await key('detail').selectOption('draft');await commit();
+  const project=await save(),f=project.features.at(-1);
+  assert.equal(f.spec.type,'organic');assert.equal(f.spec.points.length,7);assert.ok(f.outputs[0].brep);
+  console.log('Shape created and saved',f.name,f.spec.mode);
+  await load(project.features);
+  await page.locator('[data-history-feature="'+f.id+'"] .row-label').first().dispatchEvent('click');await ready();
+  await key('points.3.3').fill('11');await commit();
+  assert.equal((await save()).features.at(-1).spec.points[3][3],11);
+  await show();await tab('probe');await q('[data-show="1"]').click();assert.equal(await q('.og-active').count(),1);
+  await page.screenshot({path:'tmp/organic-probe.png'});
+  await tab('sizes');await key('sizes').fill('85, 110');await ready();assert.equal(await q('tbody tr').count(),2);
+  await tab('fit');await key('square').selectOption('true');await commit();
+  const printed=(await save()).features.at(-1);assert.equal(printed.outputs.length,6);assert.equal(printed.spec.square,true);
+  console.log('Reload, edit, support probe, multi-size preview and fit samples passed.');
+  const box={...defaults,id:'box',kind:'extrusion',name:'A',width:26,height:20,depth:13};
+  await load([box,{...box,id:'other',name:'B',x:box.x+18}]);
+  await show();await tab('audit');await q('[data-show="0"]').waitFor();
+  assert.match(await q('.og-report').innerText(),/干渉/);
+  await tab('merge');await key('detail').selectOption('draft');await commit();
+  const merged=(await save()).features.at(-1);assert.deepEqual(merged.remove.sort(),['box','other']);
+  assert.equal(merged.outputs.length,1);
+  await show();await page.setViewportSize({width:390,height:810});await preset('body');await ready();
+  await page.screenshot({path:'tmp/organic-mobile.png'});
+  assert.equal(await d.evaluate(e=>e.scrollWidth-e.clientWidth),0);
+  await page.keyboard.press('Escape');await d.waitFor({state:'hidden'});
+  assert.deepEqual(errors,[]);
+  console.log('PASS organic UI including audit, blend and narrow layout.');
+ }catch(e){
+  console.log('Dialog:',await d.innerText({timeout:1000}).catch(()=>'not open'));
+  await page.screenshot({path:'tmp/organic-error.png'});throw e;
+ }
+ await context.close();
+}finally{await browser.close();await new Promise(resolve=>server.close(resolve));}

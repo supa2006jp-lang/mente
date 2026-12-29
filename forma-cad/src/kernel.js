@@ -19,6 +19,8 @@ import {placedLinkedShape,linkedCopyOperation} from './linked-copies-kernel.js';
 import {makeFitCoupons} from './fit-coupons.js';
 import {volumeParts} from './volume-colors.js';
 import {makeSculptSolid,sculptPreview} from './sculpt-solid.js';
+import {makeOrganic,previewOrganic} from './organic-tooling.js';
+import {probeSupports} from './organic-probe.js';
 import {bodyAppearances} from './body-appearance.js';
 import {volumeColorTransfer} from './volume-color-kernel.js';
 import {nativeExtrusionProbe} from './native-extrusion-probe.js';
@@ -1054,6 +1056,20 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
    }
    return result;
   }finally{made.shape?.delete();made.blockers?.forEach(s=>s.delete());}
+ }
+ else if(p.type==='organicPreview')return previewOrganic(bodies,p,onProgress);
+ else if(p.type==='organicProbe'){
+  if(!base)throw Error('検査する部品を選択してください。');
+  const mesh=cadMesh(base,{tolerance:.025,angularTolerance:.10});
+  return {rows:probeSupports(mesh,p),outputs:[{id:p.target,...mesh}]};
+ }
+ else if(p.type==='organic'){
+  const info=makeOrganic(bodies,p,(id,shape,source)=>{
+   if(!id||bodies.has(id))throw Error('有機造形の部品IDが重複しています。');
+   emit(id,shape,source);
+  },onProgress);
+  if((p.mode==='merge'||p.mode==='shape')&&!p.keep)remove.push(...(p.targets||[]));
+  analysis={...analysis,organic:info};
  }
  else if(p.type==='sculptPreview'){return {mesh:sculptPreview(base,p,onProgress)};}
  else if(p.type==='sculpt'){const shape=makeSculptSolid(base,p,onProgress);try{emit(p.target,shape);}finally{shape.delete();}}

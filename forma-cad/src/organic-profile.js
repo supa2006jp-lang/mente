@@ -1,0 +1,94 @@
+import {CatmullRomCurve3,Vector3} from 'three';
+import {evaluateDimensionExpression,normalizeDimensionExpression} from './dimension-expression.js';
+
+// Point rows use world XYZ and full diameters, never radii. All distances in mm.
+export function organicPreset(name){
+ const common={type:'organic',mode:'shape',targets:[],blend:4,detail:'normal',points:[],blobs:[],keep:false};
+ switch(name){
+  case 'tail':return {...common,points:[[-28,0,8,14],[-12,-4,8,16],[6,-5,8,12],[21,1,8,9],[23,14,8,7],[14,19,8,4]]};
+  case 'body':return {...common,blend:7,blobs:[[-7,0,12,41,25,24],[13,0,18,24,24,23],[21,0,16,14,17,12]]};
+  case 'u':return {...common,points:[[-30,-21,8,16],[-30,8,8,14],[-22,22,8,13],[0,24,8,10],[22,22,8,13],[30,8,8,14],[30,-21,8,16]]};
+  case 'formula':return {...common,equations:['50*(t-0.5)','10*sin(2*pi*t)','8+5*t','6+8*sin(pi*t)']};
+  case 'merge':return {...common,mode:'merge'};
+  case 'sizes':return {type:'organic',mode:'sizes',sizes:[80,100,120],gap:6};
+  case 'fit':return {type:'organic',mode:'fit',diameter:5,depth:6,clearances:[.1,.2,.3],square:false,origin:[0,0,0]};
+  case 'probe':return {type:'organicProbe',axis:'X',offset:0,center:0,length:220,diameters:[6,7,8,9],tipDiameter:0,square:false};
+  default:throw Error('造形の種類を選んでください。');
+ }
+}
+export function numberIn(n,min,max,label){
+ if(!Number.isFinite(n)||n<min||n>max)throw Error(label+' は '+min+'〜'+max+' の数値で入力してください。');
+ return n;
+}
+export function series(items,min,max,limit,label){
+ if(!Array.isArray(items)||!items.length||items.length>limit||new Set(items).size!==items.length)
+  throw Error(label+' は重複せず1〜'+limit+'個で指定してください。');
+ return items.map(x=>numberIn(x,min,max,label));
+}
+const fns={sin:Math.sin,cos:Math.cos,tan:Math.tan,abs:Math.abs,sqrt:Math.sqrt,exp:Math.exp};
+export function profileValue(expr,t){
+ if(typeof expr!=='string'||expr.length>180)throw Error('数式は各180文字以内で入力してください。');
+ const vars={t,pi:Math.PI};
+ let s=normalizeDimensionExpression(expr).toLowerCase(),id=0;
+ if(/[_]/.test(s))throw Error('式には t・pi・算術記号・関数を使ってください。');
+ // Reduce whitelisted unary functions inside-out. The arithmetic evaluator never runs JS.
+ for(;;){
+  const match=/\b([a-z]+)\s*\(/.exec(s);
+  if(!match)break;
+  const key=match[1];
+  if(!Object.hasOwn(fns,key)||++id>20)throw Error('使える関数は sin、cos、tan、abs、sqrt、exp です。');
+  let start=match.index+match[0].length,end=start,depth=1;
+  while(end<s.length&&depth){if(s[end]==='(')depth++;if(s[end]===')')depth--;end++;}
+  if(depth)throw Error('数式の括弧を閉じてください。');
+  const value=fns[key](profileValue(s.slice(start,end-1),t));
+  if(!Number.isFinite(value))throw Error('計算できない関数の値があります。');
+  vars['_'+id]=value;
+  s=s.slice(0,match.index)+' _'+id+' '+s.slice(end);
+ }
+ return evaluateDimensionExpression(s,vars,null,{unit:'scalar'});
+}
+function control(row,n){
+ if(!Array.isArray(row)||row.length!==n)throw Error('座標と直径をすべて指定してください。');
+ return row.map((x,i)=>i<3?numberIn(x,-10000,10000,'座標'):numberIn(x,.2,2000,'直径'));
+}
+function pathSamples(spec){
+ const points=spec.points??[];
+ if(!Array.isArray(points)||points.length>32||points.length===1)throw Error('中心線は2〜32点で指定してください。');
+ if(spec.equations){
+  if(points.length||!Array.isArray(spec.equations)||spec.equations.length!==4)throw Error('数式は X、Y、Z、直径の4本で指定してください。');
+  return Array.from({length:97},(_,i)=>{
+   try{return control(spec.equations.map(q=>profileValue(q,i/96)),4);}
+   catch(e){throw Error('t = '+(i/96).toFixed(3)+'　'+e.message);}
+  });
+ }
+ if(!points.length)return [];
+ const pts=points.map(q=>control(q,4)),xyz=pts.map(p=>new Vector3(...p.slice(0,3)));
+ if(xyz.some((v,i)=>i&&v.distanceTo(xyz[i-1])<.01))throw Error('隣り合う制御点は0.01 mm以上離してください。');
+ const path=new CatmullRomCurve3(xyz,false,'centripetal');
+ const d=pts.map(p=>p[3]),tangent=d.map((v,i)=>{
+  if(i===0)return d[1]-v;
+  if(i===d.length-1)return v-d[i-1];
+  const a=v-d[i-1],b=d[i+1]-v;
+  return a*b>0?2*a*b/(a+b):0;
+ });
+ const count=Math.min(12,Math.ceil(144/(pts.length-1))),rows=[];
+ for(let i=0;i<pts.length-1;i++)for(let j=0;j<count;j++){
+  const t=j/count,u=1-t;
+  const diameter=d[i]*u*u*(1+2*t)+d[i+1]*t*t*(1+2*u)+t*u*(u*tangent[i]-t*tangent[i+1]);
+  rows.push([...path.getPoint((i+t)/(pts.length-1)).toArray(),diameter]);
+ }
+ return [...rows,pts.at(-1)];
+}
+export function organicProfile(spec){
+ const blend=numberIn(spec.blend??4,0,200,'なじませ幅');
+ const quality=spec.detail??'normal';
+ if(!['draft','normal','fine'].includes(quality))throw Error('細かさを選んでください。');
+ const blobs=spec.blobs??[];
+ if(!Array.isArray(blobs)||blobs.length>20)throw Error('楕円体は20個以内にしてください。');
+ const targets=spec.targets??[];
+ if(!Array.isArray(targets)||targets.length>10||new Set(targets).size!==targets.length||targets.some(x=>typeof x!=='string'||!x))throw Error('異なる部品を10個以内で選んでください。');
+ if(spec.mode==='merge'&&targets.length<2)throw Error('滑らかにつなぐ部品を2個以上選んでください。');
+ const path=pathSamples(spec),ellipsoids=blobs.map(row=>control(row,6));
+ if(!path.length&&!blobs.length&&targets.length<2)throw Error('中心線か楕円体を追加してください。');
+ return {path,ellipsoids,blend,quality,targets};
+}
