@@ -6,6 +6,7 @@ import {organicSurface} from '../src/organic-field.js';
 import {organicPreset} from '../src/organic-profile.js';
 import {previewSize} from '../src/organic-beginner.js';
 import {courseList,lessonPanel,summaryPanel} from '../src/organic-tutorial-panels.js';
+import {searchCommands} from '../src/command-search.js';
 import {faceState} from '../src/organic-face.js';
 
 const [rabbit,cub,kakapo]=courses;
@@ -23,6 +24,11 @@ const setup=()=>{
 };
 const signal=()=>new AbortController().signal;
 
+test('command search finds organic modeling by the tutorial, all three titles and sample names',()=>{
+ const rows=[{name:'スカルプト'},{name:'有機造形'},{name:'立体編集'}];
+ const queries=['チュートリアル','うさぎ','ウサギ','こぐま','かかぽ','カカポ','うさぎ 練習',...courses.map(c=>c.name)];
+ for(const query of queries)assert.equal(searchCommands(rows,query)[0],rows[1],query);
+});
 test('each exercise has a unique action, a hint, feedback and its own progress',()=>{
  const entries=new Map(),storage={getItem:key=>entries.get(key),setItem:(k,v)=>entries.set(k,v)};
  const p=readProgress(storage);

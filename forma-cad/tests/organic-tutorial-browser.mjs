@@ -29,8 +29,12 @@ export async function tutorialUI({page,assert,q,ready,show,save,commit}){
  const saved=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('forma.organic.tutorial.v1')));
  const set=async(width,height)=>{await page.setViewportSize({width,height});};
  try{
-  await set(1420,900);await show();await ready();
+  await set(1420,900);
   if(process.argv.includes('--options')){
+   await page.keyboard.press('Control+k');
+   await page.locator('dialog[open] [data-query]:visible').fill('うさぎ');
+   await page.locator('dialog[open] [data-results] button').filter({hasText:'有機造形'}).first().click();
+   await ready();
    for(const [w,h] of [[320,634],[375,700],[620,360],[670,790],[780,670],[1280,800]]){
     await set(w,h);const entry=q('[data-tutor=open]');
     const ok=await entry.evaluate(b=>{
@@ -77,6 +81,7 @@ export async function tutorialUI({page,assert,q,ready,show,save,commit}){
    console.log('PASS no motion and session progress when browser storage is unavailable');
    return;
   }
+  await show();await ready();
   await page.locator('#organic-dialog').screenshot({path:'tmp/tutorial-entry.png'});
   await select('sample-cat');await ready();await select('next');await select('next');
   const size=q('[data-beginner-size]');await size.fill('83.5');
