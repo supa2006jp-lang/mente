@@ -4447,6 +4447,14 @@ button.rate-open, #cost-labor-rate-box button.rate-open {
     padding: .65rem .8rem; margin-bottom: .6rem; color: #803009; background: #fff2df;
     font-size: .91rem; line-height: 1.55; overflow-wrap: anywhere;
 }
+#outlook-draft-browser .outlook-draft-page-copy-summary.stale,
+#outlook-assist-main #outlook-order-warning[data-stale="true"]:not([hidden]) {
+    color: #842406; background: #ffebcd; border-color: #c75516; font-weight: 700;
+}
+#outlook-draft-browser .outlook-draft-page-copy-summary.stale {
+    border: 1px solid #c75516; border-radius: .36rem; padding: .12rem .45rem; line-height: 1.55;
+}
+#outlook-assist-main #outlook-recipient-addition[hidden] { display: none; }
 #outlook-order-warning ul { margin: .2rem 0 0 1.2rem; max-height: 10rem; overflow: auto; }
 dialog.outlook-review[open], dialog#outlook-draft-browser[open] {
     box-sizing: border-box; position: fixed; inset: 0; margin: auto;

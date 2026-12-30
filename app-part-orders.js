@@ -1958,26 +1958,64 @@
             supplierRecipientWarnings(this,ref.company,draft).length > 0 || contactWarnings(this,draft).length > 0);
     };
 
-    // Status confirmations must not disclose order details, supplier names or addresses.
-    P.outlookClosedInquiryCount = function (draft) {
-        const ref = draft.partMail;
+    // Compare saved order IDs and only the installments included in a filtered inquiry.
+    // Clipboard checks may show details. Status confirmations use only the kind of change.
+    function inquiryChanges(ref) {
         if (!ref || ref.quote || ref.departmentId !== store.data.currentDepartmentId ||
-            !Array.isArray(ref.orders) || !ref.orders.length) return 0;
+            !Array.isArray(ref.orders) || !ref.orders.length) return [];
         const target = orderActionTarget();
-        const ids = new Set(ref.orders.map(item => item?.id).filter(Boolean));
-        return (store.activeData.partOrders || []).filter(order => ids.has(order.id) && target(order) &&
-            !MaintenanceStore.partDeliveryPlan(order).length).length;
+        const orders = new Map((store.activeData.partOrders || []).map(order => [order.id, order]));
+        const changes = [];
+        for (const saved of ref.orders) {
+            const order = orders.get(saved?.id);
+            if (!order || !target(order)) {
+                changes.push({kind:'missing',saved});
+                continue;
+            }
+            const plan = MaintenanceStore.partDeliveryPlan(order);
+            if (!plan.length) {
+                changes.push({kind:'closed',saved});
+                continue;
+            }
+            if (!Array.isArray(saved.deliveries) || !saved.deliveries.length) {
+                changes.push({kind:'missing',saved});
+                continue;
+            }
+            if (saved.number !== (order.systemOrderNumber || '')) changes.push({kind:'number',saved});
+            else if (saved.description !== partLabel(order) || saved.unit !== order.unit || saved.date !== order.date ||
+                saved.supplier !== (order.supplier || '') || saved.contactId !== (order.supplierContactId || ''))
+                changes.push({kind:'details',saved});
+            if ((!ref.filtered && saved.deliveries.length !== plan.length) ||
+                saved.deliveries.some(d => !plan.some(item => (item.dueDate || '') === d?.dueDate && item.quantity === d?.quantity)))
+                changes.push({kind:'plan',saved,plan,unit:order.unit});
+        }
+        return changes;
+    }
+
+    P.outlookClosedInquiryCount = function (draft) {
+        return inquiryChanges(draft.partMail).filter(item => item.kind === 'closed').length;
+    };
+
+    P.outlookInquiryProgressWarnings = function (draft) {
+        const notices = {
+            missing:'作成元の注文を特定できません。部品管理で対象を確認してください。',
+            closed:'入荷済み・取消済みで未入荷分のない注文が含まれています。部品管理で入荷状況を確認してください。',
+            number:'システム発注番号が変更されています。送信内容と照合してください。',
+            details:'発注内容または仕入先が変更されています。送信内容と照合してください。',
+            plan:'分納の内訳・入荷予定日・未入荷数が作成時と異なります。最新の入荷予定表と照合してください。'
+        };
+        return [...new Set(inquiryChanges(draft.partMail).map(change => notices[change.kind]))];
     };
 
     P.outlookPartMailWarnings = function (draft) {
         const ref = draft.partMail;
         const dueWarnings = this.isOutlookQuote(draft) ? requestedDelivery(this, draft).warnings : [];
-        if (draft.reminderFor) {
+        if (draft.reminderFor || draft.reminderSourceId) {
             const pages = this.getOutlookAssistDraftPages();
             const issue = this.outlookReminderIssue(draft,pages);
-            const completed = this.outlookCompletedReminderNotice(draft,pages);
+            const notice = this.outlookReminderContextNotice(draft,pages);
             if (issue) dueWarnings.unshift(issue);
-            if (completed) dueWarnings.unshift(completed);
+            if (notice) dueWarnings.unshift(notice);
         }
         if (!ref) {
             // Earlier versions saved only the visible text. Never guess an order from a 4-digit number.
@@ -2005,31 +2043,13 @@
             problems.push('以前の見積依頼です。部品名・型番と最新の補充目安を部品管理で確認してください。');
         }
         problems.push(...contactWarnings(this,draft));
-        if (!ref.orders.length) return problems;
-        const target = orderActionTarget();
-        const orders = new Map((data.partOrders || []).map(order => [order.id, order]));
-        for (const saved of ref.orders) {
-            const order = orders.get(saved?.id);
+        for (const {kind,saved,plan,unit} of inquiryChanges(ref)) {
             const label = String(saved?.description || '注文') + (saved?.number ? '（' + saved.number + '）' : '') + '　';
-            if (!order || !target(order) || !Array.isArray(saved?.deliveries) || !saved.deliveries.length) {
-                problems.push(label + '元の注文を特定できません。');
-                continue;
-            }
-            const plan = MaintenanceStore.partDeliveryPlan(order);
-            if (!plan.length) {
-                problems.push(label + '未入荷分はありません（入荷済み・取消済みなど）。');
-                continue;
-            }
-            if (saved.description !== partLabel(order) || saved.unit !== order.unit || saved.date !== order.date ||
-                saved.number !== (order.systemOrderNumber || '') || saved.supplier !== (order.supplier || '') ||
-                saved.contactId !== (order.supplierContactId || '')) {
-                problems.push(label + '発注内容または仕入先が変更されています。');
-            }
-            if ((!ref.filtered && saved.deliveries.length !== plan.length) ||
-                saved.deliveries.some(d => !plan.some(item => (item.dueDate || '') === d?.dueDate && item.quantity === d.quantity))) {
-                problems.push(label + '予定日・残数が変わりました。現在の未入荷分　' +
-                    plan.map(item => displayDate(item.dueDate) + ' ' + amount(item.quantity, order.unit)).join('、'));
-            }
+            if (kind === 'missing') problems.push(label + '元の注文を特定できません。');
+            else if (kind === 'closed') problems.push(label + '未入荷分はありません（入荷済み・取消済みなど）。');
+            else if (kind === 'plan') problems.push(label + '予定日・残数が変わりました。現在の未入荷分　' +
+                plan.map(item => displayDate(item.dueDate) + ' ' + amount(item.quantity, unit)).join('、'));
+            else problems.push(label + '発注内容または仕入先が変更されています。');
         }
         return problems;
     };
@@ -2374,6 +2394,17 @@
         return result;
     };
 
+    // Deadlines are stored as ISO days. Keep literal matches for free text and codes,
+    // and additionally recognize a complete Japanese or slash-delimited date.
+    P.outlookSearchTerms = function (query) {
+        return query.normalize('NFKC').trim().toLowerCase().split(/\s+/).filter(Boolean).map(term => {
+            const day = /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/.exec(term);
+            if (!day) return text => text.includes(term);
+            const iso = day[1] + '-' + day[2].padStart(2,'0') + '-' + day[3].padStart(2,'0');
+            return text => text.includes(iso) || (!term.includes('-') && text.includes(term));
+        });
+    };
+
     function quoteStatusRows(app, worker, departmentId) {
         const orders = quoteOrders();
         const cancelled = cancelledQuoteOrders();
@@ -2392,8 +2423,8 @@
             const state = !answered ? (items.some(i => i.answer) ? 'draft' : page.mailStatus === 'unsent' ? 'unsent' : 'none') :
                 placed === count ? 'ordered' : answered < count ? 'partial' : placed ? 'ordering' : 'answered';
             const expires = items.flatMap(i => !i.order && i.answer?.validUntil ? [i.answer.validUntil] : []).sort()[0];
-            const search = [page.subject,ref.company,page.pageTitle, ...items.flatMap(i => [
-                partLabel(i.part),i.answer?.quotationNumber,i.order && orderReference(i.order),...i.cancelled.map(orderReference)
+            const search = [page.subject,ref.company,page.pageTitle,waiting?.replyDue, ...items.flatMap(i => [
+                partLabel(i.part),i.answer?.quotationNumber,i.answer?.validUntil,i.order && orderReference(i.order),...i.cancelled.map(orderReference)
             ])].join(' ').normalize('NFKC').toLowerCase();
             return {page,items,state,expires,answered,placed,count,search,waiting};
         }).sort((a,b) => (a.expires || '9999').localeCompare(b.expires || '9999') ||
@@ -2443,7 +2474,8 @@
         filters.setAttribute('aria-label','見積状況で絞り込む');
         const tools = element(dialog,'div',null,'po-quote-tools');
         const search = element(tools,'input');
-        Object.assign(search,{type:'search',placeholder:'仕入先・部品名・型番・見積番号・発注番号',autocomplete:'off'});
+        Object.assign(search,{type:'search',placeholder:'仕入先・部品・見積番号・発注番号・期限',autocomplete:'off'});
+        search.setAttribute('aria-description','型番・返信期限・見積有効期限でも検索できます。例 2027/3/15');
         search.setAttribute('aria-label','見積を検索');
         const only = element(tools,'label');
         const due = element(only,'input');
@@ -2572,10 +2604,10 @@
         late.checked = !!resume?.late;
         const render = () => {
             if (!current()) return stale();
-            const terms = search.value.normalize('NFKC').trim().toLowerCase().split(/\s+/).filter(Boolean);
+            const terms = this.outlookSearchTerms(search.value);
             const limit = Date.parse(MaintenanceStore.toLocalDateString()) + 7 * 86400000;
             noDate.setAttribute('aria-pressed',String(unset));
-            const visible = rows.filter(r => terms.every(t => r.search.includes(t)) &&
+            const visible = rows.filter(r => terms.every(matches => matches(r.search)) &&
                 (!due.checked || (r.expires && Date.parse(r.expires) <= limit)) && (!late.checked || overdue(r)) &&
                 (!unset || (r.waiting && !r.waiting.replyDue)));
             for (const chip of filters.children) {
