@@ -54087,3 +54087,548 @@ test('Outlook 205: legacy completion date survives a color change and a personal
  assert.deepEqual(await run(()=>app.getOutlookAssistDraftPages().map(p=>[p.mailStatus,p.replyDue])),
    [['waiting','2099-11-04'],['complete','']]);
 });
+
+test('Outlook 206: waiting reminder and its own due date',async t=>{
+ const {run}=await quotePair201(t);
+ const out=await run(async()=>{
+    const change=async status=>{document.getElementById('outlook-mail-status').value=status;await app.changeOutlookMailProgress()};
+    const rows=()=>app.getOutlookAssistDraftPages().filter(p=>p.partMail?.quote).map(p=>[p.mailStatus,p.replyDue]);
+    await app.makeOutlookReminder();
+    const result=[rows()];testQuestions.length=0;
+    window.confirm=m=>{testQuestions.push(m);return false};
+    await change('waiting');result.push(rows(),testQuestions.slice());
+    const box=document.querySelector('#outlook-inherit-reply-due');
+    const visible=!!box.offsetWidth&&!box.checked&&box.labels[0].innerText.includes('2099-03-15');
+    testQuestions.length=0;box.click();await change('waiting');
+    const d=app.getCurrentOutlookAssistDraft();
+    result.push([visible,d.mailStatus,d.replyDue,rows(),testQuestions.length,box.labels[0].hidden]);
+    return result;
+ });
+ assert.deepEqual(out[0],[['waiting','2099-03-15'],['unsent','']]);
+ assert.deepEqual(out[1],out[0]);assert.equal(out[2].length,1);assert.match(out[2][0],/元の依頼.*2099-03-15.*引き継ぐ/);
+ assert.deepEqual(out[3],[true,'waiting','2099-03-15',[['sent',''],['waiting','2099-03-15']],0,true]);
+});
+test('Outlook 206: importing a past reminder while the original has a new wait date',async t=>{
+ const ctx=await quotePair201(t),{run}=ctx;
+ const before=await run(async()=>{
+   await app.makeOutlookReminder();
+   const set=async day=>{document.getElementById('outlook-mail-status').value='waiting';await app.changeOutlookMailProgress();
+     document.getElementById('outlook-reply-due').value=day;await app.changeOutlookMailProgress()};
+   await set('2099-07-05');window.into202=app.buildOutlookAssistPersonalPayload('担当乙',{draft:true,scope:'current'});
+   app.deleteOutlookAssistDraftPage();jump201(root201);await set('2099-08-18');await store.waitForSaveQueueIdle();testQuestions.length=0;
+   return [into202.draft.mailStatusAt,app.getCurrentOutlookAssistDraft().mailStatusAt];
+ });
+ const imp=await importQuote202(ctx);
+ const after=await run(()=>[app.getOutlookAssistDraftPages().filter(p=>p.partMail?.quote).map(p=>[p.mailStatus,p.replyDue]),testQuestions]);
+
+ assert.ok(Date.parse(before[0])<Date.parse(before[1]));
+ assert.equal(imp.ok,true,imp.note);
+ assert.deepEqual(after,[[['waiting','2099-08-18'],['sent','']],[]]);
+});
+test('Outlook 206: restore a deleted child after completion',async t=>{
+ const {run}=await quotePair201(t);
+ const out=await run(async()=>{
+  const change=async s=>{document.querySelector('#outlook-mail-status').value=s;await app.changeOutlookMailProgress()};
+  await app.makeOutlookReminder();await change('waiting');
+  document.getElementById('outlook-reply-due').value='2099-04-20';await app.changeOutlookMailProgress();
+  app.deleteOutlookAssistDraftPage();jump201(root201);await change('complete');await store.waitForSaveQueueIdle();
+  testQuestions.length=0;app.undoOutlookPageDeletion();
+  return [app.getOutlookAssistDraftPages().filter(p=>p.partMail?.quote).map(p=>[p.mailStatus,p.replyDue]),testQuestions];
+ });
+ assert.deepEqual(out,[[['complete',''],['sent','']],[]]);
+});
+test('Outlook 206: cancel or explicitly approve a second copy of a waiting request',async t=>{
+ const ctx=await openOutlookDraftFixture(t),{run}=ctx;
+ await run(async()=>{
+   document.querySelector('#outlook-mail-status').value='waiting';await app.changeOutlookMailProgress();
+   document.querySelector('#outlook-reply-due').value='2099-04-20';await app.changeOutlookMailProgress();
+   window.into202=app.buildOutlookAssistPersonalPayload('試験甲',{draft:true,scope:'current'});
+   await app.makeOutlookReminder();
+   window.questions206=[];window.confirm=q=>{questions206.push(q);return false};
+ });
+ const first=await importQuote202(ctx);
+ const inspect=await run(()=>{
+    const pages=app.getOutlookAssistDraftPages();
+    return [pages.filter(p=>p.mailStatus==='waiting').length,pages.filter(p=>p.reminderFor).length,
+      questions206.length,/同じ依頼メールが1件重複/.test(questions206[0]),app.getCurrentOutlookAssistDraft().mailStatus==='unsent'];
+ });
+
+ assert.equal(first.ok,false);
+ assert.match(first.note,/同じ依頼メール.*返信待ち.*二重/);
+ assert.deepEqual(inspect,[1,1,1,true,true]);
+ await run(()=>{window.confirm=()=>true});
+ assert.equal((await importQuote202(ctx)).ok,true);
+ assert.equal(await run(()=>app.getOutlookAssistDraftPages().filter(p=>p.mailStatus==='waiting').length),2);
+});
+
+test('Outlook 206: pending quote desired delivery change',async t=>{
+ const ctx=await quotePair201(t),{run,idx}=ctx;
+ assert.equal(await quoteReply199(ctx,{unitPrice:'125'},idx,true),'');
+ const res=await run(async()=>{
+   await app.makeOutlookReminder();const previous=app.getCurrentOutlookAssistDraft().pageId;
+   jump201(root201);const change=async s=>{document.getElementById('outlook-mail-status').value=s;await app.changeOutlookMailProgress()};
+   await change('unsent');const root=app.getCurrentOutlookAssistDraft();
+   const body=root.body.replace(/2099[.年\/-]0?4[.月\/-]0?1日?/g,'2099/05/20');app.setCurrentOutlookAssistDraft({...root,body});app.renderOutlookAssist();
+   await change('waiting');const live=app.getCurrentOutlookAssistDraft(),fresh=app.outlookQuoteReminder(live,app.getOutlookAssistDraftPages());
+   testQuestions.length=0;await app.makeOutlookReminder();
+   const current=app.getCurrentOutlookAssistDraft();const out=[];Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async v=>out.push(v)}});
+   const ok=await app.copyOutlookAssistField('body');
+   return [root.body.match(/希望納期[^\n]*/g),live.body.match(/希望納期[^\n]*/g),fresh?.text?.match(/希望納期[^\n]*/g),previous===current.pageId,ok,out[0]?.match(/希望納期[^\n]*/g),testQuestions];
+ });
+ assert.deepEqual(res.slice(0,-1),[['希望納期　2099/04/01'],['希望納期　2099/05/20'],['希望納期　2099/05/20'],false,true,['希望納期　2099/05/20']]);
+ assert.equal(res[6].length,1);assert.match(res[6][0],/希望納期/);
+});
+test('Outlook 206: stale address and body in unsent reminders',async t=>{
+ const {run}=await openOutlookDraftFixture(t);
+ const result=await run(async()=>{
+   const change=async status=>{document.querySelector('#outlook-mail-status').value=status;await app.changeOutlookMailProgress()};
+   await change('waiting');await app.makeOutlookReminder();
+   const reminder=app.getCurrentOutlookAssistDraft().pageId;
+   app.jumpOutlookAssistDraftPage(0);await change('unsent');
+   app.setCurrentOutlookAssistDraft({...app.getCurrentOutlookAssistDraft(),to:'new@example.test',subject:'新しい仕入先への依頼',body:'修正済みの本文'});
+   app.renderOutlookAssist();await change('waiting');
+   const current=app.getCurrentOutlookAssistDraft();
+   const q=[];window.confirm=m=>{q.push(m);return false};
+   await app.makeOutlookReminder();const d=app.getCurrentOutlookAssistDraft();
+   const ok=await app.copyOutlookAssistAll();
+   return [current.to,d.pageId===reminder,d.to,d.subject,d.body.includes('修正済み'),ok,outlookClipboard.at(-1)?.includes('a@example.test'),q];
+ });
+ assert.deepEqual(result.slice(0,-1),['new@example.test',false,'new@example.test','新しい仕入先への依頼',true,true,false]);
+ assert.equal(result[7].length,1);assert.match(result[7][0],/元の依頼の宛先.*文面/);
+ assert.doesNotMatch(result[7][0],/@/);
+});
+test('Outlook 206: completed original vs reopen and copy old reminder',async t=>{
+ const {run}=await openOutlookDraftFixture(t);
+ const result=await run(async()=>{
+   const change=async status=>{document.querySelector('#outlook-mail-status').value=status;await app.changeOutlookMailProgress()};
+   await change('waiting');await app.makeOutlookReminder();app.jumpOutlookAssistDraftPage(0);await change('complete');
+   app.jumpOutlookAssistDraftPage(1);
+   const q=[];window.confirm=m=>{q.push(m);return false};
+   const d=app.getCurrentOutlookAssistDraft(),issues=app.outlookReviewReasons(d),ok=await app.copyOutlookAssistAll();await change('waiting');
+   return [issues,ok,q,app.getOutlookAssistDraftPages().map(p=>p.mailStatus)];
+ });
+ assert.deepEqual(result[0],[['完了した依頼の催促','order-warning']]);
+ assert.equal(result[1],false);assert.equal(result[2].length,2);
+ for(const message of result[2])assert.match(message,/完了.*催促/);
+ assert.deepEqual(result[3],['complete','unsent','unsent']);
+ assert.equal(await run(()=>outlookClipboard.length),0);
+});
+
+test('Outlook 206: restoring a draft after the copied BCC was removed from directory',async t=>{
+ const {run}=await openOutlookDraftFixture(t);
+ const result=await run(async()=>{
+    app.getOutlookAssistState().recipientContacts=[{id:'c206',familyName:'仮担当',email:'removed@example.test'}];
+    app.setCurrentOutlookAssistDraft({...app.getCurrentOutlookAssistDraft(),bcc:'removed@example.test'});app.renderOutlookAssist();
+    await app.copyOutlookAssistAll();await app.copyOutlookAssistField('bcc');
+    const first=app.getCurrentOutlookAssistDraft(),copied=app.getOutlookAssistCopyStatus().bcc;
+    app.deleteOutlookAssistDraftPage();await store.waitForSaveQueueIdle();
+    const changed=await app.deleteOutlookAssistRecipientContact('c206');
+    const prompts=[];window.confirm=m=>{prompts.push(m);return true};app.undoOutlookPageDeletion();await store.waitForSaveQueueIdle();
+    const d=app.getCurrentOutlookAssistDraft(),flags=app.getOutlookAssistCopyStatus();
+    const before=[copied,changed,prompts.length,first.pageId===d.pageId,!!d.bcc,flags.removedRecipients||[],app.getOutlookAssistDraftPageCopySummary(d).text,app.outlookReviewReasons(d)];
+    prompts.length=0;window.confirm=m=>{prompts.push(m);return false};
+    document.querySelector('#outlook-mail-status').value='sent';await app.changeOutlookMailProgress();
+    return [...before,app.getCurrentOutlookAssistDraft().mailStatus,prompts.length];
+ });
+ assert.deepEqual(result,[true,true,1,true,false,['bcc'],'Outlookで要確認　BCC',
+   [['コピー後の削除を確認（BCC）','recipient-removal']],'unsent',1]);
+ assert.equal(await run(()=>document.getElementById('outlook-recipient-removal').hidden),false);
+});
+test('Outlook 206: completion and copying a delivery inquiry after all parts have been received',async t=>{
+ const {run}=await openOutlookQuote195(t,true);
+ const out=await run(async()=>{
+    const data=store.activeData,orig=app.getCurrentOutlookAssistDraft(),before=app.outlookPartMailWarnings(orig);
+    const ids=orig.partMail.orders.map(x=>x.id);
+    const targets=data.partOrders.filter(o=>ids.includes(o.id));for(const o of targets)o.received=o.quantity;
+    const prompts=[],clip=[];Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async v=>clip.push(v)}});
+    window.confirm=m=>{prompts.push(m);return false};
+    const warned=app.outlookPartMailWarnings(orig);const ok=await app.copyOutlookAssistAll(),count=prompts.length;
+    prompts.length=0;document.querySelector('#outlook-mail-status').value='waiting';await app.changeOutlookMailProgress();
+    return [before,warned,ok,count,prompts.length,app.getCurrentOutlookAssistDraft().mailStatus,/入荷済み/.test(prompts[0])];
+ });
+ assert.deepEqual(out[0],[]);assert.match(out[1].join(''),/入荷済み/);
+ assert.deepEqual(out.slice(2),[false,1,1,'unsent',true]);
+});
+test('Outlook 206: edited subject or body after copying and after a day change',async t=>{
+ const {run}=await openOutlookDraftFixture(t);
+ const r=await run(async()=>{
+   const Base=Date;let day=12;
+   window.Date=class extends Base{constructor(...args){if(args.length)super(...args);else super(2027,0,day,12)}static now(){return new Base(2027,0,day,12).getTime()}};
+   try{
+    const result=[];
+    for (const kind of ['body','subject','midnight']) {
+      app.newOutlookDraftPage();app.setCurrentOutlookAssistDraft({...app.getCurrentOutlookAssistDraft(),to:'test@example.test',subject:'案内 {日付}',body:'1/20にお願いします。'});app.renderOutlookAssist();
+      window.confirm=()=>true;await app.copyOutlookAssistAll();const sent=outlookClipboard.at(-1);
+      if(kind==='midnight'){day++;app.refreshOutlookAssistDate()}
+      else {const el=document.getElementById('outlook-assist-'+kind);el.value='1/27に変更します';el.dispatchEvent(new Event('input',{bubbles:true}))}
+      const d=app.getCurrentOutlookAssistDraft();const msg=app.getOutlookAssistDraftPageCopySummary(d).text;
+      const qs=[];window.confirm=m=>{qs.push(m);return false};
+      document.querySelector('#outlook-mail-status').value='sent';await app.changeOutlookMailProgress();
+      result.push([kind,msg,qs.length,app.getCurrentOutlookAssistDraft().mailStatus,sent.includes('1/12'),app.getOutlookAssistCopyValues().subject,/再コピー/.test(qs[0])]);
+    }return result;
+   }finally{window.Date=Base}
+ });
+ assert.deepEqual(r,[['body','未コピー: 本文',1,'unsent',true,'案内 1/12',true],
+  ['subject','未コピー: 件名',1,'unsent',true,'1/27に変更します',true],
+  ['midnight','未コピー: 件名',1,'unsent',true,'案内 1/13',true]]);
+});
+
+test('Outlook 206: keep just one reply deadline across successive reminders and reload',async t=>{
+ const {run,page}=await openOutlookDraftFixture(t);
+ const result=await run(async()=>{
+    const set=async state=>{document.querySelector('#outlook-mail-status').value=state;await app.changeOutlookMailProgress()};
+    await set('waiting');document.querySelector('#outlook-reply-due').value='2099-08-27';await app.changeOutlookMailProgress();
+    const result=[],prompts=[];window.confirm=q=>{prompts.push(q);return false};
+    for(let i=0;i<2;i++){
+      await app.makeOutlookReminder();
+      const box=document.querySelector('#outlook-inherit-reply-due');
+      result.push([box.labels[0].innerText,box.checked]);
+      box.click();await set('waiting');
+    }
+    await store.waitForSaveQueueIdle();
+    return [result,prompts,document.getElementById('outlook-reply-due').value];
+ });
+ assert.match(result[0][0][0],/元の依頼.*2099-08-27/);assert.match(result[0][1][0],/前の催促メール.*2099-08-27/);
+ assert.deepEqual(result[0].map(r=>r[1]),[false,false]);assert.deepEqual(result.slice(1),[[],'2099-08-27']);
+ await reloadApp(page,'inherited reply deadline');
+ assert.deepEqual(await run(async()=>{
+    await Promise.all([maintenanceLazyFeatures.loadNotebook(),maintenanceLazyFeatures.loadPhotos()]);
+    app.switchView('outlookAssist');app.renderOutlookAssist();
+    return app.getOutlookAssistDraftPages().map(p=>[p.mailStatus,p.replyDue]);
+ }),[['sent',''],['sent',''],['waiting','2099-08-27'],['unsent','']]);
+});
+
+test('Outlook 206: reject an obsolete deadline choice and only clear a deadline after confirmation',async t=>{
+ const {run}=await quotePair201(t);
+ const r=await run(async()=>{
+    await app.makeOutlookReminder();
+    const box=document.querySelector('#outlook-inherit-reply-due');
+    box.click();
+    app.getOutlookAssistDraftPages().find(p=>p.pageId===root201).replyDue='2099-03-27';
+    const choose=async()=>{document.querySelector('#outlook-mail-status').value='waiting';await app.changeOutlookMailProgress()};
+    await choose();
+    const old=[box.checked,box.labels[0].innerText,app.getCurrentOutlookAssistDraft().mailStatus];
+    testQuestions.length=0;await choose();
+    return [old,testQuestions,app.getOutlookAssistDraftPages().filter(p=>p.partMail?.quote).map(p=>[p.mailStatus,p.replyDue])];
+ });
+ assert.equal(r[0][0],false);assert.match(r[0][1],/2099-03-27/);assert.equal(r[0][2],'unsent');
+ assert.equal(r[1].length,1);assert.match(r[1][0],/2099-03-27.*解除/);
+ assert.deepEqual(r[2],[['sent',''],['waiting','']]);
+});
+
+test('Outlook 206: reimporting reminders with no timestamp or a tie keeps the local date, even when the date is earlier',async t=>{
+ const ctx=await openOutlookDraftFixture(t),{run}=ctx;
+ await run(async()=>{
+    const change=async status=>{document.querySelector('#outlook-mail-status').value=status;await app.changeOutlookMailProgress()};
+    await change('waiting');await app.makeOutlookReminder();await change('waiting');
+    document.getElementById('outlook-reply-due').value='2099-11-29';await app.changeOutlookMailProgress();
+    window.into202=app.buildOutlookAssistPersonalPayload('試験甲',{draft:true,scope:'current'});
+    app.deleteOutlookAssistDraftPage();app.jumpOutlookAssistDraftPage(0);await change('waiting');
+    document.getElementById('outlook-reply-due').value='2099-02-11';await app.changeOutlookMailProgress();
+    into202.draft.mailStatusAt=app.getCurrentOutlookAssistDraft().mailStatusAt;
+    await store.waitForSaveQueueIdle();
+ });
+ for(const missing of [false,true]){
+    if(missing)await run(()=>{delete into202.draft.mailStatusAt;delete into202.draft.updatedAt;into202.draft.pageId='page_no_stamp'});
+    const imported=await importQuote202(ctx);assert.equal(imported.ok,true,imported.note);
+    assert.deepEqual(await run(()=>app.getOutlookAssistDraftPages().filter(p=>p.mailStatus==='waiting').map(p=>p.replyDue)),['2099-02-11']);
+ }
+});
+
+test('Outlook 206: newer imported reply decisions are not sorted by the deadline or by page order',async t=>{
+ const ctx=await openOutlookDraftFixture(t),{run}=ctx;
+ await run(async()=>{
+    const d=app.getCurrentOutlookAssistDraft();
+    app.setCurrentOutlookAssistDraft({...d,mailStatus:'waiting',replyDue:'2099-12-23'});app.renderOutlookAssist();
+    await app.makeOutlookReminder();
+    window.into202=app.buildOutlookAssistPersonalPayload('試験甲',{draft:true,scope:'current'});
+    Object.assign(into202.draft,{mailStatus:'waiting',mailStatusAt:'2099-01-15T03:04:05Z',replyDue:'2099-06-12'});
+    app.deleteOutlookAssistDraftPage();await store.waitForSaveQueueIdle();
+ });
+ const imported=await importQuote202(ctx);assert.equal(imported.ok,true,imported.note);
+ assert.deepEqual(await run(()=>app.getOutlookAssistDraftPages().filter(p=>p.mailStatus==='waiting').map(p=>p.replyDue)),['2099-06-12']);
+});
+
+test('Outlook 206: reimport a waiting reminder after completing the original, then deliberately reopen the original',async t=>{
+ const ctx=await quotePair201(t),{run,page}=ctx;
+ await run(async()=>{
+    await app.makeOutlookReminder();
+    document.querySelector('#outlook-inherit-reply-due').click();
+    document.querySelector('#outlook-mail-status').value='waiting';await app.changeOutlookMailProgress();
+    window.into202=app.buildOutlookAssistPersonalPayload('担当乙',{draft:true,scope:'current'});
+    app.deleteOutlookAssistDraftPage();jump201(root201);
+    document.querySelector('#outlook-mail-status').value='complete';await app.changeOutlookMailProgress();
+    await store.waitForSaveQueueIdle();
+ });
+ const added=await importQuote202(ctx);assert.equal(added.ok,true,added.note);
+ const before=await run(async()=>{
+    const states=app.getOutlookAssistDraftPages().filter(p=>p.partMail?.quote).map(d=>[d.mailStatus,d.replyDue]);
+    jump201(root201);document.querySelector('#outlook-mail-status').value='waiting';await app.changeOutlookMailProgress();
+    document.querySelector('#outlook-reply-due').value='2099-03-25';await app.changeOutlookMailProgress();
+    return states;
+ });
+ assert.deepEqual(before,[['complete',''],['sent','']]);
+ await reloadApp(page,'intentional reopening');
+ assert.deepEqual(await run(async()=>{
+    await Promise.all([maintenanceLazyFeatures.loadNotebook(),maintenanceLazyFeatures.loadPhotos()]);
+    app.switchView('outlookAssist');app.renderOutlookAssist();
+    return app.getOutlookAssistDraftPages().filter(p=>p.partMail?.quote).map(d=>[d.mailStatus,d.replyDue]);
+ }),[['waiting','2099-03-25'],['sent','']]);
+});
+
+test('Outlook 206: duplicate check uses identity and does not treat replacing the only original as an extra copy',async t=>{
+ const ctx=await openOutlookDraftFixture(t),{run}=ctx;
+ await run(async()=>{
+    document.querySelector('#outlook-mail-status').value='waiting';await app.changeOutlookMailProgress();
+    window.into202=app.buildOutlookAssistPersonalPayload('試験甲',{draft:true,scope:'current'});
+    window.asks206=[];window.confirm=m=>{asks206.push(m);return true};
+ });
+ const replaced=await importQuote202(ctx,'replace');assert.equal(replaced.ok,true,replaced.note);
+ assert.match(replaced.note,/追加時に同じ依頼/);assert.doesNotMatch(replaced.note,/上書き時/);
+ assert.equal(await run(()=>asks206.length===1&&!asks206[0].includes('重複')),true);
+ await run(()=>{window.confirm=m=>{asks206.push(m);return false};into202.draft.subject='変更した件名'});
+ const repeated=await importQuote202(ctx);assert.equal(repeated.ok,false);assert.match(repeated.note,/同じ依頼/);
+ await run(()=>{into202.draft.pageId='page_other206';into202.draft.subject='原稿A'});
+ const different=await importQuote202(ctx);assert.equal(different.ok,true,different.note);assert.equal(different.note,'');
+ assert.deepEqual(await run(()=>[app.getOutlookAssistDraftPages().filter(p=>p.mailStatus==='waiting').length,
+    app.getOutlookAssistDraftPages('試験乙')[0].body]),[2,'変更禁止']);
+});
+
+test('Outlook 206: latest deadline after overwriting the same reminder',async t=>{
+ const ctx=await openOutlookDraftFixture(t),{run}=ctx;
+ await run(async()=>{
+   const change=async state=>{document.getElementById('outlook-mail-status').value=state;await app.changeOutlookMailProgress()};
+   const set=async day=>{document.getElementById('outlook-reply-due').value=day;await app.changeOutlookMailProgress()};
+   await change('waiting');await app.makeOutlookReminder();await change('waiting');await set('2099-04-01');
+   window.into202=app.buildOutlookAssistPersonalPayload('試験甲',{draft:true,scope:'current'});
+   await set('2099-05-20');await store.waitForSaveQueueIdle();
+ });
+ const imported=await importQuote202(ctx,'replace');
+ const result=await run(()=>app.getOutlookAssistDraftPages().filter(p=>p.mailStatus==='waiting').map(p=>p.replyDue));
+ assert.equal(imported.ok,true,imported.note);assert.match(imported.note,/上書きしても現在の返信待ち.*2099-05-20/);
+ assert.deepEqual(result,['2099-05-20']);
+});
+
+test('Outlook 206: replacing all pages keeps the newer deadline on the original while remapping an older reminder',async t=>{
+ const ctx=await openOutlookDraftFixture(t),{run}=ctx;
+ await run(async()=>{
+    const wait=async due=>{
+       document.getElementById('outlook-mail-status').value='waiting';await app.changeOutlookMailProgress();
+       document.getElementById('outlook-reply-due').value=due;await app.changeOutlookMailProgress();
+    };
+    await wait('2099-06-30');await app.makeOutlookReminder();await wait('2099-05-10');
+    window.into202=app.buildOutlookAssistPersonalPayload('試験甲',{draft:true,scope:'all'});
+    app.jumpOutlookAssistDraftPage(0);await wait('2099-04-09');await store.waitForSaveQueueIdle();
+ });
+ const imported=await importQuote202(ctx,'replace');assert.equal(imported.ok,true,imported.note);assert.match(imported.note,/2099-04-09/);
+ const result=await run(()=>{
+    const pages=app.getOutlookAssistDraftPages();
+    return [pages[1].reminderFor===pages[0].pageId,pages.map(p=>[p.mailStatus,p.replyDue])];
+ });
+ assert.deepEqual(result,[true,[['waiting','2099-04-09'],['sent',''],['unsent','']]]);
+});
+
+test('Outlook 206: a corrected source blocks all stale copy paths even after reopening, then rebuilds after approval',async t=>{
+ const {run,page}=await openOutlookDraftFixture(t);
+ const initial=await run(async()=>{
+    const status=async s=>{document.getElementById('outlook-mail-status').value=s;await app.changeOutlookMailProgress()};
+    await status('waiting');await app.makeOutlookReminder();
+    const d=app.getCurrentOutlookAssistDraft();
+    app.setCurrentOutlookAssistDraft({...d,body:d.body+'\n手入力を残す'});app.renderOutlookAssist();
+    app.jumpOutlookAssistDraftPage(0);await status('unsent');
+    app.setCurrentOutlookAssistDraft({...app.getCurrentOutlookAssistDraft(),to:'correct@example.test',
+       cc:'omit@example.test',bcc:'hidden@example.test',subject:'新しい依頼',body:'新しい本文'});
+    app.renderOutlookAssist();await status('waiting');await store.waitForSaveQueueIdle();
+    return d.pageId;
+ });
+ await reloadApp(page,'stale reminder and changed recipients');
+ const r=await run(async id=>{
+    await Promise.all([maintenanceLazyFeatures.loadNotebook(),maintenanceLazyFeatures.loadPhotos()]);
+    app.switchView('outlookAssist');app.renderOutlookAssist();
+    const writes=[],messages=[];window.confirm=()=>false;app.showToast=m=>messages.push(m);
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async v=>writes.push(v)}});
+    await app.makeOutlookReminder();
+    const old=app.getOutlookAssistDraftPages().find(p=>p.pageId===id);
+    const kept=app.getCurrentOutlookAssistDraft().mailStatus==='waiting'&&old.body.endsWith('手入力を残す');
+    app.jumpOutlookAssistDraftPage(1);window.confirm=()=>true;
+    const blocked=[];for(const f of ['to','subject','body','all'])blocked.push(await app.copyOutlookAssistField(f));
+    const noWrites=writes.length===0;
+    app.jumpOutlookAssistDraftPage(0);await app.makeOutlookReminder();
+    const current=app.getCurrentOutlookAssistDraft(),ok=await app.copyOutlookAssistAll();
+    return [kept,blocked,noWrites,messages.slice(0,4).every(m=>m.includes('元の依頼')&&!m.includes('@')),
+      id!==current.pageId,current.to,current.cc,current.bcc,current.subject,current.body,ok,writes];
+ },initial);
+ assert.deepEqual(r.slice(0,9),[true,Array(4).fill(false),true,true,true,'correct@example.test','','','【再確認】新しい依頼']);
+ assert.match(r[9],/新しい本文/);assert.equal(r[10],true);assert.equal(r[11].length,1);
+ assert.match(r[11][0],/correct@example.test.*新しい依頼.*新しい本文/s);
+ assert.doesNotMatch(r[11][0],/原稿A|甲の本文|手入力|hidden|omit|a@example/);
+});
+
+test('Outlook 206: editing a generated reminder or just changing the source color does not invalidate the original',async t=>{
+ const {run}=await openOutlookDraftFixture(t);
+ const out=await run(async()=>{
+    document.querySelector('#outlook-mail-status').value='waiting';await app.changeOutlookMailProgress();
+    await app.makeOutlookReminder();
+    const d=app.getCurrentOutlookAssistDraft();
+    app.setCurrentOutlookAssistDraft({...d,subject:'手書きの催促',body:'ご確認をお願いします。'});app.renderOutlookAssist();
+    app.jumpOutlookAssistDraftPage(0);
+    app.setOutlookAssistDraftPageColor(0,'#abcdef');
+    const asks=[];window.confirm=m=>{asks.push(m);return false};
+    await app.makeOutlookReminder();const ok=await app.copyOutlookAssistAll();
+    return [app.getCurrentOutlookAssistDraft().pageId===d.pageId,ok,outlookClipboard.at(-1),asks];
+ });
+ assert.equal(out[0],true);assert.equal(out[1],true);assert.match(out[2],/手書きの催促.*ご確認をお願いします/s);assert.deepEqual(out[3],[]);
+});
+
+test('Outlook 206: legacy mail without source revision still detects changed To, subject and quoted text',async t=>{
+ const {run}=await openOutlookDraftFixture(t);
+ const out=await run(async()=>{
+    document.querySelector('#outlook-mail-status').value='waiting';await app.changeOutlookMailProgress();
+    await app.makeOutlookReminder();
+    const pages=app.getOutlookAssistDraftPages(),root=pages[0],child=pages[1];delete child.reminderRevision;
+    const issue=(changes)=>app.outlookReminderIssue(child,[{...root,...changes},child]);
+    return [issue({}),issue({to:'changed@example.test'}),issue({subject:'別件'}),issue({body:'別の内容'})];
+ });
+ assert.equal(out[0],'');for(const issue of out.slice(1))assert.match(issue,/元の依頼.*更新/);
+});
+
+test('Outlook 206: a removed requested delivery date is not restored from saved metadata on a partial follow-up',async t=>{
+ const ctx=await quotePair201(t),{run,idx}=ctx;
+ assert.equal(await quoteReply199(ctx,{unitPrice:'14'},idx,true),'');
+ const r=await run(async()=>{
+    await app.makeOutlookReminder();const id=app.getCurrentOutlookAssistDraft().pageId;
+    jump201(root201);
+    const status=async s=>{document.getElementById('outlook-mail-status').value=s;await app.changeOutlookMailProgress()};
+    await status('unsent');
+    const d=app.getCurrentOutlookAssistDraft();
+    app.setCurrentOutlookAssistDraft({...d,body:d.body.replace(/希望納期[^\n]*/g,'')});app.renderOutlookAssist();await status('waiting');
+    jump201(id);const writes=[];
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async v=>writes.push(v)}});
+    const issue=app.outlookQuoteReminderIssue(app.getCurrentOutlookAssistDraft());
+    const copied=await app.copyOutlookAssistAll();
+    jump201(root201);await app.makeOutlookReminder();const next=app.getCurrentOutlookAssistDraft();
+    return [issue,copied,writes.length,next.pageId!==id,next.partMail.quote.dueDate,next.body,app.outlookReminderIssue(next)];
+ });
+ assert.match(r[0],/希望納期/);assert.deepEqual(r.slice(1,5),[false,0,true,'']);
+ assert.doesNotMatch(r[5],/希望納期|2099|軸受/);assert.match(r[5],/潤滑剤/);assert.equal(r[6],'');
+});
+
+test('Outlook 206: a completed thread warns on field copy, approval works and explicitly reopening removes the warning',async t=>{
+ const {run}=await openOutlookDraftFixture(t);
+ const r=await run(async()=>{
+    const status=async s=>{document.getElementById('outlook-mail-status').value=s;await app.changeOutlookMailProgress()};
+    await status('waiting');await app.makeOutlookReminder();
+    app.jumpOutlookAssistDraftPage(0);await status('complete');app.jumpOutlookAssistDraftPage(1);
+    const questions=[];window.confirm=q=>{questions.push(q);return true};
+    const ok=await app.copyOutlookAssistField('subject');
+    app.jumpOutlookAssistDraftPage(0);await status('waiting');app.jumpOutlookAssistDraftPage(1);
+    const again=await app.copyOutlookAssistField('body');
+    return [ok,again,questions,outlookClipboard.length,document.getElementById('outlook-order-warning').hidden];
+ });
+ assert.equal(r[2].length,1);assert.match(r[2][0],/完了.*催促/);assert.deepEqual([r[0],r[1],r[3],r[4]],[true,true,2,true]);
+});
+
+test('Outlook 206: recopy only clears fields copied successfully; blank copy history is not an edit',async t=>{
+ const {run,page}=await openOutlookDraftFixture(t);
+ const a=await run(async()=>{
+    const set=(subject,body)=>{app.setCurrentOutlookAssistDraft({...app.getCurrentOutlookAssistDraft(),subject,body});app.renderOutlookAssist()};
+    const warnings=()=>app.outlookProgressWarnings(app.getCurrentOutlookAssistDraft(),'sent').join(' ');
+    set('初回の件名','初回の本文');const initial=warnings();await app.copyOutlookAssistAll();
+    set('再送の件名','再送の本文');const both=warnings();
+    const ok=await app.copyOutlookAssistField('subject'),one=warnings();
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{throw Error('test')}}});
+    const no=await app.copyOutlookAssistField('body'),after=warnings();
+    const flags=app.buildOutlookAssistPersonalPayload('試験甲',{draft:true,scope:'current',copyStatus:true}).copyStatus;
+    await store.waitForSaveQueueIdle();return [initial,both,ok,one,no,after,flags.changedText,JSON.stringify(flags)];
+ });
+ assert.equal(a[0],'');assert.match(a[1],/件名・本文.*再コピー/);assert.equal(a[2],true);
+ assert.match(a[3],/本文.*再コピー/);assert.doesNotMatch(a[3],/件名/);assert.equal(a[4],false);assert.equal(a[5],a[3]);
+ assert.deepEqual(a[6],['body']);assert.doesNotMatch(a[7],/初回|再送|@/);
+ await reloadApp(page,'recopy one field');
+ const b=await run(async()=>{
+    await Promise.all([maintenanceLazyFeatures.loadNotebook(),maintenanceLazyFeatures.loadPhotos()]);
+    app.switchView('outlookAssist');app.renderOutlookAssist();
+    const prompts=[];window.confirm=m=>{prompts.push(m);return false};
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async()=>{}}});
+    const change=async()=>{document.querySelector('#outlook-mail-status').value='sent';await app.changeOutlookMailProgress()};
+    await change();const held=app.getCurrentOutlookAssistDraft().mailStatus;
+    await app.copyOutlookAssistField('body');await change();
+    return [held,app.getCurrentOutlookAssistDraft().mailStatus,prompts.length,!!app.getOutlookAssistCopyStatus().changedText];
+ });
+ assert.deepEqual(b,['unsent','sent',1,false]);
+});
+
+test('Outlook 206: date format changes invalidate copied date fields only, recopy releases waiting',async t=>{
+ const {run}=await openOutlookDraftFixture(t);
+ const result=await run(async()=>{
+    const d=app.getCurrentOutlookAssistDraft();
+    app.setCurrentOutlookAssistDraft({...d,subject:'連絡 {日付}',body:'日付なし'});app.renderOutlookAssist();
+    await app.copyOutlookAssistAll();app.setOutlookAssistDateFormat('jp');
+    const flags=app.getOutlookAssistCopyStatus(),before=[flags.subject,flags.body,flags.changedText];
+    const asks=[];window.confirm=q=>{asks.push(q);return false};
+    const set=async()=>{document.getElementById('outlook-mail-status').value='waiting';await app.changeOutlookMailProgress()};
+    await set();const first=app.getCurrentOutlookAssistDraft().mailStatus;
+    await app.copyOutlookAssistField('subject');await set();
+    return [before,asks,first,app.getCurrentOutlookAssistDraft().mailStatus];
+ });
+ assert.deepEqual(result[0],[false,true,['subject']]);assert.equal(result[1].length,1);
+ assert.match(result[1][0],/件名.*日付.*再コピー/);assert.deepEqual(result.slice(2),['unsent','waiting']);
+});
+
+test('Outlook 206: an edit while clipboard access is pending never marks changed text copied',async t=>{
+ const {run}=await openOutlookDraftFixture(t);
+ const result=await run(async()=>{
+    let resolve;const copied=[];
+    Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:text=>new Promise(accept=>{copied.push(text);resolve=accept})}});
+    const writing=app.copyOutlookAssistField('body');await Promise.resolve();
+    const el=document.getElementById('outlook-assist-body');el.value='更新後の説明';el.dispatchEvent(new Event('input',{bubbles:true}));
+    resolve();await writing;
+    const flags=app.getOutlookAssistCopyStatus();
+    return [copied,flags.body,flags.changedText,app.outlookProgressWarnings(app.getCurrentOutlookAssistDraft(),'sent')];
+ });
+ assert.deepEqual(result.slice(0,3),[['甲の本文'],false,['body']]);assert.match(result[3].join(''),/本文.*再コピー/);
+});
+
+test('Outlook 206: BCC removal after restore survives reload, never discloses the address and clears only after acknowledgement',async t=>{
+ const {run,page}=await openOutlookDraftFixture(t);
+ await run(async()=>{
+    app.getOutlookAssistState().recipientContacts=[{id:'c206',familyName:'仮名',email:'hidden206@example.test'}];
+    app.setCurrentOutlookAssistDraft({...app.getCurrentOutlookAssistDraft(),bcc:'hidden206@example.test'});app.renderOutlookAssist();
+    await app.copyOutlookAssistAll();await app.copyOutlookAssistField('bcc');
+    app.deleteOutlookAssistDraftPage();await app.deleteOutlookAssistRecipientContact('c206');
+    app.undoOutlookPageDeletion();await store.waitForSaveQueueIdle();
+ });
+ await reloadApp(page,'review restored BCC');
+ const r=await run(async()=>{
+    await Promise.all([maintenanceLazyFeatures.loadNotebook(),maintenanceLazyFeatures.loadPhotos()]);
+    app.switchView('outlookAssist');app.renderOutlookAssist();
+    const asks=[];window.confirm=m=>{asks.push(m);return false};
+    const banner=document.getElementById('outlook-recipient-removal');
+    const before=[banner.hidden,banner.innerText,JSON.stringify(app.getOutlookAssistCopyStatus())];
+    document.getElementById('outlook-mail-status').value='waiting';await app.changeOutlookMailProgress();
+    const held=app.getCurrentOutlookAssistDraft().mailStatus;
+    window.confirm=()=>true;app.confirmOutlookRecipientRemoval();
+    return [before,asks,held,banner.hidden,app.getOutlookAssistDraftPageCopySummary(app.getCurrentOutlookAssistDraft()).text];
+ });
+ assert.equal(r[0][0],false);assert.match(r[0][1],/BCC/);assert.equal(r[1].length,1);
+ assert.match(r[1][0],/BCC.*削除/);assert.doesNotMatch(JSON.stringify(r),/hidden206|@/);
+ assert.deepEqual(r.slice(2),['unsent',true,'全コピー済み']);
+});
+
+test('Outlook 206: partial deliveries and unrelated orders do not block a valid inquiry, cancellations need confirmation',async t=>{
+ const {run}=await openOutlookQuote195(t,true);
+ const result=await run(async()=>{
+    const draft=app.getCurrentOutlookAssistDraft(),o=store.activeData.partOrders[0];
+    const count=ref=>app.outlookClosedInquiryCount({...draft,partMail:ref});
+    const ref=draft.partMail,before=count(ref);
+    const other={...o,id:'other-206',received:o.quantity};store.activeData.partOrders.push(other);
+    const separate=count(ref),mixed=count({...ref,orders:[...ref.orders,{...ref.orders[0],id:other.id}]});
+    o.cancelledOn='2026-12-12';const qty=count(ref),unrelated=count({...ref,departmentId:'foreign'});
+    const asks=[];window.confirm=m=>{asks.push(m);return true};
+    document.getElementById('outlook-mail-status').value='waiting';await app.changeOutlookMailProgress();
+    return [before,separate,mixed,qty,unrelated,asks,app.getCurrentOutlookAssistDraft().mailStatus,o.received];
+ });
+ assert.deepEqual(result.slice(0,5),[0,0,1,1,0]);assert.equal(result[5].length,1);
+ assert.match(result[5][0],/取消済み/);assert.doesNotMatch(result[5][0],/@|機材商事|0012/);
+ assert.deepEqual(result.slice(-2),['waiting',2]);
+});

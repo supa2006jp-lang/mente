@@ -1958,9 +1958,27 @@
             supplierRecipientWarnings(this,ref.company,draft).length > 0 || contactWarnings(this,draft).length > 0);
     };
 
+    // Status confirmations must not disclose order details, supplier names or addresses.
+    P.outlookClosedInquiryCount = function (draft) {
+        const ref = draft.partMail;
+        if (!ref || ref.quote || ref.departmentId !== store.data.currentDepartmentId ||
+            !Array.isArray(ref.orders) || !ref.orders.length) return 0;
+        const target = orderActionTarget();
+        const ids = new Set(ref.orders.map(item => item?.id).filter(Boolean));
+        return (store.activeData.partOrders || []).filter(order => ids.has(order.id) && target(order) &&
+            !MaintenanceStore.partDeliveryPlan(order).length).length;
+    };
+
     P.outlookPartMailWarnings = function (draft) {
         const ref = draft.partMail;
         const dueWarnings = this.isOutlookQuote(draft) ? requestedDelivery(this, draft).warnings : [];
+        if (draft.reminderFor) {
+            const pages = this.getOutlookAssistDraftPages();
+            const issue = this.outlookReminderIssue(draft,pages);
+            const completed = this.outlookCompletedReminderNotice(draft,pages);
+            if (issue) dueWarnings.unshift(issue);
+            if (completed) dueWarnings.unshift(completed);
+        }
         if (!ref) {
             // Earlier versions saved only the visible text. Never guess an order from a 4-digit number.
             const problems = [...dueWarnings, ...this.outlookGreetingWarnings(draft)];
@@ -1974,8 +1992,6 @@
         }
         const data = store.activeData;
         const problems = supplierRecipientWarnings(this, ref.company, draft);
-        const staleReminder = this.outlookQuoteReminderIssue(draft);
-        if (staleReminder) problems.push(staleReminder);
         problems.unshift(...dueWarnings, ...this.outlookGreetingWarnings(draft), ...editedDetailWarnings(this, draft, ref));
         if (ref.quote) {
             const parts = quotedParts(ref);
@@ -2246,6 +2262,15 @@
         });
     }
 
+    function reminderDeliveryDiffers(app, original, draft) {
+        if (original.pageId === draft.pageId) return false;
+        const requested = requestedDelivery(app,original);
+        const shown = requestedDelivery(app,draft);
+        // Partial reminders omit ambiguous dates and dates already past at generation time.
+        if (draft.partMail.requestCardIds && requested.warnings.length && !shown.day && !shown.warnings.length) return false;
+        return requested.day !== shown.day;
+    }
+
     P.outlookQuoteReminderIssue = function (draft, pages) {
         if (!draft.reminderFor || !draft.partMail?.quote || draft.mailStatus !== 'unsent') return '';
         const {original,parts,pending} = pendingQuote(draft,pages || this.getOutlookAssistDraftPages());
@@ -2255,6 +2280,8 @@
             return '回答状況が変わっています。返信待ちの下書きから「催促メールを作成」で未回答の品目に更新してください。';
         if (reminderQuantitiesDiffer(this,original,parts,pending,draft))
             return '元の依頼と催促メールの数量が一致しません。返信待ちの下書きから「催促メールを作成」で未回答の品目を更新してください。';
+        if (reminderDeliveryDiffers(this,original,draft))
+            return '元の依頼と催促メールの希望納期が一致しません。返信待ちの下書きから「催促メールを作成」で更新してください。';
         return '';
     };
 
@@ -2266,7 +2293,8 @@
         // Only quote the source text unchanged if it still represents the full request.
         const full = pending.length === parts.length && !source.partMail.requestCardIds &&
             quotedParts(source.partMail).length === parts.length &&
-            !reminderQuantitiesDiffer(this,original,parts,pending,source);
+            !reminderQuantitiesDiffer(this,original,parts,pending,source) &&
+            !reminderDeliveryDiffers(this,original,source);
         const quantity = quotedQuantities(this,original,parts);
         const lines = pending.map(p => ({...p,quantity:quantity(p)}));
         if (full) {
