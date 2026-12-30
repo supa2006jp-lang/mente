@@ -4149,8 +4149,10 @@ class MaintenanceStore {
             if (request.quoteAnswer) {
                 const reply = MaintenanceStore.checkedQuoteAnswer(request.quoteAnswer);
                 if (master.stockCardId !== reply.stockCardId) throw Error('見積回答の部品が変わりました。');
-            if (reply.validUntil && date > reply.validUntil && request.confirmedQuoteExpiry !== reply.validUntil)
-                throw Error('見積有効期限を過ぎています。仕入先に条件を確認してから登録してください。');
+                if (order.orderUnitPrice == null && request.confirmUnpricedQuote !== true)
+                    throw Error('発注単価が未入力です。金額を未確定のまま登録するか確認してください。');
+                if (reply.validUntil && date > reply.validUntil && request.confirmedQuoteExpiry !== reply.validUntil)
+                    throw Error('見積有効期限を過ぎています。仕入先に条件を確認してから登録してください。');
                 if (orders.some(o => o.quoteReplyId === reply.id && (!o.cancelledOn || o.received))) {
                     throw Error('この見積回答はすでに発注に使われています。発注リストで確認してください。');
                 }

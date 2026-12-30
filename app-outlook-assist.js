@@ -640,7 +640,7 @@
     }
 
     // A four-digit number alone can be reused. Compare the supplier and stable order/stock identities.
-    function inquiryKeys(page) {
+    function inquiryKeys(page, answered) {
         const ref = page.partMail;
         if (!ref || ref.departmentId !== store.data.currentDepartmentId) return [];
         const company = MaintenanceStore.partCompanyKey(ref.company);
@@ -650,6 +650,7 @@
         const unique = new Set();
         for (const item of items) {
             const id = ref.quote ? item?.stockCardId : item?.id;
+            if (ref.quote && answered?.has(id)) continue;
             if (id) unique.add(JSON.stringify([company,ref.quote ? 'quote':'order',String(id)]));
             if (!ref.quote && item?.number && item.description) {
                 unique.add(JSON.stringify([company,'number',item.number,outlookKey(item.description)]));
@@ -657,7 +658,8 @@
         }
         return [...unique];
     }
-    function waitingInquiries(state) {
+    function waitingInquiries(app) {
+        const state = app.getOutlookAssistState();
         const byKey = new Map();
         // Inspect only this department. Never include another employee's message or recipients in a notice.
         for (const worker of new Set([...Object.keys(state.draftPagesByWorker),...Object.keys(state.draftsByWorker)])) {
@@ -667,9 +669,10 @@
                 letters = letters.filter(Boolean).map(p => ({...p}));
                 reconcileReminders(letters);
             }
+            const answered = app.outlookAnsweredQuoteCards(letters);
             for (const page of letters) {
                 if (page?.mailStatus !== 'waiting') continue;
-                for (const key of inquiryKeys(page)) {
+                for (const key of inquiryKeys(page,answered(page))) {
                     if (!byKey.has(key)) byKey.set(key,[]);
                     byKey.get(key).push(page);
                 }
@@ -691,6 +694,113 @@
     }
     function createEmptyDraft() {
         return { pageTitle: '', pageTitleLocked: false, pageColor: '', to: '', cc: '', bcc: '', subject: '', body: '', wrapAt: DEFAULT_WRAP_AT, autoWrap: true, insertLabel: TXT.machine };
+    }
+
+    // Inspect the raw backup before draft normalization can discard malformed replies.
+    // Reject whole pages, including their copy flags. Never detach an existing order.
+    function reviewQuoteImport(app, payload, target, current, index) {
+        const incoming = payload.draftPages || (payload.draft ? [payload.draft] : []);
+        const append = [], replace = [], parents = [];
+        const result = {append,replace,parents};
+        if (!incoming.length) return result;
+        const state = app.getOutlookAssistState();
+        const orders = new Map((store.activeData.partOrders || []).filter(o => o.quoteReplyId &&
+            (!o.cancelledOn || o.received > 0)).map(o => [o.quoteReplyId,o]));
+        const removing = new Set(payload.draftPages ? current : [current[index]]);
+        const retained = new Set(), occupied = new Set(), locked = new Map();
+        const replies = page => [...(Array.isArray(page?.quoteAnswers) ? page.quoteAnswers : []),
+            ...(Array.isArray(page?.quoteCancellations) ? page.quoteCancellations : [])];
+        for (const worker of new Set([...Object.keys(state.draftsByWorker),...Object.keys(state.draftPagesByWorker)])) {
+            const list = state.draftPagesByWorker[worker];
+            const pages = worker === target ? current : list?.length && Array.isArray(list) ? list : [state.draftsByWorker[worker]];
+            for (const page of pages) for (const reply of replies(page)) {
+                if (!reply?.id) continue;
+                occupied.add(reply.id);
+                if (!removing.has(page)) retained.add(reply.id);
+                else if (orders.has(reply.id)) locked.set(reply.id,reply);
+            }
+        }
+        const sources = new Map(), counts = new Map();
+        for (const [i,page] of incoming.entries()) {
+            if (page.pageId) sources.set(page.pageId,sources.has(page.pageId) ? -1 : i);
+            for (const answer of replies(page)) if (answer?.id) counts.set(answer.id,(counts.get(answer.id) || 0) + 1);
+        }
+        const sameOrigin = (a,b) => !!a.pageId && (a.pageId === b.pageId ||
+            (a.quoteSourceId || a.pageId) === (b.quoteSourceId || b.pageId));
+        const fail = (i,why) => { append[i] = replace[i] = why; };
+        const root = current[index];
+        if (!payload.draftPages && root?.partMail?.quote && current.some(p => p.reminderFor === root.pageId) &&
+            (incoming[0].reminderFor || !sameOrigin(incoming[0],root) || !app.outlookQuoteReminderMatches(incoming[0],root))) {
+            replace[0] = '元の見積依頼に催促メールがあるため、このページは上書きできません。';
+        }
+        for (const [i,page] of incoming.entries()) {
+            const ref = page.partMail;
+            const answers = page.quoteAnswers, history = page.quoteCancellations;
+            if ((answers != null && !Array.isArray(answers)) || (history != null && !Array.isArray(history))) {
+                fail(i,'見積回答の形式が正しくありません。');
+                continue;
+            }
+            if (!ref?.quote && !replies(page).length) continue;
+            const parts = Array.isArray(ref?.quotes) && ref.quotes.length ? ref.quotes : [ref?.quote];
+            const ids = new Set(parts.map(p => p?.stockCardId));
+            if (!ref?.quote || parts.some(p => !p?.name || typeof p.stockCardId !== 'string' || !p.stockCardId) ||
+                ids.size !== parts.length || (page.pageId && sources.get(page.pageId) === -1)) {
+                fail(i,'見積依頼の部品またはページを特定できません。');
+                continue;
+            }
+            const seen = new Set();
+            for (const [j,raw] of replies(page).entries()) {
+                try {
+                    const past = j >= (answers?.length || 0);
+                    const answer = past ? raw : MaintenanceStore.checkedQuoteAnswer(raw);
+                    if (!ids.has(answer?.stockCardId) || typeof answer.id !== 'string' || !/^qr-[a-zA-Z0-9_-]{1,80}$/.test(answer.id))
+                        throw Error('見積依頼の部品と一致しません。');
+                    if (counts.get(answer.id) !== 1 || (!past && seen.has(answer.stockCardId)))
+                        throw Error('ファイル内で回答が重複しています。');
+                    if (!past) seen.add(answer.stockCardId);
+                    const order = orders.get(answer.id);
+                    if (past && order) throw Error('発注済みの回答が取消履歴に含まれています。');
+                    const prefix = (order ? '発注済みの' : '') + '見積回答' +
+                        (answer.quotationNumber ? '「' + answer.quotationNumber + '」' : '');
+                    if (occupied.has(answer.id)) append[i] ||= prefix + 'はすでに登録されています。';
+                    if (retained.has(answer.id)) replace[i] ||= prefix + 'は別のページに登録されています。';
+                    if (locked.has(answer.id)) {
+                        if (JSON.stringify(answer) !== JSON.stringify(locked.get(answer.id)))
+                            replace[i] ||= '発注済みの見積回答と内容が異なります。';
+                        locked.delete(answer.id);
+                    }
+                } catch (error) {
+                    fail(i,'見積回答 ' + (j + 1) + '件目　' + error.message);
+                }
+            }
+            if (!page.reminderFor && current.some(p => !p.reminderFor && sameOrigin(page,p) &&
+                app.outlookQuoteReminderMatches(page,p))) append[i] ||= '同じ見積依頼がすでにあります。';
+        }
+        if (locked.size) replace[0] ||= '発注済みの見積回答が失われるため、上書きできません。';
+        // Pair only by original page identity, employee, department, company and stock IDs.
+        // An earlier single-page import already has its own local ID.
+        for (const [i,page] of incoming.entries()) {
+            if (!page.reminderFor || !page.partMail?.quote) continue;
+            let id = page.reminderFor;
+            const seen = new Set([page.pageId]);
+            while (!seen.has(id) && incoming[sources.get(id)]?.reminderFor) {
+                seen.add(id);
+                id = incoming[sources.get(id)].reminderFor;
+            }
+            const pos = sources.get(id), original = incoming[pos];
+            if (seen.has(id) || pos === -1 || (original && !app.outlookQuoteReminderMatches(page,original))) {
+                fail(i,'催促元の見積依頼を特定できません。');
+                continue;
+            }
+            const matches = current.filter(p => (p.pageId === id || p.quoteSourceId === id ||
+                (original && sameOrigin(original,p))) && app.outlookQuoteReminderMatches(page,p));
+            if (original && !append[pos]) parents[i] = {position:pos};
+            else if (matches.length === 1) parents[i] = {pageId:matches[0].pageId};
+            else append[i] ||= '先に元の見積依頼を取り込むか、全ページのファイルを指定してください。';
+            if (!original && (matches.length !== 1 || removing.has(matches[0])))
+                replace[i] ||= '上書き後に催促元の見積依頼が見つかりません。';
+        }
+        return result;
     }
 
     function normalizeOutlookAssistDraftRecord(value = {}) {
@@ -721,6 +831,11 @@
             autoWrap: source.autoWrap !== false,
             mergeWrap: !!source.mergeWrap,
             ...(source.partMail && typeof source.partMail === 'object' ? { partMail: source.partMail } : {}),
+            ...(source.partMail?.quote && /^page_[a-zA-Z0-9_-]{1,80}$/.test(source.quoteSourceId)
+                ? {quoteSourceId:source.quoteSourceId} : {}),
+            ...(source.partMail?.quote && Array.isArray(source.quoteCancellations) && source.quoteCancellations.length
+                ? {quoteCancellations:source.quoteCancellations.filter(c => typeof c?.stockCardId === 'string' &&
+                    /^qr-[a-zA-Z0-9_-]{1,80}$/.test(c.id)).map(({stockCardId,id}) => ({stockCardId,id}))} : {}),
             ...(source.partMail?.quote && Array.isArray(source.quoteAnswers) ? {quoteAnswers:source.quoteAnswers.flatMap(answer => {
                 try { return [MaintenanceStore.checkedQuoteAnswer(answer)]; } catch { return []; }
             })} : {}),
@@ -2318,7 +2433,7 @@
             return Math.max(0, Number(state.draftPageIndexByWorker[String(worker || '').trim()]) || 0);
         },
 
-        setCurrentOutlookAssistDraft(nextDraft) {
+        setCurrentOutlookAssistDraft(nextDraft, { progressOnly = false } = {}) {
             const state = this.getOutlookAssistState();
             const worker = state.selectedWorker || '';
             if (!worker) return null;
@@ -2334,12 +2449,12 @@
             });
             // Protect the sent copy centrally, including chip edits, clear, apply, undo and IME input.
             if (!editing && protectedLetter(previous) &&
-                (mailState(record) === 'unsent' || [...MAIL_FIELDS, ...INSERTS.map(s => s.value), 'wrapAt','autoWrap','mergeWrap']
+                ((!progressOnly && mailState(record) === 'unsent') || [...MAIL_FIELDS, ...INSERTS.map(s => s.value), 'wrapAt','autoWrap','mergeWrap']
                     .some(k => (previous[k] ?? '') !== (record[k] ?? '')) ||
                     !!previous.manualLayout !== !!record.manualLayout || originalLines(previous) !== originalLines(record))) {
                 const copy = normalizeOutlookAssistDraftRecord({
                     ...record, pageId:newOutlookPageId(), mailRevision:newOutlookRecordId('rev'), mailStatus:'unsent',
-                    replyDue:'', quoteAnswers:undefined, updatedAt:new Date().toISOString(),
+                    replyDue:'', quoteAnswers:undefined, quoteCancellations:undefined, quoteSourceId:undefined, updatedAt:new Date().toISOString(),
                     pageTitle:this.getUniqueOutlookAssistDraftPageTitleExact(record.pageTitle || record.subject, pages)
                 });
                 pages.splice(index + 1, 0, copy);
@@ -2525,7 +2640,11 @@
             const bccRisk = disclosureOnReuse(this, source);
             if (bccRisk) return this.showToast(bccRisk + ' 元の文面から削除して再度お試しください。','warning');
             const greeting = outlookSalutation(source);
-            let text = greeting?.rest ?? originalLines(source);
+            // Freeze only the date of the quoted letter. Other inserts remain editable.
+            const sent = source.sentDateText || pages.find(p => p.pageId === root)?.sentDateText;
+            const atSendTime = value => !sent || !value ? value :
+                value.replace(insertPattern,token => normalizeInsertToken(token) === TXT.varDate ? sent : token);
+            let text = atSendTime(greeting?.rest ?? originalLines(source));
             const message = '先日お願いしました下記の件につきまして、現在のご状況をお知らせいただけますでしょうか。\n' +
                 'お忙しいところ恐れ入りますが、ご確認のほどよろしくお願いいたします。';
             const divider = '―― 前回のご依頼 ――\n';
@@ -2535,12 +2654,12 @@
                 while (text.startsWith(prefix)) text = text.slice(prefix.length);
                 if (text === message) text = '';
             }
-            const body = [greeting?.text, message, quote?.text || (text && divider + text)].filter(Boolean).join('\n\n');
-            const subject = quote?.subject || '【再確認】' + (source.subject.replace(/^(?:【再確認】\s*)+/, '') || source.pageTitle || 'ご回答のお願い');
+            const body = [atSendTime(greeting?.text), message, quote?.text || (text && divider + text)].filter(Boolean).join('\n\n');
+            const subject = quote?.subject || '【再確認】' + atSendTime(source.subject.replace(/^(?:【再確認】\s*)+/, '') || source.pageTitle || 'ご回答のお願い');
             const copy = normalizeOutlookAssistDraftRecord({
                 ...source, partMail:quote?.ref || source.partMail,
                 pageId:newOutlookPageId(),mailRevision:newOutlookRecordId('rev'), reminderFor:root,
-                mailStatus:'unsent',replyDue:'',pageTitleLocked:false,cc:'',bcc:'',quoteAnswers:undefined,
+                mailStatus:'unsent',replyDue:'',pageTitleLocked:false,cc:'',bcc:'',quoteAnswers:undefined, quoteCancellations:undefined, quoteSourceId:undefined,
                 pageTitle:this.getUniqueOutlookAssistDraftPageTitleExact(subject, pages), subject, body,
                 autoWrap:false,manualLayout:false,softBreaks:[],updatedAt:new Date().toISOString()
             });
@@ -2591,7 +2710,7 @@
                 <span class="outlook-reply-soon" hidden></span>
                 <button id="outlook-make-reminder" type="button" class="secondary-btn" ${waiting ? '' : 'hidden'} onclick="app.makeOutlookReminder()">催促メールを作成</button>
                 <small class="outlook-sent-note" ${protectedLetter(draft) ? '' : 'hidden'}>送信済みの控えです。文面や宛先を編集すると、新しい未送信の下書きができます。</small>
-                <small>手動で変更します。コピーしても送信状況は変わりません。</small>
+                <small>コピーしても送信状況は変わりません。「未送信」に戻すと、このページの返信期限も解除されます。</small>
                 <div class="outlook-reply-links" role="group" aria-label="返信期限で絞り込む"></div>
             </div>`;
         },
@@ -2643,9 +2762,14 @@
             const record = this.setCurrentOutlookAssistDraft({
                 ...draft, mailStatus:status, replyDue:date.value, updatedAt:new Date().toISOString(),
                 sentDateText:['sent','waiting'].includes(status) ? this.getOutlookAssistVariableMap(draft)[TXT.varDate] : draft.sentDateText
-            });
+            }, {progressOnly:true});
             this.refreshOutlookMailProgress(record);
             this.renderOutlookOrderWarning(record);
+            if (status === 'unsent' && draft.mailStatus !== status) {
+                this.renderOutlookAssistPreview();
+                this.renderOutlookAssistCopyChecklist();
+            }
+            this.refreshOutlookPageSummaries();
             try {
                 await store.save();
             } catch {
@@ -2681,7 +2805,7 @@
                     else if (/宛先|担当者|メールアドレス/.test(warning)) add('宛先を照合','to');
                     else add('部品・発注情報','order-warning');
                 }
-                if (page.partMail && waitingDuplicates(page, waiting || waitingInquiries(this.getOutlookAssistState()))) add('問い合わせ重複','order-warning');
+                if (page.partMail && waitingDuplicates(page, waiting || waitingInquiries(this))) add('問い合わせ重複','order-warning');
             } catch {
                 add('内容を照合','body');
             }
@@ -2779,7 +2903,7 @@
             const dialog = document.getElementById('outlook-draft-browser');
             if (!dialog) return;
             const pages = this.getOutlookAssistDraftPages();
-            const waiting = waitingInquiries(this.getOutlookAssistState());
+            const waiting = waitingInquiries(this);
             dialog.querySelectorAll('.outlook-draft-page-copy-summary').forEach((el, index) => {
                 if (!pages[index]) return;
                 const summary = this.getOutlookAssistDraftPageCopySummary(pages[index], index);
@@ -2870,7 +2994,7 @@
 
         getOutlookAssistDraftPageListHtml(pages, currentIndex) {
             if (!this._outlookAssistShowDraftPageList) return '';
-            const waiting = waitingInquiries(this.getOutlookAssistState());
+            const waiting = waitingInquiries(this);
             return `<dialog id="outlook-draft-browser" class="outlook-draft-page-list" aria-labelledby="outlook-draft-heading">
                 <header>
                     <h3 id="outlook-draft-heading">${this.escapeHtml(this.getOutlookAssistState().selectedWorker)} の下書き</h3>
@@ -3076,7 +3200,7 @@
                 mergeWrap: current.mergeWrap, insertLabel: current.insertLabel, ...extraInsertFields(current, false)
             } : current;
             const copied = normalizeOutlookAssistDraftRecord({
-                ...source, mailStatus: 'unsent', replyDue: '', reminderFor:undefined, quoteAnswers:undefined,
+                ...source, mailStatus: 'unsent', replyDue: '', reminderFor:undefined, quoteAnswers:undefined, quoteCancellations:undefined, quoteSourceId:undefined,
                 pageId: newOutlookPageId(),
                 pageTitle: this.getUniqueOutlookAssistDraftPageTitle(baseTitle, pages),
                 updatedAt: new Date().toISOString()
@@ -4365,6 +4489,7 @@
                 partMail: previous.partMail,
                 mailStatus: previous.mailStatus, replyDue: previous.replyDue, sentDateText:previous.sentDateText,
                 reminderFor:previous.reminderFor, quoteAnswers:previous.quoteAnswers,
+                quoteCancellations:previous.quoteCancellations, quoteSourceId:previous.quoteSourceId,
                 wrapAt: options.wrapAt ?? previous.wrapAt,
                 autoWrap: !!document.getElementById('outlook-assist-auto-wrap')?.checked,
                 mergeWrap: !!document.getElementById('outlook-assist-merge-wrap')?.checked,
@@ -4445,7 +4570,7 @@
             try {
                 warnings = this.outlookPartMailWarnings(draft);
                 if (draft.partMail) {
-                    const n = waitingDuplicates(draft, waitingInquiries(this.getOutlookAssistState()));
+                    const n = waitingDuplicates(draft, waitingInquiries(this));
                     if (n) warnings.unshift(duplicateNotice(n));
                 }
             } catch {
@@ -5492,7 +5617,7 @@
             if (!isTemplate) return { ...current, ...addresses };
             const wrapAt = record.wrapAt || current.wrapAt || DEFAULT_WRAP_AT;
             return {
-                ...current, ...addresses, partMail: null, mailStatus:'unsent', replyDue:'', reminderFor:undefined, quoteAnswers:undefined,
+                ...current, ...addresses, partMail: null, mailStatus:'unsent', replyDue:'', reminderFor:undefined, quoteAnswers:undefined, quoteCancellations:undefined, quoteSourceId:undefined,
                 ...Object.fromEntries(INSERTS.flatMap(slot => [[slot.value, ''], [slot.label, insertName(record, slot)]])),
                 subject: record.subject || '',
                 manualLayout: !!record.manualLayout,
@@ -5724,7 +5849,7 @@
             const messages = Array.isArray(message) ? message : [message];
             if (!messages.length) throw Error('下書きに追加する部品を選んでください。');
             const duplicates = () => {
-                const index = waitingInquiries(this.getOutlookAssistState());
+                const index = waitingInquiries(this);
                 return messages.reduce((sum, page) => sum + waitingDuplicates(page, index), 0);
             };
             const count = duplicates();
@@ -5773,7 +5898,13 @@
                 payload.draftPageIndex = index;
                 if (options.copyStatus) payload.copyStatuses = pages.map(flags);
             } else {
-                if (options.draft) payload.draft = normalizeOutlookAssistDraftRecord(pages[index]);
+                if (options.draft) {
+                    payload.draft = normalizeOutlookAssistDraftRecord(pages[index]);
+                    if (payload.draft.partMail?.quote && payload.draft.reminderFor) {
+                        const original = pages.find(p => p.pageId === payload.draft.reminderFor);
+                        if (original?.quoteSourceId) payload.draft.reminderFor = original.quoteSourceId;
+                    }
+                }
                 if (options.copyStatus) {
                     payload.copyStatus = flags(pages[index]);
                     if (!options.draft) {
@@ -5871,7 +6002,7 @@
             return payload;
         },
 
-        confirmOutlookAssistPersonalImport(payload, targetWorker, currentPages, currentIndex, shared = []) {
+        confirmOutlookAssistPersonalImport(payload, targetWorker, currentPages, currentIndex, shared = [], review = {append:[],replace:[]}) {
             const incoming = payload.draftPages || (payload.draft ? [payload.draft] : []);
             const extras = [];
             if (payload.copyStatus || payload.copyStatuses) extras.push(TXT.exportCopyStatus);
@@ -5905,11 +6036,41 @@
                 </form>`;
             document.body.appendChild(dialog);
             this.renderOutlookSharedChoices(dialog, shared);
+            const skip = review.append.filter(Boolean).length;
+            const blockReplace = review.replace.some(Boolean);
+            if (skip || blockReplace) {
+                const warning = document.createElement('section');
+                warning.className = 'outlook-quote-check';
+                warning.setAttribute('role','alert');
+                const line = text => {
+                    const p = document.createElement('p');
+                    p.textContent = text;
+                    warning.appendChild(p);
+                };
+                line('見積依頼・見積回答の確認');
+                incoming.forEach((page,i) => {
+                    const add = review.append[i], overwrite = review.replace[i];
+                    if (!add && !overwrite) return;
+                    const reason = add === overwrite ? add : [add && '追加時　' + add,overwrite && '上書き時　' + overwrite].filter(Boolean).join('　');
+                    line((i + 1) + 'ページ目　' + reason);
+                });
+                const append = dialog.querySelector('[value=append]');
+                if (skip) {
+                    line('追加時は該当する' + skip + 'ページを回答ごと除外します。元のファイルは変わりません。');
+                    append.disabled = skip === incoming.length;
+                    append.textContent = append.disabled ? '追加できません' : '残りの' + (incoming.length - skip) + 'ページを追加';
+                }
+                if (blockReplace) {
+                    dialog.querySelector('[value=replace]').disabled = true;
+                    line('見積の関連付けを保護するため上書きできません。');
+                }
+                dialog.querySelector('ol').after(warning);
+            }
             dialog.querySelector('[value=cancel]').onclick = () => dialog.close('cancel');
             dialog.querySelector('form').onsubmit = event => {
                 event.preventDefault();
                 const action = event.submitter?.value;
-                if (!action) return;
+                if (!action || (action === 'append' && skip === incoming.length) || (action === 'replace' && blockReplace)) return;
                 const issue = this.validateOutlookSharedNames(shared);
                 if (issue) {
                     dialog.querySelector('.outlook-import-error').textContent = '別名には、まだ使用していない名前を入力してください。';
@@ -5999,9 +6160,13 @@
             const main = document.getElementById('outlook-assist-main');
             this._outlookAssistImporting = true;
             try {
-                const { action, backup } = await this.confirmOutlookAssistPersonalImport(payload, target, current, index, shared);
+                const before = JSON.stringify(current);
+                const review = reviewQuoteImport(this,payload,target,current,index);
+                const { action, backup } = await this.confirmOutlookAssistPersonalImport(payload, target, current, index, shared, review);
                 if (incoming.length ? !['replace', 'append'].includes(action) : action !== 'merge') return false;
                 const replacing = action === 'replace';
+                const accepted = incoming.flatMap((_,i) => replacing || !review.append[i] ? [i] : []);
+                if ((replacing && review.replace.some(Boolean)) || (incoming.length && !accepted.length)) return false;
                 const overwrite = shared.filter(x => x.action === 'overwrite');
                 const changed = shared.filter(x => x.action !== 'skip');
                 if (!incoming.length && !payload.copyStatus && !changed.length) {
@@ -6018,7 +6183,8 @@
                         !this.getOutlookAssistSelectableWorkers().includes(target) ||
                         state.draftPageIndexByWorker[target] !== index ||
                         (sharedBefore && sharedBefore !== this.outlookSharedSnapshot(state)) ||
-                        JSON.stringify(current) !== JSON.stringify(this.getOutlookAssistDraftPages(target))) {
+                        before !== JSON.stringify(this.getOutlookAssistDraftPages(target)) ||
+                        JSON.stringify(review) !== JSON.stringify(reviewQuoteImport(this,payload,target,current,index))) {
                         throw new Error('取り込み先が変わりました。');
                     }
                 };
@@ -6033,17 +6199,25 @@
                     checkDestination();
                     if (incoming.length) {
                         const pages = current.slice();
-                        const newIds = incoming.map(() => newOutlookPageId());
-                        const idMap = new Map(incoming.flatMap((page,i) => page.pageId ? [[page.pageId, newIds[i]]] : []));
-                        const added = incoming.map((page, i) => {
-                            const draft = normalizeOutlookAssistDraftRecord({ ...page, pageId:newIds[i], reminderFor:idMap.get(page.reminderFor) });
+                        const newIds = new Map(accepted.map(i => [i,newOutlookPageId()]));
+                        const idMap = new Map(accepted.flatMap(i => incoming[i].pageId ? [[incoming[i].pageId,newIds.get(i)]] : []));
+                        const added = accepted.map(i => {
+                            const page = incoming[i], parent = review.parents[i];
+                            const reminderFor = replacing && idMap.has(page.reminderFor) ? idMap.get(page.reminderFor) :
+                                parent?.pageId || newIds.get(parent?.position) || idMap.get(page.reminderFor);
+                            const draft = normalizeOutlookAssistDraftRecord({...page,pageId:newIds.get(i),reminderFor,
+                                quoteSourceId:page.quoteSourceId || page.pageId});
                             state.copyStatus[pageStatusKey(target, draft)] = normalizeCopyStatus(payload.copyStatuses?.[i] ?? payload.copyStatus);
                             return draft;
                         });
                         for (const page of replaced) delete state.copyStatus[pageStatusKey(target, page)];
                         const start = !replacing ? pages.length : payload.draftPages ? 0 : index;
                         const result = [...pages.slice(0, start), ...added, ...pages.slice(start + replaced.length)];
-                        const activeIndex = start + (payload.draftPages ? payload.draftPageIndex : 0);
+                        if (replacing && !payload.draftPages && current[index].partMail?.quote) {
+                            for (const [i,page] of result.entries()) if (page.reminderFor === current[index].pageId)
+                                result[i] = {...page,reminderFor:added[0].pageId};
+                        }
+                        const activeIndex = start + Math.max(0,accepted.indexOf(payload.draftPageIndex));
                         state.draftPagesByWorker[target] = result;
                         state.draftPageIndexByWorker[target] = activeIndex;
                         state.draftsByWorker[target] = result[activeIndex];
@@ -6057,7 +6231,8 @@
                 this._outlookAssistShowDraftPageList = false;
                 if (payload.draftPages && replacing) this.outlookRemovedPages().length = 0;
                 this.renderOutlookAssist();
-                const summary = [incoming.length && `下書き ${incoming.length}件`,
+                const summary = [accepted.length && `下書き ${accepted.length}件`,
+                    incoming.length > accepted.length && `除外 ${incoming.length - accepted.length}ページ`,
                     sharedCount && `共有 ${sharedCount}件`,
                     shared.length > sharedCount && `スキップ ${shared.length - sharedCount}件`].filter(Boolean);
                 this.showToast(target + '　' + TXT.personalImported + (summary.length ? '（' + summary.join('、') + '）' : ''), 'success');

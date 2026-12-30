@@ -5196,3 +5196,48 @@ dialog.outlook-address-review button { white-space:normal; font-size:.9rem; }
   #outlook-quote-answers .po-quote-bulk-buttons button { flex:1 0 auto; }
   #outlook-quote-answers .po-quote-bulk-buttons .primary-btn, #outlook-quote-answers footer button { width:100%; }
 }
+
+/* Quote replies, past purchases and import review */
+#outlook-quote-status .po-quote-reply {
+  display:block; width:fit-content; max-width:100%; box-sizing:border-box;
+  margin:.4rem 0 .65rem; padding:.25rem .55rem; border:1px solid #8eaacf;
+  border-radius:.42rem; color:#16467d; background:#e9f2ff;
+  font-weight:750; font-size:.9rem; overflow-wrap:anywhere;
+}
+#outlook-quote-status .po-quote-reply[data-due=late] { color:#a01827; background:#ffe7e8; border-color:#cd6d7d; }
+#outlook-quote-status .po-quote-reply[data-due=today] { color:#794004; background:#fff0c7; border-color:#c39436; }
+#outlook-quote-status .po-quote-reply[data-due=unset] { color:#4b617a; background:#edf2f7; border-color:#a3b5c8; }
+#outlook-quote-status .po-quote-tools input[type=search] { flex-basis:15rem; }
+.po-quote-recorded .po-quote-net {
+  flex-basis:100%; color:#075449; border-top:1px solid #9cc7bc; padding-top:.38rem; margin-top:.2rem;
+}
+:is(#outlook-quote-answers,#outlook-quote-status) .po-quote-cancelled {
+  padding:.55rem .66rem; border-left:4px solid #82734a; background:#faf3df;
+  border-radius:.32rem; margin:.5rem 0; font-size:.9rem; color:#65501d; overflow-wrap:anywhere;
+}
+.po-quote-net small, .po-quote-cancelled small { display:block; font-size:.86rem; margin-top:.18rem; }
+#outlook-quote-answers fieldset button.po-quote-reset {
+  background:#fff; color:#9e2634; border:1px solid #c47883; min-height:2.45rem; margin-inline-start:.45rem;
+}
+#outlook-quote-answers fieldset button.po-quote-reset[aria-pressed=true] { color:#174c80; border-color:#7d9abc; }
+#outlook-quote-answers .po-quote-clear-note { margin:.5rem 0 0; color:#872035; font-weight:700; font-size:.9rem; }
+#outlook-quote-answers fieldset[data-reset=true] { border-color:#c57886; background:#fff2f3; }
+#outlook-quote-answers fieldset[data-reset=true] input { background:#f4f3f3; }
+.outlook-import-preview .outlook-quote-check {
+  display:block; margin:.45rem 0; border:1px solid #d4aa63; border-left:4px solid #a76b08;
+  padding:.55rem .72rem; border-radius:.38rem; background:#fff5dd; color:#714108;
+  font-weight:650; font-size:.91rem; overflow-wrap:anywhere;
+}
+.outlook-import-preview .outlook-quote-check[role=alert] { background:#fff1f2; color:#922438; border-color:#cb6378; }
+.outlook-import-preview .outlook-quote-check p { margin:.18rem 0; }
+.outlook-import-preview .outlook-quote-check p + p { margin-top:.35rem; }
+.outlook-import-preview .outlook-import-actions button:disabled { opacity:.62; cursor:not-allowed; }
+@media(max-width:540px) {
+  #outlook-quote-answers fieldset button.po-quote-reset { margin-inline-start:0; }
+  #outlook-quote-status .po-quote-tools label { min-height:2rem; }
+}
+
+#outlook-quote-answers fieldset output[hidden],
+#outlook-quote-answers fieldset button[hidden],
+#outlook-quote-answers .po-quote-targets label[hidden],
+#outlook-quote-answers .po-quote-clear-note[hidden] { display:none; }

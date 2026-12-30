@@ -2115,7 +2115,8 @@
 
     function recordedQuoteComparison(parent, answer, order) {
         const quoted = MaintenanceStore.orderPricing(answer.unitPrice,answer.quantity)?.orderAmount;
-        const actual = MaintenanceStore.orderExpense(order)?.orderAmount;
+        const pricing = MaintenanceStore.orderExpense(order);
+        const actual = pricing?.orderAmount;
         const diff = actual != null && quoted != null ? actual - quoted : null;
         const box = element(parent,'div',null,'po-quote-recorded');
         element(box,'span','見積額 ' + yen(quoted));
@@ -2125,6 +2126,35 @@
         if (diff) delta.className = diff > 0 ? 'po-more' : 'po-less';
         element(box,'small',[systemNumberLabel(order), '発注数 ' + amount(order.quantity,order.unit),
             order.cancelledOn && '残数取消済み（発注時の金額）'].filter(Boolean).join('　'));
+        if (order.cancelledOn) {
+            const net = element(box,'div',null,'po-quote-net');
+            element(net,'b','取消後の購入額 ' + (pricing ? yen(pricing.net) : '未確定'));
+            element(net,'small','入荷済み ' + amount(order.received,order.unit) + ' ／ 取消 ' +
+                amount(order.quantity - order.received,order.unit) + '　' + displayDate(order.cancelledOn));
+        }
+    }
+    // A full cancellation releases the order lock. Keep the history separate even after reordering.
+    function cancelledQuoteOrders() {
+        const byAnswer = new Map();
+        for (const order of store.activeData.partOrders || []) {
+            if (!order.quoteReplyId || !order.cancelledOn || order.received !== 0) continue;
+            if (!byAnswer.has(order.quoteReplyId)) byAnswer.set(order.quoteReplyId,[]);
+            byAnswer.get(order.quoteReplyId).push(order);
+        }
+        return (page,stockCardId,answer) => {
+            const ids = new Set((page.quoteCancellations || []).filter(c => c.stockCardId === stockCardId).map(c => c.id));
+            if (answer) ids.add(answer.id);
+            return [...ids].flatMap(id => byAnswer.get(id) || []);
+        };
+    }
+    function cancelledQuoteHistory(parent, orders) {
+        if (!orders?.length) return;
+        const history = element(parent,'div',null,'po-quote-cancelled');
+        element(history,'b','全数取消の履歴（' + orders.length + '件）');
+        for (const order of orders.slice().reverse()) {
+            element(history,'small',[displayDate(order.cancelledOn) + ' 取消',orderReference(order),
+                amount(order.quantity,order.unit),'取消後の購入額 0円'].join('　'));
+        }
     }
     function validQuotedParts(parts) {
         return parts.length && parts.every(p => p?.stockCardId && p.name && typeof p.stockCardId === 'string') &&
@@ -2143,11 +2173,17 @@
         return JSON.stringify([page.reminderFor || page.pageId,ref.departmentId,ref.company,keys.sort()]);
     }
 
+    P.outlookQuoteReminderMatches = function (child, original) {
+        const key = quoteThreadKey(original);
+        return !!key && !original.reminderFor && quoteThreadKey({...child,reminderFor:original.pageId}) === key;
+    };
+
     P.outlookSavedQuotePage = function (page, pages) {
         if (!page.partMail?.quote || page.quoteAnswers?.length) return page;
         const group = quoteThread(page,pages);
         // Keep new replies on the original so even an unsent reminder can be regenerated safely.
-        return group.find(p => p.quoteAnswers?.length) || group.find(p => !p.reminderFor) || page;
+        return group.find(p => p.quoteAnswers?.length) || group.find(p => p.quoteCancellations?.length) ||
+            group.find(p => !p.reminderFor) || page;
     };
 
     function quoteThread(page, pages) {
@@ -2156,15 +2192,30 @@
             quoteThreadKey(p) === key) : [];
     }
 
+    // Index once per employee, including answers kept on the parent of a waiting reminder.
+    function answeredQuoteCards(pages) {
+        const byThread = new Map();
+        let orders;
+        for (const page of pages) {
+            if (!Array.isArray(page?.quoteAnswers) || !page.quoteAnswers.length) continue;
+            const key = quoteThreadKey(page);
+            if (!key) continue;
+            orders ||= quoteOrders();
+            if (!byThread.has(key)) byThread.set(key,new Set());
+            for (const answer of page.quoteAnswers) {
+                if (answer && hasQuoteResponse(answer,orders.get(answer.id))) byThread.get(key).add(answer.stockCardId);
+            }
+        }
+        return page => byThread.size ? byThread.get(quoteThreadKey(page)) : undefined;
+    }
+    P.outlookAnsweredQuoteCards = answeredQuoteCards;
+
     function pendingQuote(page, pages) {
         const group = quoteThread(page,pages);
         const original = group.find(p => !p.reminderFor) || group.find(p => p.quoteAnswers?.length) || page;
-        const parts = quotedParts(original.partMail), completed = new Set();
-        const orders = quoteOrders();
-        for (const item of group) for (const a of item.quoteAnswers || []) {
-            if (hasQuoteResponse(a,orders.get(a.id))) completed.add(a.stockCardId);
-        }
-        const pending = parts.filter(p => !completed.has(p.stockCardId));
+        const parts = quotedParts(original.partMail);
+        const completed = answeredQuoteCards(group)(page);
+        const pending = parts.filter(p => !completed?.has(p.stockCardId));
         return {original,parts,pending};
     }
 
@@ -2212,21 +2263,25 @@
         }
         return [...groups.values()].flatMap(group => {
             const answered = group.filter(p => p.quoteAnswers?.length);
-            return answered.length ? answered : [group.find(p => !p.reminderFor) || group[0]];
+            const waiting = group.find(p => p.mailStatus === 'waiting');
+            const owners = answered.length ? answered : [group.find(p => p.quoteCancellations?.length) ||
+                group.find(p => !p.reminderFor) || group[0]];
+            return owners.map(page => ({page,waiting}));
         });
     }
 
     function quoteStatusRows(app, worker, departmentId) {
         const orders = quoteOrders();
+        const cancelled = cancelledQuoteOrders();
         const requests = quoteRequests(app,worker,departmentId);
-        return requests.map(page => {
+        return requests.map(({page,waiting}) => {
             const ref = page.partMail;
             const replies = new Map((page.quoteAnswers || []).map(a => [a.stockCardId,a]));
             const requested = quotedQuantities(app,page,quotedParts(ref));
             const items = quotedParts(ref).map(part => {
                 const answer = replies.get(part.stockCardId);
                 const order = answer && orders.get(answer.id);
-                return {part,answer,order,quantity:answer?.quantity ?? requested(part)};
+                return {part,answer,order,cancelled:cancelled(page,part.stockCardId,answer),quantity:answer?.quantity ?? requested(part)};
             });
             const count = items.length, answered = items.filter(i => hasQuoteResponse(i.answer,i.order)).length;
             const placed = items.filter(i => i.order).length;
@@ -2234,9 +2289,9 @@
                 placed === count ? 'ordered' : answered < count ? 'partial' : placed ? 'ordering' : 'answered';
             const expires = items.flatMap(i => !i.order && i.answer?.validUntil ? [i.answer.validUntil] : []).sort()[0];
             const search = [page.subject,ref.company,page.pageTitle, ...items.flatMap(i => [
-                partLabel(i.part),i.answer?.quotationNumber,i.order?.systemOrderNumber
+                partLabel(i.part),i.answer?.quotationNumber,i.order && orderReference(i.order),...i.cancelled.map(orderReference)
             ])].join(' ').normalize('NFKC').toLowerCase();
-            return {page,items,state,expires,answered,placed,count,search};
+            return {page,items,state,expires,answered,placed,count,search,waiting};
         }).sort((a,b) => (a.expires || '9999').localeCompare(b.expires || '9999') ||
             Number(a.state === 'ordered') - Number(b.state === 'ordered'));
     }
@@ -2281,7 +2336,12 @@
         const only = element(tools,'label');
         const due = element(only,'input');
         due.type = 'checkbox';
-        only.append('未発注で期限まで7日以内・期限切れ');
+        only.append('未発注で見積期限まで7日以内・期限切れ');
+        const lateLabel = element(tools,'label');
+        const late = element(lateLabel,'input');
+        Object.assign(late,{type:'checkbox',name:'lateReply'});
+        lateLabel.append('返信期限超過');
+        const overdue = row => !!row.waiting?.replyDue && row.waiting.replyDue < MaintenanceStore.toLocalDateString();
         const notice = element(dialog,'output',null,'po-quote-result');
         const list = element(dialog,'div',null,'po-quote-list');
         const stale = () => { close(); this.showToast('下書きが変わりました。見積状況を開き直してください。','warning'); };
@@ -2291,14 +2351,15 @@
             const active = pages[index];
             if (!active || active.mailRevision !== page.mailRevision ||
                 JSON.stringify(active.partMail) !== JSON.stringify(page.partMail) ||
-                JSON.stringify(active.quoteAnswers) !== JSON.stringify(page.quoteAnswers)) return stale();
+                JSON.stringify(active.quoteAnswers) !== JSON.stringify(page.quoteAnswers) ||
+                JSON.stringify(active.quoteCancellations) !== JSON.stringify(page.quoteCancellations)) return stale();
             quoteReturn.set(session,{worker,departmentId,pageId:page.pageId,filter,query:search.value,
-                due:due.checked,top:dialog.scrollTop,reply,offset:trigger.getBoundingClientRect().top - dialog.getBoundingClientRect().top});
+                due:due.checked,late:late.checked,top:dialog.scrollTop,reply,offset:trigger.getBoundingClientRect().top - dialog.getBoundingClientRect().top});
             close();
             this.jumpOutlookAssistDraftPage(index);
             if (reply && this.getCurrentOutlookAssistDraft().pageId === page.pageId) this.openOutlookQuoteAnswers();
         };
-        const card = ({page,items,state,answered,placed,count}) => {
+        const card = ({page,items,state,answered,placed,count,waiting}) => {
             const article = element(list,'article');
             article.dataset.state = state;
             article.dataset.page = page.pageId;
@@ -2307,7 +2368,15 @@
             element(top,'strong',page.partMail.company || '仕入先未設定');
             element(top,'small','回答 ' + answered + ' / ' + count + '　発注 ' + placed + ' / ' + count);
             element(article,'div',page.pageTitle || page.subject,'po-quote-page-name');
-            for (const {part,answer,order,quantity} of items) {
+            if (waiting) {
+                const day = waiting.replyDue;
+                const tag = element(article,'div',null,'po-quote-reply');
+                const today = MaintenanceStore.toLocalDateString();
+                tag.dataset.due = !day ? 'unset' : day < today ? 'late' : day === today ? 'today' : 'future';
+                tag.append('返信期限 ' + (day || '未設定') +
+                    (overdue({waiting}) ? '（期限超過）' : day === today ? '（本日）' : ''));
+            }
+            for (const {part,answer,order,quantity,cancelled} of items) {
                 const line = element(article,'div',null,'po-quote-line');
                 const main = element(line,'div');
                 element(main,'b',partLabel(part));
@@ -2317,6 +2386,7 @@
                     .filter(Boolean).join('　'));
                 const side = element(line,'div',null,'po-quote-line-status');
                 if (order) recordedQuoteComparison(main,answer,order);
+                cancelledQuoteHistory(main,cancelled);
                 if (count > 1 || order) element(side,'b',order ? '発注済み ' + orderNumber(order) :
                     hasQuoteResponse(answer) ? labels.answered : answer ? labels.draft : state === 'unsent' ? labels.unsent : labels.none);
                 if (answer?.validUntil) quoteExpiry(element(side,'span'),answer.validUntil);
@@ -2328,12 +2398,13 @@
         let filter = resume?.filter || 'all';
         search.value = resume?.query || '';
         due.checked = !!resume?.due;
+        late.checked = !!resume?.late;
         const render = () => {
             if (!current()) return stale();
             const terms = search.value.normalize('NFKC').trim().toLowerCase().split(/\s+/).filter(Boolean);
             const limit = Date.parse(MaintenanceStore.toLocalDateString()) + 7 * 86400000;
             const visible = rows.filter(r => terms.every(t => r.search.includes(t)) &&
-                (!due.checked || (r.expires && Date.parse(r.expires) <= limit)));
+                (!due.checked || (r.expires && Date.parse(r.expires) <= limit)) && (!late.checked || overdue(r)));
             for (const chip of filters.children) {
                 const key = chip.dataset.state;
                 const count = key === 'all' ? visible.length : visible.filter(r => r.state === key).length;
@@ -2347,7 +2418,7 @@
                 (rows.length ? '未発注の見積有効期限が近い順' : '部品管理や「まとめて見積依頼」で作成した見積がここに表示されます。');
             if (!selected.length && rows.length) {
                 element(list,'p','条件に一致する見積はありません。');
-                button(list,'条件をクリア',() => { filter = 'all'; search.value = ''; due.checked = false; render(); search.focus(); });
+                button(list,'条件をクリア',() => { filter = 'all'; search.value = ''; due.checked = late.checked = false; render(); search.focus(); });
             }
             for (const row of selected) card(row);
         };
@@ -2356,7 +2427,7 @@
             const chip = button(filters,'',() => { filter = key; render(); });
             chip.dataset.state = key;
         }
-        search.oninput = due.onchange = render;
+        search.oninput = due.onchange = late.onchange = render;
         watchQuoteDate(dialog,render);
         render();
         dialog.showModal();
@@ -2400,8 +2471,8 @@
             message.textContent = msg;
         };
         const choose = button(actions,'',() => {
-            const select = !choices.every(c => c.check.checked);
-            for (const c of choices) c.check.checked = select;
+            const select = choices.some(c => !c.check.disabled && !c.check.checked);
+            for (const c of choices) if (!c.check.disabled) c.check.checked = select;
             refresh();
         });
         const clear = () => { number.value = ''; until.value = ''; };
@@ -2413,7 +2484,7 @@
             let value;
             try { value = MaintenanceStore.quotationNumber(number.value); }
             catch (error) { feedback(error.message,true); number.focus(); return; }
-            const selected = choices.filter(c => c.check.checked);
+            const selected = choices.filter(c => c.check.checked && !c.check.disabled);
             let changed = 0, skipped = 0;
             for (const {row} of selected) {
                 let dirty = false;
@@ -2433,12 +2504,19 @@
                 (changed ? ' 「回答を保存」で確定します。' : ' 対象の空欄がありません。'),!changed);
         },'primary-btn');
         function refresh() {
-            const count = choices.filter(c => c.check.checked).length;
-            choose.textContent = count === choices.length ? '選択解除' : 'すべて選択';
+            for (const {check,row} of choices) {
+                check.disabled = row.box.dataset.reset === 'true';
+                check.closest('label').hidden = check.disabled;
+            }
+            const active = choices.filter(c => !c.check.disabled);
+            const count = active.filter(c => c.check.checked).length;
+            choose.disabled = !active.length;
+            choose.textContent = count === active.length ? '選択解除' : 'すべて選択';
             apply.textContent = count + '品目の空欄に反映';
             apply.disabled = !count;
             feedback('');
         }
+        form.addEventListener('quote-reset',refresh);
         panel.addEventListener('input',refresh);
         panel.addEventListener('keydown',event => {
             if (event.key === 'Enter' && event.target.tagName === 'INPUT' && !event.isComposing && event.keyCode !== 229) {
@@ -2479,7 +2557,7 @@
             return this.openOutlookQuoteAnswers();
         }
         const back = this.outlookQuoteReturn(page);
-        const snapshot = d => JSON.stringify([d.pageId,d.mailRevision,d.partMail,d.quoteAnswers,d.mailStatus,d.replyDue]);
+        const snapshot = d => JSON.stringify([d.pageId,d.mailRevision,d.partMail,d.quoteAnswers,d.quoteCancellations,d.mailStatus,d.replyDue]);
         const initial = snapshot(page);
         const current = () => this.currentView === 'outlookAssist' && departmentId === store.data.currentDepartmentId &&
             !this._outlookAssistTemplateSession && this.getOutlookAssistState().selectedWorker === worker;
@@ -2498,6 +2576,7 @@
             return field;
         };
         const linkedOrder = id => (store.activeData.partOrders || []).find(o => o.quoteReplyId === id && orderFromQuote(o));
+        const cancelled = cancelledQuoteOrders();
         const requestedQuantity = quotedQuantities(this,page,parts);
         const rows = parts.map((saved,index) => {
             const box = element(form,'fieldset');
@@ -2506,6 +2585,7 @@
             const old = page.quoteAnswers?.find(r => r.stockCardId === saved.stockCardId);
             const id = old?.id || 'qr-' + (globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + '-' + store.generateId());
             const linked = linkedOrder(id);
+            cancelledQuoteHistory(box,cancelled(page,saved.stockCardId,old));
             const requested = requestedQuantity(saved);
             if (requested == null) {
                 element(box,'p','本文から数量を特定できません。部品名・型番・単位と数量を確認してください。作成時 ' +
@@ -2531,12 +2611,13 @@
             const expiry = element(box,'span');
             expiry.setAttribute('role','status');
             const subtotal = element(box,'output');
+            const resetPending = () => box.dataset.reset === 'true';
             function show() {
                 quoteExpiry(expiry,until.value);
                 try {
                     const cost = MaintenanceStore.orderPricing(price.value,qty.valueAsNumber);
                     subtotal.textContent = cost ? '見積額 ' + yen(cost.orderAmount) : '単価未入力';
-                    badge.textContent = linked ? '発注済み' : cost || due.value ? '回答済み' :
+                    badge.textContent = linked ? '発注済み' : resetPending() ? '取消予定' : cost || due.value ? '回答済み' :
                         number.value.trim() || until.value || startingQty !== qty.value ? '入力途中' : '未回答';
                 } catch (err) { subtotal.textContent = err.message; badge.textContent = '要確認'; }
                 badge.dataset.done = String(!!linked || badge.textContent === '回答済み');
@@ -2553,12 +2634,34 @@
                 open.hidden = true;
                 element(box,'strong','発注登録済み　' + orderReference(linked),'po-state');
                 recordedQuoteComparison(box,old,linked);
+            } else if (old) {
+                const fields = [qty,price,due,number,until];
+                let beforeReset;
+                const reset = button(box,'未回答に戻す',() => {
+                    const undo = resetPending();
+                    if (!undo) beforeReset = fields.map(field => field.value);
+                    box.dataset.reset = String(!undo);
+                    const values = undo ? beforeReset : [requested ?? saved.quantity,'','','',''];
+                    fields.forEach((field,i) => { field.value = values[i]; field.disabled = !undo; });
+                    open.hidden = open.disabled = !undo;
+                    subtotal.hidden = !undo;
+                    reset.textContent = undo ? '未回答に戻す' : '取消をやめる';
+                    reset.setAttribute('aria-pressed',String(!undo));
+                    note.hidden = undo;
+                    error.textContent = status.textContent = '';
+                    show();
+                    form.dispatchEvent(new Event('quote-reset'));
+                },'secondary-btn po-quote-reset');
+                reset.setAttribute('aria-pressed','false');
+                const note = element(box,'p','保存時にこの部品の回答を取り消します。発注や在庫は変わりません。','po-quote-clear-note');
+                note.setAttribute('role','status');
+                note.hidden = true;
             }
             return {saved,old,box,error,id,show,number,until,read(target) {
                 if (linked) return old;
-                if (!target && !old && !number.value.trim() && !price.value.trim() && !due.value && !until.value &&
-                    qty.value === startingQty) return null;
                 if (linkedOrder(id)) throw Error('すでに発注に使用されています。発注リストを確認してください。');
+                if (!target && (resetPending() || (qty.value === startingQty &&
+                    !number.value.trim() && !price.value.trim() && !due.value && !until.value))) return null;
                 const part = quoteCard(app,ref,saved);
                 const answer = MaintenanceStore.checkedQuoteAnswer({id,stockCardId:part.stockCardId,quantity:qty.valueAsNumber,
                     unitPrice:price.value,dueDate:due.value,quotationNumber:number.value,validUntil:until.value});
@@ -2599,28 +2702,34 @@
             if (busy || !dialog.open || (commonReady && !commonReady()) || !form.reportValidity()) return;
             status.textContent = '';
             for (const row of rows) row.error.textContent = '';
-            const target = rows[event.submitter?.value], answers = [];
+            const target = rows[event.submitter?.value], answers = [], removed = [];
             const changed = '見積依頼が変わりました。もう一度開いてください。';
             const check = () => {
                 if (!current() || snapshot(this.getCurrentOutlookAssistDraft()) !== initial) throw Error(changed);
             };
             const read = () => {
                 check();
-                answers.length = 0;
+                answers.length = removed.length = 0;
                 for (const row of rows) {
                     try {
                         const answer = row.read(row === target);
                         if (answer) answers.push(answer);
+                        else if (row.old) removed.push(row);
                     } catch (error) {
                         row.error.textContent = error.message;
                         row.box.scrollIntoView({block:'center'});
                         throw error;
                     }
                 }
-                if (!answers.length) throw Error('単価・回答納期・見積番号・見積有効期限のいずれかを入力してください。');
+                if (!answers.length && !removed.length) throw Error('単価・回答納期・見積番号・見積有効期限のいずれかを入力してください。');
             };
             try {
                 read();
+                const removalKey = () => JSON.stringify(removed.map(row => row.id));
+                const confirmed = removalKey();
+                if (removed.length && !confirm('次の' + removed.length + '品目を未回答に戻しますか？\n' +
+                    removed.map(row => '・' + partLabel(row.saved)).join('\n') +
+                    '\n\n単価・回答納期・見積番号・有効期限を取り消します。発注・在庫・送信状況は変更しません。')) return;
                 const answered = () => rows.every(row => row.box.disabled ||
                     hasQuoteResponse(answers.find(a => a.stockCardId === row.saved.stockCardId)));
                 const waitingPage = () => quoteThread(page,this.getOutlookAssistDraftPages(worker)).find(p => p.mailStatus === 'waiting');
@@ -2632,9 +2741,14 @@
                 clearTimeout(this._outlookAssistSaveTimer);
                 await store.runAtomicSaveBatch(() => {
                     read();
-                    if (finish && (!answered() || snapshot(waitingPage() || {}) !== expectedWaiting)) throw Error(changed);
+                    if (confirmed !== removalKey() || (finish && (!answered() || snapshot(waitingPage() || {}) !== expectedWaiting))) throw Error(changed);
                     const updatedAt = new Date().toISOString();
-                    this.setCurrentOutlookAssistDraft({...this.getCurrentOutlookAssistDraft(),quoteAnswers:answers,updatedAt});
+                    const quoteCancellations = [...(page.quoteCancellations || [])];
+                    for (const {id,saved} of removed) {
+                        if ((store.activeData.partOrders || []).some(o => o.quoteReplyId === id && o.cancelledOn && !o.received))
+                            quoteCancellations.push({stockCardId:saved.stockCardId,id});
+                    }
+                    this.setCurrentOutlookAssistDraft({...this.getCurrentOutlookAssistDraft(),quoteAnswers:answers,quoteCancellations,updatedAt});
                     // A reminder can own the waiting deadline while the original owns the answer.
                     // Commit both changes together. Do not complete unrelated requests for the same parts.
                     if (finish) {
@@ -2648,6 +2762,7 @@
                 const updated = this.getCurrentOutlookAssistDraft();
                 if (updated.pageId !== page.pageId) return;
                 this.renderOutlookAssist();
+                if (!target && removed.length) return this.showToast('回答を保存し、' + removed.length + '品目を未回答に戻しました。','success');
                 if (!target) return this.showToast(finish ? '見積回答を保存し、返信待ちを完了にしました。' :
                     '見積回答を保存しました。発注・在庫は変わりません。','success');
                 const answer = answers.find(a => a.id === target.id);
@@ -4445,6 +4560,14 @@
                 ...(reply ? {quoteAnswer:reply,quotationNumber:quotation.value} : {}),
                 confirmOldModel: confirmOldModel?.checked ? successorKey : '',
                 confirmDuplicate: !!confirmDuplicate?.checked };
+            if (reply && !price.value.trim()) {
+                if (!confirm(partLabel(part) + '　' + amount(request.quantity,unit) +
+                    '\n発注単価が未入力です。金額は未確定になり、集計には含まれません。\n後で単価を登録する前提で、発注を記録しますか？')) {
+                    price.focus();
+                    return;
+                }
+                request.confirmUnpricedQuote = true;
+            }
             if (reply?.validUntil && request.date > reply.validUntil) {
                 const label = [partLabel(part), quotationLabel(reply), '見積有効期限 ' + displayDate(reply.validUntil),
                     '発注日 ' + displayDate(request.date)].filter(Boolean).join('　');
