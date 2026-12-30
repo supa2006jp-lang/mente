@@ -154,7 +154,9 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
      const oriented=orientedProof(part,info.proof);
      try{send(id,oriented,...args);}finally{oriented.delete();}
     };
-    if(colorCells.length)Object.assign(info,splitRegions(body,s,colorCells,take,progress,true));
+    // Single-colour STL uses the unpartitioned proof. Preserve the user's
+    // relief setting; forcing monochrome here would also emboss the eyes.
+    if(!s.proofSingle&&colorCells.length)Object.assign(info,splitRegions(body,s,colorCells,take,progress,true));
     else take(s.id,body);
    }else if(s.articulations?.length||s.joint&&(s.printPack||s.joint.more?.length||colorCells.length))Object.assign(info,splitFigure(body,s,colorCells,send,progress));
    else if(s.joint)Object.assign(info,splitKeyed(body,s,send,progress));

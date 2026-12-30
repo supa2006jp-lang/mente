@@ -146,6 +146,7 @@ export function designDock(d,ui){
     case 'back':ui.frame('back');return;
     case 'base':ui.operation(s=>setMount(s,'shape','round'),true);return;
     case 'piece':prefs.proof=k;refresh(true);return;
+    case 'stl':ui.proof(prefs.proof,prefs.whole,true);return;
     case 'download':ui.proof(prefs.proof,prefs.whole);return;
     case 'whole':ui.operation(s=>{delete s.proofPiece;delete s.fullProofBase;},true);return;
    }

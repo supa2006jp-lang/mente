@@ -110,8 +110,9 @@ function proof(s,p,ready){
    (ready?'<canvas data-proof width="260" height="260" aria-label="切り出す範囲"></canvas>':'')+
    (k==='feet'?check('foot-base','台座を丸ごと残す',p.whole):'')+
    '<small>'+(k==='feet'?(p.whole?'台座全体を含めます。':'足の接合部の周りだけを残し、刻印を省きます。')+'着脱式なら横に並びます。':k==='face'?'顔の前面を切り出し、切り口を下に置きます。':'根元付近を含めて切り出します。')+'</small>'+
-   button('download',proofs[k]+'だけを保存',main+(ready?'':' disabled')))+
-  '<p>保存した .forma.json を「開く」で読み込み、「出力」からSTLや色付き3MFにできます。</p>';
+   '<div class="od-choices">'+button('stl','単色STLを保存',main+(ready?'':' disabled'))+
+   button('download',proofs[k]+'を保存（.forma）',ready?'':' disabled')+'</div>')+
+  '<p>単色STLは色の境目をなくして保存します。色を残す場合は .forma.json を「開く」で読み込み、「色付き3MF」から出力してください。</p>';
 }
 export function designFields(key,{s,info,ready},p){
  switch(key){

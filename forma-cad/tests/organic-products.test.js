@@ -83,6 +83,22 @@ test('face proof keeps both eyes and nose but eliminates belly and ears, and the
   try{assert.equal(eyes.length,2);}finally{for(const e of eyes)e.delete();}
  });
 });
+test('STL proof removes the colour partitions without changing the surface or the original project',()=>{
+ const s=make('cat'),before=structuredClone(s);
+ const sample=proofSpec(s,'face');
+ let volume=0;
+ withSolids(sample,(_,parts)=>{
+  assert.ok(parts.length>1);
+  volume=parts.reduce((sum,p)=>sum+R.measureVolume(p.shape),0);
+ });
+ withSolids({...sample,proofSingle:true},(_,parts)=>{
+  assert.equal(parts.length,1);
+  assert.ok(Math.abs(R.measureVolume(parts[0].shape)-volume)<.001);
+ });
+ assert.deepEqual(s,before);
+ assert.equal(sample.proofSingle,undefined);
+ assert.equal(sample.monochrome,undefined);
+});
 test('both ear samples keep the inner ear colour and removable foot proof keeps its socket coupon on the same bed',()=>{
  const s=make('rabbit');s.pedestal={mode:'removable',shape:'round'};
  for(const key of ['left','right','feet']){

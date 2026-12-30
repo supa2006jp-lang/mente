@@ -1,3 +1,4 @@
+import {saveStl} from './save-stl.js';
 import {canSample,proofs} from './organic-products.js';
 import {hasEars} from './organic-animals.js';
 
@@ -19,19 +20,37 @@ export function proofSpec(s,kind,whole=false){
  }
  return out;
 }
-export function proofFile(spec,data){
- const title=proofs[spec.proofPiece];
- if(!title||!data.outputs?.length||data.outputs.some(p=>!p.brep||p.shapeMetrics?.solids===0))
+function checkProof(spec,outputs){
+ if(!Object.hasOwn(proofs,spec.proofPiece)||!outputs?.length||outputs.some(p=>!p.brep||p.shapeMetrics?.solids===0))
   throw Error('試し刷りの立体を作れませんでした。サイズやポーズを確認してください。');
+}
+export function proofFile(spec,data){
+ checkProof(spec,data.outputs);
+ const title=proofs[spec.proofPiece];
  const name='部分試し刷り ・ '+title;
  const f={id:spec.id,kind:'cadop',name,spec,...data};
  return JSON.stringify({format:'forma-cad',version:1,units:'mm',features:[f]},(_,v)=>ArrayBuffer.isView(v)?Array.from(v):v);
 }
 export function downloadProof(spec,data){
- const href=URL.createObjectURL(new Blob([proofFile(spec,data)],{type:'application/json'}));
+ download(proofFile(spec,data),'FORMA-部分試し刷り-'+proofs[spec.proofPiece]+'.forma.json','application/json');
+}
+// Ask for the save location during the click. Only then run both jobs using
+// the same revision and cancellation signal; the original spec stays intact.
+export function exportProofStl(spec,run,isCurrent){
+ return saveStl(async()=>{
+  if(!isCurrent())throw new DOMException('中止','AbortError');
+  const {outputs}=await run([],{...spec,proofSingle:true});
+  if(!isCurrent())throw new DOMException('中止','AbortError');
+  checkProof(spec,outputs);
+  const {createPreciseStl}=await import('./stl-export-mesh.js');
+  return createPreciseStl(outputs.map(({id,brep})=>({id,brep})),run,{isCurrent});
+ },download,{suggestedName:'FORMA-部分試し刷り-'+proofs[spec.proofPiece]+'.stl',isCurrent});
+}
+function download(data,name,type){
+ const href=URL.createObjectURL(new Blob([data],{type}));
  try{
   const link=document.createElement('a');link.href=href;
-  link.download='FORMA-部分試し刷り-'+proofs[spec.proofPiece]+'.forma.json';
+  link.download=name;
   document.body.append(link);try{link.click();}finally{link.remove();}
  }finally{setTimeout(()=>URL.revokeObjectURL(href),30000);}
 }

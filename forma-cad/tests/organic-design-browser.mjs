@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import {binaryStlReport} from './stl-topology.mjs';
 export async function designUI({page,assert,q,ready,save,show,commit,load}){
  const d=page.locator('#organic-dialog'),box=q('.og-design');
  const click=async el=>{await el.click();await ready();};
@@ -57,13 +58,37 @@ export async function designUI({page,assert,q,ready,save,show,commit,load}){
  await button('remove:label').waitFor();await ready();await q('[data-frame=front]').click();
  await shot('products');
  await tab('proof');await go('piece:feet');await q('[data-foot-base]').check();await q('[data-foot-base]').uncheck();await go('piece:left');await shot('ear');await go('piece:face');
+ const proofStl=async part=>{
+  const saving=page.waitForEvent('download',{timeout:175000});
+  await button('stl').click();
+  const result=await Promise.race([saving,q('.og-status[data-error=true]').waitFor({timeout:180000}).then(async()=>{throw Error(await q('.og-status').innerText());})]);
+  assert.match(result.suggestedFilename(),/\.stl$/);
+  const report=binaryStlReport(await fs.readFile(await result.path()));
+  for(const key of ['degenerate','boundary','nonmanifold','orientation'])assert.equal(report[key],0,part+' '+key);
+  assert.ok(report.volume>0&&report.triangles>10);
+  await result.saveAs('tmp/od-'+part+'.stl');
+  await ready();
+  console.log('PASS STL',part,report.triangles,'triangles',report.volume.toFixed(2),'mm³');
+  return report;
+ };
+ // Cancelling the native picker must not start a background job or
+ // leave the panel locked. Other saves in this test use the fallback.
+ await page.evaluate(()=>Object.defineProperty(window,'showSaveFilePicker',{value:async()=>{throw new DOMException('cancel','AbortError');},configurable:true}));
+ await go('stl');
+ assert.match(await q('.og-status').innerText(),/取り消し/);
+ await page.evaluate(()=>Object.defineProperty(window,'showSaveFilePicker',{value:undefined,configurable:true}));
+ const single=await proofStl('proof');
  const event=page.waitForEvent('download',{timeout:170000});
  await button('download').click();const sample=await event;
  const data=JSON.parse(await fs.readFile(await sample.path(),'utf8'));
  assert.equal(data.features[0].spec.proofPiece,'face');
  assert.equal(data.features[0].spec.pedestal,undefined);
  assert.ok(data.features[0].outputs.length>1);
+ const volume=data.features[0].outputs.reduce((sum,o)=>sum+o.shapeMetrics.volume,0);
+ assert.ok(Math.abs(volume-single.volume)<volume*.002,'STL volume must match the complete face');
  await sample.saveAs('tmp/od-face.forma.json');
+ await ready();
+ for(const part of ['left','feet']){await go('piece:'+part);await proofStl(part);}
  await ready();await page.setViewportSize({width:390,height:844});
  await tab('parts');await shot('mobile');
  await page.setViewportSize({width:1440,height:930});await tap('next');await commit();

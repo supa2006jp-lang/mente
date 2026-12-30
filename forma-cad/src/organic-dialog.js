@@ -1,7 +1,7 @@
 import {animalNames} from './organic-animals.js';
 import {hasAccent} from './organic-wardrobe.js';
 import {designDock} from './organic-design-ui.js';
-import {proofSpec,downloadProof} from './organic-proof.js';
+import {proofSpec,downloadProof,exportProofStl} from './organic-proof.js';
 import {workBar,workCopies,workKey} from './organic-workcopies.js';
 import {fitPreview,lockInfo} from './organic-size-lock.js';
 import {previewSize} from './organic-beginner.js';
@@ -299,7 +299,7 @@ export function createOrganicTool(api){
    },
    preview:(s,signal)=>api.kernel.run(before,{...s,id,type:'organicPreview'},{foreground:true,signal,timeout:120000}),
    message,unavailable,frame:view.frame,compare:()=>copies.click('compare'),
-   proof:(key,whole)=>run(true,false,'piece-'+key,whole)
+   proof:(key,whole,single)=>run(true,false,'piece-'+key,whole,single)
   });
   const numOpt=k=>Number(el('[data-opt="'+k+'"]')?.value);
   // A <details> toggle is queued. Preserve its current state even when
@@ -997,7 +997,7 @@ export function createOrganicTool(api){
    if(!plan)throw Error('「太さ」の入力を確認してください。');
    if(plan.changes)applyWidths(spec,plan.kind,plan.diameters);
   }
-  async function run(commit,thenSculpt=false,inspect='',wholeBase=false){
+  async function run(commit,thenSculpt=false,inspect='',wholeBase=false,single=false){
    if(busy||!d.open||commit&&(tool.patch||!ready||tool.grow||tool.brush==='bridge'))return;
    cancel();
    const rev=revision,controller=job=new AbortController();
@@ -1010,8 +1010,14 @@ export function createOrganicTool(api){
      useWidths(spec);
      const sample=proofSpec(spec,inspect.slice(6),wholeBase);
      message('元の作品を残して、試し刷りの立体を切り出しています…');
-     const parts=await api.kernel.run([],sample,{foreground:true,signal:controller.signal,timeout:180000,
+     const compute=(input,operation)=>api.kernel.run(input,operation,{foreground:true,signal:controller.signal,timeout:180000,
       onProgress:p=>{if(isCurrent()&&p.stage)message(p.stage);}});
+     if(single){
+      const saved=await exportProofStl(sample,compute,isCurrent);
+      if(isCurrent())message(saved||'試し刷りの保存を取り消しました。');
+      return;
+     }
+     const parts=await compute([],sample);
      if(!isCurrent())return;
      downloadProof(sample,parts);
      message('部分試し刷りを保存しました。「開く」で読み込んでから出力できます。');
