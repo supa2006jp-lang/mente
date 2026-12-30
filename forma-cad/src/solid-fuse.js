@@ -1,5 +1,6 @@
 import {MODEL_PRECISION,BOOLEAN_TOLERANCES} from './model-precision.js';
 import * as R from 'replicad';
+import {validCadShape} from './cad-shape-check.js';
 import {measurePhase} from './phase-timings.js';
 import {solidMeshComplete} from './solid-mesh.js';
 import {containedUnion} from './solid-contained-union.js';
@@ -17,19 +18,19 @@ function singleSolidInput(shape){
 
 // Build one boolean operation for all inputs. Repeated pairwise fuses re-split
 // an ever larger result and retain native intermediate shapes until deleted.
-export function fuseSolids(shapes,{onProgress,verifyMesh=false,prepareResult=null,verifyFinishedMesh=false}={}){
+export function fuseSolids(shapes,{onProgress,verifyMesh=false,prepareResult=null,verifyFinishedMesh=false,batchFaces=false}={}){
  const inputs=[];let raw;
  try{
   // In a support union, finish and audit the candidate inside the retry loop.
   // Its detached mesh is checked once, after the coplanar seams are settled.
-  const finish=verifyFinishedMesh&&!prepareResult?(shape,alreadyValid)=>finalizeUnion(shape,{onProgress,alreadyValid}):null;
+  const finish=verifyFinishedMesh&&!prepareResult?(shape,alreadyValid)=>finalizeUnion(shape,{onProgress,alreadyValid,batchFaces}):null;
   for(const shape of shapes)inputs.push(singleSolidInput(shape));
   raw=fuseBatch(inputs,{onProgress,verifyMesh:verifyMesh&&!finish,finish});
   // Swept surfaces need their dedicated canonicalization before they are a
   // finished union. Isolate that stage too, then apply the common checks.
   if(prepareResult){let independent=R.deserializeShape(raw.serialize()).asShape3D();try{const prepared=prepareResult(independent);if(prepared===independent)independent=null;raw.delete();raw=prepared;}finally{independent?.delete();}}
   if(finish||shapes.length===1&&!prepareResult){const output=raw;raw=null;return output;}
-  return finalizeUnion(raw,{onProgress});
+  return finalizeUnion(raw,{onProgress,batchFaces});
  }
  finally{raw?.delete();inputs.forEach((shape,i)=>{if(shape!==shapes[i])shape.delete();});}
 }
@@ -60,8 +61,8 @@ function fuseBatch(shapes,{onProgress,verifyMesh=false,finish=null}={}){
    onProgress?.({stage:shapes.length+'個のボディをまとめて結合しています'+(tolerance?'（境界を再確認）':'')});
    builder.Build();if(builder.HasErrors())continue;result=R.cast(builder.Shape()).asShape3D();
    onProgress?.({stage:'結合したソリッドを検査しています'});
-   const check=new oc.BRepCheck_Analyzer(result.wrapped,true,false);let valid;
-   try{const volume=R.measureVolume(result);valid=check.IsValid()&&Number.isFinite(volume)&&volume>=largest-eps&&volume<=sum+eps&&(!verifyMesh||solidMeshComplete(result));}finally{check.delete();}
+   const volume=R.measureVolume(result);
+   const valid=validCadShape(result)&&Number.isFinite(volume)&&volume>=largest-eps&&volume<=sum+eps&&(!verifyMesh||solidMeshComplete(result));
    if(valid){
     const parts=result.solids;
     let count;
@@ -75,7 +76,10 @@ function fuseBatch(shapes,{onProgress,verifyMesh=false,finish=null}={}){
     if(count===1){const output=best;best=null;return output;}
    }
   }catch(error){if(finish&&error instanceof WebAssembly.RuntimeError)throw error;}
-  finally{result?.delete();builder.delete();argumentsList.delete();toolsList.delete();if(snapshots)inputs.forEach(s=>s.delete());}
+  finally{
+   result?.delete();
+   try{builder.Clear();}finally{builder.delete();argumentsList.delete();toolsList.delete();if(snapshots)inputs.forEach(s=>s.delete());}
+  }
  }
  if(best){const output=best;best=null;return output;}
  const contained=containedUnion(shapes,volumes,onProgress);

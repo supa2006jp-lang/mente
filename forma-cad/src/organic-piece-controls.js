@@ -1,3 +1,4 @@
+import {unpair} from './organic-unpair.js';
 import {hitPart,baseAt,choosePart,chosen,groupParts,positionParts,basisFor,partRows,nearestHit} from './organic-parts.js';
 import {library,savePiece,forgetPiece,placePiece} from './organic-parts-library.js';
 import {mirrorRow} from './organic-shapes.js';
@@ -29,6 +30,7 @@ export function pieceController(t,ui){
  }
  function action(k){
   const s=ui.shape();
+  if(k==='unpair'){ui.change(o=>{unpair(o,t);reset(t);});return true;}
   if(k.startsWith('piece-')){
    const key=k.slice(6);
    if(key!=='mine'&&!Object.hasOwn(motifs,key))return false;
@@ -125,7 +127,7 @@ export function bindPiecePick(view,api){
   if(api.onGuide(start))return;
   const hit=view.hit(start);
   if(!hit)return;
-  const item=hitPart(s,hit),base=!item&&!e.shiftKey&&!e.ctrlKey&&baseAt(s,hit);
+  const item=hitPart(s,hit,api.state().motion),base=!item&&!e.shiftKey&&!e.ctrlKey&&baseAt(s,hit);
   if(!item&&!base)return;
   const owned=!!item&&t.panel==='parts';
   if(owned){consume(e);canvas.setPointerCapture(e.pointerId);controls.enabled=false;}

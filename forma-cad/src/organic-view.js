@@ -75,7 +75,7 @@ export function organicView(host){
     geometry.setIndex(Array.from(o.triangles));
     geometry.computeVertexNormals();
    }
-   add(solids,geometry,colors[i%colors.length]);
+   add(solids,geometry,o.materialColor?.color||colors[i%colors.length]);
   }
   if(first||reset)frame();
   draw();
@@ -97,7 +97,7 @@ export function organicView(host){
   for(const p of row?.points||[])if(Array.isArray(p))mark(p,range*.012,0xff5035);
   draw();
  }
- function boundary(points){wire(points,0xff9300);draw();}
+ function boundary(points,color=0xff9300){wire(points,color);draw();}
  function indicate(points){
   for(const p of points)mark(p,Math.min(.55,range*.0055),0xff8527);
   draw();
@@ -141,9 +141,10 @@ export function organicView(host){
   mesh.material.color.set(guards.length?0xffffff:colors[0]);
   mesh.material.vertexColors=!!guards.length;mesh.material.needsUpdate=true;draw();
  }
- function painted(s){
+ function painted(s,motion,replace=false){
+  if(replace)clear(overlay);
   const mesh=solids.children[0];if(!mesh)return;
-  const regions=colorRegions(s,true);
+  const regions=colorRegions(s,true,motion);
   if(!regions.length)return tint([]);
   tint([]);
   mesh.material.color.set((s.inks??inks)[0]);
@@ -219,10 +220,16 @@ export function organicView(host){
   }
   draw();return label;
  }
+ function posed(transforms,reframe){
+  for(const [i,mesh] of solids.children.entries()){
+   mesh.matrixAutoUpdate=false;mesh.matrix.copy(transforms[i]);mesh.matrixWorldNeedsUpdate=true;
+  }
+  if(reframe)frame();draw();
+ }
  function dispose(){
   clear(ghost);
   observer.disconnect();controls.dispose();clear(solids);clear(overlay);
   renderer.dispose();renderer.forceContextLoss();canvas.remove();
  }
- return {show,frame,orientation,indicate,boundary,previous,hit,captureSurface,live,tint,painted,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;},after:fn=>{afterDraw=fn;}};
+ return {show,posed,frame,orientation,indicate,boundary,previous,hit,captureSurface,live,tint,painted,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;},after:fn=>{afterDraw=fn;}};
 }

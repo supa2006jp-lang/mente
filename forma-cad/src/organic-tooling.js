@@ -1,3 +1,5 @@
+import {articulationPlan} from './organic-articulation-plan.js';
+import {arrangePrint,packingOptions} from './organic-packing.js';
 import {splitRegions} from './organic-split.js';
 import {colorRegions} from './organic-regions.js';
 import {detectMachining} from './organic-recognize.js';
@@ -6,20 +8,20 @@ import {splitKeyed} from './organic-surface-tools.js';
 import {jointPlan} from './organic-joints.js';
 import {splitFigure} from './organic-assembly.js';
 import * as R from 'replicad';
+import {validCadShape} from './cad-shape-check.js';
 import {organicSurface} from './organic-field.js';
 import {numberIn,series} from './organic-profile.js';
 import {cadMesh} from './cad-mesh.js';
 
 function solidFromSurface(mesh){
- const faces=[];let solid,check;
+ const faces=[];let solid;
  try{
   for(let i=0;i<mesh.triangles.length;i+=3)
    faces.push(R.makePolygon(mesh.triangles.slice(i,i+3).map(v=>mesh.vertices.slice(v*3,v*3+3))));
   solid=R.makeSolid(faces);
-  check=new (R.getOC().BRepCheck_Analyzer)(solid.wrapped,true,false);
-  if(!check.IsValid()||!(R.measureVolume(solid)>1e-5))throw Error('閉じた立体になりません。中心線と直径を見直してください。');
+  if(!validCadShape(solid)||!(R.measureVolume(solid)>1e-5))throw Error('閉じた立体になりません。中心線と直径を見直してください。');
   const result=solid;solid=null;return result;
- }finally{check?.delete();solid?.delete();for(const f of faces)f.delete();}
+ }finally{solid?.delete();for(const f of faces)f.delete();}
 }
 function bounds(shape){
  const b=shape.boundingBox;
@@ -72,9 +74,9 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
  if(s.mode==='fit')return fits(s,emit);
  if(s.mode==='sizes')return copies(bodies,s,emit);
  if(!['merge','shape'].includes(s.mode))throw Error('有機造形の操作を選んでください。');
- const colorCells=colorRegions(s,preview);
  const mesh=organicSurface(s,id=>cadMesh(requireBody(bodies,id),{tolerance:.04,angularTolerance:.14}),progress);
- const info={pitch:mesh.pitch,faces:mesh.triangles.length/3,...(mesh.direct?{direct:true}:{}),...(mesh.finish?{finish:mesh.finish}:{})};
+ const colorCells=colorRegions(s,preview,mesh.inkMotion);
+ const info={...(preview&&mesh.inkMotion?{inkMotion:mesh.inkMotion}:{}),pitch:mesh.pitch,faces:mesh.triangles.length/3,...(mesh.direct?{direct:true}:{}),...(mesh.finish?{finish:mesh.finish}:{})};
  if(s.joint){
   const plan=jointPlan(s,mesh),failure=plan.find(p=>p.error);
   info.keyFits=!failure;
@@ -83,6 +85,11 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
    if(!preview)throw Error(info.keyError);
   }
  }
+ if(s.articulations!=null){
+  try{info.articulations=articulationPlan(s,mesh);}
+  catch(e){if(!preview)throw e;info.jointError=e.message;}
+ }
+ if(s.printPack)packingOptions(s);
  if(preview)return {...info,mesh};
  progress?.({stage:'接続と面の向きを検査してソリッドに変換しています'});
  const source=s.targets?.length===1&&requireBody(bodies,s.targets[0]);
@@ -96,10 +103,13 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
    info.protected=s.guards.length;
   }
   const body=protectedBody||base;
-  if(s.joint&&(s.joint.more?.length||colorCells.length))Object.assign(info,splitFigure(body,s,colorCells,emit,progress));
-  else if(s.joint)Object.assign(info,splitKeyed(body,s,emit,progress));
-  else if(colorCells.length)Object.assign(info,splitRegions(body,s,colorCells,emit,progress));
-  else emit(s.id,body);
+  function produce(send){
+   if(s.articulations?.length||s.joint&&(s.printPack||s.joint.more?.length||colorCells.length))Object.assign(info,splitFigure(body,s,colorCells,send,progress));
+   else if(s.joint)Object.assign(info,splitKeyed(body,s,send,progress));
+   else if(colorCells.length)Object.assign(info,splitRegions(body,s,colorCells,send,progress));
+   else send(s.id,body);
+  }
+  if(s.printPack)arrangePrint(s,info,emit,produce);else produce(emit);
  }finally{protectedBody?.delete();base.delete();}
  return info;
 }

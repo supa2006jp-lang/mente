@@ -8,6 +8,7 @@ import {CatmullRomCurve3,Vector3} from 'three';
 import {evaluateDimensionExpression,normalizeDimensionExpression} from './dimension-expression.js';
 
 // Point rows use world XYZ and full diameters, never radii. All distances in mm.
+import {poseDoll} from './organic-doll.js';
 import {cub} from './organic-cub.js';
 export function organicPreset(name){
  const common={type:'organic',mode:'shape',targets:[],blend:4,detail:'normal',points:[],blobs:[],keep:false};
@@ -19,6 +20,7 @@ export function organicPreset(name){
   case 'grip':return {...common,points:[[-53,0,9,16],[-40,1,9,22],[-19,3,10,19],[0,4,10,24],[19,3,10,19],[40,1,9,22],[53,0,9,16]]};
   case 'body':return {...common,blend:7,blobs:[[-7,0,12,41,25,24],[13,0,18,24,24,23],[21,0,16,14,17,12]]};
   case 'u':return {...common,points:[[-30,-21,8,16],[-30,8,8,14],[-22,22,8,13],[0,24,8,10],[22,22,8,13],[30,8,8,14],[30,-21,8,16]]};
+  case 'doll':return {...common,...poseDoll()};
   case 'cub':return {...common,...cub()};
   case 'coral':return {...common,blend:4,floorZ:0,autoBlend:true,
    points:[[0,0,4,18],[-2,1,16,14],[1,2,26,12],[0,0,38,10],[4,-3,49,8],[2,-3,60,6]],

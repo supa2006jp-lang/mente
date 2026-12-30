@@ -49,6 +49,7 @@ export function piecesPanel(s,t){
    group(field('pieceFactor','倍率（%）',t.pieceFactor)+textField('pieceTurn','回転（°）',t.pieceTurn))+
    group(button('movePieces','選択した部位に反映'))+
    (branch?'':group(button('nearestPiece','近くの面に戻す')+pick('repin',t.brush==='repin'?'再接続を中止':'面を選んで再接続',t))+end(t)))+
+  (items.some(a=>a.p.mirror||a.k==='branches'&&a.p.mirror==null&&s.symmetric)?block('左右を別々に編集',group(button('unpair','両側を残して連動を解除'))+note('形と同じグループの色も分けます。クリックした側を選択したままにします。')):'')+
   block('グループとパーツ登録',name+group((items.length>=2?button('bundle','一緒に動かす'):'')+
    (items.some(a=>a.p.bundle)?button('unbundle','グループ解除'):'')+button('storePiece','パーツ登録'))+
    note('形と色を一緒に選ぶと、移動や拡大をまとめて行えます。登録先はこのブラウザです。')+

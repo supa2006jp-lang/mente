@@ -5,6 +5,8 @@ import init from '../node_modules/replicad-opencascadejs/dist/replicad_single.js
 import fs from 'node:fs';
 import {BufferGeometry,Float32BufferAttribute,Mesh,MeshStandardMaterial} from 'three';
 import {runOperation} from '../src/kernel.js';
+import {batchedDisplayMesh,batchedStlMesh} from '../src/stl-cad-mesh.js';
+import {cadMesh} from '../src/cad-mesh.js';
 import {defaults} from '../src/geometry.js';
 import {bodyAppearances} from '../src/body-appearance.js';
 import {modelColorSources,applyModelPalette} from '../src/model-four-colors.js';
@@ -13,6 +15,24 @@ import {tintGeometry} from '../src/organic-region-view.js';
 import {colorRegions,paintId,inks} from '../src/organic-regions.js';
 
 before(async()=>R.setOC(await init({wasmBinary:fs.readFileSync(new URL('../node_modules/replicad-opencascadejs/dist/replicad_single.wasm',import.meta.url))})));
+test('bounded display batches preserve precise coordinates, normals, topology and selection IDs',()=>{
+ const face=R.makePolygon(Array.from({length:132},(_,i)=>[31*Math.cos(i*Math.PI/66),31*Math.sin(i*Math.PI/66),0]));
+ const v=new R.Vector([0,0,17]),stock=R.basicFaceExtrusion(face,v),tool=R.makeCylinder(5,21,[0,0,-2]);
+ let shape;
+ try{
+  shape=stock.cut(tool);
+  const options={tolerance:.08,angularTolerance:.15};
+  const full=cadMesh(shape,options);
+  assert.ok(full.faceGroups.length>=128);
+  R.getOC().BRepTools.Clean(shape.wrapped,true);
+  assert.deepEqual(batchedDisplayMesh(shape),full);
+  R.getOC().BRepTools.Clean(shape.wrapped,true);
+  const {normals,...stl}=full;
+  assert.deepEqual(batchedStlMesh(shape,options),stl);
+  assert.equal(batchedDisplayMesh(tool),null);
+ }finally{shape?.delete();tool.delete();stock.delete();v.delete();face.delete();}
+});
+
 const base={...defaults,kind:'extrusion',name:'母材',id:'box',profile:'rect',width:40,height:30,depth:12};
 const spot={id:1,kind:'oval',normal:[0,0,1],center:[-10,0,12],width:8,height:6,depth:3,ink:1,mirror:true};
 const loop={id:2,kind:'lasso',normal:[0,0,1],center:[0,0,12],right:[1,0,0],

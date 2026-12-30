@@ -4,6 +4,8 @@ import {brushMask} from './organic-mask.js';
 import {bindPiecePick,clearPartPick,pieceController} from './organic-piece-controls.js';
 import {currentJoint,newJoint,removeJoint} from './organic-joints.js';
 import {initialize,selection,toggleLocks,deform,smoothTrack,readings,redraw,branch,removeBranch,presets,template,saveTemplate,deleteTemplate} from './organic-studio.js';
+import {fabrication} from './organic-fabrication.js';
+import {characterDefaults,characterTools,extraBrush,extraTabs} from './organic-character-tools.js';
 import {openSculptForBody} from './sculpt-command.js';
 import {applyWidths,redistribute,resizeSelection,fineFeature} from './organic-track.js';
 import {updateWidthChart} from './organic-width-view.js';
@@ -28,7 +30,7 @@ import {paintPair,readGestures,readGuards} from './organic-brush.js';
 import {organicStyle} from './organic-style.js';
 
 const tabs={shape:'曲線・ふくらみ',merge:'なめらか結合',fit:'はめ合い',sizes:'サイズ展開',probe:'接触位置',audit:'干渉検査'};
-const presetNames={tail:'しっぽ',ear:'耳',limb:'手足',torso:'胴体',u:'U字',grip:'グリップ',body:'頭と胴',cub:'こぐま',coral:'サンゴ',formula:'数式'};
+const presetNames={tail:'しっぽ',ear:'耳',limb:'手足',torso:'胴体',u:'U字',grip:'グリップ',body:'頭と胴',cub:'こぐま',doll:'関節人形',coral:'サンゴ',formula:'数式'};
 const fmt=x=>Number.isFinite(x)?Number(x.toFixed(3)):'—';
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const num=x=>x.trim()===''?NaN:Number(x);
@@ -50,6 +52,7 @@ function coordinates(key,rows){
   '<td>'+btn('×','aria-label="'+(i+1)+'番を削除" data-remove="'+key+'.'+i+'"')+'</td></tr>').join('')+'</tbody></table>';
 }
 const presetArt={
+ doll:'M22 1 A3.5 3.5 0 1 0 22.1 1 M4 9 H40 V12 H27 L26 19 L28 27 H24 L22 20 L20 27 H16 L18 19 L17 12 H4 Z',
  cub:'M14 9 C8 3 16 -2 19 4 Q23 2 27 4 C32 -2 37 4 32 9 Q34 14 29 16 L33 21 Q33 24 29 22 C29 28 23 25 23 22 C21 26 16 27 16 22 Q11 25 13 20 L17 16 Q11 14 14 9Z M18 9 H20 V11 H18Z M26 9 H28 V11 H26Z',
  tail:'M5 18 Q10 4 23 13 Q36 21 39 4 Q42 23 25 19 Q13 14 9 22 Q3 25 5 18Z',
  ear:'M8 23 Q7 16 20 2 Q23 0 26 3 Q38 16 37 23Z M15 19 H30 L23 8Z',
@@ -200,6 +203,7 @@ export function createOrganicTool(api){
   function loadDetails(){
    const s=specs.shape;
    try{attachLayers(s,organicProfile(s));}catch{/* Full preview reports invalid saved parameters. */}
+   characterDefaults(tool);if(s.articulations?.length)tool.ballGroups=[...new Set(s.articulations.map(j=>j.kind))];
    clearPartPick(tool);tool.jointIndex=0;tool.overlay='';
    tool.footA=tool.footB='';tool.footFloor=null;tool.footSpan=100;tool.footTrim=.7;tool.footPole='auto';
    restorePhotos(tool,s);tool.layer='';tool.regionIndex=0;tool.ik=false;
@@ -242,17 +246,20 @@ export function createOrganicTool(api){
    }
   }
   function review(){
+   if(printTools.before())return;
    const m=activeMesh();
    if(!m||tool.grow)return;
    const s=specs.shape;
    if(tool.brush==='bridge'&&tool.body)return;
    const checking=tool.panel==='print'&&tool.inspect==='details';
    const label=view.review(m,tool.panel==='print'&&!checking?tool.inspect:'none',tool,s.joint);
-   if(tool.panel==='surface'){
+   const inkBrush=tool.panel==='surface'&&tool.sculptColors!==false&&!['guard','mask'].includes(tool.brush)&&s.regions?.some(r=>!r.hidden);
+   if(tool.panel==='surface'&&!inkBrush){
     view.tint(s.guards,brushMask(s,s.maskStack?.length?organicProfile(s):null));
     if(tool.brush==='guard'&&s.guards?.length)view.showGuard(s.guards[Math.min(tool.guardIndex,s.guards.length-1)]);
-   }else if(s.regions?.some(r=>!r.hidden)&&(tool.panel!=='print'||tool.inspect==='none'||tool.inspect==='balance'||checking))view.painted(s);
+   }else if(s.regions?.some(r=>!r.hidden)&&(tool.panel!=='print'||tool.inspect==='none'||tool.inspect==='balance'||checking))view.painted(s,last.info.inkMotion);
    else view.tint([]);
+   characters.flowWire();printTools.review();
    if(checking)view.indicate(detailMarkers(s,tool));
    if(tool.panel==='parts')view.indicate(pieces.markers(s));
    if(tool.firstHit)view.highlight({points:[tool.firstHit.point]});
@@ -262,6 +269,7 @@ export function createOrganicTool(api){
     el('[data-fits]').textContent=ok?'穴の周囲に加工スペースがあります。':last.info.keyError||'周囲の厚みが不足しています。中心か軸を変えてください。';
     el('[data-fits]').dataset.error=String(!ok);
    }
+   if(last.info.jointError){ready=false;sculpt.disabled=apply.disabled=true;message(last.info.jointError,true);}
    if(s.joint&&!last.info.keyFits){ready=false;sculpt.disabled=apply.disabled=true;message(last.info.keyError||'B4の位置を「仕上げ」で調整してください。',true);}
   }
   function stopSurface(){
@@ -281,7 +289,7 @@ export function createOrganicTool(api){
    shape:()=>specs.shape,panel:()=>panel(true),review,sync,
    appearance(k,fn){
     remember(snapshot(),'appearance.'+k);
-    fn(specs.shape);sync();if(k.startsWith('ink'))review();
+    fn(specs.shape);printTools.reset();sync();if(k.startsWith('ink'))review();
    },
    change(fn,reframe){operation(s=>{const next=fn(s,sel);if(next!==undefined)sel=next;},reframe);},
    adjust(k,fn){
@@ -315,7 +323,8 @@ export function createOrganicTool(api){
     if(tool.body&&last?.outputs)view.show(last.outputs,true);
     tool.firstHit=null;sculpt.disabled=apply.disabled=!ready;
    }
-   tool.brush='';guides=!['surface','print','layers','colors','parts','library'].includes(tool.panel);
+   if(tool.brush==='faceSeed')tool.seedFace=false;
+   tool.brush='';guides=!Object.hasOwn(extraTabs,tool.panel)&&!['surface','print','layers','colors','parts','library'].includes(tool.panel);
    panel(true);sync();review();
   }
   function startBrush(brush){
@@ -333,7 +342,7 @@ export function createOrganicTool(api){
     }
     sculpt.disabled=apply.disabled=true;
    }else{
-    tool.panel=brush==='region'?'colors':brush==='stamp'?'library':brush==='repin'?'parts':'surface';el('.og-edit').scrollTop=0;
+    tool.panel=extraBrush[brush]||(brush==='region'?'colors':brush==='stamp'?'library':brush==='repin'?'parts':'surface');el('.og-edit').scrollTop=0;
     if(brush==='ridge'||brush==='groove'){
      if(tool.radius===8)tool.radius=3;
     }else if(brush==='grab'&&tool.radius===3)tool.radius=8;
@@ -363,6 +372,7 @@ export function createOrganicTool(api){
    }
   }
   function pickSurface(hit){
+   if(printTools.pick(hit)||characters.pick(hit))return;
    if(tool.brush==='patch'){
     tool.patch=hit;panel(true);sync();patchPreview();return;
    }
@@ -384,6 +394,7 @@ export function createOrganicTool(api){
   }
   function extra(action){
    const s=specs.shape,p=currentRow(s,sel);
+   try{if(printTools.action(action)||characters.action(action))return;}catch(e){message(e.message,true);return;}
    if(action==='load'||action==='useBody')tool.pads=null;
    if(action==='refine'&&mode==='shape')return operation(o=>{useWidths(o);o.detail='fine';});
    if(action==='compare'){
@@ -402,7 +413,7 @@ export function createOrganicTool(api){
    if(action==='resetPatch'){resetPatch();panel(true);sync();review();return;}
    if(action==='applyPatch'){
     const stroke=patchPreview();if(!stroke)return;
-    stopBrush();return operation(o=>{commitPaint(o,stroke);tool.layer='surface'+(o.surface.length-1);});
+    stopBrush();return operation(o=>{characters.paint(o,stroke);tool.layer='surface'+(o.surface.length-1);});
    }
    if(action==='stopBrush'){stopBrush();message('表面の操作を終了しました。');return;}
    if(tool.brush==='bridge')stopBrush();
@@ -495,6 +506,7 @@ export function createOrganicTool(api){
   function optionChange(input){
    const k=input.dataset.opt,s=specs.shape,v=input.type==='checkbox'?input.checked:input.value;
    if(tool.grow)stopSurface();
+   if(printTools.option(k,v)||characters.option(input,k,v))return;
    if(k==='overlayLine'){tool.overlayLine=v;photos.refresh(true);return;}
    if(k==='snap'){tool.snap=+v;sync();return;}
    if(k==='carry'){tool.carry=v;return;}
@@ -549,7 +561,7 @@ export function createOrganicTool(api){
    sync();schedule(180);draft();
   }
 
-  function state(){return {s:mode==='shape'?specs.shape:null,sel,draw:drawing,guides:guides&&!tool.brush,busy,tool,grow:tool.grow,ready,base:activeMesh()};}
+  function state(){return {s:mode==='shape'?specs.shape:null,sel,draw:drawing,guides:guides&&!tool.brush,busy,tool,grow:tool.grow,ready,motion:last?.info?.inkMotion,base:activeMesh()};}
   function snapshot(){return {s:structuredClone(specs.shape),sel:sel&&{...sel}};}
   function remember(prev,key=''){
    const stamp=performance.now();
@@ -564,7 +576,7 @@ export function createOrganicTool(api){
    clearPartPick(tool);
    restorePhotos(tool,specs.shape);
    recallSettings(specs.shape,tool,tool.brush);
-   guides=!tool.brush&&!['surface','print','layers','colors','parts','library'].includes(tool.panel);
+   guides=!tool.brush&&!Object.hasOwn(extraTabs,tool.panel)&&!['surface','print','layers','colors','parts','library'].includes(tool.panel);
    groupKey='';render(false);
   }
   function step(back){
@@ -578,7 +590,7 @@ export function createOrganicTool(api){
     change(specs.shape);
     if(!keepGroup)tool.group=[];
     remember(prev);drawing=false;
-    if(!tool.brush)guides=!['surface','print','layers','colors','parts','library'].includes(tool.panel);
+    if(!tool.brush)guides=!Object.hasOwn(extraTabs,tool.panel)&&!['surface','print','layers','colors','parts','library'].includes(tool.panel);
     render(reframe);return true;
    }catch(e){specs.shape=prev.s;sel=prev.sel;panel(true);sync();message(e.message,true);return false;}
   }
@@ -669,7 +681,7 @@ export function createOrganicTool(api){
    }else{sel=h;if(!multiple)tool.group=[];}
    guides=true;sync();
   }
-  const paint=paintInput(view,{state,pick:pickSurface,note:message,commit:stroke=>operation(s=>{
+  const paint=paintInput(view,{state,guide:path=>characters.guide(path),pick:pickSurface,note:message,commit:stroke=>operation(s=>{
    commitPaint(s,stroke);if(stroke.brush!=='mask')tool.layer='surface'+(s.surface.length-1);
   })});
   const photos=bindPhotoComparison(d,view,tool,state);view.after(()=>photos.refresh());
@@ -733,6 +745,12 @@ export function createOrganicTool(api){
     trace.append(line);
    }
   };
+  const printTools=fabrication(tool,{...pieceApi,view,el,start:startBrush,prove:k=>run(true,false,k),
+   metadata(change){
+    const prev=snapshot();change(specs.shape);remember(prev);sync();
+   }
+  });
+  const characters=characterTools(tool,{...pieceApi,view,photos,start:startBrush});
   const pieces=pieceController(tool,pieceApi),piecePicker=bindPiecePick(view,pieceApi);
   function frameForInk(){
    if(view.orientation()==='iso')view.frame('top');
@@ -783,7 +801,7 @@ export function createOrganicTool(api){
   }
   function close(){
    if(active!==d)return;
-   active=null;window.removeEventListener('keydown',keys,true);cancel();piecePicker.dispose();paint.dispose();pads.cancel();handles.dispose();view.dispose();d.close();d.remove();
+   active=null;window.removeEventListener('keydown',keys,true);cancel();printTools.reset();piecePicker.dispose();paint.dispose();pads.cancel();handles.dispose();view.dispose();d.close();d.remove();
   }
   function message(text,error=false){status.dataset.error=String(error);status.textContent=text;}
   function lock(value){
@@ -805,7 +823,7 @@ export function createOrganicTool(api){
     mode==='probe'?'支持面と棒の接触位置':mode==='audit'?'選択中の '+s.targets.length+' 部品':outputs.length+' 個のソリッド';
    ready=s.type==='organic';review();photos.refresh(true);
    if(tool.patch){patchPreview();return;}
-   if(s.joint&&!ready)return;
+   if((s.joint||data.info?.jointError)&&!ready)return;
    if(data.info?.finish?.detached){message('接続先を見つけられない加工を省きました。「レイヤー」で位置を確認してください。',true);return;}
    if(data.info?.finish?.unchanged){message('変化がない表面操作があります。保護範囲や半径を確認してください。');return;}
    if(data.info?.finish?.limited){message('部分的な細分化を面数の上限まで行いました。');return;}
@@ -833,7 +851,7 @@ export function createOrganicTool(api){
    if(!plan)throw Error('「太さ」の入力を確認してください。');
    if(plan.changes)applyWidths(spec,plan.kind,plan.diameters);
   }
-  async function run(commit,thenSculpt=false){
+  async function run(commit,thenSculpt=false,inspect=''){
    if(busy||!d.open||commit&&(tool.patch||!ready||tool.grow||tool.brush==='bridge'))return;
    cancel();
    const rev=revision,controller=job=new AbortController();
@@ -847,10 +865,11 @@ export function createOrganicTool(api){
     if((mode==='probe'||mode==='sizes')&&!spec.target)throw Error('先に対象の立体を作成してください。');
     if(mode==='merge'&&spec.targets.length<2)throw Error('つなぐ部品を2つ以上選んでください。');
     if(mode==='audit'&&spec.targets.length<2)throw Error('検査する部品を2つ以上選んでください。');
-    message(commit?'ソリッドを作成しています…':'計算しています…');
-    const data=await api.kernel.run(before,spec,{foreground:true,signal:controller.signal,timeout:120000,
+    message(inspect?'加工後の形を計算しています…':commit?'ソリッドを作成しています…':'計算しています…');
+    const data=(commit&&printTools.prior(spec))||await api.kernel.run(before,spec,{foreground:true,signal:controller.signal,timeout:spec.articulations?.length?300000:120000,
      onProgress:p=>{if(isCurrent()&&p.stage)message(p.stage);}});
     if(!isCurrent())return;
+    if(inspect){printTools.receive(spec,data,inspect);return;}
     if(commit){
      await api.apply(spec,data,editing,original,isCurrent);close();
      if(thenSculpt){
@@ -870,20 +889,22 @@ export function createOrganicTool(api){
    }finally{if(isCurrent()){job=null;lock(false);}}
   }
   function schedule(ms=310){
-   cancel();ready=false;sculpt.disabled=apply.disabled=true;last=null;report.replaceChildren();
+   printTools.reset();cancel();ready=false;sculpt.disabled=apply.disabled=true;last=null;report.replaceChildren();
    message('プレビューを更新中…');legend.textContent='再計算中';
    timer=setTimeout(()=>run(false),ms);
   }
   function render(reframe=true){
-   inspectorId='';tool.grow=false;tool.confirm=false;
+   printTools.reset();inspectorId='';tool.grow=false;tool.confirm=false;
    if(mode!=='shape'){tool.compare=false;view.previous(null);el('.og-reading').textContent='';}
    const y=el('.og-edit').scrollTop;
    for(const b of all('[data-tab]'))b.setAttribute('aria-pressed',String(b.dataset.tab===mode));
    el('.og-fields').innerHTML=fields(mode,specs[mode],bodies,editing,sel,expanded);
    sync();if(!reframe)el('.og-edit').scrollTop=y;
    const colored=mode==='shape'&&specs.shape.regions?.some(r=>!r.hidden);
-   sculpt.hidden=!['shape','merge'].includes(mode)||!!specs[mode].joint||!!colored;
-   apply.hidden=specs[mode].type!=='organic';apply.textContent=editing?'更新':colored?(specs.shape.joint?'色別に分割して作成':'色別に作成'):specs[mode].joint?'分割して作成':'作成';
+   sculpt.hidden=!['shape','merge'].includes(mode)||!!(specs[mode].joint||specs[mode].printPack||specs[mode].articulations?.length)&&!colored;
+   sculpt.textContent=colored?'色付きスカルプト':editing?'更新してスカルプト':'作成してスカルプト';
+   sculpt.title=colored?'この画面で色と一緒に表面を動かします。最後に作成または更新します。':'形を確定して、続けて表面をブラシで加工します';
+   apply.hidden=specs[mode].type!=='organic';apply.textContent=editing?'更新':specs[mode].printPack?'並べて作成':specs[mode].articulations?.length?'可動部品を作成':colored?(specs.shape.joint?'色別に分割して作成':'色別に作成'):specs[mode].joint?'分割して作成':'作成';
    if(reframe){el('.og-edit').scrollTop=0;reset=true;row=0;view.show([]);}
    schedule(mode==='shape'?35:0);
    if(mode==='shape'&&(reframe||!tool.brush||tool.brush==='cut'))draft();
@@ -897,6 +918,8 @@ export function createOrganicTool(api){
   });
   d.addEventListener('change',event=>{
    const k=event.target.dataset.opt;
+   if(k&&printTools.finish(k,event.target.value))return;
+   if(k?.startsWith('face-')){characters.finish(k,event.target.value);return;}
    if(k!=='layerName'&&k!=='partName')return;
    const title=event.target.value.trim()||event.target.placeholder;
    const target=el('[data-extra="layerPick-'+tool.layer+'"]');
@@ -949,7 +972,7 @@ export function createOrganicTool(api){
    if(unavailable())return;
    if(button.dataset.brush)return startBrush(button.dataset.brush);
    if(button.dataset.panel){
-    stopBrush();stopSurface();drawing=false;tool.panel=button.dataset.panel;guides=!['surface','print','layers','colors','parts','library'].includes(tool.panel);tool.confirm=false;tool.multi=false;tool.group=[];
+    stopBrush();stopSurface();drawing=false;tool.panel=button.dataset.panel;guides=!Object.hasOwn(extraTabs,tool.panel)&&!['surface','print','layers','colors','parts','library'].includes(tool.panel);tool.confirm=false;tool.multi=false;tool.group=[];
     el('.og-edit').scrollTop=0;panel(true);sync();review();
     if(ready&&status.dataset.error!=='true')message(({layers:'編集する加工を右の一覧から選びます。',colors:'色と範囲を決めて部位を追加できます。',outlines:'正面と右面に外周を描きます。',move:'動かす点を選んでください。'})[tool.panel]||'プレビューを確認し、作成するときに立体を検査します。');
     return;
@@ -957,6 +980,9 @@ export function createOrganicTool(api){
    if(button.dataset.extra)return extra(button.dataset.extra);
    if(frame){view.frame(frame);return;}
    if(cmd)return direct(cmd);
+   if(button===sculpt&&mode==='shape'&&s.regions?.some(r=>!r.hidden)){
+    tool.sculptColors=true;stopBrush();startBrush('grab');return;
+   }
    if(button===apply||button===sculpt)return run(true,button===sculpt);
    if(action==='refresh')return schedule(0);
    if(action==='boss'){close();api.openBoss();return;}

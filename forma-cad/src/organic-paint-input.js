@@ -1,3 +1,4 @@
+import {advect,trackInks} from './organic-ink-motion.js';
 import {organicProfile} from './organic-profile.js';
 import {brushMask} from './organic-mask.js';
 import {Vector3} from 'three';
@@ -26,13 +27,20 @@ export function paintInput(view,api){
  }
  function ring(p,t){
   if(!t.brush)return hide();
-  if(t.brush==='patch'||t.brush==='region'&&t.regionMode==='lasso'){outline.style.display='none';return;}
+  if(t.brush==='flowOutline'||t.brush==='patch'||t.brush==='region'&&t.regionMode==='lasso'){outline.style.display='none';return;}
   const r=['stamp','repin'].includes(t.brush)?(t.brush==='stamp'&&t.piece!=='mine'?t.pieceSize/2:1):t.brush==='region'?t.regionWidth/2:t.brush==='cut'?t.cut[0]/2:t.brush==='guard'?t.guardRadius:t.brush==='bridge'?t.diameter/2:t.radius;
   outline.style.display='';outline.setAttribute('cx',p[0]);outline.setAttribute('cy',p[1]);
   outline.setAttribute('r',Math.max(3,scale()*r));layer.dataset.mode=t.brush;
  }
+ function live(base,stroke,vertices){
+  view.live(vertices);
+  if(stroke.dragInks?.length){
+   const {s,motion}=api.state();
+   if(s)view.painted(s,advect(s,base,{vertices},stroke,motion),true);
+  }
+ }
  function proposal(){
-  if(!drag||frame||drag.lasso||['refine','rebuild'].includes(drag.stroke.brush))return;
+  if(!drag||frame||drag.lasso||drag.stroke.brush==='flowGuide'||['refine','rebuild'].includes(drag.stroke.brush))return;
   frame=requestAnimationFrame(()=>{
    frame=0;if(!drag)return;
    const {base,stroke,guards,normals,floor}=drag;
@@ -40,7 +48,7 @@ export function paintInput(view,api){
     const s=api.state().s;
     view.tint(s.guards,brushMask(s,drag.profile,null,{...stroke,erase:stroke.erase!==!!s.maskInverse}));return;
    }
-   view.live(paintPair(base,stroke,api.state().s,guards,normals,floor).vertices);
+   live(base,stroke,paintPair(base,stroke,api.state().s,guards,normals,floor).vertices);
   });
  }
  function lassoHit(pixels){
@@ -107,18 +115,19 @@ export function paintInput(view,api){
    if(!abort)try{api.pick(lassoHit(pixels));}catch(err){api.note(err.message,true);}
    return;
   }
+  if(stroke.brush==='flowGuide'){if(!abort)api.guide(stroke.path);return;}
   if(stroke.brush==='mask'){
    const s=api.state().s;
    if(abort||!api.commit(stroke))view.tint(s.guards,brushMask(s,organicProfile(s)));
    return;
   }
-  if(abort){view.live(base.vertices);api.note('表面の操作を中止しました。');return;}
+  if(abort){live(base,stroke,base.vertices);api.note('表面の操作を中止しました。');return;}
   if(stroke.brush==='grab'&&Math.hypot(...stroke.delta)<.001){
    view.live(base.vertices);api.note('表面を押したまま、動かしたい方向にドラッグしてください。');return;
   }
   // Keep the visible dab until the worker returns its verified mesh.
   if(!['refine','rebuild'].includes(stroke.brush))view.live(paintPair(base,stroke,api.state().s,guards,undefined,api.state().s.floorZ).vertices);
-  if(!api.commit(stroke))view.live(base.vertices);
+  if(!api.commit(stroke))live(base,stroke,base.vertices);
  }
  on('pointerdown',e=>{
   if(drag){consume(e);return;}
@@ -126,15 +135,17 @@ export function paintInput(view,api){
   if(!s||!brush||e.button!==0||!e.isPrimary||busy)return;
   if(!ready||!base){consume(e);api.note('プレビューができてから表面を選んでください。');return;}
   const p=pos(e);
-  if(brush==='patch'||brush==='region'&&t.regionMode==='lasso'){
+  if(brush==='flowOutline'||brush==='patch'||brush==='region'&&t.regionMode==='lasso'){
    consume(e);hide();layer.dataset.mode='lasso';drag={id:e.pointerId,lasso:true,pixels:[p]};
    controls.enabled=false;canvas.setPointerCapture(e.pointerId);return;
   }
   const hit=view.hit(p);
   if(!hit)return;
   consume(e);hide();
-  if(['cut','guard','bridge','region','repin','stamp'].includes(brush)){api.pick(hit);return;}
+  if(['cut','guard','bridge','region','repin','stamp','faceSeed','jointPick'].includes(brush)){api.pick(hit);return;}
   const stroke={brush,path:[sample(hit)],radius:t.radius,strength:t.power/100,mirror:t.brushMirror,follow:t.follow};
+  if(brush==='flowGuide')stroke.radius=2;
+  trackInks(s,t,stroke);
   if(patterns.includes(brush))Object.assign(stroke,{spacing:t.spacing,depth:t.reliefDepth,invert:t.invert});
   if(brush==='scale'){
    if(t.scaleDepth<0||t.scaleDepth>=t.radius){api.note('中心の深さは0以上で、ブラシ半径より小さくしてください。',true);return;}
@@ -145,7 +156,7 @@ export function paintInput(view,api){
   if(brush==='refine'||brush==='rebuild')stroke.edge=t.edge;
   else if(t.autoDetail&&brush!=='smooth'&&brush!=='scale')stroke.detail=true;
   if(brush==='mask')stroke.erase=!!t.maskErase;
-  try{if(brush!=='mask')readGestures([stroke]);}catch(err){api.note(err.message,true);return;}
+  try{if(brush!=='mask'&&brush!=='flowGuide')readGestures([stroke]);}catch(err){api.note(err.message,true);return;}
   const profile=s.maskStack?.length?organicProfile(s):null,mask=brushMask(s,profile);
   drag={id:e.pointerId,base,stroke,profile,mode:t.pullMode,start:p,pixels:[p],picker:view.captureSurface(),
     normals:surfaceData(base),guards:[...readGuards(s.guards),...mask?[mask]:[]],floor:s.floorZ};
@@ -184,7 +195,7 @@ export function bindOutlinePads(d,t,note){
    pad.querySelector('polygon').setAttribute('points',padPoints(t.pads[key]));
    if(!abort)note('枠の中で輪郭をひと筆で囲んでください。');
   }else{
-   t.pads[key]=current.points;
+   t.pads[key]=current.points;(t.traced??={})[key]=(t.traced[key]||0)+1;
    note('輪郭を記録しました。寸法を確認して下のボタンで反映します。');
   }
   current=null;if(pad.hasPointerCapture(id))pad.releasePointerCapture(id);

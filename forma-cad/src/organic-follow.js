@@ -132,7 +132,7 @@ export function rebound(info,layer){
 // Reproject against the checked mesh at this exact point in the stroke stack.
 // A missing branch must not turn a stroke into an edit on a different limb.
 export function projectGesture(mesh,stroke){
- if(!stroke.reproject||stroke.brush==='patch')return stroke;
+ if(!stroke.reproject||stroke.brush==='patch'||stroke.flow)return stroke;
  const tree=sculptTree(mesh),p=new Vector3();
  const path=stroke.path.map(row=>{
   const hit=tree.closestPointToPoint(p.fromArray(row),{},0,Math.max(.35,stroke.radius*1.8,mesh.pitch*2||0));
@@ -148,7 +148,8 @@ export function surfaceCopies(s,stroke){
  if(stroke.delta)twin.delta=reflected(stroke.delta);
  if(stroke.frameRight){
   twin.frameRight=reflected(stroke.frameRight);
-  twin.loop=stroke.loop.map(([x,y])=>[x,-y]).reverse();twin.turn=-stroke.turn;
+  twin.loop=stroke.loop.map(([x,y])=>[x,-y]).reverse();
+  if(stroke.flow)twin.flow=stroke.flow.map(l=>l.map(([x,y])=>[x,-y]));else twin.turn=-stroke.turn;
  }
  if(stroke.pivot)twin.pivot=mirrorRow(s,stroke.pivot);
  return [stroke,twin];

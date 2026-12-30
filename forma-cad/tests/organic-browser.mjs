@@ -29,7 +29,7 @@ try{
 
  await page.goto(process.env.FORMA_TEST_URL||'http://127.0.0.1:'+server.address().port+prefix);await page.locator('canvas[data-engine]').waitFor();
 async function load(features){await page.locator('#file').setInputFiles({name:'organic.forma.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({format:'forma-cad',version:1,features}))});await page.locator('#project-preview-open').click();await page.waitForFunction(()=>!document.getElementById('project-load-preview').open);await page.locator('#fit').click();await page.locator('[data-view=iso]').dispatchEvent('click');}
-async function save(){const event=page.waitForEvent('download');await page.locator('#save').click();return JSON.parse(await fs.readFile(await(await event).path(),'utf8'));}
+async function save(){const event=page.waitForEvent('download',{timeout:60000});await page.locator('#save').click();try{return JSON.parse(await fs.readFile(await(await event).path(),'utf8'));}catch(e){await page.screenshot({path:'tmp/organic-save-error.png'});throw e;}}
 
  const d=page.locator('#organic-dialog'),q=s=>d.locator(s),key=k=>q('[data-key="'+k+'"]');
  page.setDefaultTimeout(30000);
@@ -39,7 +39,7 @@ async function save(){const event=page.waitForEvent('download');await page.locat
  const preset=k=>q('[data-preset="'+k+'"]').click();
  const commit=async()=>{await ready();await q('#organic-apply').click();await d.waitFor({state:'hidden',timeout:115000});};
  try{
-  if(process.argv.some(k=>/^--(surface|plus|figures)(=|$)/.test(k))){
+  if(process.argv.some(k=>/^--(surface|plus|figures|characters)(=|$)/.test(k))){
    await (await import('./organic-surface-browser.mjs')).organicSurfaceUI({page,assert,q,key,ready,preset,save,show,load,defaults,commit});
    assert.deepEqual(errors,[]);
   }else if(process.argv.includes('--details')){

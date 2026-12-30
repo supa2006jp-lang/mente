@@ -1,14 +1,15 @@
 import {supportNonDestructiveBoolean} from './print-support-boolean.js';
 import * as R from 'replicad';
+import {validCadShape} from './cad-shape-check.js';
 import {b4Settings,makeB4Key,makeB4Socket} from './boss-b4.js';
 import {placeSnapTool} from './boss-snap.js';
 import {jointFrame} from './organic-analysis.js';
 
 function validate(shape){
- const check=new (R.getOC().BRepCheck_Analyzer)(shape.wrapped,true,false),solids=shape.solids;
+ const solids=shape.solids;
  try{
-  if(!check.IsValid()||solids.length!==1||!(R.measureVolume(shape)>1e-6))throw Error('分割後に複数の殻ができます。B4の軸か位置を変更してください。');
- }finally{check.delete();solids.forEach(s=>s.delete());}
+  if(!validCadShape(shape)||solids.length!==1||!(R.measureVolume(shape)>1e-6))throw Error('分割後に複数の殻ができます。B4の軸か位置を変更してください。');
+ }finally{solids.forEach(s=>s.delete());}
 }
 // Use exactly the same production cutting tools, including retention pockets,
 // as the separate B4 key in the standard boss-joint command.

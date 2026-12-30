@@ -1,3 +1,5 @@
+import {advect} from './organic-ink-motion.js';
+import {flowMap} from './organic-flow.js';
 import {brushMask} from './organic-mask.js';
 import {Triangle,Vector3} from 'three';
 import {refineSculptRegion} from './sculpt-refine.js';
@@ -11,6 +13,7 @@ const cap=10000;
 const edgeKey=(a,b)=>Math.min(a,b)+','+Math.max(a,b);
 function region(mesh,stroke,guards){
  const {vertices:v,triangles:t}=mesh,r=stroke.radius,edges=new Set();
+ const flows=stroke.flow?stroke.path.map((p,i)=>flowMap(stroke.copies?.[i]||stroke)):null;
  const samples=stroke.path.map(p=>new Vector3(...p));
  const tri=new Triangle(),closest=new Vector3(),normal=new Vector3();
  for(let i=0;i<t.length;i+=3){
@@ -22,6 +25,12 @@ function region(mesh,stroke,guards){
   for(let j=0;j<samples.length;j++){
    const p=samples[j],a=stroke.path[j];
    if(normal.x*a[3]+normal.y*a[4]+normal.z*a[5]<-.05)continue;
+   if(flows){
+    const c=tri.getMidpoint(closest);
+    if(!flows[j].coords(c.x,c.y,c.z)||guardWeight(guards,c.x,c.y,c.z)===1)continue;
+    for(let k=0;k<3;k++)edges.add(edgeKey(t[i+k],t[i+(k+1)%3]));
+    break;
+   }
    if(p.x<loX||p.x>hiX||p.y<loY||p.y>hiY||p.z<loZ||p.z>hiZ)continue;
    tri.closestPointToPoint(p,closest);
    if(p.distanceToSquared(closest)>r*r||guardWeight(guards,closest.x,closest.y,closest.z)===1)continue;
@@ -102,11 +111,11 @@ export function finishOrganic(base,s,mechanical,progress,info){
  if(!strokes.length)return base;
  const masks=(s.maskStack||[]).map(p=>p.pins&&info?followed(info,p):p);
  const masked={...s,maskStack:masks};
- const options=JSON.stringify([mechanical,s.floorZ,s.plane,masks]),keys=strokes.map(stroke=>JSON.stringify(stroke));
+ const options=JSON.stringify([mechanical,s.floorZ,s.plane,masks,strokes.some(p=>p.dragInks)?[s.regions,s.blobs,s.branches,s.points,s.outlines]:null]),keys=strokes.map(stroke=>JSON.stringify(stroke));
  const resume=last&&last.options===options&&last.keys.length<=keys.length&&last.keys.every((k,i)=>k===keys[i])&&
   equal(last.base.vertices,base.vertices)&&equal(last.base.triangles,base.triangles);
  const stats=resume?{...last.stats}:{refined:0,limited:false,scale:1,unchanged:0};
- let mesh=resume?last.mesh:base;
+ let mesh=resume?last.mesh:base,motion=resume?last.motion:null;
  for(let i=resume?last.keys.length:0;i<strokes.length;i++){
   const stroke=projectGesture(mesh,strokes[i]);
   if(!stroke||stroke.detached){stats.unchanged++;stats.detached=(stats.detached||0)+1;continue;}
@@ -116,7 +125,7 @@ export function finishOrganic(base,s,mechanical,progress,info){
   if(only||rebuild||stroke.detail){
    const reference=mesh;
    if(rebuild)mesh=shorten(mesh,{...stroke,path:copies.flatMap(c=>c.path)},guards,s.floorZ);
-   const area=copies.length===1?stroke:{...stroke,path:copies.flatMap(c=>c.path)};
+   const area=copies.length===1?stroke:{...stroke,copies,path:copies.flatMap(c=>c.path)};
    const detail=refine(mesh,area,guards);
    mesh=detail.mesh;stats.refined+=detail.added;stats.limited||=detail.limited;
    if(rebuild){
@@ -132,8 +141,9 @@ export function finishOrganic(base,s,mechanical,progress,info){
   const changed=paintPair(mesh,stroke,s,guards,undefined,s.floorZ);
   if(!changed.moved){stats.unchanged++;continue;}
   const result=safe(mesh,changed.vertices);
+  motion=advect(s,mesh,result.mesh,stroke,motion);
   mesh=result.mesh;stats.scale=Math.min(stats.scale,result.scale);
  }
- last={options,keys,base,mesh,stats};
- return {vertices:[...mesh.vertices],triangles:[...mesh.triangles],pitch:base.pitch,finish:{...stats}};
+ last={options,keys,base,mesh,stats,motion};
+ return {vertices:[...mesh.vertices],triangles:[...mesh.triangles],pitch:base.pitch,finish:{...stats},...(motion?{inkMotion:motion}:{})};
 }

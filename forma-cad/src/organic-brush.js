@@ -1,3 +1,4 @@
+import {checkFlow,flowChange} from './organic-flow.js';
 import {checkPatch,changePatch} from './organic-patch.js';
 import {checkLayer,surfaceCopies} from './organic-follow.js';
 import {patterns,relief,regionalChange} from './organic-relief.js';
@@ -42,7 +43,9 @@ export function readGestures(strokes=[]){
      !limit(s.radius,.2,1000)||!limit(s.strength,.01,1)||!Array.isArray(s.path)||!s.path.length||s.path.length>192||
      s.path.some(p=>!row(p,6)||!limit(Math.hypot(p[3],p[4],p[5]),.85,1.15)))
    throw Error('表面操作の範囲・強さ・軌跡を確認してください。');
+  if(s.dragInks!=null&&(!Array.isArray(s.dragInks)||s.dragInks.length>12||s.dragInks.some(n=>!Number.isSafeInteger(n)||n<1)))throw Error('表面に追従させる色を選び直してください。');
   if((total+=s.path.length)>6144)throw Error('表面の線が多いため、一度作成してから続きを描いてください。');
+  if(s.flow!=null)checkFlow(s);
   if(s.brush==='patch')checkPatch(s);
   if(s.brush==='grab'&&(!row(s.delta,3)||Math.hypot(...s.delta)>s.radius*2.001))throw Error('伸ばす長さは半径の2倍以内で指定してください。');
   if(patterns.includes(s.brush)&&(!limit(s.spacing,.25,100)||!limit(s.depth,.01,50)||s.invert!=null&&typeof s.invert!=='boolean'))
@@ -77,6 +80,7 @@ export function surfaceData(mesh){
 // Use distance to a continuous polyline rather than summing dabs. The line
 // has the same depth whether it was drawn with 10 or 150 pointer events.
 export function paintSurface(mesh,stroke,guards=[],data=surfaceData(mesh),floor=null){
+ if(stroke.flow)return flowChange(mesh,stroke,guards,guardWeight,floor,data);
  if(stroke.brush==='patch')return changePatch(mesh,stroke,guards,guardWeight,floor,data);
  if(stroke.brush==='scale')return regionalChange(mesh,stroke,guards,guardWeight,floor);
  const {vertices:v}=mesh,{normals:n,neighbors}=data;

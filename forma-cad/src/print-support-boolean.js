@@ -18,7 +18,12 @@ export function supportNonDestructiveBoolean(kind,source,tool,{simplify=false}={
   if(simplify)builder.SimplifyResult(true,true,.001);
   result=builder.Shape();
   return R.cast(result).asShape3D();
- }finally{result?.delete();builder.delete();argumentsList.delete();toolsList.delete();}
+ }finally{
+  result?.delete();
+  // Release the intersection data of a multi-face operand before the next
+  // cut. The result wrapper above owns its copy of the shape handle.
+  try{builder.Clear();}finally{builder.delete();argumentsList.delete();toolsList.delete();}
+ }
 }
 
 export function supportOverlapVolume(source,tool){

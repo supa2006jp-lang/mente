@@ -1,5 +1,6 @@
 import {cadSubshapes} from './cad-topology.js';
 import * as R from 'replicad';
+import {validCadShape} from './cad-shape-check.js';
 import {invalidResultError} from './cad-failure-diagnostics.js';
 import {classifyHealthFindings} from './geometry-health-delta.js';
 import {MODEL_PRECISION as P,microLength,volumeAllowance,isContactDistance} from './model-precision.js';
@@ -25,8 +26,7 @@ export function inspectShapeHealth(shape,{id,before=null,bodies=new Map(),spec={
  const add=(code,detail={})=>{if(findings.length<40)findings.push({code,bodyId:id,...detail});else budget.partial=true;};
  let valid=metrics?.valid;
  if(!valid||parts.length!==metrics?.solids){
-  const check=new (R.getOC().BRepCheck_Analyzer)(shape.wrapped,detailed,false);
-  try{valid=check.IsValid();}finally{check.delete();}
+  valid=validCadShape(shape,detailed);
  }
  try{
   if(before){beforeVolume=Math.abs(R.measureVolume(before));beforeParts=cadSubshapes(before,'solid');}

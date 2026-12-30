@@ -7,7 +7,8 @@ import {inks,colorRegions} from './organic-regions.js';
 const label=(k,title,value,hint)=>'<label>'+title+'<input type="text" maxlength="50" data-opt="'+k+'" value="'+safe(value)+'" placeholder="'+safe(hint)+'"></label>';
 const movable=s=>s.points?.length||s.blobs?.length||s.outlines||s.branches?.length||s.equations;
 const links=(s,p,prefix)=>toggle(prefix+'Mirror','左右を連動',p.mirror)+
- (movable(s)?toggle(prefix+'Follow','表面に追従',p.follow!==false):'');
+ (movable(s)?toggle(prefix+'Follow','表面に追従',p.follow!==false):'')+
+ (p.mirror?group(button('unpair-'+prefix,'両側を残して連動を解除')):'');
 const rows=s=>['cuts','surface'].flatMap(k=>(s[k]||[]).map((p,i)=>({key:k+i,k,i,p,title:(i+1)+'　'+brushNames[p.brush||'cut']})));
 function active(s,t){
  const all=rows(s);
@@ -28,7 +29,7 @@ export function layerPanel(s,t){
    (p.brush==='refine'||p.brush==='rebuild'?textField('layerEdge','目標の辺の長さ（mm）',p.edge,'min="0.08" max="100"'):'')+
    (p.brush==='refine'?'':range('layerPower',p.brush?'強さ':'くぼみの大きさ',Math.round((p.strength??1)*100),1,100,1,' %'))+
    links(s,p,'layer')+group(button('layerRemove','この加工を削除'))+
-   note('左右の連動を外すと、元の側だけに加工が残ります。削除は「元に戻す」で戻せます。'));
+   note('「左右を連動」のチェックだけを外すと、元の側だけに加工が残ります。削除は「元に戻す」で戻せます。'));
 }
 function inkSelect(k,title,v){
  return select(k,title,v,[[1,'色 2'],[2,'色 3'],[3,'色 4']]);

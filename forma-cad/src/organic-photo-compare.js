@@ -1,6 +1,7 @@
+import {showDifference} from './organic-silhouette.js';
 import {Vector3} from 'three';
 import {photoImage} from './organic-reference.js';
-import {button,group,note,toggle,block} from './organic-fields.js';
+import {button,group,note,toggle,block,range,select} from './organic-fields.js';
 
 function bounds(mesh,k){
  const v=mesh.vertices;
@@ -29,6 +30,10 @@ export function photoTools3D(t,s){
  return block('立体に重ねて比較',group(options.map(k=>button('overlay-'+k,k==='front'?'正面で比較':'右面で比較',t.overlay===k)).join('')+
   (t.overlay?button('overlay-off','比較を終了'):''))+
   (s.outlines?toggle('overlayLine','なぞった輪郭を橙で表示',t.overlayLine!==false):'')+
+  toggle('photoDiff','形の差を赤と青で表示',!!t.photoDiff)+
+  (t.photoDiff?select('photoSource','比較する輪郭',t.photoSource||'auto',[['auto','手描き優先・未指定は写真'],['image','写真の背景から推定'],['trace','なぞった輪郭']])+
+   range('photoThreshold','背景色の許容差',t.photoThreshold??42,4,140,1,'')+
+   note('正面か右面で比較します。背景が複雑な写真は輪郭をなぞってください。')+'<div class="og-tip" data-photo-result aria-live="polite"></div>':'')+
   note('下絵の「濃さ」「倍率」「左右」「上下」で合わせます。斜めに回すと下絵が隠れます。正面・右面で再表示できます。'));
 }
 export function bindPhotoComparison(d,view,t,state){
@@ -39,20 +44,23 @@ export function bindPhotoComparison(d,view,t,state){
  layer.style.display='none';host.append(layer);
  const clear=document.createElement('button');clear.className='og-overlay-off';clear.type='button';clear.dataset.extra='overlay-off';
  clear.textContent='重ね表示を終了';clear.hidden=true;host.append(clear);
- let saved={},stamp=null,snap=null;
+ let saved={},stamp=null,snap=null,seen=null,ticket=0;
  function refresh(force=false){
   const {s,base}=state(),k=view.orientation(),active=s&&t.overlay;
   clear.hidden=!active;
   if(!active||!['front','side'].includes(k)||!t.pictures?.[k]&&!s.outlines){
-   layer.style.display='none';if(!active){saved={};snap=stamp=null;layer.replaceChildren();}return;
+   if(stamp!=null){ticket++;stamp=null;seen=null;}layer.style.display='none';if(!active){saved={};snap=stamp=null;layer.replaceChildren();}return;
   }
   const photo=t.pictures?.[k],o=s.outlines;
-  const hash=[k,photo?.opacity,photo?.zoom,photo?.x,photo?.y,t.overlayLine,o?.width,o?.height,o?.depth,o?.z].join('|');
+  const trace=(t.traced?.[k]?t.pads?.[k]:o?.[k]),result=d.querySelector('[data-photo-result]');
+  const hash=[k,!!result,t.photoDiff,t.photoSource,t.photoThreshold,t.traced?.[k],photo?.opacity,photo?.zoom,photo?.x,photo?.y,t.overlayLine,o?.width,o?.height,o?.depth,o?.z].join('|');
   if(!saved[k]&&!base)return;
-  if(hash!==stamp||snap!==photo?.src||force){
+  if(hash!==stamp||snap!==photo?.src||force||t.photoDiff&&base&&seen!==base){
+   const id=++ticket;seen=base;
    if(base&&(o||!saved[k]))saved[k]=photoCalibration(base,k,o);
-   const pts=o&&t.overlayLine!==false?o[k].map(([x,y])=>Number(x)+','+(232-Number(y))).join(' '):'';
+   const pts=trace&&t.overlayLine!==false?trace.map(([x,y])=>Number(x)+','+(232-Number(y))).join(' '):'';
    layer.innerHTML=photoImage(t,k)+(pts?'<polygon points="'+pts+'" fill="none" vector-effect="non-scaling-stroke" stroke="#ec7218" stroke-width="2" stroke-dasharray="6 3"/>':'');
+   if(t.photoDiff&&base)showDifference(layer,result,base,saved[k],t.photoSource==='trace'?null:photo,t.photoSource==='image'?null:trace,t.photoThreshold??42,()=>id===ticket&&d.open);
    stamp=hash;snap=photo?.src;
   }
   const {i,x0,z0,sx,sz}=saved[k],w=view.canvas.clientWidth,h=view.canvas.clientHeight;
@@ -62,6 +70,7 @@ export function bindPhotoComparison(d,view,t,state){
   Object.assign(layer.style,{display:'block',left:(1+top.x)*w/2+'px',top:(1-top.y)*h/2+'px',width:sx*200*zoom+'px',height:sz*232*zoom+'px'});
   layer.dataset.orientation=k;
  }
+ d.addEventListener('pointerup',e=>{if(e.target.closest?.('[data-outline]'))queueMicrotask(()=>refresh(true));});
  d.addEventListener('input',e=>{if(e.target.dataset.photo)refresh();});
  function action(key){
   if(!key.startsWith('overlay-'))return false;

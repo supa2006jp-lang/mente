@@ -15,15 +15,25 @@ export function tangent(normal,right){
 }
 const ok=p=>Array.isArray(p)&&p.length===3&&p.every(x=>Number.isFinite(x)&&Math.abs(x)<20000);
 function fieldFor(m,s,reflected){
- if(!Object.hasOwn(motifs,m.motif)||!ok(m.center)||!ok(m.normal)||!ok(m.right)||
+ if((m.motif!=='cheek'&&!Object.hasOwn(motifs,m.motif))||!ok(m.center)||!ok(m.normal)||!ok(m.right)||
   !Number.isFinite(m.size)||m.size<.5||m.size>600)throw Error('部位の幅は 0.5〜600 mm で、位置と向きも確認してください。');
  const frame=tangent(m.normal,m.right),basis=[frame.u,frame.v,frame.n].map(a=>(reflected?mirrorVector(s,a):a).toArray());
+ if(m.flipX)basis[0]=basis[0].map(v=>-v);
  const c=reflected?mirrorRow(s,m.center):m.center,w=m.size;
  const pads=[],ear=m.motif==='ear';
  function pad(x,y,z,a,b,d){pads.push([x,y,z,a,b,d,Math.min(a,b,d)]);}
  switch(m.motif){
-  case 'eye':pad(0,0,-.035,.5,.45,.34);break;
-  case 'nose':pad(0,.047,-.03,.5,.29,.34);pad(0,-.085,-.02,.3,.27,.29);break;
+  case 'eye':{
+   const open=m.opening??1;
+   if(!Number.isFinite(open)||open<0||open>1.3)throw Error('まぶたの開きを確認してください。');
+   pad(0,0,-.035,.5,.45*Math.max(.24,open),.34*Math.max(.45,open));break;
+  }
+  case 'cheek':pad(0,0,-.12,.5,.38,.33);break;
+  case 'nose':{
+   const reach=m.reach??1;
+   if(!Number.isFinite(reach)||reach<.25||reach>2.5)throw Error('鼻の長さを確認してください。');
+   pad(0,.047,-.03,.5,.29,.34*reach);pad(0,-.085,-.02,.3,.27,.29*reach);break;
+  }
   case 'ear':pad(0,0,.58,.50,.225,.97);pad(0,0,-.005,.42,.28,.42);break;
   case 'beak':pad(0,.015,.13,.5,.32,.57);pad(0,-.085,.51,.29,.25,.32);pad(0,-.20,.675,.18,.22,.19);break;
   case 'paw':
@@ -31,12 +41,16 @@ function fieldFor(m,s,reflected){
    for(const x of [-.365,-.125,.125,.365])pad(x,Math.abs(x)>.22?.12:.285,-.035,.118,.153,.145);
    break;
  }
- const bounds=[-1,1].map(sign=>c.map((p,i)=>p+sign*w*(.1+Math.max(...pads.map(([x,y,z,a,b,h])=>
+ const eye=m.motif==='eye',bow=eye?(m.bow??0):0,tilt=eye?(m.tilt??0):0;
+ if(!Number.isFinite(bow)||!Number.isFinite(tilt)||Math.abs(bow)>.35||Math.abs(tilt)>.6)
+  throw Error('まぶたの丸みと目尻の角度を確認してください。');
+ const slope=tilt*(m.flipX?-1:1)*Math.sign((m.center[0]-mirrorRow(s,m.center)[0])*(m.right[0]||1)||1);
+ const bounds=[-1,1].map(sign=>c.map((p,i)=>p+sign*w*(.1+(Math.abs(bow)+Math.abs(tilt))*.5+Math.max(...pads.map(([x,y,z,a,b,h])=>
   sign*(x*basis[0][i]+y*basis[1][i]+z*basis[2][i])+Math.hypot(a*basis[0][i],b*basis[1][i],h*basis[2][i]))))));
  const [u,v,n]=basis;
  function distance(X,Y,Z){
   const a=(X-c[0])/w,b=(Y-c[1])/w,d=(Z-c[2])/w;
-  const x=a*u[0]+b*u[1]+d*u[2],y=a*v[0]+b*v[1]+d*v[2],z=a*n[0]+b*n[1]+d*n[2];
+  const x=a*u[0]+b*u[1]+d*u[2],y=a*v[0]+b*v[1]+d*v[2]-bow*(4*x*x-.5)-slope*x,z=a*n[0]+b*n[1]+d*n[2];
   let r=Infinity;
   for(const [i,j,k,h,t,f,min] of pads){
    const q=(Math.sqrt(((x-i)/h)**2+((y-j)/t)**2+((z-k)/f)**2)-1)*min;

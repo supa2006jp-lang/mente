@@ -248,7 +248,7 @@ export const organicStyle=String.raw`
  #organic-dialog .og-body{grid-template-rows:minmax(0,1fr)}
 }
 #organic-dialog .og-nav{isolation:isolate}
-#organic-dialog .og-nav:before{content:"";position:absolute;inset:-18px -3px -4px;background:#fff;z-index:-2}
+#organic-dialog .og-nav:before{content:"";position:absolute;inset:-18px 0 -4px;background:#fff;box-shadow:3px 0 white,-3px 0 white;z-index:-2}
 #organic-dialog .og-nav:after{content:"";position:absolute;inset:0;border-radius:9px;background:#edf3f6;z-index:-1}
 #organic-dialog .og-inks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
 #organic-dialog .og-inks input[type=color]{display:block;height:33px;background:#fff;border:1px solid #c2d5dd;border-radius:6px;cursor:pointer;padding:1px}
@@ -280,5 +280,28 @@ export const organicStyle=String.raw`
 #organic-dialog .og-overlay-off:not([hidden]){position:absolute;left:10px;top:58px;z-index:4;background:#fff8e9;color:#80420d;border:1px solid #ecbb81;box-shadow:0 1px 5px #1c32461c;border-radius:7px;padding:6px 9px;font-size:12px}
 #organic-dialog .og-piece-trace{position:absolute;inset:0;width:100%;height:100%;z-index:2;pointer-events:none}
 #organic-dialog .og-piece-trace line{stroke:#ec8619;stroke-width:3;stroke-dasharray:4 3;filter:drop-shadow(0 0 1px white)}
-@media(max-width:380px){#organic-dialog .og-nav button{font-size:10px;letter-spacing:-.35px;padding-inline:0}}
+#organic-dialog .og-horizontal{position:absolute;inset:0;z-index:8;display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;gap:11px;justify-items:center;background:#edf4f7;padding:14px 12px;text-align:center;color:#183c4f}
+#organic-dialog .og-horizontal b{background:#ffffffdf;border:1px solid #cadde5;border-radius:8px;font-size:15px;padding:7px 14px}
+#organic-dialog .og-layer-box{position:relative;width:100%;background:radial-gradient(#a0b3c24a 1px,transparent 1.1px) center/17px 17px;border:1px solid #cee0e7;border-radius:11px}
+#organic-dialog .og-view .og-horizontal canvas{object-fit:contain;image-rendering:pixelated;filter:drop-shadow(0 2px 3px #0c2a4526)}
+#organic-dialog [data-section-colors]{display:flex;flex-wrap:wrap;gap:8px;justify-content:center}
+#organic-dialog [data-section-colors] span{display:flex;align-items:center;gap:7px;font-size:12px;font-weight:bold}
+#organic-dialog [data-section-colors] i{display:inline-block;width:17px;height:17px;border:1px solid #1234;border-radius:4px}
+#organic-dialog [data-layer-warning]{text-align:left;display:block;width:100%;border-color:#ecb06b;background:#fff7e9;color:#864116;margin-bottom:4px}
+#organic-dialog [data-section-controls] .og-row{flex-wrap:wrap;margin:5px 0}
+#organic-dialog [data-section-controls] .og-row button{flex:1 1 auto}
+#organic-dialog [data-pin-list] button{display:block;width:100%;margin-top:4px;text-align:left}
+#organic-dialog .og-bed-map{display:grid;grid-template-columns:116px auto;gap:10px;align-items:center;border:1px solid #d6e2e9;border-radius:8px;padding:7px;margin:7px 0;line-height:1.7}
+#organic-dialog .og-bed-map svg{border:1px solid #9bb5c5;background:#f2f7fa;border-radius:6px}
+#organic-dialog [data-pack-view] details{margin:5px}
+#organic-dialog .og-joint-list>div{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;padding:8px 0}
+#organic-dialog .og-joint-list,#organic-dialog .og-ball-limits{border:1px solid #cbdfdf;border-radius:7px;background:#f4f9f9;padding:8px;margin:5px 0}
+#organic-dialog .og-joint-list summary,#organic-dialog .og-ball-limits summary{cursor:pointer;font-weight:600;font-size:13px;color:#125955}
+#organic-dialog .og-joint-list label.og-check{white-space:nowrap;font-size:12px;gap:4px}
+#organic-dialog .og-bend-bank{margin-top:6px;padding:6px;border:1px solid #ccdce6;border-radius:7px;background:#f6f9fb}
+#organic-dialog .og-bend-bank summary{cursor:pointer;color:#0d5e59}
+#organic-dialog [data-motion] p[data-error=true]{color:#ac4500;font-weight:bold}
+@media(min-width:756px) and (max-width:1040px){#organic-dialog .og-nav button{font-size:12px;letter-spacing:-.35px;padding-inline:0}}
+@media(max-width:380px){#organic-dialog .og-nav button{font-size:11px;letter-spacing:-.35px;padding-inline:0}}
+@media(max-width:335px){#organic-dialog .og-nav button{font-size:10px}}
 `;

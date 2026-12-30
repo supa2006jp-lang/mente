@@ -22,7 +22,7 @@ function regionFrame(r,loop){
  }
  return {normal,right,up,origin:r.center,loop,ring,contains};
 }
-export function colorRegions(s,preview=false){
+export function colorRegions(s,preview=false,motion=null){
  if(!s.regions?.length&&!s.regions)return [];
  if(!Array.isArray(s.regions)||s.regions.length>12)throw Error('色別の範囲は12個までです。');
  const colors=s.inks??inks;
@@ -46,6 +46,9 @@ export function colorRegions(s,preview=false){
    const n=vec(r.normal).normalize(),u=r.right?vec(r.right):Math.abs(n.z)<.96?new Vector3(0,0,1).cross(n):new Vector3(1,0,0);
    tools.push(regionFrame({...r,center:mirrorRow(s,r.center),normal:mirrorVector(s,n).toArray(),
     right:mirrorVector(s,u).toArray()},loop.map(([x,y])=>[x,-y]).reverse()));
+  }
+  if(motion?.[r.id])for(const [i,frame] of tools.entries()){
+   const move=motion[r.id][i];if(move)tools[i]=regionFrame({...r,...move},frame.loop);
   }
   out.push({id:r.id,name:r.name||'部位 '+r.id,ink:r.ink,color:colors[r.ink],depth:r.depth,through:r.through,tools});
  }

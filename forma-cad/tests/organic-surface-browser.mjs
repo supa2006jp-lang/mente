@@ -32,6 +32,9 @@ export async function organicSurfaceUI({page,assert,q,key,ready,preset,save,show
  const run=k=>!arg||arg===k;
  const box={...defaults,id:'sample',kind:'extrusion',name:'編集する板',profile:'rect',width:50,height:30,depth:12,x:6};
  await load([box]);
+ if(process.argv.some(k=>/^--characters(=|$)/.test(k)))return (await import('./organic-characters-browser.mjs')).characters({
+  page,assert,q,key,ready,preset,save,show,load,panel,opt,tap,frame,brush,direct,shot,slider,at,canvas,path,stroke,confirm,close,edit,box
+ });
  if(process.argv.some(k=>/^--figures(=|$)/.test(k)))return (await import('./organic-figures-browser.mjs')).organicFigures({
   page,assert,q,key,ready,preset,save,show,load,panel,opt,tap,frame,brush,direct,shot,slider,at,canvas,path,stroke,confirm,close,edit,box
  });

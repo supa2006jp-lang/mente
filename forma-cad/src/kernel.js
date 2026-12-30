@@ -121,6 +121,7 @@ import {drawingThreadEntries,drawingThreadShaftEntries} from './drawing-thread-g
 import {isFilletBodySuppressed} from './fillet-state.js';
 import {chamferSolid} from './solid-chamfer.js';
 import {cadMesh} from './cad-mesh.js';
+import {batchedDisplayMesh} from './stl-cad-mesh.js';
 import {checkFitSurface} from './fit-series-shapes.js';
 import {insertCavity} from './embed-solid.js';
 import {buildCable} from './route-solid.js';
@@ -152,7 +153,7 @@ import {inspectSupportSlicePaths} from './print-support-slice-paths.js';
 import {resolveSupportFaces,supportSelectedFaceMeshes} from './print-support-faces.js';
 import {meshBrep,savedBodyMeshes} from './cad-output-mesh.js';
 import {currentBodyMeshRecords,threadDisplayForOperation} from './mesh-quality.js';
-import {serializeCadShape,compactBrep} from './cad-serialization.js';
+import {serializeCadShape,serializeWithoutMesh,compactBrep} from './cad-serialization.js';
 import {overlappingProfileSolid,validateExtrusionOverlap} from './extrusion-overlap.js';
 import {validateProfileOffset} from './offset-extrusion.js';
 import {offsetExtrusionSolid} from './offset-extrusion-kernel.js';
@@ -983,7 +984,13 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
  // Reuse only a detached display snapshot of this closed pair and pose.
  // Refresh findings, source colour and operation metadata in this job.
  const previous=coilSlot?.display;
- const mesh=previous?structuredClone(previous.mesh):prepared?.mesh||placed||measurePhase('display',()=>displayMesh?meshBrep(displayBrep=serializeCadShape(shape),displayMesh):coilSlot?checkedCoilMesh(shape,id!==spec.target):(['reinforcementRibSupport','reinforcementRibCoupon'].includes(spec.type)?reinforcementRibMesh:['extrusion','mirror'].includes(spec.type)?verifiedCadMesh:cadMesh)(shape,{tolerance:imageRelief?({draft:.08,standard:.05,fine:.025}[rasterSpec.rasterSettings?.quality||'standard']):.08,angularTolerance:imageRelief?1.2:.15}));if(imageRelief){mesh.vertices=mesh.vertices.map(v=>Math.round(v*1e5)/1e5);mesh.normals=mesh.normals.map(v=>Math.round(v*1e5)/1e5);}if(!mesh.triangles.length)throw Error('立体が空です');if(imageRelief)R.getOC().BRepTools.Clean(shape.wrapped,true);if(spec.type==='printSupport')onProgress?.({stage:'サポートのソリッドを検査しています'});const report=measurePhase('inspection',()=>inspectOperationHealth(shape,{id,before:bodies.get(sourceId||id),bodies,spec,coilSlot,budget:inspectionBudget||(inspectionBudget=healthBudget())}));if(!report.valid||report.findings.some(f=>f.code==='unexpected-volume'))throw invalidResultError(report);analysis={...analysis,geometryHealth:{version:MODEL_PRECISION.version,rows:[...(analysis?.geometryHealth?.rows||[]),report]}};if(spec.type==='printSupport')onProgress?.({stage:'サポートの保存データを作成しています'});const brep=previous?.brep||prepared?.brep||displayBrep||measurePhase('save',()=>placed?compactPlacementBrep(shape.serialize()):serializeCadShape(shape));const token=rememberBody(brep,shape);
+ const mesh=previous?structuredClone(previous.mesh):prepared?.mesh||placed||measurePhase('display',()=>displayMesh?meshBrep(displayBrep=serializeCadShape(shape),displayMesh):coilSlot?checkedCoilMesh(shape,id!==spec.target):(['reinforcementRibSupport','reinforcementRibCoupon'].includes(spec.type)?reinforcementRibMesh:['extrusion','mirror'].includes(spec.type)?verifiedCadMesh:cadMesh)(shape,{tolerance:imageRelief?({draft:.08,standard:.05,fine:.025}[rasterSpec.rasterSettings?.quality||'standard']):.08,angularTolerance:imageRelief?1.2:.15}));if(imageRelief){mesh.vertices=mesh.vertices.map(v=>Math.round(v*1e5)/1e5);mesh.normals=mesh.normals.map(v=>Math.round(v*1e5)/1e5);}if(!mesh.triangles.length)throw Error('立体が空です');if(imageRelief)R.getOC().BRepTools.Clean(shape.wrapped,true);if(spec.type==='printSupport')onProgress?.({stage:'サポートのソリッドを検査しています'});const report=measurePhase('inspection',()=>inspectOperationHealth(shape,{id,before:bodies.get(sourceId||id),bodies,spec,coilSlot,budget:inspectionBudget||(inspectionBudget=healthBudget())}));if(!report.valid||report.findings.some(f=>f.code==='unexpected-volume'))throw invalidResultError(report);analysis={...analysis,geometryHealth:{version:MODEL_PRECISION.version,rows:[...(analysis?.geometryHealth?.rows||[]),report]}};if(spec.type==='printSupport')onProgress?.({stage:'サポートの保存データを作成しています'});const brep=previous?.brep||prepared?.brep||displayBrep||measurePhase('save',()=>{
+  if(placed)return compactPlacementBrep(shape.serialize());
+  // The render mesh is already detached. A newly generated shell has no
+  // input faces, so cleaning its triangulations cannot affect a source body.
+  if(spec.type==='organic'&&spec.mode==='shape'&&!spec.targets?.length)return serializeWithoutMesh(shape);
+  return serializeCadShape(shape);
+ });const token=rememberBody(brep,shape);
  if(!displayMesh&&!imageRelief&&spec.type==='extrusion')rememberPlacementMesh(token,shape,mesh);
  if(coilSlot&&!displayMesh&&!imageRelief){
   if(previous)onProgress?.({stage:'プレビューの表示データを再利用しています',reusedDisplay:id});
@@ -1120,7 +1127,10 @@ if(spec.type==='compactProject'){const records=[],cache=new Map(),entries=featur
  else if(p.type==='organic'){
   const info=makeOrganic(bodies,p,(id,shape,source,color)=>{
    if(!id||bodies.has(id))throw Error('有機造形の部品IDが重複しています。');
-   emit(id,shape,source);
+   // A fine organic shell can have thousands of independently trimmed faces.
+   // Bound native meshing storage while keeping the full surface resolution.
+   const mesh=measurePhase('display',()=>batchedDisplayMesh(shape));
+   emit(id,shape,source,undefined,undefined,undefined,mesh?{mesh}:undefined);
    if(color)outputs.at(-1).materialColor={color,painted:true};
   },onProgress);
   if((p.mode==='merge'||p.mode==='shape')&&!p.keep)remove.push(...(p.targets||[]));

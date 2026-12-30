@@ -68,6 +68,10 @@ const hints={
  bridge:'1か所目を選んだ後、別の面か同じ面の離れた所を押します。'
 };
 export function surfaceHint(t){
+ if(t.brush==='flowOutline')return '模様を入れる範囲をひと筆で囲みます。';
+ if(t.brush==='flowGuide')return '模様の向きを根元から先へなぞります。';
+ if(t.brush==='faceSeed')return '正面から片方の黒目の位置をクリックします。';
+ if(t.brush==='jointPick')return '関節の位置をクリックしてください。';
  if(t.brush==='mask')return t.maskErase?'紫の保護をなぞって消します。':'動かしたくない所を塗ります。紫は保護、薄紫は境目です。';
  if(t.brush==='patch')return t.patch?'橙の内側を調整 ・ 囲み直すか「変形を反映」':'変えたい面を正面に向けてから、ひと筆で囲みます。';
  if(t.brush==='repin')return '選んだ部位をつなぎ直す面をクリック ・ Esc で中止';
@@ -124,7 +128,7 @@ export function surfacePanel(s,t,bodies){
  }
  if(b&&b!=='guard'&&b!=='bridge')tools+=toggle('brushMirror','左右同時に加工（変形の対称面）',t.brushMirror)+
   (s.targets?.length&&!s.points?.length&&!s.blobs?.length&&!s.outlines?'':toggle('follow','形を変えたときに表面に追従',t.follow));
- return block(b?brushNames[b]:'表面を直接編集',note(surfaceHint(t))+tools+
+ return (s.regions?.some(r=>!r.hidden)?toggle('sculptColors','色を保ってスカルプト',t.sculptColors!==false):'')+block(b?brushNames[b]:'表面を直接編集',note(surfaceHint(t))+tools+
    (b?group(button('stopBrush','操作を終了（Esc）')):''))+
    (maskOn(s)?block('塗った保護'+(s.maskInverse?' ・ 反転中':''),group(button('maskInvert','反転',!!s.maskInverse)+button('maskClear','塗った保護を解除'))):'')+
    block('描く・削る・保護する',group(brushButton('ridge',t)+brushButton('groove',t)+brushButton('cut',t))+

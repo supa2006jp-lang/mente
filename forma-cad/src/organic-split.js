@@ -1,4 +1,5 @@
 import * as R from 'replicad';
+import {validCadShape} from './cad-shape-check.js';
 import {supportNonDestructiveBoolean} from './print-support-boolean.js';
 import {inks} from './organic-regions.js';
 
@@ -6,9 +7,7 @@ function measure(body){
  const volume=R.measureVolume(body);
  if(!Number.isFinite(volume)||volume<0)throw Error('色別の部品の体積を確認できません。');
  if(volume>1e-8){
-  const check=new (R.getOC().BRepCheck_Analyzer)(body.wrapped,true,false);
-  try{if(!check.IsValid())throw Error('色の境界に不正な面があります。範囲か深さを少し変えてください。');}
-  finally{check.delete();}
+  if(!validCadShape(body))throw Error('色の境界に不正な面があります。範囲か深さを少し変えてください。');
  }
  return volume;
 }

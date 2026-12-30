@@ -1,4 +1,5 @@
 import * as R from 'replicad';
+import {validCadShape} from './cad-shape-check.js';
 import {readGuards} from './organic-brush.js';
 
 function corners(shape){
@@ -26,12 +27,12 @@ export function preserveMachining(source,body,guards){
     const insideVolume=R.measureVolume(core),remaining=R.measureVolume(outside);
     if(remaining<1e-8&&insideVolume<1e-8)throw Error();
     const result=hold(remaining<1e-8?core.clone():insideVolume<1e-8?outside.clone():outside.fuse(core));
-    const check=new (R.getOC().BRepCheck_Analyzer)(result.wrapped,true,false),solids=result.solids;
+    const solids=result.solids;
     try{
      const volume=R.measureVolume(result);
-     if(!check.IsValid()||solids.length!==1||!(volume>1e-6)||
+     if(!validCadShape(result)||solids.length!==1||!(volume>1e-6)||
        Math.abs(volume-remaining-insideVolume)>Math.max(.001,volume*1e-5))throw Error();
-    }finally{check.delete();solids.forEach(s=>s.delete());}
+    }finally{solids.forEach(s=>s.delete());}
     current.delete();current=result.clone();
    }finally{for(const obj of temp.reverse())obj.delete();}
   }

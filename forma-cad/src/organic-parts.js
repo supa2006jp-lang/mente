@@ -16,7 +16,7 @@ export function partRows(s){
  const info=organicProfile(s);
  return Object.keys(families).flatMap(k=>(s[k]||[]).map((p,i)=>{
   const q=k==='branches'?p:followed(info,p);
-  const fallback=k==='motifs'?motifs[p.motif]:k==='surface'?brushNames[p.brush]:families[k]+' '+(i+1);
+  const fallback=k==='motifs'?(p.motif==='cheek'?'頬':motifs[p.motif]):k==='surface'?brushNames[p.brush]:families[k]+' '+(i+1);
   const name=typeof p.name==='string'&&p.name.trim()||fallback;
   const center=q.center||mean(q.path||q.points).toArray();
   const normal=q.normal||q.path?.[Math.floor(q.path.length/2)]?.slice(3);
@@ -87,9 +87,9 @@ export function baseAt(s,hit){
 }
 // Test clipped ink first, then the visible stamp or brush. Geometric points
 // in mirrored copies are reflected back before editing the canonical item.
-export function hitPart(s,hit){
+export function hitPart(s,hit,motion){
  const list=partRows(s),p=xyz(hit.point);
- const regions=colorRegions(s,true);
+ const regions=colorRegions(s,true,motion);
  for(const cell of regions.reverse()){
   const i=cell.tools.findIndex(a=>a.contains(...hit.point));
   if(i!==-1)return {key:list.find(r=>r.k==='regions'&&r.p.id===cell.id).key,flip:i===1};
@@ -136,6 +136,8 @@ export function transformItem(q,from,to,rotation,k){
  if(q.path)obj.path=q.path.map(row=>[...pt(row),...dir(row.slice(3))]);
  if(q.basis)obj.basis=q.basis.map(dir);
  if(q.points)obj.points=q.points.map(row=>[...pt(row),row[3]*k]);
+ if(q.flow)obj.flow=q.flow.map(l=>l.map(row=>row.map(v=>v*k)));
+ if(q.reach!=null&&q.flow)obj.reach=q.reach*k;
  if(q.loop)obj.loop=q.loop.map(row=>row.map(v=>v*k));
  if(q.diameters)obj.diameters=q.diameters.map(v=>v*k);
  for(const key of ['size','width','height','depth','radius','edge','spacing','blend','fade'])if(q[key]!=null)obj[key]=q[key]*k;

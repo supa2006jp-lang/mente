@@ -35,7 +35,7 @@ export function detailReport(s,{checkNozzle=.6,checkLayer=.24}={}){
   }
   if(k==='motifs'){
    // Width of the smallest visible element and relief above the base.
-   const [w,h]={paw:[.236,.11],eye:[.9,.305],nose:[.58,.31],ear:[.16,1.55],beak:[.36,.86]}[q.motif];
+   const [w,h]={paw:[.236,.11],eye:[.9,.305],nose:[.58,.31],ear:[.16,1.55],beak:[.36,.86],cheek:[.76,.21]}[q.motif];
    check('最細部',q.size*w,width);check('出っ張り',q.size*h,height);
    if(labels.length)set('size',Math.max(width/w,height/h),'パーツ幅');
   }else if(k==='surface'){
