@@ -223,6 +223,8 @@ export function motionTools(t,ui){
   hide();
   if(data!==proof){stop();calc=null;data=proof;angles=null;index=Math.min(t.ballIndex||0,plan.length-1);}
   const idx=plan[index];
+  // The saved-pose list can be opened before there are solids to measure.
+  const measurable=!!proof.outputs?.length&&proof.outputs.every(p=>p.vertices?.length&&p.triangles?.length);
   const examples=ui.shape().figureGuide==='stance';
   const s=ui.shape(),saved=Array.isArray(s.bendViews)?s.bendViews.slice(0,16):[];
   const compatible=new Set(bendViews(s,plan));
@@ -236,18 +238,18 @@ export function motionTools(t,ui){
     (examples?group(button('bend-stand','立つ')+button('bend-sit','座る')+button('bend-walk','歩く')):'')+
     (angles?select('bendSelect','動かす関節',index,plan.map((q,k)=>[k,q.name]))+
      range('bendAngle',safe(idx.name),angles[index],-90,90,.1,'°')+
-     (plan.some(q=>['shoulder','elbow','hip','knee','wrist','ankle'].includes(q.kind))?
+     (measurable&&plan.some(q=>['shoulder','elbow','hip','knee','wrist','ankle'].includes(q.kind))?
       group(button('bend-hands','手足をつかんで動かす'))+
       note('別画面で手足の先を動かし、重心図で倒れやすい向きを確認します。閉じると今の姿勢に戻ります。'):'')+
-     '<details class="og-live-balance"><summary>重心図　<span data-current-summary></span></summary><div data-current-balance></div></details>'+
+     (measurable?'<details class="og-live-balance"><summary>重心図　<span data-current-summary></span></summary><div data-current-balance></div></details>':'')+
      group(button('bend-test','この姿勢の接触を確認')+button('bend-scan','可動域を自動測定'))+'<p data-bend-status aria-live="polite"></p><div data-bend-range aria-live="polite"></div>':'')+
     store+note('動きの確認用です。表示用の角度は作成時の形や印刷配置に影響しません。'))+
    '<aside class="og-hand-help"><b>手足を動かして確認中</b>'+
    note('緑の点をドラッグすると、ひじや膝も曲がります。点にフォーカスすると矢印キーでも動かせます。')+
    note('「重心図」の赤い点が緑の範囲に入るよう、手足の位置を調整します。確認が終わったら「元の姿勢に戻る」か Esc で閉じます。')+
    note('この画面の角度は印刷用の形に影響しません。')+'</aside>';
-  if(angles){
-   const touch=data.outputs.map(p=>({...p,name:data.analysis.organic.partNames.find(v=>v.id===p.id)?.name||'本体'}));
+  if(angles&&measurable){
+   const touch=data.outputs.map(p=>({...p,name:data.analysis.organic.partNames?.find(v=>v.id===p.id)?.name||'本体'}));
    calc??=poseScale(touch);indicate=poseIndicator(area,touch,calc);
    if(!reframe)indicate(jointTransforms(data,angles));
   }

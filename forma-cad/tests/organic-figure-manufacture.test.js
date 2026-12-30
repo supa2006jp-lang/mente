@@ -75,6 +75,7 @@ test('incompatible joint poses can be removed without recalling their angles on 
  assert.deepEqual(s.bendViews.map(q=>q.name),['歩く']);
  motion.action('bend-recall-0');
  assert.match(el.innerHTML,/この姿勢の接触を確認/);
+ assert.doesNotMatch(el.innerHTML,/data-current-balance|bend-hands/,'do not measure before mesh generation');
 });
 
 test('named joint views persist, angle changes never edit the packed geometry, and changed rigs skip old poses',()=>{
