@@ -34,7 +34,7 @@ async function save(){const event=page.waitForEvent('download',{timeout:60000});
  const d=page.locator('#organic-dialog'),q=s=>d.locator(s),key=k=>q('[data-key="'+k+'"]');
  page.setDefaultTimeout(30000);
  const ready=async()=>{await page.waitForFunction(()=>{const el=document.getElementById('organic-apply');return el&&(!el.disabled||document.querySelector('.og-status')?.dataset.error==='true')},null,{timeout:70000});assert.equal(await q('.og-status').getAttribute('data-error'),'false',await q('.og-status').innerText());};
- const pet=process.argv.some(k=>/^--pet-(kit|coat|dress|photo|walk|mech|delta)$/.test(k));
+ const pet=process.argv.some(k=>/^--pet-(kit|coat|dress|photo|walk|mech|delta|flex|retouch|texture)$/.test(k));
  const studio=process.argv.includes('--studio-kit'),parts=process.argv.includes('--studio-parts')||process.argv.includes('--studio-hold');
  const design=process.argv.includes('--design'),workshop=process.argv.includes('--workshop'),challenges=process.argv.includes('--challenges');
  const practice=process.argv.includes('--tutorial'),atelier=process.argv.includes('--atelier'),beginner=pet||design||studio||parts||workshop||challenges||practice||atelier||process.argv.includes('--beginner');
@@ -43,7 +43,7 @@ async function save(){const event=page.waitForEvent('download',{timeout:60000});
  const show=async()=>{await page.locator('#organic-tool').dispatchEvent('click');await d.waitFor();};
  const tab=k=>q('[data-tab="'+k+'"]').click();
  const preset=k=>q('[data-preset="'+k+'"]').click();
- const commit=async()=>{await ready();await q('#organic-apply').click();await d.waitFor({state:'hidden',timeout:115000});};
+ const commit=async()=>{await ready();await q('#organic-apply').click();await d.waitFor({state:'hidden',timeout:process.argv.includes('--pet-flex')?315000:115000});};
  try{
   if(pet){
    await (await import('./organic-pet-browser.mjs')).petUI({page,assert,q,ready,save,show,commit,load,defaults});

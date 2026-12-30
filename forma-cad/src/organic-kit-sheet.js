@@ -9,6 +9,7 @@ const num=n=>String(n).padStart(2,'0');
 // assembled meshes used in the motion inspector, including the far side.
 export async function assemblySheet(scene,plates,current){
  const {parts,order,alerts}=scene,rows=[parts.find(p=>p.main),...order];
+ const full=['shoulder','elbow','frontAnkle','hip','knee','rearAnkle'].every(k=>['L','R'].every(side=>parts.some(p=>p.key===k+side&&p.joint)));
  const w=2200,h=Math.max(1778,468+rows.length*131),c=document.createElement('canvas');
  c.width=w;c.height=h;
  const g=c.getContext('2d');
@@ -65,7 +66,7 @@ export async function assemblySheet(scene,plates,current){
    g.drawImage(image,lx*cw,ly*ch,sw,sh,ox,oy,sw*scale,sh*scale);
    return open?anchors(list,delta,view.camera,rows,{ox,oy,cw,ch,lx,ly,scale}):[];
   }
-  const pins=photo(parts,true,'exploded',193,310,910,802);
+  const pins=photo(parts,true,full?'quadruped':'exploded',193,310,910,802);
   const sorted=[...pins].sort((a,b)=>a.x-b.x);
   const half=Math.ceil(sorted.length/2);
   for(const [i,side] of [sorted.slice(0,half),sorted.slice(half)].entries()){
@@ -82,7 +83,7 @@ export async function assemblySheet(scene,plates,current){
     circle(p.x,p.y,9,'white');circle(p.x,p.y,5.5,teal);badge(p.n,rail,py,Math.min(24,gap*.4));
    }
   }
-  photo(parts,false,'portrait',110,1270,450,286);
+  photo(parts,false,full?'quadruped':'portrait',110,1270,450,286);
   const back=photo(parts,true,'back',729,1270,450,286);
   for(const p of back)if(!pins.some(v=>v.n===p.n))badge(p.n,p.x,p.y,17);
   for(const [i,p] of rows.entries()){
@@ -98,10 +99,39 @@ export async function assemblySheet(scene,plates,current){
    label('P'+num(p.plate),2032,y-24,25,teal,true);
    if(i%4===3)await new Promise(resolve=>setTimeout(resolve,0));
   }
+  if(full){
+   // Use the same printed IDs as the insertion order, even if motion
+   // inspection sorted the groups differently for this combination.
+   const byKey=new Map(rows.map((p,i)=>[p.key,i]));
+   const gridY=h-744,free=gridY-1640;
+   if(free>=280){
+    box(40,1617,1210,free,'white',22);
+    label('脚の向き',80,1670,33,ink,true);
+    label('顔とつま先が同じ側を向きます。',282,1672,26,muted);
+    photo(parts,false,'side',170,1716,950,free-127);
+   }
+   box(40,gridY,1210,584,'white',22);
+   label('脚の組み合わせ',79,gridY+55,37,ink,true);
+   label('番号は右の「取り付け順」と同じです。',457,gridY+57,26,muted);
+   for(const [i,id] of ['L','R','L','R'].entries()){
+    const front=i<2,x=75+i*287;
+    const title=(id==='L'?'左':'右')+(front?'前足':'後ろ足');
+    const keys=front?['shoulder','elbow','frontAnkle']:['hip','knee','rearAnkle'];
+    box(x,gridY+109,272,437,front?'#edf7f6':'#f0f4fa',18);
+    label(title,x+136,gridY+157,33,ink,true,236,'center');
+    for(const [j,key] of keys.entries()){
+     const n=byKey.get(key+id),y=gridY+251+109*j;
+     badge(n,x+40,y,23);
+     label(['付け根',front?'肘':'膝','足首'][j],x+81,y,26,ink,true,88);
+     g.drawImage(c,1410,367+131*n-49,113,98,x+166,y-41,94,82);
+     if(j<2)box(x+38,y+32,4,45,'#a9c4c8',2);
+    }
+   }
+  }
   const message=alerts.length?'赤い番号の部品に干渉の可能性があります。印刷前に差し込み方向を確認してください。':'差し込み方向の簡易検査で干渉は見つかりませんでした。印刷の誤差や保持力は試し刷りでご確認ください。';
   label(message,53,h-91,27,alerts.length?red:ink,true,1740);
   label('A1 mini    /    180 mm',w-54,h-90,25,muted,true,325,'right');
-  if(h>1850)label('背面の部品は「組み立てを確認」で回転して見られます。',56,1665,28,muted);
+  if(h>1850&&!full)label('背面の部品は「組み立てを確認」で回転して見られます。',56,1665,28,muted);
  }finally{view?.dispose();host.remove();}
  const blob=await new Promise(resolve=>c.toBlob(resolve,'image/png'));
  if(!blob)throw Error('組み立て図を保存できません。');

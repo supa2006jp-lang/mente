@@ -67,13 +67,20 @@ export function kernelTimeout(features,spec){
  const operation=spec.type==='preview'?spec.operation:spec;
  if(operation?.type==='ribLayoutMinimum')return 900000;
  if(['reinforcementRibLayoutCandidates','reinforcementRibLayoutAnimation'].includes(operation?.type))return 360000;
- if(operation?.type==='reinforcementRibLayout'||spec.type==='replay'&&features.slice(spec.start||0).some(f=>f.spec?.type==='reinforcementRibLayout'))return 180000;
+ // Production kits run the full solid checks for each keyed piece and
+ // ball joint. The lightweight organicPreview still uses the normal limit.
+ const kitLimit=s=>s?.type==='organic'?(s.kit?.moving==='full'?600000:s.kit||s.articulations?.length?300000:0):0;
+ let kit=kitLimit(operation);
+ if(spec.type==='replay')for(const f of features.slice(spec.start||0))kit=Math.max(kit,kitLimit(f.spec));
+ if(kit&&spec.type!=='replay')return kit;
+ if(operation?.type==='reinforcementRibLayout'||spec.type==='replay'&&features.slice(spec.start||0).some(f=>f.spec?.type==='reinforcementRibLayout'))return Math.max(kit,180000);
  const coil=['coilJoint','coilTestPiece'].includes(operation?.type)||spec.type==='replay'&&features.slice(spec.start||0).some(f=>f.spec?.type==='coilJoint');
  const svgWrap=operation?.type==='svgWrap'||spec.type==='replay'&&features.slice(spec.start||0).some(f=>f.spec?.type==='svgWrap');
  const join=operation?.type==='join'||spec.type==='replay'&&features.slice(spec.start||0).some(f=>f.spec?.type==='join');
  const detailedSupport=value=>value?.type==='printSupport'&&value.style==='walls'&&value.contactLines===true;
  const support=detailedSupport(operation)||spec.type==='replay'&&features.slice(spec.start||0).some(f=>detailedSupport(f.spec));
  if(coil)return 600000;
+ if(kit)return kit;
  if(svgWrap||join||['pull','stepImport','printSupportCoupon','printSupportCuts','printSupportSavedExport','freeScrew'].includes(operation?.type))return 300000;
  return support?180000:90000;
 }

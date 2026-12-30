@@ -1,3 +1,4 @@
+import {alignPhotos} from './organic-photo-register.js';
 import {Box3,DoubleSide,Vector3,Ray} from 'three';
 import {sculptTree} from './sculpt-surface.js';
 import {organicProfile} from './organic-profile.js';
@@ -40,6 +41,8 @@ export function photoLoft(views,height,detail,separate=true){
  };
  const o={...dims,z:0,front:path(views.front),side:path(views.side||views.front),separate};
  if(views.back)o.back=path(views.back,-1);
+ const parts=Object.values(views).flatMap(v=>v.parts||[]);
+ if(parts.length)o.parts=parts;
  return {type:'organic',mode:'shape',targets:[],points:[],blobs:[],blend:1,detail,keep:false,outlines:o,floorZ:0,flatFeet:true};
 }
 // Fit an editable rig at several heights. Compare the photo with the
@@ -135,6 +138,9 @@ export function mapPhotos(s,mesh,views,count){
 export async function reconstructPhotos(original,mesh,views,opts,preview,current=()=>true){
  const {mode,height,colors=4,strength}=opts,loft=mode==='loft';
  if(!['loft','animal'].includes(mode)||Object.keys(views).some(k=>!Object.hasOwn(photoViews,k)))throw Error('作成方法を選んでください。');
+ views=alignPhotos(views);
+ const marked=Object.values(views).reduce((sum,v)=>sum+v.parts.length,0);
+ if(marked&&!loft)throw Error('部位の指定には「輪郭から新しく作る」を選択します。');
  const s=loft?photoLoft(views,height,original.detail||'normal'):structuredClone(original);
  if(!loft)fitAnimal(s,mesh,views,height,strength);
  const check=()=>{if(!current())throw Error('写真の処理を中止しました。');};
@@ -151,5 +157,8 @@ export async function reconstructPhotos(original,mesh,views,opts,preview,current
  if(Math.abs(mm-height)>.07){resizeTo(s,height/mm);m=await preview(s);check();}
  const paint=colors?mapPhotos(s,m,views,colors):null;
  s.photoRecipe={mode,views:Object.keys(views),patches:paint?.count||0,simplified};
+ const aligned=Object.entries(views).filter(([,v])=>v.matches.length||v.roll).map(([view,v])=>({view,roll:v.roll,points:v.matches.slice()}));
+ if(aligned.length)s.photoRecipe.aligned=aligned;
+ if(marked)s.photoRecipe.marked=marked;
  return {model:s,mesh:m,paint,span:bounds(m).span,simplified};
 }

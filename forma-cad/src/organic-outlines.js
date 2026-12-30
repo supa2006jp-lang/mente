@@ -1,3 +1,4 @@
+import {photoFeatures} from './organic-photo-parts.js';
 // The two views share Z. At every height their outermost intercepts are the
 // diameters of a horizontal ellipse. Points are in drawing coordinates, Y up;
 // the measurements applied to the two closed paths are in world mm.
@@ -46,7 +47,7 @@ export function outlineField(o){
  const {width,depth,height,z=0}=o;
  if(![width,depth,height].every(n=>Number.isFinite(n)&&n>=1&&n<=2000)||!Number.isFinite(z)||Math.abs(z)>10000)
   throw Error('輪郭の幅・奥行き・高さは1〜2000 mm、底の位置は±10000 mmで指定してください。');
- const multi=o.separate===true;
+ const multi=o.separate===true,annotate=photoFeatures(o);
  const face=drawing(o.front,'正面',width,z,height,multi),side=drawing(o.side,'右面',depth,z,height,multi);
  const rear=o.back?drawing(o.back,'背面',width,z,height,multi):null;
  function front(h){
@@ -65,6 +66,7 @@ export function outlineField(o){
   if(!xs&&!ys)edge=(Math.sqrt(((x-ox)/a)**2+((y-oy)/b)**2)-1)*Math.min(a,b);
   else for(const [cx,rx] of xs||[[ox,a]])for(const [cy,ry] of ys||[[oy,b]])
    edge=Math.min(edge,(Math.hypot((x-cx)/rx,(y-cy)/ry)-1)*Math.min(rx,ry));
+  if(annotate)edge=annotate(edge,x,y,h,ox,oy,a,b);
   return Math.max(edge,z-h,h-z-height);
  }};
 }

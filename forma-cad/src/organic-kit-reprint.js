@@ -27,8 +27,9 @@ async function printBeds(result,files,run,ensure,current,progress){
  if(seen.size!==result.outputs.length)throw Error('出力されていない部品があります。');
  return seen;
 }
-export async function deltaKit({ui,data,reference,record,current,signal,progress,scene}){
- const ensure=guard(signal,current),diff=differences(reference,record);
+export async function deltaKit({ui,data,reference,record,current,signal,progress,scene,selection,tracking}){
+ const ensure=guard(signal,current);
+ const diff=selection?printSelection(record,selection):differences(reference,record);
  const {changed,removed,same}=diff;
  if(!changed.length)throw Error('印刷が必要な変更部品はありません。');
  const all=assemblyParts(data);
@@ -44,7 +45,7 @@ export async function deltaKit({ui,data,reference,record,current,signal,progress
  }
  // A kernel-only operation on this subset. No source, saved model, undo
  // stack or plate in the design is edited by a replacement print.
- progress('変更した'+changed.length+'部品だけを色別に配置しています…');
+ progress((selection?'選択した':'変更した')+changed.length+'部品だけを色別に配置しています…');
  const run=(input,op)=>ui.stl(input,op,signal);
  const result=await run([{id:ui.id,kind:'cadop',outputs,remove:[]}],{id:crypto.randomUUID(),type:'organic',mode:'kitPrint',pieces});
  ensure();
@@ -60,10 +61,10 @@ export async function deltaKit({ui,data,reference,record,current,signal,progress
  }
  const names=items=>items.map(p=>p.name).join('、')||'なし';
  const review=!diff.bodySame||diff.mounts.length>0;
- const lines=['FORMA CAD  /  変更部品の再印刷','',
-  '比較元　'+reference.label+'　→　'+record.label,
-  '印刷する部品　'+names(changed),'再利用する部品　'+names(same),'取り外す部品（出力なし）　'+names(removed),'',
-  review?'本体形状または取付条件が異なります。交換だけで済むかを確認し、必要なら本体も印刷してください。':'本体の形状と交換部品の取付条件は記録と一致しています。',
+ const lines=['FORMA CAD  /  '+(selection?'選んだ部品の印刷':'変更部品の再印刷'),'',
+  selection?'対象　'+record.label:'比較元　'+reference.label+'　→　'+record.label,
+  '印刷する部品　'+names(changed),(selection?'今回は印刷しない部品　':'再利用する部品　')+names(same),'取り外す部品（出力なし）　'+names(removed),'',
+  selection?'印刷前の進捗は Progress.json から呼び戻せます。保存後も進捗は変わりません。':review?'本体形状または取付条件が異なります。交換だけで済むかを確認し、必要なら本体も印刷してください。':'本体の形状と交換部品の取付条件は記録と一致しています。',
   ...(diff.mounts.length?['特に確認する部位　'+names(diff.mounts)]:[]),
   ...scene.alerts.map(p=>'干渉候補　'+p.part.name+' と '+p.other.name),
   '寸法の一致は実機のはめ合いを保証しません。材料、印刷誤差と差し込み方向を試し刷りで確認してください。','',
@@ -72,10 +73,18 @@ export async function deltaKit({ui,data,reference,record,current,signal,progress
  files['Readme.txt']=encode('\uFEFF'+lines.join('\r\n')+'\r\n');
  files['Changes.csv']=encode('\uFEFF'+rows.map(row=>row.map(cell).join(',')).join('\r\n')+'\r\n');
  files['Fit.json']=encode(JSON.stringify(record,null,2));
+ if(selection)files['Progress.json']=encode(JSON.stringify(tracking,null,2));
  const plates=info.packing.plates.length;
  return {plates,parts:changed.length,review,warnings:scene.alerts.length,zip:await packArchive(files,plates,changed.length,ensure)};
 }
 
+export function printSelection(record,selection){
+ const chosen=new Map(selection.map(p=>[p.key,p.status]));
+ const same=record.parts.filter(p=>!chosen.has(p.key));
+ const changed=record.parts.filter(p=>chosen.has(p.key)).map(p=>({...p,why:[chosen.get(p.key)]}));
+ if(!changed.length||changed.length!==selection.length)throw Error('印刷したい部品を選び直してください。');
+ return {same,changed,removed:[],mounts:[],bodySame:true};
+}
 export async function expressionSet({ui,s,signal,current,progress}){
  const ensure=guard(signal,current);
  const spec={...s,kit:{...s.kit,layout:'color',faceSet:true}};

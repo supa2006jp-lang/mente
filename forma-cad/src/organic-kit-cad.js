@@ -1,3 +1,4 @@
+import {trimClothing} from './organic-kit-trim.js';
 import {splitArticulations} from './organic-articulation.js';
 import {masks} from './organic-mounts.js';
 import {mountedPart} from './organic-mount-cad.js';
@@ -121,6 +122,7 @@ export function splitKit(body,s,plan,send,progress){
   }
   if(!k.faceSet){
    parts.unshift({id:s.id,section:'kit-main',name:'本体',color:(s.inks||inks)[0],shape:stock});stock=null;
+   trimClothing(parts,k,plan,solid,progress);
   }else if(parts.length!==3)throw Error('交換する顔を3つ用意できません。');
   for(const p of parts){
    const {id,name,section,color}=p;

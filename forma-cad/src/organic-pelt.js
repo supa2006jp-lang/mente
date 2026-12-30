@@ -1,3 +1,4 @@
+import {combPlan} from './organic-comb.js';
 // Printable, tapered locks of hair. A lock starts inside the skin and
 // leans along a tangent. There are no detached strand meshes or textures.
 const xyz=[0,1,2];
@@ -13,7 +14,9 @@ export function growFur(s,info){
  const [b,h,,,,tail]=info.ellipsoids;
  const size=({short:.66,soft:1,long:1.43})[v.style]*v.amount/100;
  let serial=0;
- function lock(anchor,N,F,width,length){
+ const comb=combPlan(s,info);
+ function lock(anchor,N,F,width,length,brushed=false){
+  if(!brushed&&comb?.covered(anchor,N))return;
   const side=unit(cross(N,F)),tangent=unit(cross(side,N));
   if(Math.hypot(...side)<.5)return;
   const lengthScale=.45+size*.55;
@@ -81,5 +84,6 @@ export function growFur(s,info){
   }else for(const a of [2.1,2.63,3.15,3.7,4.2])
    surface(tail,null,a,.32,[0,.4,-1],tail[3]*.53,tail[3]*.46);
  }
+ comb?.add(lock);
  info.tufts=serial;
 }

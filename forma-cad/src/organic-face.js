@@ -196,3 +196,62 @@ export function facePanel(s,t){
    percent('puff','頬のふくらみ',cheek?.q.puff||0,0,200)+percent('corner','口角',mouth?.q.corner||0)+
    (mouth?group(button('removeMouth','口を外す')):'')+note('口は目と同じ色で作ります。1つ前の表情には「元に戻す」で戻れます。'));
 }
+
+// Face handles operate in millimetres in the same front projection used
+// for casting the original eye, nose and mouth onto the skin.
+export const detailNames={brow:'眉毛',lid:'まぶた',corner:'口角',puff:'ほっぺ'};
+export function faceKnobs(s){
+ const state=faceState(s),cx=positivePlane(s);
+ if(!state.eyes.length)throw Error('「目と鼻を付ける」で目を作ってから調整してください。');
+ if(s.kit?.parts?.includes('face'))throw Error('交換式の顔を外すと、顔の細部を本体に作れます。');
+ const a=state.eyes[0],w=a.q.size||a.q.width;
+ const brow=state.rows.find(p=>p.k==='motifs'&&p.q.motif==='brow');
+ const lip=state.mouth,z=lip?.center[2]??(state.nose?state.nose.center[2]-.57*state.nose.q.size-1.05:a.center[2]-w*1.78);
+ const width=lip?.q.loop?.[0]?Math.abs(lip.q.loop[0][0])*2:Math.max(w*1.64,Math.abs(a.center[0]-cx)*1.04);
+ const span=Math.abs(a.center[0]-cx),hz=a.center[2];
+ const knobs=[];
+ for(const sign of [-1,1]){
+  const p=state.eyes.find(r=>(r.center[0]-cx)*sign>0)||a;
+  const put=(k,x,y,v,t=0)=>knobs.push({k,sign,p:[cx+sign*x,p.center[1],y],v,t});
+  put('brow',span,brow?.center[2]??hz+w*1.37,brow?.q.lift??1.37,brow?.q.tilt??0);
+  put('lid',Math.abs(p.center[0]-cx),p.center[2]+(p.q.opening??1)*w*.3,p.q.opening??1);
+  put('corner',width*.5,z+(lip?.q.corner||0)*width*.16,lip?.q.corner||0);
+  put('puff',span*1.42+(state.cheek?.q.puff||0)*w*.25,state.cheek?.center[2]??hz-w*.92,state.cheek?.q.puff||0);
+ }
+ return {knobs,center:[cx,a.center[1],hz-.35*w],width:w,span:Math.max(w*5.4,span*3.4)};
+}
+export function dragFace(s,mesh,knob,delta){
+ const {k,sign,v,t}=knob,state=faceState(s),eye=state.eyes[0];
+ const w=eye.q.size||eye.q.width,dx=delta[0]*sign/w,dz=delta[1]/w;
+ if(![dx,dz].every(Number.isFinite))throw Error('顔の調整量を確認してください。');
+ if(k==='lid')return changeFace(s,mesh,'opening',rnd(clamp(v+dz*1.22,0,1.3)));
+ if(k==='puff')return changeFace(s,mesh,'puff',rnd(clamp(v+dx*1.35+dz*.35,0,2)));
+ if(k==='corner'){
+  const value=rnd(clamp(v+dz*1.75,-1,1));changeFace(s,mesh,'corner',value);
+  const m=faceState(s).mouth;
+  const size=2*Math.abs(m.q.loop[0][0]);
+  const old=state.rows.find(p=>p.k==='motifs'&&p.q.motif==='lip');
+  if(old||s.monochrome){
+   const p={motif:'lip',name:'口元の立体',size,center:m.center,bow:value*.32,normal:[0,-1,0],right:[1,0,0]};
+   if(old)applyRow(s,old,p);else add(s,'motifs',p);
+  }
+  return;
+ }
+ if(k!=='brow')throw Error('顔の調整位置を選び直してください。');
+ const tilt=rnd(clamp(t+dx*.7,-.54,.54)),lift=rnd(clamp(v+dz,.91,2.3));
+ const cx=positivePlane(s),x=cx+Math.abs(eye.center[0]-cx),z=eye.center[2]+w*lift;
+ const {cast}=frontSurface(mesh),at=cast(x,z);
+ if(!at)throw Error('眉毛を顔の内側に戻してください。');
+ const size=1.37*w,loop=arch(size,-.1,Math.max(.9,size*.19),tilt*.5);
+ const ys=loop.map(([u,d])=>cast(x+u,z+d)?.[1]);
+ if(!ys.every(Number.isFinite))throw Error('眉毛がはみ出します。少し下げてください。');
+ const prior=state.rows.find(r=>r.k==='motifs'&&r.q.motif==='brow'),ink=state.rows.find(r=>r.k==='regions'&&r.q.faceBrow);
+ const bundle=prior?.p.bundle||newBundle(s);
+ const common={name:'眉毛',bundle,bundleName:'眉毛',center:at,right:[1,0,0],normal:[0,-1,0],mirror:true};
+ const raised={...common,motif:'brow',size,tilt,lift,bow:-.1};
+ const pigment={...common,faceBrow:true,kind:'lasso',loop,depth:Math.max(1.5,Math.max(...ys)-at[1]+1)};
+ if(prior)applyRow(s,prior,raised);else add(s,'motifs',raised);
+ if(ink)applyRow(s,ink,pigment);
+ else{ s.regions??=[];add(s,'regions',{...pigment,ink:1,id:inkId(s)}); }
+ colorRegions(s);
+}

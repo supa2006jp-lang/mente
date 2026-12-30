@@ -76,7 +76,8 @@ function props(s,bodies){
 }
 function shape(s){
  const a=s.outfit||{},n=Number.isFinite(s.stylization?.amount)?s.stylization.amount:0;
- return '<h4>デフォルメ</h4><p>頭・胴・手足をまとめて変えます。右に動かすほど頭が大きくなります。</p>'+
+ return (s.kit?.parts?.includes('face')?'<p>交換式の顔の表情は「組み立て」で選びます。</p>':button('detail:face','顔の上で表情を調整')+'<small>眉毛・まぶた・口角・ほっぺを左右一緒に動かします。</small>')+
+  '<h4>デフォルメ</h4><p>頭・胴・手足をまとめて変えます。右に動かすほど頭が大きくなります。</p>'+
   slider('look','体型',n)+'<div class="od-choices">'+[-100,0,50,100].map(v=>button('look:'+v,styleName(v),'aria-pressed="'+(v===n)+'"')).join('')+'</div>'+
   (canDress(s)?'<h4>顔の輪郭</h4><p>右に動かすと、ふくらみや出っ張りが増えます。</p>'+
    [['cheek','ほお'],['chin','あご'],['brow','おでこ'],['snout','鼻先']].map(([k,t])=>slider(k,t,a[k]||0)).join('')+

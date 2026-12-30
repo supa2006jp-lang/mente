@@ -3,7 +3,7 @@ import {assemblyParts} from './organic-kit-motion.js';
 
 const format='forma-organic-fit',version=1;
 const sha=/^[0-9a-f]{64}$/;
-const keyName=/^(?:main|base|hat|prop|ear[LR]|tail|face|shirt|flank[LR]|pack|ink\d+_\d+|(?:shoulder|hip)[LR]|ball\d+)$/;
+const keyName=/^(?:main|base|hat|prop|ear[LR]|tail|face|shirt|flank[LR]|pack|ink\d+_\d+|neck|tailJoint|(?:shoulder|hip|elbow|knee|frontAnkle|rearAnkle)[LR]|ball\d+)$/;
 const fail=()=>{throw Error('印刷の記録を確認できません。保存した Fit.json か、着せ替えセットの .forma.json を選んでください。');};
 const title=text=>String(text??'').replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,64);
 const dim=n=>{
@@ -67,7 +67,7 @@ export function parseRecord(v){
   if(p.key!=='main'){
    if(!keyName.test(p.owner)||typeof p.owner!=='string'||p.owner===p.key||typeof p.seat!=='string'||!sha.test(p.seat))fail();
    row.owner=p.owner;row.seat=p.seat;
-   if(/^ball|^shoulder|^hip/.test(p.key)){
+   if(/^(?:ball|shoulder|hip|elbow|knee|frontAnkle|rearAnkle|neck|tailJoint)/.test(p.key)){
     if(!p.ball)fail();row.ball=jointValues(p.ball);
    }else if(p.key!=='base')row.fit=fitValues(p.fit);
   }
@@ -84,7 +84,7 @@ export function parseRecord(v){
  }
  const out={format,version,units:'mm',label:title(v.label)||'着せ替えセット',date:v.date,common:fitValues(v.common),parts};
  if(v.moving!=null){
-  if(!['arms','legs','all'].includes(v.moving)||!Number.isFinite(v.adjust)||v.adjust<-.12||v.adjust>.03)fail();
+  if(!['arms','legs','all','full'].includes(v.moving)||!Number.isFinite(v.adjust)||v.adjust<-.12||v.adjust>.03)fail();
   out.moving=v.moving;out.adjust=v.adjust;
  }
  return out;

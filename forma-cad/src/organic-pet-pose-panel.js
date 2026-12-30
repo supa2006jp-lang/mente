@@ -44,6 +44,7 @@ export function poseFields(s,{button}){
  if(!animal)return html;
  const f=s.fur;
  return html+'<h4>立体の毛並み</h4><p>顔から頬へ、胴から尾先へ流れる毛束を作ります。</p>'+
+  button('detail:fur','毛並みブラシでとかす'+(f?.strokes?.length?'（'+f.strokes.length+'本）':''))+
   '<div class="od-choices">'+Object.entries({off:'なし',...furModes}).map(([k,v])=>button('fur:'+k,v,pressed((f?.style||'off')===k))).join('')+'</div>'+
   (f?'<div class="od-choices">'+check('face','顔',f.face)+check('body','胴体',f.body)+check('tail','しっぽ',f.tail)+'</div>'+
     '<label class="od-slide"><span>長さ</span><input type="range" min="50" max="150" step="5" data-fur-amount value="'+f.amount+'"><output>'+f.amount+'%</output></label>'+

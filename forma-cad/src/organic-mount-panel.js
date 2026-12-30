@@ -11,6 +11,7 @@ export function mountFields(s,k){
   hasEars(s)?'<h4>可動と着せ替え</h4><label class="od-inline">球体関節<select data-kit-moving>'+
   options({off:'なし',...motionNames(s)},k.moving||'off')+'</select></label>'+
   '<div data-ball-options><label class="od-inline">受け口の直径調整 (mm)<input type="number" data-kit-tune min="-0.12" max="0.03" step="0.01" value="'+(Number(k.adjust)||0)+'"></label>'+
+  (s.quad?'<small data-flex-about>全身14関節は脚を長くして球受けを収めます。しっぽは球でつなぎます。四足で立つ姿勢専用です。</small>':'')+
   '<small>付け根の位置を自動調整します。動かす部位では通常の姿勢に代わり可動用の形になります。マイナスで締め、プラスで緩めます。実物では試し刷りをしてください。</small></div>':'';
  return faces+moving;
 }
@@ -18,6 +19,10 @@ export function updateMountFields(el,root,chosen,s){
  el('[data-mask-fields]').hidden=!chosen.has('face');
  const opts=el('[data-ball-options]');
  if(opts)opts.hidden=el('[data-kit-moving]').value==='off';
+ const full=el('[data-kit-moving]')?.value==='full';
+ const about=el('[data-flex-about]'),tail=el('[data-kit-part][value=tail]');
+ if(about)about.hidden=!full;
+ if(tail){if(full)tail.checked=false;tail.disabled=full;tail.closest('label').hidden=full;}
  for(const input of root.querySelectorAll('[data-kit-ink]')){
   const n=s.regions.find(r=>r.id===+input.value)?.name||'';
   const used=chosen.has('face')&&/目|瞳|鼻|口|頬|ほっぺ|くちばし/.test(n)||chosen.has('shirt')&&/胸|おなか|腹/.test(n);

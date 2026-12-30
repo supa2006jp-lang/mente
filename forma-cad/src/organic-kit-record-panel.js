@@ -1,3 +1,4 @@
+import {progressPanel} from './organic-kit-progress.js';
 import {animalNames} from './organic-animals.js';
 import {masks} from './organic-mounts.js';
 import {parseRecord,readPrintRecord,recalledFits,kitRecord,differences} from './organic-kit-record.js';
@@ -93,7 +94,7 @@ export async function printControls({target,records,action,s,data,ui,current,sig
  const root=document.createElement('section');
  root.className='od-print-ledger';root.dataset.ledger='';
  root.innerHTML='<h4>印刷記録と変更部品</h4><label class="od-inline">記録の名前<input type="text" maxlength="64" data-print-name></label>'+
-  '<div class="od-choices" data-record-actions></div><small>一式・変更分のZIP保存時にも直近8件をこの端末に記録します。別の端末用には Fit.json を保管してください。</small>'+
+  '<div class="od-choices" data-record-actions></div><small>本体固定では選択した比較元と照合します。「比較しない」では今の本体を固定します。印刷済みとして記録すると全部品が完了になります。ZIP保存時は寸法記録だけを直近8件まで残します。</small>'+
   '<div data-delta-summary role="status"></div><div class="od-choices" data-export-actions></div>';
  const el=sel=>root.querySelector(sel),name=el('[data-print-name]'),status=el('[data-delta-summary]');
  const stamp=await kitRecord(s,data,'着せ替えセット',current);
@@ -101,6 +102,7 @@ export async function printControls({target,records,action,s,data,ui,current,sig
  name.value=[animalNames[s.animal]||'こぐま',s.quad?'四足':'',s.kit.moving?'可動':'',masks[s.kit.mood],stamp.parts.length+'部品'].filter(Boolean).join(' ・ ');
  const record=()=>({...stamp,date:Date.now(),label:name.value.trim()||stamp.label});
  const buttons=el('[data-record-actions]');
+ const lock=button(buttons,'lockBody','本体を固定して交換パーツを作る');
  const save=button(buttons,'rememberPrint','印刷済みとして記録');
  const get=button(buttons,'downloadPrint','Fit.json を保存');
  const choose=button(el('[data-export-actions]'),'pickPrint','比較元を選ぶ');
@@ -126,7 +128,11 @@ export async function printControls({target,records,action,s,data,ui,current,sig
   delta.hidden=!d.changed.length;
  };
  choose.onclick=e=>{e.stopPropagation();records.open();};
- action(save,async()=>progress(records.remember(record())?'印刷済みのセットを記録しました。':'端末に保存できません。Fit.json を保存してください。'));
+ action(lock,async()=>{
+  const {lockedEditor}=await import('./organic-kit-lock.js');
+  if(current())lockedEditor({s,data,ui,record,reference:records.current(),current,signal});
+ });
+ action(save,async()=>{tracker.markAll();progress(records.remember(record())?'全ての部品を印刷済みにしました。':'端末に保存できません。Fit.json と進捗を保存してください。');});
  action(get,async()=>download(JSON.stringify(record(),null,2),'Fit.json','application/json'));
  action(delta,async()=>{
   const reference=records.current(),next=record(),same=()=>current()&&reference===records.current();
@@ -138,5 +144,6 @@ export async function printControls({target,records,action,s,data,ui,current,sig
   progress('変更分 '+out.parts+'部品、'+out.plates+'枚を保存しました。'+(out.warnings?'干渉の候補があります。':'')+(out.review?'取付部を確認してください。':'')+(ok?'':'ZIP内の Fit.json を保管してください。'));
  });
  target.append(root);records.listen(show);show();
+ const tracker=progressPanel({target,data,ui,record,action,signal,current,progress,getScene});
  return record;
 }

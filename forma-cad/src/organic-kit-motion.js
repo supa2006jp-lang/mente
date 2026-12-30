@@ -61,6 +61,16 @@ export function assemblyParts(data,ArrayType=Float32Array){
   if(p.key==='hat'&&parts.some(k=>/^ear[RL]$/.test(k.key)))p.distance+=room*1.6;
   p.shift=p.normal.map(x=>x*p.distance);
  }
+ // A child attached along the same axis as its parent must start
+ // outside the parent's exploded position as well as the torso.
+ const byKey=new Map(parts.map(p=>[p.key,p]));
+ for(const p of parts){
+  let q=byKey.get(p.joint?.parent);
+  if(!q?.joint||p.normal.some((x,i)=>Math.abs(x-q.normal[i])>1e-6))continue;
+  const width=extent([q],p.normal)[1]-extent([p],p.normal)[0]+Math.max(6,size*.065);
+  p.distance=Math.max(p.distance,q.distance+width);
+  p.shift=p.normal.map(x=>x*p.distance);
+ }
  return parts;
 }
 

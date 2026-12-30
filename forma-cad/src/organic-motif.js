@@ -15,7 +15,7 @@ export function tangent(normal,right){
 }
 const ok=p=>Array.isArray(p)&&p.length===3&&p.every(x=>Number.isFinite(x)&&Math.abs(x)<20000);
 function fieldFor(m,s,reflected){
- if((m.motif!=='cheek'&&!Object.hasOwn(motifs,m.motif))||!ok(m.center)||!ok(m.normal)||!ok(m.right)||
+ if((!['cheek','brow','lip'].includes(m.motif)&&!Object.hasOwn(motifs,m.motif))||!ok(m.center)||!ok(m.normal)||!ok(m.right)||
   !Number.isFinite(m.size)||m.size<.5||m.size>600)throw Error('部位の幅は 0.5〜600 mm で、位置と向きも確認してください。');
  const frame=tangent(m.normal,m.right),basis=[frame.u,frame.v,frame.n].map(a=>(reflected?mirrorVector(s,a):a).toArray());
  if(m.flipX)basis[0]=basis[0].map(v=>-v);
@@ -28,6 +28,8 @@ function fieldFor(m,s,reflected){
    if(!Number.isFinite(open)||open<0||open>1.3)throw Error('まぶたの開きを確認してください。');
    pad(0,0,-.035,.5,.45*Math.max(.24,open),.34*Math.max(.45,open));break;
   }
+  case 'brow':pad(0,0,-.045,.53,.15,.25);break;
+  case 'lip':pad(0,0,-.04,.54,.102,.18);break;
   case 'cheek':pad(0,0,-.12,.5,.38,.33);break;
   case 'nose':{
    const reach=m.reach??1;
@@ -45,7 +47,7 @@ function fieldFor(m,s,reflected){
    for(const x of [-.365,-.125,.125,.365])pad(x,Math.abs(x)>.22?.12:.285,-.035,.118,.153,.145);
    break;
  }
- const eye=m.motif==='eye',bow=eye?(m.bow??0):0,tilt=eye?(m.tilt??0):0;
+ const eye=['eye','brow','lip'].includes(m.motif),bow=eye?(m.bow??0):0,tilt=eye?(m.tilt??0):0;
  if(!Number.isFinite(bow)||!Number.isFinite(tilt)||Math.abs(bow)>.35||Math.abs(tilt)>.6)
   throw Error('まぶたの丸みと目尻の角度を確認してください。');
  const slope=tilt*(m.flipX?-1:1)*Math.sign((m.center[0]-mirrorRow(s,m.center)[0])*(m.right[0]||1)||1);

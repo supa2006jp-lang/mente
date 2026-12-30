@@ -1,3 +1,4 @@
+import {editPicture} from './organic-photo-editor.js';
 import {scanPhoto,photoViews} from './organic-photo-scan.js';
 import {reconstructPhotos} from './organic-photo-model.js';
 import {canDress,canRemodel} from './organic-wardrobe.js';
@@ -7,7 +8,7 @@ const field=(k,label)=>'<div class="od-photo-row" data-photograph="'+k+'">'+
  '<canvas width="162" height="162" aria-label="'+label+'の輪郭"></canvas><div><b>'+label+(k==='front'?' ・ 必須':'')+'</b>'+
  '<input type="file" data-camera="'+k+'" accept="image/png,image/jpeg,image/webp" aria-label="'+label+'の全身写真">'+
  '<div data-trace-settings hidden><label>背景の許容差<input type="range" min="8" max="180" step="1" value="55"></label>'+
- '<div class="od-choices"><button type="button" data-flip aria-pressed="false">左右反転</button><button type="button" data-clear>外す</button></div></div>'+
+ '<div class="od-choices"><button type="button" data-edit-picture>背景・目印・部位を編集</button><button type="button" data-flip aria-pressed="false">左右反転</button><button type="button" data-clear>外す</button></div></div>'+
  '<small role="status"></small></div></div>';
 export function photoBuildFields(s){
  const recipe=s.photoRecipe;
@@ -47,6 +48,10 @@ function thumbnail(dst,record){
  const {canvas:c,flip,scan}=record,k=154/Math.max(c.width,c.height);
  g.save();g.translate(81,81);g.scale(k*(flip?-1:1),k);g.translate(-c.width/2,-c.height/2);
  g.drawImage(c,0,0);
+ if(scan&&record.edit){
+  g.fillStyle='rgba(232,242,243,.85)';
+  for(let i=0;i<scan.chosen.length;i++)if(!scan.chosen[i])g.fillRect(i%c.width,Math.floor(i/c.width),1,1);
+ }
  if(scan){
   const {box}=scan;g.beginPath();
   for(const [x,z] of scan.loop)g.lineTo(box.x+(.5+x*(flip?-1:1))*box.w,box.y+(.5-z)*box.h);
@@ -59,7 +64,7 @@ export function photoBuildPanel(root,prefs,ui){
  const q=k=>root.querySelector('[data-trace-'+k+']');
  const mode=q('mode'),power=q('power'),height=q('height'),colors=q('color'),status=q('status'),go=q('go'),show=q('preview');
  const source=ui.read().s,bank=prefs.views??={},pending=new Set();
- let task,proposal;
+ let task,proposal,editor;
  const current=()=>root.isConnected&&go.isConnected&&source===ui.read().s&&!ui.unavailable();
  function stop(){task?.abort();task=null;proposal=null;}
  function reset(){
@@ -83,10 +88,17 @@ export function photoBuildPanel(root,prefs,ui){
    const b=bank[id];label.textContent='';el('[data-trace-settings]').hidden=!b;
    if(b){
     threshold.value=b.limit;flip.setAttribute('aria-pressed',String(b.flip));
-    try{b.scan=scanPhoto(b.image,b.limit,b.flip);label.textContent=b.scan.clipped?'端に触れています。余白を確認してください。':'輪郭を抽出しました';}
+    try{b.scan=scanPhoto(b.image,b.limit,b.flip,b.edit);label.textContent=b.scan.clipped?'端に触れています。余白を確認してください。':'輪郭を抽出しました'+(b.edit?' ・ 目印 '+Object.keys(b.edit.anchors).length+'点 ・ 部位 '+b.edit.parts.length+'本':'');}
     catch(e){delete b.scan;label.textContent=e.message;}
    }
    thumbnail(pad,b);reset();
+  };
+  el('[data-edit-picture]').onclick=()=>{
+   const b=bank[id];if(!b||pending.size)return;
+   editor=editPicture(ui.host,bank,id,edit=>{
+    if(!current()||b!==bank[id])return;
+    b.edit=edit;if(edit.parts.length)mode.value='loft';draw();
+   });
   };
   threshold.oninput=()=>{if(bank[id]){bank[id].limit=+threshold.value;draw();}};
   flip.onclick=()=>{if(bank[id]){bank[id].flip=!bank[id].flip;draw();}};
@@ -118,6 +130,8 @@ export function photoBuildPanel(root,prefs,ui){
    for(const [i,c] of [...show.querySelectorAll('canvas')].entries())ui.picture(c,mesh,model,i?'side':'front');
    proposal=result;show.hidden=false;
    status.textContent='幅・奥行き・高さ　'+span.map(v=>v.toFixed(1)).join(' × ')+' mm'+
+    (model.photoRecipe.aligned?.length?'　位置合わせ '+model.photoRecipe.aligned.length+'方向':'')+
+    (model.photoRecipe.marked?'　部位 '+model.photoRecipe.marked+'本':'')+
     (paint?'　模様 '+paint.count+' か所':'')+(simplified?'　細いすき間はつないでいます。':'');
    show.scrollIntoView({block:'nearest'});
   }catch(e){if(alive())status.textContent=e.message;}
@@ -129,5 +143,5 @@ export function photoBuildPanel(root,prefs,ui){
   ui.operation(s=>{for(const k of Object.keys(s))delete s[k];Object.assign(s,model);},true);
  };
  reset();
- return stop;
+ return ()=>{stop();editor?.();};
 }

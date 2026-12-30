@@ -1,3 +1,4 @@
+import {balancePanel} from './organic-kit-balance.js';
 import {recordFields,printControls} from './organic-kit-record-panel.js';
 import {mountFields,readMountFields} from './organic-mount-panel.js';
 import {fitFields,collectFits} from './organic-kit-fit-panel.js';
@@ -18,6 +19,8 @@ export function kitFields(s,ready,{esc,button,num,main}){
   (s.tailStand?'<small>しっぽは自立用に本体と一体です。「補強・姿勢」で「元のしっぽへ」を押すと分割できます。</small>':'')+
   '<small>「小物」で帽子や持ち物を付けると、ここに追加されます。立ち耳の間に帽子を収め、断面がD形の軸で回り止めを作ります。</small>'+
   mountFields(s,k)+
+  (k.stance?'<div class="od-choices">足裏を調整済み '+button('kit:unsole','足元の調整を解除')+'</div>':'')+
+  (k.reliefs?.length?'<div class="od-choices">衣装の削り '+k.reliefs.length+'か所 '+button('kit:untrim','衣装の削りを解除')+'</div>':'')+
   '<h4>1色ずつ印刷してはめ込む部位</h4>'+
   (marks.length?'<div class="od-kit-grid">'+marks.map(r=>tick('ink',r.id,r.name,k.inlays,(s.inks||inks)[r.ink])).join('')+'</div>':'<p>先に色分けで、楕円の模様を作ってください。</p>')+
   '<small>選んだ模様は裏面が平らな別部品です。白目や光など、選んでいない模様は本体と同色になります。小さな部品は紛失に注意してください。</small>'+
@@ -33,6 +36,8 @@ export function applyKit(el,body,val,s){
  const old=s.kit;
  s.kit={parts:checked('part'),inlays:checked('ink').map(Number),pin:val('kitPin'),depth:val('kitDepth'),gap:val('kitGap'),layout:el('[data-kit-layout]').value};
  readMountFields(el,s.kit,old);
+ if(old?.stance)s.kit.stance=old.stance;
+ if(old?.reliefs?.length&&s.kit.moving===old.moving&&old.parts.every(p=>s.kit.parts.includes(p)))s.kit.reliefs=old.reliefs;
  collectFits(body,s.kit);
  validateKit(s);
  if(s.kit.inlays.length)delete s.monochrome;
@@ -44,7 +49,7 @@ function fromAbove(o){
  for(let i=0;i<p.length;i+=3){p[i]=o.vertices[i];p[i+1]=-o.vertices[i+2];p[i+2]=o.vertices[i+1];}
  return {vertices:p,triangles:o.triangles};
 }
-export async function kitImages(target,ui,request,current,records){
+export async function kitImages(target,ui,request,current,records,revise,resume){
  const s=ui.read().s;
  target.textContent='軸とすき間を計算しています…';
  const data=await ui.assemble(s,request.signal,p=>{if(current()&&p.stage)target.textContent=p.stage;});
@@ -101,7 +106,20 @@ export async function kitImages(target,ui,request,current,records){
    const {bendKit}=await import('./organic-kit-bend.js');
    if(!current())return;
    close();layer=document.createElement('div');layer.className='od-inspect';ui.host.append(layer);
-   try{viewer=bendKit(layer,data,close);}catch(e){close();throw e;}
+   const trim=async(requests,pose,signal,tell)=>{
+    if(!current()||ui.unavailable())return;
+    const next=structuredClone(s);
+    next.kit.reliefs=[...next.kit.reliefs||[],...requests];
+    if(next.kit.reliefs.length>12)throw Error('調整は合計12か所までです。いったん衣装の削りを解除してください。');
+    const check=await ui.assemble(next,signal,p=>{if(p.stage)tell(p.stage);});
+    const [{assemblyParts},{trimRequests,checkBendPath}]=await Promise.all([import('./organic-kit-motion.js'),import('./organic-kit-contact.js')]);
+    if(!current()||signal.aborted)return;
+    const adjusted=assemblyParts(check),active=()=>current()&&!signal.aborted;
+    if(trimRequests(adjusted,pose.angles).length)throw Error('衣装の接触が残るため変更しません。角度を少し小さくしてください。');
+    const path=await checkBendPath(adjusted,pose.angles,active,tell);
+    if(active()&&path)revise(next.kit,{...pose,path});
+   };
+   try{viewer=bendKit(layer,data,close,{trim,resume:resume?.angles?resume:null});resume=null;}catch(e){close();throw e;}
   });
  }
  if(s.kit.parts.includes('face')){
@@ -177,6 +195,7 @@ export async function kitImages(target,ui,request,current,records){
   const saved=record&&records.remember(record);
   progress('ZIPを保存しました。'+(record&&!saved?'ZIP内の Fit.json を保管してください。':'')+out.plates+'枚の色別STL、組み立て図、一覧、編集用データ。'+(out.warnings?'干渉候補があります。印刷前に赤い番号を確認してください。':''));
  });
+ balancePanel({target,action,ui,s,data,current,signal:request.signal,revise,resume});
  const noteKit=document.createElement('small');noteKit.textContent='ZIPは色別に並べ直し、組み立て図・部品一覧・編集用データを含めて保存します。';target.append(noteKit);
  try{
   newRecord=await printControls({target,records,action,s,data,ui,current,signal:request.signal,progress,getScene:()=>scene});
@@ -234,5 +253,6 @@ export async function kitImages(target,ui,request,current,records){
   btn.append(canvas,name+' ↓');items.append(btn);
   saver(btn,[o],String(i+1).padStart(2,'0')+'-'+name);
  }
- show();
+ if(resume?.angles)toolbar.querySelector('[data-test-limbs]')?.click();
+ else if(!resume)show();
 }

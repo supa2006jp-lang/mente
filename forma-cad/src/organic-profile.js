@@ -1,3 +1,4 @@
+import {addSoles} from './organic-kit-stance.js';
 import {mobileLimbs} from './organic-kit-joints.js';
 import {growFur} from './organic-pelt.js';
 import {poseFrame,neckLink,correctPosture} from './organic-posture.js';
@@ -174,6 +175,7 @@ export function organicProfile(spec){
  mobileLimbs(spec,info);
  supportTail(spec,info);
  info.motifs=motifFields(spec,info);
+ addSoles(spec,info);
  neckLink(spec,info);
  accents(spec,info);
  growFur(spec,info);

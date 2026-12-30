@@ -22,7 +22,7 @@ export function kitCore(s){
  const outfit={...s.outfit};
  for(const key of ['hat','shirt','pack'])if(k.parts.includes(key)&&!s.own?.[key])delete outfit[key];
  if(!outfit.shirt&&!outfit.pack)delete outfit.fabric;
- const motifs=k.parts.includes('face')?s.motifs?.filter(m=>!['eye','mouth','cheek'].includes(m.motif)&&!m.faceMouth):s.motifs;
+ const motifs=k.parts.includes('face')?s.motifs?.filter(m=>!['eye','mouth','cheek','brow','lip'].includes(m.motif)&&!m.faceMouth):s.motifs;
  return {...s,motifs,outfit,kitCore:true};
 }
 export function faceSlot(s,h){

@@ -21,6 +21,7 @@ const snap=x=>Math.round(x*1000)/1000;
 const round=p=>p.map(snap);
 const plus=(p,n,d)=>p.map((x,i)=>x+n[i]*d);
 export function jointName(j){
+ if(j.kind==='neck'&&j.tail===true)return 'しっぽ';
  const side=['neck','waist'].includes(j.kind)||!j.center?.[0]?'':j.center[0]>0?' ＋X':' −X';
  return (ballSizes[j.kind]?.[0]||'関節')+side;
 }

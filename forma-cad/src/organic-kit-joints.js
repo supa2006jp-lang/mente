@@ -1,9 +1,10 @@
+import {multiLegs} from './organic-kit-flex.js';
 import {articulationPlan,inChild} from './organic-articulation-plan.js';
 import {hasEars} from './organic-animals.js';
 import {inks} from './organic-regions.js';
 
 export const motionTypes={arms:'両腕',legs:'両脚',all:'両腕と両脚'};
-export const motionNames=(s)=>s.quad?{arms:'前足',legs:'後ろ足',all:'前足と後ろ足'}:motionTypes;
+export const motionNames=(s)=>s.quad?{arms:'前足',legs:'後ろ足',all:'前足と後ろ足',full:'全身14関節（首・しっぽ・肘・膝・足首）'}:motionTypes;
 const clamp=(v,l,h)=>Math.max(l,Math.min(h,v));
 const rounded=v=>Math.round(v*1e5)/1e5;
 function rig(t,row){
@@ -18,8 +19,9 @@ export function checkMovement(s){
  const k=s.kit;
  if(!k?.moving)return;
  if(s.articulations?.length||s.quickPose||s.joint||s.grasp||s.tailStand||!hasEars(s)||s.quad&&s.quad.name!=='stand'||s.limbRatios||
-   !Object.hasOwn(motionTypes,k.moving)||s.branches?.length>4||!s.branches?.[2]?.mirror)
+   !Object.hasOwn(motionNames(s),k.moving)||s.branches?.length>4||!s.branches?.[2]?.mirror)
   throw Error('手足の自動関節は二足の元の姿勢か「四足で立つ」で使います。手動関節・手の固定・しっぽの支え・左右別の長さを先に解除してください。');
+ if(k.moving==='full'&&k.parts.includes('tail'))throw Error('14関節ではしっぽを球でつなぎます。軸で外すしっぽのチェックを外してください。');
  if(s.quad&&s.outfit?.prop)throw Error('手の小物を付けたまま動かす場合は二足の姿勢を選んでください。');
  if(k.adjust!=null&&(!Number.isFinite(k.adjust)||k.adjust<-.12||k.adjust>.03))throw Error('球受けの直径調整は −0.12〜＋0.03 mm にしてください。');
  if(s.blobs[0][5]<25||s.blobs[0][5]>85)throw Error('自動関節は胴の高さ25〜85 mmで使えます。仕上がりサイズを調整してください。');
@@ -29,6 +31,7 @@ export function checkMovement(s){
 export function mobileLimbs(s,info){
  if(!s.kit?.moving)return;
  checkMovement(s);
+ if(s.kit.moving==='full')return multiLegs(s,info,rig);
  const [b]=info.ellipsoids,[x,y,z,w,d,h]=b,quad=s.quad,unit=h/(quad?30:35);
  const floor=info.floor??0,kind=s.kit.moving;
  const diameter=rounded(5.8*unit),wall=rounded(clamp(1.54*unit,1.28,4.4)),adjust=s.kit.adjust??0;
@@ -47,7 +50,7 @@ export function mobileLimbs(s,info){
    const Z=floor+12.55*unit;
    q.axis='z-';q.facing=fore?'y-':'y+';
    q.center=pos(X,Y,Z).slice(0,3);
-   q.span=[2*X,(quad?26:23)*unit];
+   q.span=[2*X,(quad?(s.kit.stance&&fore?38:26):s.kit.stance?36:23)*unit];
    rig(branch,[pos(X*.84,Y,z,14*unit),pos(X,Y,Z+6.8*unit,13*unit),
     pos(X,Y,Z,11.9*unit),pos(X,Y-.3*unit,floor+7.8*unit,11.3*unit),
     pos(X,Y-3.7*unit,floor+4.54*unit,13*unit)]);

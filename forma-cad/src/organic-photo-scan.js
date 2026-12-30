@@ -36,7 +36,7 @@ function range(a,w){
 }
 // A bounded, local segmentation. Infer the background from all four borders;
 // flood from the exterior so a white belly on a white background survives.
-export function scanPhoto(image,threshold=55,flip=false){
+export function scanPhoto(image,threshold=55,flip=false,edit=null){
  const {width:w,height:h,data:a}=image;
  if(!Number.isInteger(w)||!Number.isInteger(h)||w<16||h<16||w>320||h>320||a.length!==4*w*h||
     !Number.isFinite(threshold)||threshold<8||threshold>180)throw Error('写真と輪郭の感度を確認してください。');
@@ -53,7 +53,12 @@ export function scanPhoto(image,threshold=55,flip=false){
  }
  edges.forEach(visit);
  for(const i of queue)for(const j of [i-w,i+w,i-1,i+1])if(Math.abs(i%w-j%w)<=1)visit(j);
- const main=groups(smooth(fg,w,h),w)[0]?.ids;
+ const filtered=smooth(fg,w,h);
+ if(edit?.matte){
+  if(edit.matte.length!==w*h)throw Error('背景マスクの大きさを確認してください。');
+  for(let i=0;i<w*h;i++)if(edit.matte[i])filtered[i]=edit.matte[i]>0&&a[i*4+3]>12?1:0;
+ }
+ const main=groups(filtered,w)[0]?.ids;
  if(!main||main.length<w*h*.015||main.length>w*h*.937)throw Error('背景と輪郭を分けられません。単色の背景で全身が写った写真か、透過PNGを選んでください。');
  const box=range(main,w);
  if(Math.min(box.w,box.h)<10)throw Error('全身がもっと大きく写った写真を選んでください。');
@@ -78,7 +83,8 @@ export function scanPhoto(image,threshold=55,flip=false){
   let l=n,r=-1;for(let x=0;x<n;x++)if(mask[y*n+x]){l=Math.min(l,x);r=x;}
   rows.push(r<l?null:[(l-1)/(n-2)-.5,r/(n-2)-.5]);
  }
- return {n,mask,box,loop,rows,pixels,ratio:box.w/box.h,flip,
+ return {n,mask,box,loop,rows,pixels,ratio:box.w/box.h,flip,chosen,
+  anchors:edit?.anchors||{},parts:edit?.parts||[],
   clipped:box.x===0||box.y===0||box.x+box.w===w||box.y+box.h===h};
 }
 const hex=a=>'#'+a.map(v=>Math.round(v).toString(16).padStart(2,'0')).join('');

@@ -293,22 +293,23 @@ export function createOrganicTool(api){
   let kitCache=null;
   const designer=designDock(d,{
    id,
-   async assemble(s,signal,onProgress){
+   async assemble(s,signal,onProgress,{transient=false}={}){
     const spec=structuredClone({...s,id,type:'organic'}),key=JSON.stringify(spec);
     if(kitCache?.key===key)return kitCache.data;
     const data=await api.kernel.run(before,spec,{foreground:true,signal,timeout:300000,onProgress});
-    if(!signal.aborted&&d.open&&!s.kit?.faceSet)kitCache={key,data};
+    if(!transient&&!signal.aborted&&d.open&&!s.kit?.faceSet)kitCache={key,data};
     return data;
    },
    stl:(input,op,signal)=>api.kernel.run(input,op,{foreground:true,signal,timeout:180000}),
    el,read:()=>({s:specs.shape,mode,busy,ready,mesh:activeMesh(),info:last?.info,step:lesson.step()}),
    operation(change,reframe){
-    const scroll=el('.og-edit').scrollTop,old=specs.shape.outlines;
+    const scroll=el('.og-edit').scrollTop,old=specs.shape.outlines,validated=kitCache;
     const ok=operation(s=>{
      change(s);
      if(old!==s.outlines){tool.pads=null;sel=firstHandle(s);tool.traced={};}
     },reframe);
     if(reframe)el('.og-edit').scrollTop=scroll;
+    if(ok&&validated&&specs.shape.kit&&validated.key===JSON.stringify({...specs.shape,id,type:'organic'}))kitCache=validated;
     return ok;
    },
    preview:(s,signal)=>api.kernel.run(before,{...s,id,type:'organicPreview'},{foreground:true,signal,timeout:120000}),

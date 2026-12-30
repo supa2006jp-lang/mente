@@ -58,7 +58,7 @@ export function designDock(d,ui){
   '<div id="od-panel" hidden><div class="od-dual"><span>正面と右面を並べて編集</span><button type="button" aria-pressed="false" data-design="dual">2画面</button></div><div class="od-tabs"></div><div class="od-fields"></div><p role="status" class="od-alert" hidden></p></div>';
  const el=sel=>root.querySelector(sel);
  const opener=el('[data-design=open]'),panel=el('#od-panel'),bar=el('.od-tabs'),body=el('.od-fields'),alert=el('.od-alert');
- let printRecords,open=false,key='',prior='',lastMesh,serial=0,priorS,job,stopPhoto;
+ let reopen,printRecords,open=false,key='',prior='',lastMesh,serial=0,priorS,job,stopPhoto;
  function invalidate(){stopPhoto?.();stopPhoto=null;serial++;job?.abort();job=null;}
  const prefs={radius:10,power:80,view:'front',mirror:false,proof:'face',cropMode:'box',cropView:'front',depth:100,clip:null,whole:false,angle:45};
  const pair=pairedView(ui,prefs);
@@ -69,7 +69,7 @@ export function designDock(d,ui){
   const {s,mode,busy,mesh,step,ready,info}=ui.read();
   root.hidden=mode!=='shape'||!!(step.easy&&step.page===1&&!s.proofPiece);
   root.inert=busy;
-  if(root.hidden){prior='';invalidate();pair.toggle(false);return;}
+  if(root.hidden){reopen=null;prior='';invalidate();pair.toggle(false);return;}
   if(s.proofPiece&&!priorS?.proofPiece){open=true;key='proof';}
   priorS=s;
   const list=tabs(s);
@@ -87,9 +87,15 @@ export function designDock(d,ui){
   try{
    const html=designFields(key,{s,info,ready,mesh,bodies:ui.bodies},prefs);
    const needsMesh=['line','support','proof','goods','ideas','portrait','kit','reconstruct'].includes(key);
-   if(!force&&prior===html&&(!needsMesh||mesh===lastMesh))return;
+   if(!force&&prior===html&&(!needsMesh||mesh===lastMesh)&&!(reopen&&ready&&!busy))return;
    prior=html;lastMesh=mesh;invalidate();feedback('');body.innerHTML=html;
-   if(key==='kit'){fitPanel(body,ui,prefs);printRecords=recordPanel(body,prefs,ui);}
+   if(key==='kit'){
+    fitPanel(body,ui,prefs);printRecords=recordPanel(body,prefs,ui);
+    if(reopen&&ready&&!busy){
+     const pending=reopen;reopen=null;
+     queueMicrotask(()=>{if(open&&key==='kit'&&ui.read().s?.kit===pending.kit&&d.open)checkPieces(pending.pose).catch(e=>feedback(e.message));});
+    }
+   }else reopen=null;
    if(key==='dress')accessoryPanel(body,prefs,ui,feedback);
    if(key==='reconstruct')stopPhoto=photoBuildPanel(body,prefs,ui);
    if(key==='portrait')portraitPad(body,prefs,ui,feedback);
@@ -121,13 +127,17 @@ export function designDock(d,ui){
   try{await variantGallery(target,ui,request,current,prefs.keep);}
   finally{if(current())btn.disabled=false;if(job===request)job=null;}
  }
- async function checkPieces(){
+ async function checkPieces(resume){
   if(!ui.read().ready)return;
   pair.toggle(false);invalidate();const request=job=new AbortController(),stamp=serial;
   const target=el('[data-kit-result]'),btn=el('[data-design="kit:preview"]'),input=ui.read().s;
   const current=()=>d.open&&serial===stamp&&ui.read().s===input&&target.isConnected;
   btn.disabled=true;
-  try{await kitImages(target,ui,request,current,printRecords);}
+  const revise=(kit,pose)=>{
+   if(!current()||ui.unavailable())return;
+   if(ui.operation(s=>{s.kit=kit;},true))reopen={kit,pose};
+  };
+  try{await kitImages(target,ui,request,current,printRecords,revise,resume);}
   catch(err){if(current()){target.textContent='';throw err;}}
   finally{if(current())btn.disabled=false;}
  }
@@ -199,6 +209,8 @@ export function designDock(d,ui){
     case 'kit':{
      if(k==='clear')ui.operation(s=>{delete s.kit;},true);
      else if(k==='set'){if(ui.operation(s=>applyKit(el,body,val,s),true))refresh(true);}
+     else if(k==='unsole')ui.operation(s=>{delete s.kit.stance;},true);
+     else if(k==='untrim')ui.operation(s=>{delete s.kit.reliefs;},true);
      else if(k==='preview')await checkPieces();
      return;
     }
@@ -226,6 +238,15 @@ export function designDock(d,ui){
      const current=()=>stamp===serial&&d.open&&target.isConnected&&s===ui.read().s;
      b.disabled=true;
      try{await compareTail(ui,target,request,current);}finally{if(current())b.disabled=false;}
+     return;
+    }
+    case 'detail':{
+     if(!ui.read().ready||!ui.read().mesh)throw Error('立体の更新が終わってからお試しください。');
+     const {detailEditor}=await import('./organic-detail-editor.js');
+     if(d.open&&ui.read().ready&&open&&!ui.unavailable()){
+      invalidate();job=new AbortController();
+      detailEditor(ui,k,job.signal);
+     }
      return;
     }
     case 'walk':ui.operation(s=>walk(s,k),true);return;
