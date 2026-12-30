@@ -3193,10 +3193,13 @@ class MaintenanceStore {
         const {id, stockCardId, quantity, dueDate} = source;
         if (!Number.isSafeInteger(quantity) || quantity <= 0) throw Error('数量は1以上の整数で入力してください。');
         if (dueDate !== '' && !MaintenanceStore.validOrderDay(dueDate)) throw Error('回答納期を確認してください。');
+        const validUntil = source.validUntil ?? '';
+        if (validUntil !== '' && !MaintenanceStore.validOrderDay(validUntil)) throw Error('見積有効期限を確認してください。');
         const quotationNumber = MaintenanceStore.quotationNumber(source.quotationNumber);
         const unitPrice = MaintenanceStore.orderPricing(source.unitPrice,quantity)?.orderUnitPrice ?? null;
-        if (!quotationNumber && unitPrice == null && !dueDate) throw Error('単価・回答納期・見積番号のいずれかを入力してください。');
-        return {id, stockCardId, quantity, dueDate, quotationNumber, unitPrice};
+        if (!quotationNumber && unitPrice == null && !dueDate && !validUntil)
+            throw Error('単価・回答納期・見積番号・見積有効期限のいずれかを入力してください。');
+        return {id, stockCardId, quantity, dueDate, quotationNumber, unitPrice, ...(validUntil ? {validUntil} : {})};
     }
 
     // The purchasing system may use one reference for several parts. Only id links receipts.

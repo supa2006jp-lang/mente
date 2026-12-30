@@ -5028,3 +5028,121 @@ dialog.outlook-address-review button { white-space:normal; font-size:.9rem; }
 #outlook-assist-main .outlook-reply-links [data-bucket=overdue] { color:#951728; border-color:#cf7482; background:#fff2f4; }
 #outlook-assist-main .outlook-reply-links [data-bucket=today] { color:#803e08; border-color:#d59f42; background:#fff6d8; }
 #outlook-assist-main .outlook-reply-links button:hover { text-decoration:underline; }
+
+/* Outlook quotations share the same expiry, status and price cues from reply to purchase. */
+#outlook-assist-main #outlook-open-quote-status {
+  color:#0b514b; background:#e2f5f1; border:1px solid #6ea89f; font-weight:750;
+}
+#outlook-assist-main #outlook-open-quote-status:hover { color:white; background:#0b6159; }
+#outlook-draft-browser .outlook-mail-badges > span { min-width:0; white-space:normal; overflow-wrap:anywhere; }
+.po-quote-expiry {
+  display:inline-block; max-width:100%; box-sizing:border-box; padding:.18rem .42rem; border-radius:.38rem;
+  font-size:.84rem; font-weight:750; color:#304b67; background:#eaf1fa; border:1px solid #a6b9d1;
+  overflow-wrap:anywhere;
+}
+.po-quote-expiry[hidden], .po-quote-caution[hidden] { display:none; }
+.po-quote-expiry[data-expiry=expired] { color:#a20f21; background:#ffe5e8; border-color:#d27781; }
+.po-quote-expiry[data-expiry=soon] { color:#954007; background:#ffebcd; border-color:#d98c39; }
+#outlook-quote-answers .po-quote-expiry { display:block; width:fit-content; margin-top:.6rem; }
+#outlook-quote-answers .po-quote-caution, #outlook-quote-answers .po-quote-updated,
+#part-order-dialog .po-quote-caution {
+  margin:.3rem 0 .65rem; padding:.4rem .6rem; color:#803c03; background:#fff0d2; border-left:4px solid #bf650b;
+  font-size:.88rem; font-weight:650;
+}
+#outlook-quote-answers .po-quote-updated { color:#0d5a51; background:#ddf4ef; border-color:#228675; }
+#outlook-answer-leave .po-discard { color:#951729; border-color:#cf7482; }
+#outlook-answer-leave footer > * { min-height:2.65rem; }
+#part-order-dialog .po-quote-comparison {
+  margin:.65rem var(--po-gutter); padding:.65rem .8rem; color:#173657; background:#fff;
+  border:1px solid #7498bc; border-radius:.65rem; font-size:.9rem; overflow-wrap:anywhere;
+}
+#part-order-dialog .po-compare-heading { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.4rem; }
+#part-order-dialog .po-compare-total {
+  margin:.5rem 0; padding:.35rem .55rem; font-weight:800; border-radius:.35rem; background:#dff4ef; color:#0a574e;
+}
+#part-order-dialog .po-compare-total[data-change=yes] { background:#fff0d6; color:#7d3804; }
+#part-order-dialog .po-quote-comparison table {
+  width:100%; min-width:0; border-collapse:collapse; table-layout:fixed; font:inherit; line-height:1.4;
+  font-variant-numeric:tabular-nums;
+}
+#part-order-dialog .po-quote-comparison :is(td,th) {
+  text-align:right; white-space:pre-line; padding:.28rem .4rem; border-bottom:1px solid #ccdae9;
+  font-size:inherit; color:inherit;
+}
+#part-order-dialog .po-quote-comparison tr th:first-child { width:18%; text-align:left; }
+#part-order-dialog .po-quote-comparison th { background:#edf3fa; font-weight:750; }
+#part-order-dialog .po-quote-comparison tr.is-changed td:last-child { color:#803806; background:#fff2d9; font-weight:800; }
+
+#outlook-quote-status {
+  width:min(54rem,96vw); max-width:96vw; max-height:92dvh; padding:0;
+  color:#183653; background:#eef3f9; --space:clamp(.65rem,2vw,1.1rem); --ink:#214d7a; --tint:#e3efff;
+}
+#outlook-quote-status header, #outlook-quote-status :is(.po-quote-filters,.po-quote-tools,.po-quote-card-header,.po-quote-links) {
+  display:flex; flex-wrap:wrap; gap:.5rem; align-items:center;
+}
+#outlook-quote-status header {
+  padding:.72rem var(--space); background:#173e65; color:#fff; justify-content:space-between;
+}
+#outlook-quote-status h3 { color:inherit; margin:0; font-size:1.1rem; flex:1; min-width:6rem; }
+#outlook-quote-status button { min-height:2.5rem; min-width:0; padding:.42rem .72rem; font-weight:750; }
+#outlook-quote-status button.secondary-btn { color:#173e65; background:white; border:1px solid #94acc4; }
+#outlook-quote-status button:hover { text-decoration:underline; }
+#outlook-quote-status :is(button,input):focus-visible { outline:3px solid #1d72ce; outline-offset:2px; }
+#outlook-quote-status :is(.po-quote-filters,.po-quote-tools) { padding:.8rem var(--space) 0; }
+#outlook-quote-status [data-state=none] { --ink:#734300; --tint:#ffefcb; }
+#outlook-quote-status [data-state=partial] { --ink:#60419a; --tint:#efe6ff; }
+#outlook-quote-status [data-state=answered] { --ink:#165398; --tint:#e2efff; }
+#outlook-quote-status [data-state=ordering] { --ink:#116679; --tint:#dff4fa; }
+#outlook-quote-status [data-state=ordered] { --ink:#0a6052; --tint:#dcf5ed; }
+#outlook-quote-status .po-quote-filters button {
+  background:var(--tint); color:var(--ink); border:1px solid var(--ink); font-size:.86rem;
+}
+#outlook-quote-status .po-quote-filters button[aria-pressed=true] { background:var(--ink); color:#fff; }
+#outlook-quote-status .po-quote-tools input[type=search] {
+  flex:1 1 18rem; min-width:0; width:100%; max-width:100%; box-sizing:border-box; color:#172e48;
+  font:inherit; font-size:.93rem; background:white; border:1px solid #89a3c0; padding:.58rem .6rem; border-radius:.46rem;
+}
+#outlook-quote-status .po-quote-tools label {
+  display:flex; align-items:center; gap:.36rem; margin:0; font-size:.85rem; line-height:1.45; min-height:2.25rem;
+}
+#outlook-quote-status input[type=checkbox] { width:1.15rem; height:1.15rem; accent-color:#0b6456; flex:none; }
+#outlook-quote-status .po-quote-result { display:block; padding:.6rem var(--space); color:#415b74; font-size:.86rem; }
+#outlook-quote-status .po-quote-list { display:grid; grid-template-columns:minmax(0,1fr); gap:.72rem; padding:0 var(--space) var(--space); }
+#outlook-quote-status article {
+  border-radius:.6rem; background:#fff; border:1px solid #aac0d5; border-left:5px solid var(--ink); padding:.65rem .85rem;
+}
+#outlook-quote-status .po-quote-state { padding:.22rem .52rem; border-radius:.35rem; background:var(--tint); color:var(--ink); font-size:.9rem; font-weight:800; }
+#outlook-quote-status .po-quote-card-header small { margin-left:auto; font-size:.85rem; font-weight:750; color:var(--ink); }
+#outlook-quote-status .po-quote-page-name { margin:.32rem 0 .5rem; color:#425e7b; font-size:.88rem; }
+#outlook-quote-status .po-quote-line {
+  display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:.4rem;
+  border-top:1px solid #d2deeb; padding:.55rem 0; font-size:.95rem;
+}
+#outlook-quote-status .po-quote-line small { display:block; color:#365570; font-size:.86rem; margin-top:.12rem; }
+#outlook-quote-status .po-quote-line-status { display:grid; justify-items:end; gap:.2rem; font-size:.86rem; }
+#outlook-quote-status .po-quote-line-status:empty { display:none; }
+#outlook-quote-status .po-quote-links { justify-content:flex-end; padding-top:.35rem; }
+@media(max-width:540px) {
+  #outlook-quote-status .po-quote-filters { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.36rem; }
+  #outlook-quote-status button { font-size:.83rem; padding:.35rem; min-height:2.75rem; }
+  #outlook-quote-status .po-quote-filters button { font-size:.8rem; }
+  #outlook-quote-status .po-quote-links button { flex:1 1 6rem; }
+  #outlook-quote-status article { padding:.6rem; }
+  #outlook-quote-status .po-quote-line { display:grid; grid-template-columns:minmax(0,1fr); }
+  #outlook-quote-status .po-quote-line-status { justify-items:start; }
+  #outlook-answer-leave footer button { width:100%; }
+  #part-order-dialog .po-quote-comparison { font-size:.83rem; padding:.55rem; }
+  #part-order-dialog .po-quote-comparison :is(td,th) { padding:.25rem .18rem; }
+}
+
+.po-quote-expiry span, #outlook-quote-status .po-quote-filters span { display:inline-block; white-space:nowrap; }
+#part-order-dialog .po-compare-total span { display:inline-block; }
+@media (max-width:540px) {
+  #outlook-quote-status .po-quote-filters button { text-wrap:balance; line-height:1.35; }
+  #outlook-quote-status .po-quote-filters button[data-state=answered] { grid-column:1 / -1; }
+  #outlook-quote-status .po-quote-filters button[data-state=partial] { grid-column:1; grid-row:2; }
+  #outlook-quote-status .po-quote-filters button[data-state=ordered] { grid-column:2; grid-row:2; }
+  #outlook-quote-status .po-quote-filters button[data-state=ordering] { grid-column:1 / -1; }
+  #outlook-assist-main :is(#outlook-open-quote-status, .po-open-quote-batch) { min-height:2.5rem; }
+  #part-order-dialog .po-compare-heading .po-quote-expiry { font-size:.8rem; }
+}
