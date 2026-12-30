@@ -1731,17 +1731,37 @@
         return warnings;
     }
 
-    // Prefer the labeled date in the edited message, including older drafts without a stored date.
-    function quoteDueDay(app, draft) {
+    P.isOutlookQuote = function (draft) {
+        return !!draft?.partMail?.quote || /^(?:(?:re|fw|fwd)\s*:\s*)*(?:【\s*見積依頼\s*】|\[\s*見積依頼\s*\])/i
+            .test(String(draft?.subject || '').normalize('NFKC').trim());
+    };
+
+    // Read the user-facing date after expansion. Never silently substitute the saved date for a malformed one.
+    function requestedDelivery(app, draft) {
+        const body = app.outlookResolvedBody(draft).normalize('NFKC')
+            .replace(/(\d)[ \t]*([.\/年月-])[ \t]*(?=\d)/g, '$1$2');
         const saved = draft.partMail?.quote?.dueDate;
-        const body = app.applyOutlookAssistVariables(draft.body, draft).normalize('NFKC');
-        const m = body.match(/希望納期[\s:　]*(?:(\d{4})[./年-]\s*(\d{1,2})[./月-]\s*(\d{1,2})(?!\d)|(未定))/u);
-        if (m?.[4]) return '';
-        if (m) {
-            const iso = [m[1], m[2].padStart(2, '0'), m[3].padStart(2, '0')].join('-');
-            if (MaintenanceStore.validOrderDay(iso)) return iso;
+        const warnings = new Set();
+        let day;
+        for (const match of body.matchAll(/希望納期(?:日)?(?:は|を)?[\s:]*([^\s、。]+)/gu)) {
+            const text = match[1];
+            if (/^未定/.test(text)) { day ??= ''; continue; }
+            if (!/^\d{4}(?:[./年-]|$)/.test(text)) continue;
+            const m = /^(\d{4})[./年-](\d{1,2})[./月-](\d{1,2})(?!\d|[./-]\d)/u.exec(text);
+            const iso = m ? [m[1], m[2].padStart(2, '0'), m[3].padStart(2, '0')].join('-') : '';
+            if (!MaintenanceStore.validOrderDay(iso)) {
+                warnings.add('希望納期「' + text.slice(0, 28) + '」は正しい日付ではありません。年・月・日を確認してください。');
+                day = '';
+                continue;
+            }
+            day ??= iso;
+            if (pastQuoteWarning(iso)) warnings.add(pastQuoteWarning(iso));
         }
-        return MaintenanceStore.validOrderDay(saved) ? saved : '';
+        if (day == null) {
+            day = MaintenanceStore.validOrderDay(saved) ? saved : '';
+            if (pastQuoteWarning(day)) warnings.add(pastQuoteWarning(day));
+        }
+        return { day, warnings: [...warnings] };
     }
     function pastQuoteWarning(date) {
         return date && date < MaintenanceStore.toLocalDateString()
@@ -1754,6 +1774,7 @@
             departmentId: store.data.currentDepartmentId,
             company: source.company,
             ...(source.quote ? { quote: { ...source.quote, quantity, dueDate: dueDate || '' } } : {}),
+            ...(source.quotationLines?.length > 1 ? { quotes:source.quotationLines } : {}),
             contact: contact ? { id: contact.id, person: contact.contact || '', email: contact.email || '' } : null,
             filtered: !!source.filtered,
             orders: (source.pending || []).map(order => ({
@@ -1765,14 +1786,68 @@
             }))
         };
     }
+    function quotedParts(ref) {
+        return ref.quote ? (Array.isArray(ref.quotes) && ref.quotes.length ? ref.quotes : [ref.quote]) : [];
+    }
+
+    // Only compare generated detail fields. Free-form notes and other numbers are not purchase data.
+    function editedDetailWarnings(app, draft, ref) {
+        if (!ref.quote && !ref.orders.length) return [];
+        const clean = s => String(s ?? '').normalize('NFKC').replace(/\s+/g, '');
+        const body = app.outlookResolvedBody(draft).normalize('NFKC');
+        const lines = body.split(/\r?\n/).map(line => line.trim());
+        const expected = ref.quote ? quotedParts(ref).map(q => ({
+            part: partLabel(q), qty: amount(q.quantity, q.unit)
+        })) : ref.orders.flatMap(order => (order.deliveries || []).map(d => ({
+            part: order.description, qty: amount(d.quantity, order.unit), day: displayDate(d.dueDate),
+            number: order.number ? 'システム発注番号' + order.number : '当方管理番号' + orderNumber(order)
+        })));
+        const issues = new Set();
+        const parts = [], quantities = [], dates = [], numbers = [];
+        for (const line of lines) {
+            if (ref.quote) {
+                if (line.startsWith('・')) parts.push(line.slice(1));
+                if (/^数量[\s:]/.test(line)) quantities.push(line.replace(/^数量[\s:]+/, ''));
+            } else {
+                const item = /^・(.+?)\s+未入荷[\s:]+(.+)$/.exec(line);
+                if (item) { parts.push(item[1]); quantities.push(item[2]); }
+                if (/^入荷予定[\s:]/.test(line)) dates.push(line.replace(/^入荷予定[\s:]+/, '').split(/\s*発注日/)[0]);
+                if (/^(システム発注番号|当方管理番号)/.test(line)) numbers.push(line.replace(':', ''));
+            }
+        }
+        const compare = (name, items, field) => {
+            if (items.length !== expected.length) {
+                issues.add('本文の' + name + 'は作成時の明細と件数が違います（作成時 ' + expected.length + '件 ／ 本文 ' + items.length + '件）。');
+                return;
+            }
+            items.forEach((value, i) => {
+                const before = expected[i][field];
+                if (clean(value) !== clean(before)) {
+                    issues.add('本文の' + name + '（' + (i + 1) + '件目）　作成時 ' + before + ' ／ 本文 ' + value.slice(0, 72));
+                }
+            });
+        };
+        if (!ref.quote) {
+            const subject = app.applyOutlookAssistVariables(draft.subject, draft).normalize('NFKC');
+            const numbersInTitle = [...subject.matchAll(/システム発注番号[\s:]*([^\s]*)/g)].map(m => m[1]);
+            const originalNumber = ref.orders.length === 1 && ref.orders[0].number;
+            if (originalNumber && (numbersInTitle.length !== 1 || numbersInTitle[0] !== originalNumber)) {
+                issues.add('件名のシステム発注番号　作成時 ' + originalNumber + ' ／ 件名 ' + (numbersInTitle.join('、') || '記載なし'));
+            }
+            compare('発注番号', numbers, 'number');
+            compare('入荷予定日', dates, 'day');
+        }
+        compare(ref.quote ? '見積数量' : '未入荷数', quantities, 'qty');
+        if (!ref.quote || parts.length === expected.length) compare('部品名・型番', parts, 'part');
+        return [...issues];
+    }
 
     P.outlookPartMailWarnings = function (draft) {
         const ref = draft.partMail;
-        const quote = !!ref?.quote || /^【見積依頼】/.test(draft.subject);
-        const dueWarning = quote && pastQuoteWarning(quoteDueDay(this, draft));
+        const dueWarnings = this.isOutlookQuote(draft) ? requestedDelivery(this, draft).warnings : [];
         if (!ref) {
             // Earlier versions saved only the visible text. Never guess an order from a 4-digit number.
-            if (dueWarning) return [dueWarning];
+            if (dueWarnings.length) return dueWarnings;
             return /^【納期確認】/.test(draft.subject) && draft.body.includes('下記の未入荷分について')
                 ? ['以前の下書きで注文と照合できません。最新の入荷状況と連絡先を確認してください。'] : [];
         }
@@ -1781,8 +1856,15 @@
         }
         const data = store.activeData;
         const problems = supplierRecipientWarnings(this, ref.company, draft);
-        if (dueWarning) problems.unshift(dueWarning);
-        if (ref.quote) problems.push(...quoteWarnings(ref.quote, data));
+        problems.unshift(...dueWarnings, ...editedDetailWarnings(this, draft, ref));
+        if (ref.quote) {
+            const parts = quotedParts(ref);
+            for (const saved of parts) {
+                for (const issue of quoteWarnings(saved, data)) {
+                    problems.push(parts.length > 1 ? partLabel(saved) + '　' + issue : issue);
+                }
+            }
+        }
         else if (!ref.orders.length && /^【見積依頼】/.test(draft.subject)) {
             problems.push('以前の見積依頼です。部品名・型番と最新の補充目安を部品管理で確認してください。');
         }
@@ -1837,15 +1919,18 @@
         }
         return problems;
     };
-    function partMailMessage(source, contact, worker, quantity, dueDate) {
+    function partMailMessage(source, contact, worker, quantity, dueDate, notes = []) {
         const quote = !!source.part;
         const name = quote ? partLabel(source.part) : partLabel(source.pending[0]);
-        const extra = !quote && source.pending.length > 1 ? ` ほか${source.pending.length - 1}件` : '';
+        const count = quote ? source.quotationLines?.length || 1 : source.pending.length;
+        const extra = count > 1 ? ` ほか${count - 1}件` : '';
         const reference = !quote && source.pending.length === 1 ? systemNumberLabel(source.pending[0]) : '';
         const subject = [quote ? '【見積依頼】' : '【納期確認】', name + extra, reference].filter(Boolean).join(' ');
         const person = String(contact?.contact || '').trim().replace(/様$/, '') || 'ご担当者';
         const lines = quote
-            ? ['・' + name, '　数量　' + amount(quantity, source.part.unit || '個'), '　希望納期　' + displayDate(dueDate)]
+            ? [...(source.quotationLines || [{...source.quote, quantity}]).flatMap(item => [
+                '・' + partLabel(item), '　数量　' + amount(item.quantity, item.unit)
+            ]), '　希望納期　' + displayDate(dueDate)]
             : source.deliveries.flatMap(({ order, dueDate, quantity }) => [
                 '・' + partLabel(order) + '　未入荷 ' + amount(quantity, order.unit),
                 '　入荷予定　' + displayDate(dueDate) + '　発注日　' + displayDate(order.date),
@@ -1855,12 +1940,57 @@
             source.company, person + '様', '', 'いつもお世話になっております。',
             quote ? '下記部品のお見積りと納入可能日をお知らせいただけますでしょうか。'
                 : '下記の未入荷分について、現在の納入予定日をお知らせいただけますでしょうか。',
-            '', ...lines, '', 'お手数をおかけしますが、よろしくお願いいたします。'
+            '', ...lines, '', ...(notes.length ? [...notes, ''] : []), 'お手数をおかけしますが、よろしくお願いいたします。'
         ];
         if (worker) body.push('', worker);
-        return { to: String(contact?.email || '').trim(), subject, body: body.join('\n'), partMail: partMailReference(source, contact, quantity, dueDate) };
+        const partMail = partMailReference(source, contact, quantity, dueDate);
+        if (worker) partMail.signer = worker;
+        return { to: String(contact?.email || '').trim(), subject, body: body.join('\n'), partMail };
     }
 
+    // Follow durable IDs within the current department. The four-digit external number can repeat.
+    P.openOutlookPartSource = function (kind) {
+        if (this._outlookAssistTemplateSession || !this.saveOutlookAssistDraftFromForm()) return;
+        const page = this.getCurrentOutlookAssistDraft(), ref = page.partMail, data = store.activeData;
+        const fail = () => this.showToast('元の部品・注文を特定できません。部署と部品管理の登録内容を確認してください。', 'warning');
+        const history = kind === 'order';
+        if (!ref || ref.departmentId !== store.data.currentDepartmentId || !Array.isArray(ref.orders) || (history && ref.quote)) return fail();
+        const entries = ref.quote ? quotedParts(ref) : ref.orders;
+        if (!entries.length || entries.some(value => !value || typeof value !== 'object')) return fail();
+        const open = saved => {
+            const current = this.getCurrentOutlookAssistDraft();
+            if (this.currentView !== 'outlookAssist' || store.activeData !== data || current.pageId !== page.pageId ||
+                current.partMail !== ref || ref.departmentId !== store.data.currentDepartmentId) return fail();
+            let part, order;
+            if (ref.quote) {
+                const matches = (data.partsMaster || []).filter(p => saved.stockCardId && p.stockCardId === saved.stockCardId);
+                if (matches.length !== 1) return fail();
+                part = matches[0];
+            } else {
+                order = (data.partOrders || []).find(item => item.id === saved.id);
+                part = order && orderActionTarget()(order);
+            }
+            if (!part?.name || store.isPartRetired(part.name, part.model) || store.getPartMaster(part.name, part.model) !== part) return fail();
+            const cards = MaintenanceStore.indexPartCards(data.partsMaster);
+            if (cards.duplicates.has(cards.key(part.name, part.model))) return fail();
+            if (history) this.openLowStockParts(part, '', {query:String(order.id), orderId:order.id, history:true});
+            else this.openPartMasterModal(part.name, part.model);
+        };
+        if (entries.length === 1) return open(entries[0]);
+        const dialog = element(document.body, 'dialog', null, 'outlook-address-review');
+        dialog.id = 'outlook-part-sources';
+        const title = element(dialog, 'h3', history ? '注文履歴を開く' : '元の部品を開く');
+        title.id = 'outlook-source-title';
+        dialog.setAttribute('aria-labelledby', title.id);
+        for (const entry of entries) {
+            const label = ref.quote ? partLabel(entry) : [entry.description, orderNumber(entry),
+                entry.number && 'システム発注番号 ' + entry.number].filter(Boolean).join('　');
+            button(dialog, label, () => { dialog.close(); open(entry); });
+        }
+        button(dialog, '閉じる', () => dialog.close());
+        dialog.onclose = () => dialog.remove();
+        dialog.showModal();
+    };
     // Rebuild from durable card/order IDs, never a subject, model, or the four-digit purchase number.
     P.rebuildOutlookPartDraft = function () {
         if (this._outlookAssistTemplateSession || !this.saveOutlookAssistDraftFromForm()) return;
@@ -1881,6 +2011,7 @@
                     current.partMail === ref;
             }
         };
+        if (quotedParts(ref).length > 1) return this.openOutlookQuoteBatch(request);
         if (ref.quote) {
             const cards = (data.partsMaster || []).filter(part => ref.quote.stockCardId &&
                 part.stockCardId === ref.quote.stockCardId);
@@ -1929,6 +2060,34 @@
             return { ...source, deliveries, pending: source.pending.filter(o => included.has(o.id)), filtered: true };
         };
     }
+    // Generated fields, addresses and signatures are regenerated from the source and never selected as notes.
+    function supplementPicker(parent, app, request) {
+        const original = request.original;
+        if (!original) return () => [];
+        const ref = original.partMail;
+        const fixed = new Set([ref.company, request.worker, ref.signer, 'ご担当者様', ...app.getOutlookAssistCoreWorkers(),
+            ...quotedParts(ref).map(partLabel), ...ref.orders.map(o => o.description),
+            'いつもお世話になっております。', '下記部品のお見積りと納入可能日をお知らせいただけますでしょうか。',
+            '下記の未入荷分について、現在の納入予定日をお知らせいただけますでしょうか。',
+            'お手数をおかけしますが、よろしくお願いいたします。'].map(s => String(s || '').trim()));
+        const candidates = app.outlookResolvedBody(original).split(/\r?\n/).map(line => line.trim()).filter(line => {
+            if (!line || fixed.has(line) || fixed.has(line.replace(/^・\s*/, ''))) return false;
+            return !/(?:様|御中|各位|殿)$|@|^・.*未入荷|^(?:システム発注番号|当方管理番号|入荷予定|発注日|希望納期|数量|宛先|差出人|送信日時|件名|to|from|bcc|cc)[\s:：]/iu
+                .test(line.normalize('NFKC'));
+        });
+        if (!candidates.length) return () => [];
+        const group = element(parent, 'fieldset', null, 'po-rebuild-deliveries po-mail-supplements');
+        element(group, 'legend', '引き継ぐ追記（任意）');
+        element(group, 'p', '選んだ行だけ明細の下に入ります。古い情報がないかプレビューで確認してください。');
+        const checks = candidates.map(text => {
+            const label = element(group, 'label');
+            const check = element(label, 'input');
+            check.type = 'checkbox';
+            element(label, 'span', text);
+            return {check, text};
+        });
+        return () => checks.filter(row => row.check.checked).map(row => row.text);
+    }
     P.openPartOutlookDraft = async function (request) {
         if (document.getElementById('part-outlook-draft')) return;
         const dialog = element(document.body, 'dialog', null, 'part-catalog-dialog po-mail-dialog');
@@ -1969,7 +2128,7 @@
             if (ref) {
                 const note = element(form, 'div', null, 'po-mail-rebuild-note');
                 element(note, 'strong', source.company + '　元の下書きは残ります。');
-                element(note, 'p', '最新の部品情報で別ページを作成します。手入力の文面、CC、BCCは引き継ぎません。');
+                element(note, 'p', '最新の部品情報で別ページを作成します。CC・BCCは引き継ぎません。');
                 if (quote) {
                     const gap = source.quote;
                     const amountNow = gap.target && gap.stock != null ? amount(gap.required, gap.unit) : '未設定';
@@ -1980,6 +2139,7 @@
                     if (ref.filtered) selected = chooseRebuiltDeliveries(form, source, ref);
                 }
             }
+            const notes = supplementPicker(form, this, request);
             const fields = element(form, 'div', null, 'po-mail-fields');
             const person = element(element(fields, 'label', '下書きを追加する社員'), 'select');
             person.name = 'worker';
@@ -2012,9 +2172,9 @@
                 Object.assign(dueDate, { type:'date', name:'dueDate' });
                 if (ref) {
                     if (!(source.quote.required > 0)) quantity.value = '';
-                    const requestedDate = quoteDueDay(this, original);
-                    if (requestedDate && !pastQuoteWarning(requestedDate)) dueDate.value = requestedDate;
-                    else if (requestedDate) element(form, 'p', '過去の希望納期 ' + displayDate(requestedDate) + ' を空欄に戻しました。', 'po-mail-rebuild-note');
+                    const requested = requestedDelivery(this, original);
+                    if (requested.day && !requested.warnings.length) dueDate.value = requested.day;
+                    if (requested.warnings.length) element(form, 'p', '過去の希望納期や不正な日付を空欄に戻しました。' + requested.warnings.join('　'), 'po-mail-rebuild-note');
                 }
             }
             const dateNotice = element(form, 'p', '', 'po-mail-date-warning');
@@ -2039,7 +2199,7 @@
                 }
                 const contact = currentSource.contacts[address.value];
                 const signer = this.getOutlookAssistCoreWorkers().includes(person.value) ? person.value : '';
-                const message = partMailMessage(currentSource, contact, signer, quantity?.valueAsNumber || 0, dueDate?.value || '');
+                const message = partMailMessage(currentSource, contact, signer, quantity?.valueAsNumber || 0, dueDate?.value || '', notes());
                 const emails = this.splitOutlookAssistRecipients(message.to);
                 const valid = !message.to || (emails.length === 1 && !this.getOutlookAssistRecipientPlan({to: message.to}).invalid.length);
                 address.setCustomValidity(valid ? '' : 'メールアドレスを確認し、宛先を空欄にして後で入力を選んでください。');
@@ -2084,6 +2244,233 @@
                     this.renderOutlookAssist();
                 } else this.switchView('outlookAssist', { force: true });
                 this.showToast(person.value + ' の下書きに追加しました。' + (message.to ? '' : '宛先を入力してください。'), 'success');
+            };
+        } catch (error) { warn(error); }
+    };
+    function batchQuoteChoices(app, ref) {
+        const data = store.activeData, parts = data.partsMaster || [];
+        const directory = app.getPartSupplierIndex(), retired = store.getRetiredPartFilter();
+        const cards = MaintenanceStore.indexPartCards(parts), pending = store.getOpenPartOrderIndex();
+        const counts = new Map(), rows = new Map();
+        for (const {stockCardId:id} of parts) counts.set(id, (counts.get(id) || 0) + 1);
+        for (const part of parts) {
+            const id = part.stockCardId;
+            if (!id || counts.get(id) !== 1 || !part.name || retired(part.name, part.model) ||
+                cards.duplicates.has(cards.key(part.name, part.model))) continue;
+            const {contact, mismatch, issue} = directory.link(part);
+            if (mismatch || !directory.valid(contact) || directory.resolve.ambiguous(contact.name)) continue;
+            const key = directory.resolve(contact.name);
+            if (!key) continue;
+            const gap = MaintenanceStore.partReorderGap(part, pending(part));
+            rows.set(id, {key, contact, part, quote:partQuoteBasis(part, gap), confirm:issue === '担当者要確認'});
+        }
+        if (!ref) return [...rows.values()].sort((a,b) => a.key.localeCompare(b.key, 'ja') ||
+            partLabel(a.part).localeCompare(partLabel(b.part), 'ja', {numeric:true}));
+        const saved = quotedParts(ref);
+        const previous = saved.map(q => rows.get(q?.stockCardId));
+        if (new Set(previous).size !== saved.length || previous.some(row => !row || row.key !== directory.resolve(ref.company))) {
+            throw Error('元の部品を特定できないか、仕入先が変わりました。部品管理で確認し、選び直してください。');
+        }
+        return previous.map((row, index) => ({...row, before:saved[index]}));
+    }
+
+    function batchQuoteReview(app, host, group, request) {
+        const ref = request.original?.partMail;
+        const company = group[0].contact.name, contacts = [...new Set(group.map(row => row.contact))];
+        const panel = element(host, 'section', null, 'po-quote-review');
+        element(panel, 'h3', company + '　' + group.length + '部品');
+        const address = element(element(panel, 'label', '仕入先の担当者'), 'select');
+        address.name = 'address';
+        address.required = true;
+        address.add(new Option('担当者を選択してください', ''));
+        contacts.forEach((c, i) => address.add(new Option([c.contact || '代表窓口', c.email || 'メール未登録'].join(' ／ '), String(i))));
+        address.add(new Option('宛先を空欄にして後で入力', 'manual'));
+        if (ref) {
+            const previous = ref.contact, to = app.getOutlookAssistRecipientPlan(request.original).groups.to;
+            const index = contacts.findIndex(c => previous && previous.id === c.id &&
+                previous.person === (c.contact || '') && previous.email === c.email && to.length === 1 &&
+                to[0].toLowerCase() === String(c.email).trim().toLowerCase());
+            if (!previous) address.value = 'manual';
+            else if (index >= 0 && !group.some(row => row.confirm)) address.value = String(index);
+        } else if (contacts.length === 1 && !group.some(row => row.confirm)) {
+            address.value = '0';
+        }
+        const notice = element(panel, 'p', '', 'po-mail-target');
+        const title = element(panel, 'strong', '', 'po-mail-subject');
+        const preview = element(panel, 'textarea');
+        preview.readOnly = true;
+        preview.setAttribute('aria-label', company + 'のメール本文のプレビュー');
+        return {address, render(signer, due, notes) {
+            const contact = contacts[address.value];
+            const quotationLines = group.map(row => ({...row.quote, quantity:row.qty.valueAsNumber || 0, dueDate:due}));
+            const source = {company, part:group[0].part, quote:group[0].quote, quotationLines};
+            const message = partMailMessage(source, contact, signer, quotationLines[0].quantity, due, notes);
+            const valid = !message.to || (app.splitOutlookAssistRecipients(message.to).length === 1 &&
+                !app.getOutlookAssistRecipientPlan({to:message.to}).invalid.length);
+            address.setCustomValidity(valid ? '' : 'メールアドレスを確認するか、宛先を空欄にしてください。');
+            notice.textContent = !address.value ? 'この仕入先の宛先を選んでください。' : !valid ? address.validationMessage
+                : '宛先　' + (message.to || '未入力（作成後に入力）');
+            notice.classList.toggle('po-danger', !valid || !address.value);
+            title.textContent = '件名　' + message.subject;
+            preview.value = message.body;
+            return message;
+        }};
+    }
+
+    P.openOutlookQuoteBatch = async function (request = {}) {
+        if (document.getElementById('part-outlook-batch') || this._outlookAssistTemplateSession) return;
+        const original = request.original, ref = original?.partMail;
+        const departmentId = request.departmentId ?? store.data.currentDepartmentId;
+        const inEditor = this.currentView === 'outlookAssist';
+        if (inEditor && !this.saveOutlookAssistDraftFromForm()) return;
+        const dialog = element(document.body, 'dialog', null, 'part-catalog-dialog po-mail-dialog po-quote-batch');
+        dialog.id = 'part-outlook-batch';
+        const header = element(dialog, 'header');
+        element(header, 'h2', ref ? '一括見積依頼を再作成' : 'まとめて見積依頼').id = 'po-quote-heading';
+        dialog.setAttribute('aria-labelledby', 'po-quote-heading');
+        const close = button(header, '閉じる', () => dialog.close());
+        const status = element(dialog, 'p', '部品と仕入先を確認しています。', 'po-mail-feedback');
+        status.setAttribute('role', 'status');
+        let busy = false;
+        dialog.onclose = () => dialog.remove();
+        dialog.oncancel = e => { if (busy) e.preventDefault(); };
+        dialog.showModal();
+        const warn = e => {
+            status.classList.add('po-danger');
+            status.textContent = e.message || '下書きを作成できません。';
+            status.scrollIntoView({block:'nearest'});
+        };
+        try {
+            await window.maintenanceLazyFeatures?.loadNotebook();
+            if (!dialog.open) return;
+            const snapshot = this.partInventorySnapshot();
+            const current = () => dialog.open && store.data.currentDepartmentId === departmentId &&
+                snapshot === this.partInventorySnapshot() && (!ref || request.stillCurrent());
+            if (!current()) throw Error('部署または下書きが変わりました。最新の画面から開き直してください。');
+            const choices = batchQuoteChoices(this, ref);
+            if (!choices.length) throw Error('見積依頼できる部品がありません。部品情報で仕入先を業者一覧から選んでください。');
+            const form = element(dialog, 'form');
+            const fields = element(form, 'div', null, 'po-mail-fields');
+            const person = element(element(fields, 'label', '下書きを追加する社員'), 'select');
+            person.name = 'worker';
+            const workers = this.getOutlookAssistSelectableWorkers();
+            for (const worker of workers) person.add(new Option(worker, worker));
+            const previous = request.worker || this.getOutlookAssistState().selectedWorker;
+            if (workers.includes(previous)) person.value = previous;
+            const due = element(element(fields, 'label', '希望納期（任意・全明細共通）'), 'input');
+            Object.assign(due, {type:'date', name:'dueDate'});
+            if (ref) {
+                const requested = requestedDelivery(this, original);
+                due.value = requested.warnings.length ? '' : requested.day;
+                element(form, 'p', '現在の補充目安で別ページを作成します。元の下書きは残ります。CC・BCCは引き継ぎません。' +
+                    (requested.warnings.length ? '希望納期を空欄に戻しました。' + requested.warnings.join('　') : ''), 'po-mail-rebuild-note');
+            } else {
+                element(form, 'p', '業者一覧と紐付いた部品を選び、数量を確認してください。仕入先ごとに1通ずつ下書きを作成します。');
+            }
+            const search = element(form, 'input');
+            Object.assign(search, {type:'search', name:'filter', placeholder:'部品名・型番・仕入先・棚番で検索', hidden:!!ref});
+            search.setAttribute('aria-label', '見積部品を検索');
+            const list = element(form, 'div', null, 'po-quote-parts');
+            for (const row of choices) {
+                const q = row.quote, part = row.part;
+                const item = row.item = element(list, 'div', null, 'po-quote-item');
+                const label = element(item, 'label');
+                const check = row.check = element(label, 'input');
+                Object.assign(check, {type:'checkbox', checked:!!ref, disabled:!!ref});
+                const description = element(label, 'span', partLabel(part));
+                element(description, 'small', [row.contact.name, row.contact.contact, part.shelf,
+                    row.before && '前回 ' + amount(row.before.quantity, row.before.unit)].filter(Boolean).join('　'));
+                row.keywords = MaintenanceStore.normalizePartText(description.textContent);
+                const qty = row.qty = element(item, 'input');
+                Object.assign(qty, {type:'number', name:'quantity', min:'1', step:'1', required:true, disabled:!ref,
+                    value:q.required > 0 ? String(q.required) : ref ? '' : '1'});
+                qty.setAttribute('aria-label', partLabel(part) + 'の見積数量（' + q.unit + '）');
+                element(item, 'span', q.unit);
+            }
+            const empty = element(form, 'p', '条件に合う部品がありません。');
+            empty.hidden = true;
+            search.oninput = () => {
+                const terms = MaintenanceStore.normalizePartText(search.value).split(/\s+/).filter(Boolean);
+                for (const row of choices) row.item.hidden = !terms.every(word => row.keywords.includes(word));
+                empty.hidden = choices.some(row => !row.item.hidden);
+            };
+            const notes = supplementPicker(form, this, request);
+            const dateWarning = element(form, 'p', '', 'po-mail-date-warning');
+            dateWarning.setAttribute('role', 'alert');
+            const output = element(form, 'div', null, 'po-quote-output');
+            const bar = element(form, 'div', null, 'part-supplier-actions');
+            const submit = element(bar, 'button', '', 'primary-btn');
+            submit.type = 'submit';
+            let reviews = new Map(), selected = [];
+            const regroup = () => {
+                const groups = new Map();
+                selected = choices.filter(row => row.check.checked);
+                for (const row of choices) row.qty.disabled = !row.check.checked;
+                for (const row of selected) {
+                    if (!groups.has(row.key)) groups.set(row.key, []);
+                    groups.get(row.key).push(row);
+                }
+                output.replaceChildren();
+                const before = reviews;
+                reviews = new Map();
+                for (const [key, rows] of groups) {
+                    const signature = JSON.stringify(rows.map(row => row.contact.id));
+                    const section = batchQuoteReview(this, output, rows, request);
+                    if (before.get(key)?.signature === signature) section.address.value = before.get(key).address.value;
+                    reviews.set(key, {...section, signature});
+                }
+            };
+            const refresh = () => {
+                const signer = this.getOutlookAssistCoreWorkers().includes(person.value) ? person.value : '';
+                const messages = [...reviews.values()].map(section => section.render(signer, due.value, notes()));
+                dateWarning.textContent = pastQuoteWarning(due.value);
+                dateWarning.hidden = !dateWarning.textContent;
+                status.classList.remove('po-danger');
+                status.textContent = selected.length + '部品 ／ ' + messages.length + '社　メール送信や発注・在庫の変更は行いません。';
+                submit.disabled = busy || !messages.length;
+                submit.textContent = ref ? '別ページに作成' : messages.length + '通を下書きに追加';
+                return messages;
+            };
+            form.oninput = form.onchange = event => {
+                if (event.target === search || busy) return;
+                if (event.target.type === 'checkbox' && list.contains(event.target)) {
+                    if (event.type === 'input') return;
+                    regroup();
+                }
+                refresh();
+            };
+            form.addEventListener('invalid', event => {
+                if (list.contains(event.target)) { search.value = ''; search.oninput(); }
+            }, true);
+            regroup();
+            refresh();
+            form.onsubmit = async event => {
+                event.preventDefault();
+                if (busy) return;
+                const messages = refresh();
+                if (!messages.length || !form.reportValidity()) return;
+                if (selected.some(row => !Number.isSafeInteger(row.qty.valueAsNumber) || row.qty.valueAsNumber < 1)) {
+                    return warn(Error('見積数量は1以上の整数を入力してください。'));
+                }
+                if (dateWarning.textContent && !confirm(dateWarning.textContent + '\n\nこの日付で下書きを作成しますか？')) return;
+                busy = close.disabled = submit.disabled = form.inert = true;
+                try {
+                    await this.addPartOutlookDraft(person.value, messages, current);
+                } catch (error) {
+                    busy = close.disabled = submit.disabled = form.inert = false;
+                    return warn(error);
+                }
+                dialog.close();
+                if (document.getElementById('modal-container')?.dataset.modalType === 'low-stock-parts' &&
+                    !document.getElementById('modal-overlay')?.classList.contains('hidden')) this.closeModal();
+                if (messages.length > 1) {
+                    Object.assign(this.outlookEditorTools(), {draftQuery:'', draftFilter:'all'});
+                    this._outlookAssistShowDraftPageList = true;
+                }
+                if (inEditor) this.renderOutlookAssist();
+                else this.switchView('outlookAssist', {force:true});
+                this.showToast(person.value + ' の下書きに' + messages.length + '通を追加しました。' +
+                    (messages.some(item => !item.to) ? '宛先が空欄の下書きがあります。' : ''), 'success');
             };
         } catch (error) { warn(error); }
     };
@@ -3455,6 +3842,7 @@
         button(reports, '社員別注文', () => showReport(false), 'secondary-btn po-open-buyers');
         button(reports, '仕入先別注文', () => showReport(true), 'secondary-btn po-open-suppliers');
         button(reports, '入荷予定表', () => showReport(true, true), 'secondary-btn po-open-schedule');
+        button(reports, 'まとめて見積依頼', () => this.openOutlookQuoteBatch({departmentId}), 'secondary-btn po-open-quote-batch');
         const feedback = element(host, 'small', '', 'po-search-count');
         feedback.setAttribute('role', 'status');
         const content = element(host, 'div');
