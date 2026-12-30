@@ -1922,6 +1922,42 @@
         return [...issues];
     }
 
+    function contactWarnings(app, draft) {
+        const ref = draft.partMail, data = store.activeData, problems = [];
+        if (ref.contact) {
+            // Compare the actual To field as well as the supplier directory. A valid address can still belong to another company.
+            const expected = String(ref.contact.email || '').trim();
+            if (expected && app.getOutlookAssistRecipientPlan) {
+                const to = app.getOutlookAssistRecipientPlan(draft).groups.to;
+                if (to.length !== 1 || to[0].toLowerCase() !== expected.toLowerCase()) {
+                    problems.push('作成時の仕入先と宛先が一致しません。作成時　' + ref.company + ' 〈' + expected +
+                        '〉　現在の宛先　' + (to.join('、') || '未入力'));
+                }
+            }
+            const matches = (data.partSuppliers || []).filter(c => c.id === ref.contact.id);
+            const current = matches[0];
+            if (matches.length !== 1 || !app.getPartSupplierIndex().valid(current)) {
+                problems.push('作成時の担当者を業者一覧で特定できません。');
+            } else {
+                if (current.name !== ref.company && app.getPartSupplierIndex().resolve(current.name) !==
+                    app.getPartSupplierIndex().resolve(ref.company)) problems.push('仕入先が変わりました。現在は ' + current.name);
+                if ((current.contact || '') !== ref.contact.person) problems.push('現在の担当者　' + (current.contact || '未登録'));
+                if ((current.email || '').trim().toLowerCase() !== String(ref.contact.email || '').trim().toLowerCase()) {
+                    problems.push('メールアドレスが変わりました。現在は ' + (current.email || '未登録'));
+                }
+            }
+        }
+        return problems;
+    }
+
+    // Only return a decision to the status dialog. Contact warnings for the editor
+    // can include supplier names and addresses, which must not appear in that dialog.
+    P.outlookSupplierMismatch = function (draft) {
+        const ref = draft.partMail;
+        return !!ref && (ref.departmentId !== store.data.currentDepartmentId ||
+            supplierRecipientWarnings(this,ref.company,draft).length > 0 || contactWarnings(this,draft).length > 0);
+    };
+
     P.outlookPartMailWarnings = function (draft) {
         const ref = draft.partMail;
         const dueWarnings = this.isOutlookQuote(draft) ? requestedDelivery(this, draft).warnings : [];
@@ -1952,29 +1988,7 @@
         else if (!ref.orders.length && /^【見積依頼】/.test(draft.subject)) {
             problems.push('以前の見積依頼です。部品名・型番と最新の補充目安を部品管理で確認してください。');
         }
-        if (ref.contact) {
-            // Compare the actual To field as well as the supplier directory. A valid address can still belong to another company.
-            const expected = String(ref.contact.email || '').trim();
-            if (expected && this.getOutlookAssistRecipientPlan) {
-                const to = this.getOutlookAssistRecipientPlan(draft).groups.to;
-                if (to.length !== 1 || to[0].toLowerCase() !== expected.toLowerCase()) {
-                    problems.push('作成時の仕入先と宛先が一致しません。作成時　' + ref.company + ' 〈' + expected +
-                        '〉　現在の宛先　' + (to.join('、') || '未入力'));
-                }
-            }
-            const matches = (data.partSuppliers || []).filter(c => c.id === ref.contact.id);
-            const current = matches[0];
-            if (matches.length !== 1 || !this.getPartSupplierIndex().valid(current)) {
-                problems.push('作成時の担当者を業者一覧で特定できません。');
-            } else {
-                if (current.name !== ref.company && this.getPartSupplierIndex().resolve(current.name) !==
-                    this.getPartSupplierIndex().resolve(ref.company)) problems.push('仕入先が変わりました。現在は ' + current.name);
-                if ((current.contact || '') !== ref.contact.person) problems.push('現在の担当者　' + (current.contact || '未登録'));
-                if ((current.email || '').trim().toLowerCase() !== String(ref.contact.email || '').trim().toLowerCase()) {
-                    problems.push('メールアドレスが変わりました。現在は ' + (current.email || '未登録'));
-                }
-            }
-        }
+        problems.push(...contactWarnings(this,draft));
         if (!ref.orders.length) return problems;
         const target = orderActionTarget();
         const orders = new Map((data.partOrders || []).map(order => [order.id, order]));
@@ -2219,13 +2233,28 @@
         return {original,parts,pending};
     }
 
+    // Match visible quantities by stock identity. A corrected request can have the same
+    // set of pending items and still make an unsent reminder unsafe to reuse.
+    function reminderQuantitiesDiffer(app, original, parts, pending, draft) {
+        if (original.pageId === draft.pageId) return false;
+        const included = quotedParts(draft.partMail);
+        const requested = quotedQuantities(app,original,parts);
+        const copied = quotedQuantities(app,draft,included);
+        return pending.some(part => {
+            const line = included.find(p => p.stockCardId === part.stockCardId);
+            return !line || line.unit !== part.unit || requested(part) !== copied(line);
+        });
+    }
+
     P.outlookQuoteReminderIssue = function (draft, pages) {
         if (!draft.reminderFor || !draft.partMail?.quote || draft.mailStatus !== 'unsent') return '';
-        const {pending} = pendingQuote(draft,pages || this.getOutlookAssistDraftPages());
+        const {original,parts,pending} = pendingQuote(draft,pages || this.getOutlookAssistDraftPages());
         if (!pending.length) return 'すべての品目に回答があります。この催促メールは不要です。';
         const included = quotedParts(draft.partMail);
         if (included.length !== pending.length || pending.some(part => !included.some(p => p.stockCardId === part.stockCardId)))
             return '回答状況が変わっています。返信待ちの下書きから「催促メールを作成」で未回答の品目に更新してください。';
+        if (reminderQuantitiesDiffer(this,original,parts,pending,draft))
+            return '元の依頼と催促メールの数量が一致しません。返信待ちの下書きから「催促メールを作成」で未回答の品目を更新してください。';
         return '';
     };
 
@@ -2235,11 +2264,18 @@
         if (!pending.length) return {warning:'すべての品目に回答があります。催促メールは作成しません。'};
         // A previously sent partial reminder may omit items that have since been reset.
         // Only quote the source text unchanged if it still represents the full request.
-        if (pending.length === parts.length && !source.partMail.requestCardIds &&
-            quotedParts(source.partMail).length === parts.length) return null;
-        // Regenerate the item section instead of quoting the old subject, notes or answered lines.
+        const full = pending.length === parts.length && !source.partMail.requestCardIds &&
+            quotedParts(source.partMail).length === parts.length &&
+            !reminderQuantitiesDiffer(this,original,parts,pending,source);
         const quantity = quotedQuantities(this,original,parts);
         const lines = pending.map(p => ({...p,quantity:quantity(p)}));
+        if (full) {
+            if (!lines.some((p,i) => p.quantity != null && p.quantity !== parts[i].quantity)) return null;
+            // Keep the complete letter, including handwritten notes, and update the reference as well.
+            const quotes = lines.map((p,i) => p.quantity == null ? parts[i] : p);
+            return {ref:{...original.partMail,quote:{...original.partMail.quote,quantity:quotes[0].quantity},quotes}};
+        }
+        // Regenerate the item section instead of quoting the old subject, notes or answered lines.
         if (lines.some(p => p.quantity == null))
             return {warning:'未回答の品目の数量を特定できません。元の依頼の部品名・型番・単位と数量を確認してください。'};
         const originalDate = requestedDelivery(this,original);
@@ -2358,14 +2394,20 @@
         const opener = document.getElementById('outlook-open-quote-status');
         if (opener?.lastChild?.nodeType === Node.TEXT_NODE) opener.lastChild.textContent = ' 見積状況';
         let rows = quoteStatusRows(this,worker,departmentId);
-        const pendingDays = new Map();
         const dialog = element(document.body,'dialog',null,'outlook-address-review');
         dialog.id = 'outlook-quote-status';
+        dialog.pendingReplyDays = new Map();
         const header = element(dialog,'header');
         element(header,'h3',worker + ' の見積状況').id = 'outlook-quote-status-heading';
         dialog.setAttribute('aria-labelledby','outlook-quote-status-heading');
-        const close = () => { dialog.close(); dialog.remove(); };
+        const close = () => {
+            if (!this.canLeaveOutlookDeadlines(dialog)) return false;
+            dialog.close();
+            dialog.remove();
+            return true;
+        };
         button(header,'閉じる',close);
+        dialog.oncancel = event => { event.preventDefault(); close(); };
         dialog.onclose = () => dialog.remove();
         const labels = {all:'すべて',unsent:'未送信',none:'未回答',draft:'入力途中',partial:'一部回答',answered:'回答済み・未発注',ordering:'一部発注',ordered:'発注済み'};
         const filters = element(dialog,'div',null,'po-quote-filters');
@@ -2425,12 +2467,12 @@
                     quoteReturn.set(session,{...position,pageId:source,focusPageId:page.pageId,orderId:reference.id});
                     this.openOutlookQuoteStatus();
                 };
-                close();
+                if (!close()) return;
                 this.openLowStockParts(part,'',{query:String(order.id),orderId:order.id,history:true,quoteBack:back});
                 return;
             }
+            if (!close()) return;
             quoteReturn.set(session,position);
-            close();
             this.jumpOutlookAssistDraftPage(index);
             if (reply && this.getCurrentOutlookAssistDraft().pageId === page.pageId) this.openOutlookQuoteAnswers();
         };
@@ -2450,24 +2492,22 @@
                 tag.dataset.due = !day ? 'unset' : day < today ? 'late' : day === today ? 'today' : 'future';
                 tag.append('返信期限 ' + (day || '未設定') +
                     (overdue({waiting}) ? '（期限超過）' : day === today ? '（本日）' : ''));
+                if (tag.dataset.due === 'late')
+                    element(article,'span',this.outlookReplyOverdueLabel(day),'outlook-days-late');
                 if (waiting.pageId !== page.pageId) {
                     const go = button(article,waiting.reminderFor ? '返信待ちの催促メールを開く' : '返信待ちの依頼を開く',
                         event => open(waiting,false,event.currentTarget,null,page),'secondary-btn po-quote-waiting');
                     go.dataset.waiting = waiting.pageId;
                 }
                 if (unset && !day) {
-                    const edit = this.mountOutlookReplyDeadline(article,waiting,saved => {
+                    this.mountOutlookReplyDeadline(article,waiting,saved => {
                         // An atomic rollback replaces the state object. Keep the entered day for a retry.
                         session = this.getOutlookAssistState();
                         if (!saved) return;
-                        pendingDays.delete(waiting.pageId);
                         rows = quoteStatusRows(this,worker,departmentId);
                         render();
                         (list.querySelector('.outlook-inline-deadline input') || noDate).focus();
                     });
-                    const input = edit.querySelector('input');
-                    input.value = pendingDays.get(waiting.pageId) || '';
-                    input.addEventListener('input',() => pendingDays.set(waiting.pageId,input.value));
                 }
             }
             for (const {part,answer,order,quantity,cancelled} of items) {
@@ -2518,9 +2558,11 @@
                 element(chip,'span',count + '件');
             }
             const selected = visible.filter(r => filter === 'all' || r.state === filter);
+            if (late.checked) selected.sort((a,b) => a.waiting.replyDue.localeCompare(b.waiting.replyDue));
             list.replaceChildren();
             notice.textContent = selected.length + ' / ' + rows.length + '件　' +
-                (rows.length ? '未発注の見積有効期限が近い順' : '部品管理や「まとめて見積依頼」で作成した見積がここに表示されます。');
+                (rows.length ? (late.checked ? '返信期限が古い順' : '未発注の見積有効期限が近い順') :
+                    '部品管理や「まとめて見積依頼」で作成した見積がここに表示されます。');
             if (!selected.length && rows.length) {
                 element(list,'p','条件に一致する見積はありません。');
                 button(list,'条件をクリア',() => { filter = 'all'; search.value = ''; due.checked = late.checked = unset = false; render(); search.focus(); });
@@ -2534,6 +2576,10 @@
         }
         search.oninput = due.onchange = render;
         late.onchange = () => { if (late.checked) unset = false; render(); };
+        dialog.revealReplyInput = () => {
+            filter = 'all'; search.value = ''; due.checked = late.checked = false; unset = true;
+            render();
+        };
         watchQuoteDate(dialog,render);
         render();
         dialog.showModal();
@@ -2845,7 +2891,7 @@
                 const thread = () => quoteThread(page,this.getOutlookAssistDraftPages(worker));
                 const waitingPage = () => thread().find(p => p.mailStatus === 'waiting');
                 const completedPage = () => !waitingPage() && thread().filter(p => p.mailStatus === 'complete')
-                    .sort((a,b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0];
+                    .sort((a,b) => Date.parse(b.mailStatusAt || b.updatedAt) - Date.parse(a.mailStatusAt || a.updatedAt))[0];
                 const completed = removed.length && completedPage();
                 const expectedComplete = completed && snapshot(completed);
                 const reopen = completed && confirm('完了した依頼を「返信待ち」に戻しますか？\n' +
@@ -2874,7 +2920,7 @@
                         const owner = finish ? waiting : completed;
                         const tracked = thread().find(p => p.pageId === owner.pageId);
                         if (!tracked || tracked.mailStatus !== owner.mailStatus) throw Error(changed);
-                        Object.assign(tracked,{mailStatus:finish ? 'complete' : 'waiting',replyDue:'',updatedAt});
+                        Object.assign(tracked,{mailStatus:finish ? 'complete' : 'waiting',replyDue:'',mailStatusAt:updatedAt,updatedAt});
                     }
                 });
                 dialog.close();

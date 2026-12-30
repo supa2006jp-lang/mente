@@ -5204,7 +5204,16 @@ dialog.outlook-address-review button { white-space:normal; font-size:.9rem; }
   border-radius:.42rem; color:#16467d; background:#e9f2ff;
   font-weight:750; font-size:.9rem; overflow-wrap:anywhere;
 }
-#outlook-quote-status .po-quote-reply[data-due=late] { color:#a01827; background:#ffe7e8; border-color:#cd6d7d; }
+#outlook-quote-status .po-quote-reply[data-due=late] {
+  display:inline-block; color:#a01827; background:#ffe7e8; border-color:#cd6d7d;
+}
+#outlook-assist-main .outlook-mail-progress .outlook-days-late:not([hidden]),
+#outlook-quote-status .outlook-days-late,
+#outlook-draft-browser .outlook-mail-badges > .outlook-days-late {
+  display:inline-block; background:#a51d35; color:#fff; border-radius:.4rem;
+  padding:.22rem .48rem; font-weight:800; font-variant-numeric:tabular-nums; white-space:nowrap;
+}
+#outlook-quote-status .outlook-days-late { margin:0 .4rem .5rem; font-size:.9rem; }
 #outlook-quote-status .po-quote-reply[data-due=today] { color:#794004; background:#fff0c7; border-color:#c39436; }
 #outlook-quote-status .po-quote-reply[data-due=unset] { color:#4b617a; background:#edf2f7; border-color:#a3b5c8; }
 #outlook-quote-status .po-quote-tools input[type=search] { flex-basis:15rem; }
@@ -5302,12 +5311,12 @@ dialog.outlook-address-review button { white-space:normal; font-size:.9rem; }
 .outlook-import-preview .outlook-quote-check[role=alert][data-info=true] {
     background:#eaf6f3; color:#095448; border-color:#599c91;
 }
-#outlook-draft-browser .outlook-draft-page-list-row:has(> .outlook-inline-deadline:not([hidden])) {
+#outlook-draft-browser .outlook-draft-page-list-row:has(> .outlook-inline-deadline:not([hidden]), .outlook-days-late) {
     grid-template-columns:minmax(0,1fr); gap:.32rem;
 }
-#outlook-draft-browser .outlook-draft-page-list-row:has(> .outlook-inline-deadline:not([hidden])) .outlook-draft-page-list-main :is(b,small) {
+#outlook-draft-browser .outlook-draft-page-list-row:has(> .outlook-inline-deadline:not([hidden]), .outlook-days-late) .outlook-draft-page-list-main :is(b,small) {
     white-space:normal; overflow-wrap:anywhere; line-height:1.5;
 }
-#outlook-draft-browser .outlook-draft-page-list-row:has(> .outlook-inline-deadline:not([hidden])) .outlook-draft-page-list-actions {
+#outlook-draft-browser .outlook-draft-page-list-row:has(> .outlook-inline-deadline:not([hidden]), .outlook-days-late) .outlook-draft-page-list-actions {
     justify-content:flex-start;
 }
