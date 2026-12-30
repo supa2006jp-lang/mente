@@ -1,3 +1,4 @@
+import {fitFields,collectFits} from './organic-kit-fit-panel.js';
 import {organicView} from './organic-view.js';
 import {kitOptions,validateKit} from './organic-kit-plan.js';
 import {inks} from './organic-regions.js';
@@ -6,24 +7,28 @@ import {download} from './organic-proof.js';
 
 export function kitFields(s,ready,{esc,button,num,main}){
  const {parts,marks}=kitOptions(s);
+ if(s.tailStand)delete parts.tail;
  const k=s.kit||{parts:[],inlays:[],pin:3,depth:3,gap:.2,layout:'plate'};
  const tick=(kind,v,label,set,color='')=>'<label class="od-tick"><input type="checkbox" data-kit-'+kind+' value="'+esc(v)+'"'+(set.includes(v)?' checked':'')+'>'+
   (/^#[0-9a-f]{6}$/i.test(color)?'<i style="background:'+color+'"></i> ':'')+esc(label)+'</label>';
  return '<h4>軸で取り外すパーツ</h4><div class="od-kit-grid">'+
   Object.entries(parts).map(([id,name])=>tick('part',id,name,k.parts)).join('')+'</div>'+
+  (s.tailStand?'<small>しっぽは自立用に本体と一体です。「補強・姿勢」で「元のしっぽへ」を押すと分割できます。</small>':'')+
   '<small>「小物」で帽子や持ち物を付けると、ここに追加されます。立ち耳の間に帽子を収め、断面がD形の軸で回り止めを作ります。</small>'+
   '<h4>1色ずつ印刷してはめ込む部位</h4>'+
   (marks.length?'<div class="od-kit-grid">'+marks.map(r=>tick('ink',r.id,r.name,k.inlays,(s.inks||inks)[r.ink])).join('')+'</div>':'<p>先に色分けで、楕円の模様を作ってください。</p>')+
   '<small>選んだ模様は裏面が平らな別部品です。白目や光など、選んでいない模様は本体と同色になります。小さな部品は紛失に注意してください。</small>'+
-  '<div class="od-choices">'+num('kitPin','軸径',k.pin,2,6)+num('kitDepth','軸長さ',k.depth,1.5,7)+num('kitGap','片側すき間',k.gap,.05,.6,.05)+'</div>'+
-  '<label class="od-inline">配置<select data-kit-layout><option value="plate">印刷用に並べる（180 mm）</option><option value="assembled"'+(k.layout==='assembled'?' selected':'')+'>組み立て位置のまま</option></select></label>'+
+  '<h4>共通の寸法</h4><div class="od-choices">'+num('kitPin','軸径',k.pin,2,6)+num('kitDepth','軸長さ',k.depth,1.5,7)+num('kitGap','片側すき間',k.gap,.05,.6,.05)+'</div>'+
+  fitFields(k,parts,marks,{esc,num})+
+  '<label class="od-inline">配置<select data-kit-layout><option value="plate">印刷用に並べる（180 mm）</option><option value="color"'+(k.layout==='color'?' selected':'')+'>1色ずつ最適配置（A1 mini）</option><option value="assembled"'+(k.layout==='assembled'?' selected':'')+'>組み立て位置のまま</option></select></label>'+
   '<div class="od-choices">'+button('kit:set',s.kit?'分割設定を更新':'分割を設定',main)+(s.kit?button('kit:clear','解除'):'')+'</div>'+
-  (s.kit?'<p>通常の表示は分割前の形です。実際の部品を確認し、個別にSTLを保存できます。</p>'+
+  (s.kit?'<p>分割後の部品を確認すると、組み立て再生、個別STL、一式のZIP保存が使えます。</p>'+
    button('kit:preview','分割した部品を確認',ready?'':'disabled')+'<div data-kit-result aria-live="polite"></div>':'');
 }
 export function applyKit(el,body,val,s){
  const checked=kind=>Array.from(body.querySelectorAll('[data-kit-'+kind+']:checked'),b=>b.value);
  s.kit={parts:checked('part'),inlays:checked('ink').map(Number),pin:val('kitPin'),depth:val('kitDepth'),gap:val('kitGap'),layout:el('[data-kit-layout]').value};
+ collectFits(body,s.kit);
  validateKit(s);
  if(s.kit.inlays.length)delete s.monochrome;
 }
@@ -43,12 +48,31 @@ export async function kitImages(target,ui,request,current){
  const result=document.createElement('p'),items=document.createElement('div');
  items.className='od-kit-grid';
  const summary=outputs.length+'部品'+(info.packing?' ・ '+info.packing.plates.length+'プレート':' ・ 組み立て位置');
- result.textContent=summary;
- const toolbar=document.createElement('div');toolbar.className='od-choices';
+ const cost=info.packing?.byColor?' ・ '+info.packing.colors.length+'色'+(info.packing.beforeCount>info.packing.plates.length?'（'+(info.packing.beforeCount-info.packing.plates.length)+'枚削減）':''):'';
+ result.textContent=summary+cost;
+ const toolbar=document.createElement('div');toolbar.className='od-choices od-kit-actions';
  const large=document.createElement('button');large.type='button';large.textContent='部品を立体で見る';toolbar.append(large);
  target.replaceChildren(result,toolbar);
  const names=outputs.map((o,i)=>info.partNames.find(p=>p.id===o.id)?.name||'部品 '+(i+1));
- let viewer,layer;
+ let viewer,layer,scene,preparing=false;
+ const usePlate=o=>info.packing?.plates.findIndex(b=>b.placements.some(p=>p.members.includes(o.id)))??0;
+ const progress=t=>{if(current())result.textContent=t;};
+ const fail=e=>{if(current()){result.dataset.petError='true';progress(e.message||'部品の処理ができませんでした。');}};
+ const action=(btn,run)=>{
+  btn.onclick=async e=>{
+   e.stopPropagation();if(!current()||ui.unavailable()||preparing)return;
+   preparing=true;result.dataset.petError='false';
+   for(const button of target.querySelectorAll('button'))button.disabled=true;
+   try{await run();}catch(err){fail(err);}
+   finally{preparing=false;for(const button of target.querySelectorAll('button'))button.disabled=false;}
+  };
+ };
+ const replay=document.createElement('button'),bundle=document.createElement('button');
+ replay.type=bundle.type='button';
+ replay.dataset.kitReplay='';replay.textContent='組み立てを確認';
+ bundle.dataset.kitZip='';bundle.textContent='印刷データ一式を保存（ZIP）';
+ bundle.title='A1 mini用の色別STL、組み立て図、部品一覧、編集用ファイルをまとめます。選んだ配置にかかわらず色別に並べ直します。';
+ toolbar.append(replay,bundle);
  function close(){
   if(!layer)return;
   viewer?.dispose();viewer=null;layer.remove();layer=null;
@@ -58,7 +82,7 @@ export async function kitImages(target,ui,request,current){
   if(layer||!current())return;
   ui.host.querySelector('.og-pair:not([hidden]) .pair-top button')?.click();
   layer=document.createElement('div');layer.className='od-inspect';
-  layer.innerHTML='<div><select aria-label="確認する部品"><option value="-1">すべての部品</option></select><button type="button" data-orient="iso">立体</button><button type="button" data-orient="top">上</button><button type="button" data-orient="bottom">裏</button><button type="button" data-leave>編集へ戻る</button></div><section></section>';
+  layer.innerHTML='<div><select aria-label="確認する部品"><option value="-1">すべての部品</option></select><button type="button" data-orient="iso">立体</button><button type="button" data-orient="top">上</button><button type="button" data-orient="bottom">裏</button><button type="button" data-replay>組み立て</button><button type="button" data-leave>編集へ戻る</button></div><section></section>';
   ui.host.append(layer);
   const sel=layer.querySelector('select');
   names.forEach((name,i)=>sel.add(new Option(name,String(i))));
@@ -73,24 +97,46 @@ export async function kitImages(target,ui,request,current){
    layer.onclick=e=>{
     e.stopPropagation();
     if(e.target.hasAttribute('data-leave'))close();
+    else if(e.target.hasAttribute('data-replay'))replay.click();
     else if(e.target.dataset.orient)viewer.frame(e.target.dataset.orient);
    };
    update();
   }catch(e){close();ui.message('拡大表示を開けません。下の部品一覧はそのまま使えます。',true);}
  }
  large.onclick=e=>{e.stopPropagation();show();};
+ action(replay,async()=>{
+  const {assemblyParts,inspectMotion}=await import('./organic-kit-motion.js');
+  const {playAssembly}=await import('./organic-kit-replay.js');
+  if(!current())return;
+  if(!scene)scene=await inspectMotion(assemblyParts(data),{current,progress:p=>progress(p.name+'の差し込みを確認しています…')});
+  if(!current())return;
+  progress(scene.alerts.length?'干渉の候補が'+scene.alerts.length+'件あります。再生画面で赤い部品を確認してください。':summary+' ・ 組み立て経路を確認しました');
+  close();
+  ui.host.querySelector('.og-pair:not([hidden]) .pair-top button')?.click();
+  layer=document.createElement('div');layer.className='od-inspect';ui.host.append(layer);
+  try{viewer=playAssembly(layer,scene,close,()=>{close();show();});}catch(e){close();throw e;}
+ });
+ action(bundle,async()=>{
+  progress('一式を準備しています…');
+  const {zipKit}=await import('./organic-kit-bundle.js');
+  const out=await zipKit({s,ui,data,scene,signal:request.signal,current,progress});
+  if(!current())return;
+  download(out.zip,'FORMA-'+outputs.length+'部品-'+out.plates+'枚'+(out.warnings?'-干渉要確認':'')+'.zip','application/zip');
+  progress('ZIPを保存しました。'+out.plates+'枚の色別STL、組み立て図、一覧、編集用データ。'+(out.warnings?'干渉候補があります。印刷前に赤い番号を確認してください。':''));
+ });
+ const noteKit=document.createElement('small');noteKit.textContent='ZIPは色別に並べ直し、組み立て図・部品一覧・編集用データを含めて保存します。';target.append(noteKit);
  function saver(btn,parts,title){
   btn.onclick=async e=>{
    e.stopPropagation();if(!current()||ui.unavailable())return;
    const run=(input,op)=>ui.stl(input,op,request.signal);
-   btn.disabled=true;result.textContent='印刷データを検査中…';
+   if(preparing)return;btn.disabled=true;result.dataset.petError='false';result.textContent='印刷データを検査中…';
    try{
     const msg=await saveStl(async()=>{
-     const {createPreciseStl}=await import('./stl-export-mesh.js');
-     return createPreciseStl(parts.map(({id,brep})=>({id,brep})),run,{isCurrent:current});
+     const {plateStl}=await import('./organic-kit-bundle.js');
+     return plateStl(parts,run,current,(info.packing?.pitch||0)*usePlate(parts[0]));
     },download,{suggestedName:'FORMA-'+title.replace(/[\\/:*?"<>|]/g,'-')+'.stl',isCurrent:current});
     if(current())result.textContent=msg||'保存を取り消しました。';
-   }catch(err){if(current())result.textContent=err.message;}
+   }catch(err){fail(err);}
    finally{btn.disabled=false;}
   };
  }
@@ -100,7 +146,7 @@ export async function kitImages(target,ui,request,current){
   for(const [i,plate] of info.packing.plates.entries()){
    const members=new Set(plate.placements.flatMap(p=>p.members)),batches=new Map();
    for(const o of outputs)if(members.has(o.id)){
-    const color=o.materialColor?.color||inks[0];
+    const color=plate.color||o.materialColor?.color||inks[0];
     if(!batches.has(color))batches.set(color,[]);
     batches.get(color).push(o);
    }
@@ -108,7 +154,10 @@ export async function kitImages(target,ui,request,current){
     const btn=document.createElement('button'),sample=document.createElement('i');
     btn.type='button';btn.dataset.kitColor=color;sample.style.backgroundColor=color;
     const prefix=info.packing.plates.length>1?'P'+(i+1)+' ':'';
-    btn.append(sample,prefix+group.length+'部品 ↓');btn.title=group.map(p=>names[outputs.indexOf(p)]).join('・');
+    btn.title=group.map(p=>names[outputs.indexOf(p)]).join('・');
+    const text=document.createElement('span');text.textContent=prefix+group.length+'部品 ↓';
+    const title=document.createElement('small');title.textContent=btn.title;text.append(title);
+    btn.append(sample,text);
     btn.setAttribute('aria-label',prefix+color+' '+btn.title+' のSTLを保存');
     saver(btn,group,prefix+color.slice(1)+'-'+group.length+'部品');groups.append(btn);
    }

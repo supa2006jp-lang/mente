@@ -23,7 +23,7 @@ export function offsetKey(p,gap){
   throw Error('細い部分が残りません。すき間を小さくしてください。');
  return out;
 }
-function prism(f,p,start,end){
+export function prism(f,p,start,end){
  const face=R.makePolygon(p.map(([x,y])=>atFrame(f,x,y,start))),dir=new R.Vector(f.normal.map(x=>x*(end-start)));
  try{return R.basicFaceExtrusion(face,dir);}
  finally{face.delete();dir.delete();}
@@ -35,6 +35,9 @@ function solid(shape,kind){
  try{if(roots.length!==1)throw Error(kind+'が複数に分かれます。重なる飾りを外すか位置を変えてください。');}
  finally{for(const r of roots)r.delete();}
  return v;
+}
+export function shaftLoop(pin){
+ return keyed(Array.from({length:28},(_,i)=>[Math.cos(i*Math.PI/14)*pin/2,Math.sin(i*Math.PI/14)*pin/2]));
 }
 function splitOne(stock,f,k){
  const temps=[];
@@ -48,7 +51,7 @@ function splitOne(stock,f,k){
   part=shape('common',stock,tool(offsetKey(f.loop,-k.gap),base));
   const v=solid(part,'取り付け部品'),left=solid(rest,'本体');
   if(f.pin){
-   const ring=keyed(Array.from({length:28},(_,i)=>[Math.cos(i*Math.PI/14)*k.pin/2,Math.sin(i*Math.PI/14)*k.pin/2]));
+   const ring=shaftLoop(k.pin);
    const socket=offsetKey(ring,k.gap);
    const socketDepth=k.depth+k.gap;
    const hole=tool(socket,-.3,socketDepth);
@@ -75,7 +78,7 @@ export function splitKit(body,s,plan,send,progress){
   for(const [j,f] of plan.entries()){
    progress?.({stage:f.name+'の取り付け面を加工しています',current:j+1,total:plan.length});
    try{
-    const {rest,part}=splitOne(stock,f,k);
+    const {rest,part}=splitOne(stock,f,f.fit||k);
     stock.delete();stock=rest;
     parts.push({id:s.id+'-kit-'+f.id,section:'kit-'+f.id,name:f.name,color:f.color,shape:part,normal:f.normal});
    }catch(e){throw Error(f.name+'　'+(e.message||'分割できません。部位と寸法を見直してください。'));}
@@ -83,7 +86,7 @@ export function splitKit(body,s,plan,send,progress){
   parts.unshift({id:s.id,section:'kit-main',name:'本体',color:(s.inks||inks)[0],shape:stock});stock=null;
   for(const p of parts){
    const {id,name,section,color}=p;
-   if(k.layout==='plate'&&p.normal)p.shape=flatBack(p.shape,p.normal);
+   if(k.layout!=='assembled'&&p.normal)p.shape=flatBack(p.shape,p.normal);
    partNames.push({id,name,section});sectionTitles[section]=name;
    regions.push({id,name,color,volume:R.measureVolume(p.shape)});
    send(id,p.shape,undefined,color);

@@ -292,6 +292,7 @@ export function createOrganicTool(api){
   });
   let kitCache=null;
   const designer=designDock(d,{
+   id,
    async assemble(s,signal,onProgress){
     const spec=structuredClone({...s,id,type:'organic'}),key=JSON.stringify(spec);
     if(kitCache?.key===key)return kitCache.data;
@@ -1110,7 +1111,7 @@ export function createOrganicTool(api){
    sculpt.hidden=!['shape','merge'].includes(mode)||!!(specs[mode].joint||specs[mode].printPack||specs[mode].articulations?.length)&&!colored;
    sculpt.textContent=colored?'色付きスカルプト':editing?'更新してスカルプト':'作成してスカルプト';
    sculpt.title=colored?'この画面で色と一緒に表面を動かします。最後に作成または更新します。':'形を確定して、続けて表面をブラシで加工します';
-   apply.hidden=specs[mode].type!=='organic';apply.textContent=editing?'更新':specs[mode].kit?(specs[mode].kit.layout==='plate'?'部品を並べて作成':'組み立て部品を作成'):specs[mode].printPack?'並べて作成':specs[mode].articulations?.length?'可動部品を作成':colored?(specs.shape.joint?'色別に分割して作成':'色別に作成'):specs[mode].joint?'分割して作成':'作成';
+   apply.hidden=specs[mode].type!=='organic';apply.textContent=editing?'更新':specs[mode].kit?(specs[mode].kit.layout!=='assembled'?'部品を並べて作成':'組み立て部品を作成'):specs[mode].printPack?'並べて作成':specs[mode].articulations?.length?'可動部品を作成':colored?(specs.shape.joint?'色別に分割して作成':'色別に作成'):specs[mode].joint?'分割して作成':'作成';
    if(reframe){el('.og-edit').scrollTop=0;reset=true;row=0;view.show([]);}
    schedule(mode==='shape'?35:0);
    if(mode==='shape'&&(reframe||!tool.brush||tool.brush==='cut'))draft();

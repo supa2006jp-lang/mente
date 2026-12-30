@@ -14,30 +14,33 @@ export const variations=[
 ];
 // Generate independent candidates. The editable starting model, including
 // its body reference, finish layers and saved slots, is not a scratch pad.
-export function variant(s,index){
+export const keepChoices={all:'顔と体型を変える',face:'顔を固定して、体型だけ',body:'体型を固定して、顔だけ',eyes:'目の大きさを固定'};
+export function variant(s,index,keep='all'){
+ if(!Object.hasOwn(keepChoices,keep))throw Error('固定する部位を選び直してください。');
  if(!canDress(s)||!canRemodel(s)||!variations[index])throw Error('分割前の動物を選んでください。');
  const [,style,details,eye]=variations[index],copy=structuredClone(s);
- stylize(copy,style);
+ if(keep!=='body')stylize(copy,style,keep!=='all');
+ if(keep==='face')return copy;
  for(const [k,v] of Object.entries(details))setOption(copy,k,v);
- for(const a of faceState(copy).eyes){
+ if(keep!=='eyes')for(const a of faceState(copy).eyes){
   const size=a.q.size||a.q.width;
   if(size)changeFace(copy,null,'size',Math.max(.6,Math.min(copy.blobs[1][3]*.19,size*eye)),a.key);
  }
  organicProfile(copy);
  return copy;
 }
-export async function makeVariants(s,preview,current,receive){
+export async function makeVariants(s,preview,current,receive,keep='all'){
  for(const [index,[name]] of variations.entries()){
   if(!current())break;
   try{
-   let copy=variant(s,index),data=await preview(copy);
+   let copy=variant(s,index,keep),data=await preview(copy);
    if(!current())break;
    if(lockInfo(copy)){
     const fitted=await fitPreview(copy,data,preview,current);
     if(fitted.error>.05)throw Error('指定の高さを調整してください。');
     copy=fitted.s;data=fitted.data;
    }
-   if(current())receive({name,index,spec:copy,mesh:data.outputs[0],motion:data.info?.inkMotion});
+   if(current())receive({name:keep==='body'?['丸ほお','大きな目','すっきり','長めの鼻','きりっと','ふっくら'][index]:name,index,spec:copy,mesh:data.outputs[0],motion:data.info?.inkMotion});
   }catch(e){
    if(!current()||e.name==='AbortError')break;
    receive({name,index,error:e.message||'形を確認してください。'});

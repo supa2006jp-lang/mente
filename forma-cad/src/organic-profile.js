@@ -1,3 +1,4 @@
+import {supportTail} from './organic-tail-stand.js';
 import {shapeOutfit,accents} from './organic-wardrobe.js';
 import {applySideLengths} from './organic-side-edit.js';
 import {expressions} from './organic-expressions.js';
@@ -165,6 +166,7 @@ export function organicProfile(spec){
  const sourceBlend=spec.autoBlend&&path.length?Math.min(12,path[0][3]*.45):blend;
  const info={path,ellipsoids,blend,quality,targets,profile,tracks,floor,flatFeet:spec.flatFeet===true,sourceBlend,outlines,cuts:[],guards,blobFrames:mirroredBlobFrames(spec,ellipsoids)};
  shapeOutfit(spec,info);
+ supportTail(spec,info);
  info.motifs=motifFields(spec,info);
  accents(spec,info);
  graspPlan(spec,info);

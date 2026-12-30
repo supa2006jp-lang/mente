@@ -1,3 +1,4 @@
+import {fitOf,checkOverrides,checkFit} from './organic-kit-fit.js';
 import {organicProfile} from './organic-profile.js';
 import {finishedRegions,inks} from './organic-regions.js';
 import {canDress,canRemodel,hangingEars} from './organic-wardrobe.js';
@@ -8,10 +9,10 @@ import {hasEars} from './organic-animals.js';
 export function kitOptions(s){
  const parts={},marks=[];
  if(!canDress(s))return {parts,marks};
- if(s.outfit?.hat)parts.hat='帽子';
+ if(s.outfit?.hat)parts.hat=s.own?.hat?.asset.label||'帽子';
  if(hasEars(s))parts.ears='両耳';
  parts.tail='しっぽ';
- if(s.outfit?.prop)parts.prop='手の小物';
+ if(s.outfit?.prop)parts.prop=s.own?.prop?.asset.label||'手の小物';
  for(const r of s.regions||[]){
   if(!r.hidden&&r.kind==='oval'&&!r.through&&!/内側|垂れ耳|口元|足先|胸の羽|^顔$/.test(r.name)&&Math.min(r.width,r.height)>=2.2)
    marks.push({id:r.id,name:r.name||'部位 '+r.id,ink:r.ink});
@@ -24,10 +25,10 @@ export function validateKit(s){
  if(!canDress(s)||!canRemodel(s)||s.printPack||s.proofPiece)throw Error('組み立ては関節や他の分割を付ける前に設定してください。');
  if(!k||!unique(k.parts,Object.keys(parts))||!unique(k.inlays,marks.map(m=>m.id)))throw Error('取り外す部位が変わりました。「組み立て」で選び直してください。');
  if(!k.parts.length&&!k.inlays.length)throw Error('外すパーツか、別の色で印刷する部位を選んでください。');
- if(!Number.isFinite(k.pin)||k.pin<2||k.pin>6||!Number.isFinite(k.depth)||k.depth<1.5||k.depth>7||
-    !Number.isFinite(k.gap)||k.gap<.05||k.gap>.6||!['plate','assembled'].includes(k.layout))
-  throw Error('軸径は2〜6、長さは1.5〜7、片側すき間は0.05〜0.6 mmです。');
+ checkFit(k);checkOverrides(k);
+ if(!['plate','color','assembled'].includes(k.layout))throw Error('配置を選び直してください。');
  if(k.parts.includes('hat')&&s.fittings?.loop)throw Error('頭のリングを外してから帽子を分けてください。');
+ if(k.parts.includes('tail')&&s.tailStand)throw Error('自立用のしっぽは本体と一緒に印刷します。取り外す場合は「補強・姿勢」で自立補助を解除してください。');
  if(k.parts.includes('tail')&&s.fittings?.magnet)throw Error('背中の磁石穴を外してから、しっぽを分けてください。');
  return k;
 }
@@ -54,12 +55,12 @@ export function kitPlan(s,motion){
  const [b,h,,, ,t]=profile.ellipsoids,u=b[5]/35,w=h[3]/45;
  const colors=s.inks||inks,accent=colors[{dark:1,light:2,bright:3}[s.outfit?.accent]||3];
  function part(id,name,origin,normal,right,up,loop,color,travel){
-  out.push({id,name,origin,normal,right,up,loop,color,travel,pin:true});
+  out.push({id,name,origin,normal,right,up,loop,color,travel,pin:true,fit:fitOf(k,id)});
  }
  const split=h[3]*.252;
  if(k.parts.includes('hat')){
   const end=hasEars(s)&&!hangingEars(s)?split:22*w;
-  part('hat','帽子',[h[0],h[1],h[2]+h[5]*(.5+.07*(s.outfit.brow||0)/100)-3.6*w],Z,X,Y,box(-end,-25*w,end,21*w),accent,45*w);
+  part('hat',s.own?.hat?.asset.label||'帽子',[h[0],h[1],h[2]+h[5]*(.5+.07*(s.outfit.brow||0)/100)-3.6*w],Z,X,Y,box(-end,-25*w,end,21*w),accent,45*w);
  }
  if(k.parts.includes('ears')){
   for(const [i,side] of [[3,1],[4,-1]]){
@@ -69,7 +70,8 @@ export function kitPlan(s,motion){
     part(id,name,[x,ear[1],ear[2]],[side,0,0],[0,side,0],Z,box(-14*w,-ear[5]*.56,14*w,ear[5]*.62),colors[0],35*w);
    }else{
     const edge=h[0]+side*split;
-    const x=h[0]+side*Math.max(split+k.pin*.6+k.gap,Math.abs(ear[0]-h[0]));
+    const fit=fitOf(k,id);
+    const x=h[0]+side*Math.max(split+fit.pin*.6+fit.gap,Math.abs(ear[0]-h[0]));
     const z=h[2]+h[5]*.278;
     part(id,name,[x,ear[1],z],Z,[side,0,0],[0,side,0],box((edge-x)*side,-15*w,40*w,15*w),colors[0],h[5]*3);
    }
@@ -89,8 +91,8 @@ export function kitPlan(s,motion){
  if(k.parts.includes('prop')){
   const [x,y,z,d]=profile.heldAt,side=Math.sign(x-b[0])||1;
   const flower=s.outfit.prop==='flower';
-  const p=[x,y+d*(flower?-.12:.105),z],lim=Math.min(18*u,Math.abs(x-b[0])-(flower?10:12.2)*u);
-  part('prop','手の小物',p,[0,-1,0],X,Z,box(side>0?-lim:-32*u,-12*u,side>0?32*u:lim,41*u),accent,25*u);
+  const p=[x,y+d*(s.own?.prop?-.15:flower?-.12:.105),z],lim=Math.min(18*u,Math.abs(x-b[0])-(flower?10:12.2)*u);
+  part('prop',s.own?.prop?.asset.label||'手の小物',p,[0,-1,0],X,Z,box(side>0?-lim:-32*u,(s.own?.prop?-25:-12)*u,side>0?32*u:lim,41*u),accent,(s.own?.prop?44:25)*u);
  }
  const layers=k.inlays.length?finishedRegions({...s,monochrome:false},false,motion):[];
  for(const id of k.inlays){
@@ -99,7 +101,7 @@ export function kitPlan(s,motion){
   for(const [i,frame] of region.tools.entries()){
    const name=region.name+(region.tools.length===1?'':'・正面から'+(frame.origin[0]<h[0]?'左':'右'));
    const {normal,right,up,origin}=frame;
-   out.push({id:'ink'+id+'_'+i,name,normal,right,up,origin,pin:false,loop:keyed(frame.loop),color:region.color,
+   out.push({id:'ink'+id+'_'+i,name,normal,right,up,origin,pin:false,fit:fitOf(k,'ink'+id),loop:keyed(frame.loop),color:region.color,
     travel:Math.max(12*u,region.depth),depth:Math.max(2.8,region.depth)});
   }
  }

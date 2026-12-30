@@ -1,3 +1,4 @@
+import {keyTrials} from './organic-key-trial.js';
 import {kitPlan} from './organic-kit-plan.js';
 import {splitKit} from './organic-kit-cad.js';
 import {productPlan,cutBox} from './organic-products.js';
@@ -10,7 +11,7 @@ import {gapPreview,cutGaps} from './organic-gap-cut.js';
 import {articulationPlan} from './organic-articulation-plan.js';
 import {arrangePrint,packingOptions} from './organic-packing.js';
 import {splitRegions} from './organic-split.js';
-import {finishedRegions} from './organic-regions.js';
+import {finishedRegions,inks} from './organic-regions.js';
 import {detectMachining} from './organic-recognize.js';
 import {preserveMachining} from './organic-preserve.js';
 import {splitKeyed} from './organic-surface-tools.js';
@@ -81,13 +82,14 @@ function fits(s,emit){
  return {rows};
 }
 export function makeOrganic(bodies,s,emit,progress,preview=false){
- if(s.mode==='fit')return s.ballTrial?jointTrials(s,emit):fits(s,emit);
+ if(s.mode==='fit')return s.keyTrial?keyTrials(s,emit):s.ballTrial?jointTrials(s,emit):fits(s,emit);
  if(s.mode==='sizes')return copies(bodies,s,emit);
  if(!['merge','shape'].includes(s.mode))throw Error('有機造形の操作を選んでください。');
  const mesh=organicSurface(s,id=>cadMesh(requireBody(bodies,id),{tolerance:.04,angularTolerance:.14}),progress);
  const gaps=gapPlan(s);
  const colorCells=s.monochrome?[]:finishedRegions(s,preview,mesh.inkMotion);
  const info={...(mesh.relief?{relief:mesh.relief}:{}),...(preview&&mesh.inkMotion?{inkMotion:mesh.inkMotion}:{}),pitch:mesh.pitch,faces:mesh.triangles.length/3,...(mesh.direct?{direct:true}:{}),...(mesh.finish?{finish:mesh.finish}:{})};
+ if(s.tailStand)info.tripod=organicProfile(s).tripod;
  if(s.kit)info.kit=kitPlan(s,mesh.inkMotion);
  if(s.grasp)info.grasp=organicProfile(s).grasp;
  if(s.joint){
@@ -178,7 +180,7 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
     if(info.proof?.base){
      const crop=samplePiece(mounted.base,info.proof.base);
      try{send(id,crop);}finally{crop.delete();}
-    }else send(id,mounted.base);
+    }else send(id,mounted.base,undefined,s.kit?(s.inks||inks)[0]:undefined);
     if(s.kit)(info.sectionTitles??={})['kit-base']='着脱式台座';
     (info.partNames??=[{id:s.id,name:'本体'}]).push({id,name:'着脱式台座',...(s.kit?{section:'kit-base'}:{})});
    }
@@ -187,7 +189,7 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
    const moved=shape.clone().translate(info.grasp.delta);
    try{emit(id,moved,...args);}finally{moved.delete();}
   }:emit;
-  if(s.printPack||s.kit?.layout==='plate')arrangePrint(s,info,emit,produce);else produce(place);
+  if(s.printPack||s.kit&&s.kit.layout!=='assembled')arrangePrint(s,info,emit,produce);else produce(place);
  }finally{proof?.delete();held?.delete();decorated?.delete();mounted?.base?.delete();mounted?.body?.delete();separated?.delete();protectedBody?.delete();base.delete();}
  return info;
 }

@@ -53,7 +53,7 @@ export function organicView(host,{inspect=false}={}){
   if(box.isEmpty())box.set(new T.Vector3(-32,-24,0),new T.Vector3(32,24,16));
   const mid=box.getCenter(new T.Vector3());
   range=Math.max(.1,box.getSize(new T.Vector3()).length())*(host.clientHeight<330?1.5:orient==='portrait'?1.1:1.24);
-  const dir=orient==='top'?[0,-.00001,1]:orient==='bottom'?[0,-.00001,-1]:orient==='front'?[0,-1,0]:orient==='back'?[0,1,0]:orient==='side'?[1,0,0]:orient==='portrait'?[.45,-1.55,.4]:direction;
+  const dir=orient==='top'?[0,-.00001,1]:orient==='bottom'?[0,-.00001,-1]:orient==='front'?[0,-1,0]:orient==='back'?[0,1,0]:orient==='side'?[1,0,0]:orient==='portrait'?[.45,-1.55,.4]:orient==='exploded'?[.17,-1.55,.48]:direction;
   controls.target.copy(mid);
   camera.position.copy(mid).addScaledVector(new T.Vector3(...dir).normalize(),range*3);
   camera.zoom=1;camera.near=range/1000;camera.far=range*30;
@@ -167,6 +167,21 @@ export function organicView(host,{inspect=false}={}){
   }
   if(first||reset)frame(orient);
   draw();
+ }
+ // Reuse geometry and edge buffers while sliding the cut parts along
+ // their mounting axes. Frame only on demand so orbit and zoom are kept.
+ function moveParts(shifts,active=-1,danger=[],orient=null){
+  for(const [i,o] of solids.children.entries()){
+   o.position.fromArray(shifts[i]);
+   o.material.emissive.setHex(danger.includes(i)?0xb61313:i===active?0x143f3b:0);
+   const edge=edges.children[i];
+   if(edge){
+    edge.position.copy(o.position);
+    edge.material.color.setHex(danger.includes(i)?0xd01b1b:i===active?0x008e81:0x233747);
+    edge.material.opacity=i===active||danger.includes(i)?1:.53;
+   }
+  }
+  if(orient)frame(orient);else draw();
  }
  function probe(s,row){
   clear(overlay);
@@ -359,5 +374,5 @@ export function organicView(host,{inspect=false}={}){
  function picture(...args){
   try{return poster(renderer,scene,...args);}finally{draw();}
  }
- return {picture,show,strokeSurface,saveCamera,restoreCamera,focusPoint,thumbnail,posed,contact,frame,orientation,indicate,boundary,previous,hit,captureSurface,live,tint,painted,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;},after:fn=>{afterDraw=fn;}};
+ return {picture,show,moveParts,strokeSurface,saveCamera,restoreCamera,focusPoint,thumbnail,posed,contact,frame,orientation,indicate,boundary,previous,hit,captureSurface,live,tint,painted,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;},after:fn=>{afterDraw=fn;}};
 }

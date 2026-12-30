@@ -38,7 +38,7 @@ function distanceSource(mesh){
 let sampled;
 function baseKey(s){
  return JSON.stringify([s.points,s.equations,s.blobs,s.branches,s.section,s.pointSections,s.roundness,
-  s.blend,s.autoBlend,s.detail,s.plane,s.symmetric,s.floorZ,s.flatFeet,s.outlines,s.cuts,s.guards,s.motifs,s.ears,s.outfit,s.kit?.parts,s.grasp,s.animal,s.figureGuide,s.limbRatios,s.proportions]);
+  s.blend,s.autoBlend,s.detail,s.plane,s.symmetric,s.floorZ,s.tailStand,s.flatFeet,s.outlines,s.cuts,s.guards,s.motifs,s.ears,s.outfit,s.own,s.kit?.parts,s.grasp,s.animal,s.figureGuide,s.limbRatios,s.proportions]);
 }
 export function organicSurface(spec,bodyMesh,progress){
  const info=organicProfile(spec),sources=[];
@@ -64,9 +64,10 @@ export function organicSurface(spec,bodyMesh,progress){
    }
    sources.push(distanceSource(mesh));
   }
+  for(const acc of info.accessories||[])sources.push(distanceSource(acc));
   const {bounds,span:longest}=fieldBounds(info,sources);
-  const decorated=spec.grasp||spec.outfit?.prop||spec.outfit?.bow||spec.outfit?.hat;
-  const budget={draft:decorated?2200:1500,normal:decorated?5800:3500,fine:7400}[info.quality];
+  const decorated=spec.tailStand||spec.outfit?.shirt||spec.outfit?.pack||spec.outfit?.collar||spec.grasp||spec.outfit?.prop||spec.outfit?.bow||spec.outfit?.hat;
+  const budget=spec.own?{draft:3300,normal:7200,fine:9100}[info.quality]:{draft:decorated?2200:1500,normal:decorated?5800:3500,fine:7400}[info.quality];
   let pitch=longest/27,mesh;
   for(let i=0;i<4;i++){
    progress?.({stage:'輪郭と接続を計算しています',current:i+1,total:4});

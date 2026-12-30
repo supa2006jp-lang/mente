@@ -1,6 +1,6 @@
 import {makeVariants} from './organic-variants.js';
 
-export async function variantGallery(host,ui,request,current){
+export async function variantGallery(host,ui,request,current,keep){
  const data=ui.read(),s=data.s;
  const list=document.createElement('div'),status=document.createElement('small');
  list.className='od-variants';host.replaceChildren(status,list);
@@ -27,5 +27,5 @@ export async function variantGallery(host,ui,request,current){
   }
   list.append(card);
   status.textContent=n<6?'比較中　'+n+' / 6':'絵を押して採用します。「ひとつ戻す」で元に戻せます。';
- });
+ },keep);
 }

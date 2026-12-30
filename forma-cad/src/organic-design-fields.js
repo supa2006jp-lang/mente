@@ -1,3 +1,7 @@
+import {accessoryFields} from './organic-accessory-panel.js';
+import {standFields} from './organic-tail-stand.js';
+import {garmentsPanel} from './organic-costume.js';
+import {keepChoices} from './organic-variants.js';
 import {kitFields} from './organic-kit-panel.js';
 import {totalPanel,hangPanel} from './organic-height-panel.js';
 import {portraitFields} from './organic-portrait-panel.js';
@@ -10,7 +14,7 @@ import {canFinish,canSample,proofs} from './organic-products.js';
 import {poseChoices} from './organic-print-poses.js';
 
 const esc=x=>String(x).replace(/[&"<>]/g,c=>({'&':'&amp;','"':'&quot;','<':'&lt;','>':'&gt;'}[c]));
-export const tabNames={parts:'パーツ',ideas:'おまかせ',shape:'顔・体型',portrait:'写真・視線',props:'小物',kit:'組み立て',line:'輪郭を描く',support:'補強・姿勢',goods:'グッズ',proof:'試し刷り'};
+export const tabNames={parts:'パーツ',ideas:'おまかせ',shape:'顔・体型',portrait:'写真・視線',props:'小物',dress:'衣装・自作',kit:'組み立て',line:'輪郭を描く',support:'補強・姿勢',goods:'グッズ',proof:'試し刷り'};
 export function tabs(s){
  const animal=canDress(s),body=animal||s.figureGuide==='stance';
  if(s.proofPiece)return ['proof'];
@@ -61,7 +65,7 @@ function props(s,bodies){
  return '<p>持ち物を選ぶと、手が持ち手に合わせて動きます。</p>'+
   catalogue(s,'prop','手に持つもの')+(a.prop?
   '<label class="od-inline">持つ手'+select('hand',wardrobe.hand,a.hand||'right')+'</label>'+
-  slider('propScale','大きさ',a.propScale||100,80,130,'%')+slider('gripAngle','傾き',a.gripAngle||0,-25,25,'°'):'')+
+  (a.prop==='own'?'<p>自作パーツの寸法は「衣装・自作」で変えられます。</p>':slider('propScale','大きさ',a.propScale||100,80,130,'%')+slider('gripAngle','傾き',a.gripAngle||0,-25,25,'°')):'')+
   '<div class="od-duo">'+catalogue(s,'hat','帽子')+catalogue(s,'bow','リボン')+'</div>'+
   (!s.monochrome&&(a.prop||a.hat||a.bow)?'<label class="od-inline">小物の差し色'+select('accent',wardrobe.accent,a.accent||'base')+'</label>':'')+
   '<small>「なし」を選ぶと外れます。帽子と角が重なったら片方を外してください。</small>'+graspFields(s,bodies);
@@ -139,11 +143,12 @@ export function designFields(key,{s,info,ready,mesh,bodies},p){
   case 'parts':return parts(s);
   case 'shape':return shape(s);
   case 'props':return props(s,bodies);
+  case 'dress':return garmentsPanel(s,{select,slider,wardrobe,button})+accessoryFields(s,{esc});
   case 'kit':return kitFields(s,ready,{esc,button,num,main});
   case 'line':return outline(p,ready);
-  case 'support':return support(s,ready,p);
+  case 'support':return (canDress(s)&&ready?standFields(s,mesh,info,button):'')+support(s,ready,p);
   case 'goods':return goods(s,info,mesh);
-  case 'ideas':return '<p>顔立ちと体型を変えた6案です。今の色や持ち物を残します。</p>'+button('suggest','この作品から6案を作る',main+(ready?'':' disabled'))+'<div data-variants aria-live="polite"></div>';
+  case 'ideas':return '<label class="od-inline">6案の作り方'+select('keep',keepChoices,p.keep||'all')+'</label>'+button('suggest','この作品から6案を作る',main+(ready?'':' disabled'))+'<div data-variants aria-live="polite"></div>';
   case 'portrait':return portraitFields(s);
   case 'proof':return proof(s,p,ready);
  }

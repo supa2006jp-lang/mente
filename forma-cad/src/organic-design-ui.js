@@ -1,3 +1,6 @@
+import {fitPanel} from './organic-kit-fit-panel.js';
+import {accessoryPanel} from './organic-accessory-panel.js';
+import {compareTail} from './organic-tail-stand.js';
 import {applyKit,kitImages} from './organic-kit-panel.js';
 import {cadPosition} from './cad-coordinates.js';
 import {captureGrasp} from './organic-grasp.js';
@@ -82,6 +85,8 @@ export function designDock(d,ui){
    const needsMesh=['line','support','proof','goods','ideas','portrait','kit'].includes(key);
    if(!force&&prior===html&&(!needsMesh||mesh===lastMesh))return;
    prior=html;lastMesh=mesh;invalidate();feedback('');body.innerHTML=html;
+   if(key==='kit')fitPanel(body,ui,prefs);
+   if(key==='dress')accessoryPanel(body,prefs,ui,feedback);
    if(key==='portrait')portraitPad(body,prefs,ui,feedback);
    if(el('[data-hang]')&&info?.fittings?.hang&&mesh)hangDrawing(el('[data-hang]'),mesh,info);
    if(key==='line'&&ready&&mesh)tracePad(body,mesh,prefs,ui);
@@ -108,7 +113,7 @@ export function designDock(d,ui){
   const target=el('[data-variants]'),btn=el('[data-design=suggest]'),input=ui.read().s;
   const current=()=>d.open&&serial===stamp&&ui.read().s===input&&target.isConnected;
   btn.disabled=true;
-  try{await variantGallery(target,ui,request,current);}
+  try{await variantGallery(target,ui,request,current,prefs.keep);}
   finally{if(current())btn.disabled=false;if(job===request)job=null;}
  }
  async function checkPieces(){
@@ -143,7 +148,7 @@ export function designDock(d,ui){
  root.addEventListener('input',e=>{
   e.stopPropagation();
   const t=e.target,k=t.dataset.slide;
-  if(key==='kit'&&el('[data-kit-result]')){
+  if(key==='kit'&&!t.closest('[data-kit-result],[data-key-trial]')&&el('[data-kit-result]')){
    invalidate();el('[data-kit-result]').textContent='「分割設定を更新」で変更を反映します。';
    el('[data-design="kit:preview"]').disabled=true;
   }
@@ -156,8 +161,9 @@ export function designDock(d,ui){
   if(k==='look')ui.operation(s=>stylize(s,+v));
   else if(k)ui.operation(s=>setOption(s,k,+v));
   else if(opt==='cropMode'||opt==='cropView'){prefs[opt]=v;prefs.clip=null;refresh(true);}
+  else if(opt==='keep'){prefs.keep=v;refresh(true);}
   else if(opt==='angle'){prefs.angle=+v;refresh(true);}
-  else if(opt==='hand'||opt==='accent')ui.operation(s=>setOption(s,opt,v));
+  else if(['hand','accent','collar','shirt','pack'].includes(opt))ui.operation(s=>setOption(s,opt,v));
   else if(t.hasAttribute('data-foot-base')){prefs.whole=t.checked;refresh(true);}
   else if(t.hasAttribute('data-reinforce'))ui.operation(s=>setOption(s,'strengthen',t.checked));
   else if(t.hasAttribute('data-radius'))prefs.radius=+v||10;
@@ -170,9 +176,10 @@ export function designDock(d,ui){
   feedback('');
   try{
    if(b.dataset.outfit){
-    if(b.getAttribute('aria-pressed')==='true')return;
+    if(b.getAttribute('aria-pressed')==='true'&&!(b.dataset.outfit.startsWith('tail:')&&ui.read().s.tailStand))return;
     const [k,v]=b.dataset.outfit.split(':');
     ui.operation(s=>{
+     if(k==='tail')delete s.tailStand;
      if(k==='prop'&&v!=='none')delete s.grasp;
      if(k==='ear')replaceEars(s,v);else setOption(s,k,v);
     },k==='prop');
@@ -204,9 +211,19 @@ export function designDock(d,ui){
     case 'neutral':ui.operation(s=>{for(const f of contourKeys)setOption(s,f,0);});return;
     case 'compare':ui.compare();return;
     case 'poses':await poses();return;
+    case 'unstand':ui.operation(s=>{delete s.tailStand;},true);return;
+    case 'stand':{
+     if(!ui.read().ready)return;
+     invalidate();const request=job=new AbortController(),stamp=serial,target=el('[data-tripod]'),s=ui.read().s;
+     const current=()=>stamp===serial&&d.open&&target.isConnected&&s===ui.read().s;
+     b.disabled=true;
+     try{await compareTail(ui,target,request,current);}finally{if(current())b.disabled=false;}
+     return;
+    }
     case 'pose':ui.operation(s=>choosePose(s,k),true);return;
     case 'remove':case 'set':await product(k,action==='remove');return;
-    case 'back':pair.toggle(false);ui.frame('back');return;
+    case 'bare':ui.operation(s=>{for(const k of ['collar','shirt','pack','loft'])setOption(s,k,k==='loft'?100:'none');});return;
+    case 'back':case 'front':pair.toggle(false);ui.frame(action);return;
     case 'base':ui.operation(s=>setMount(s,'shape','round'),true);return;
     case 'piece':prefs.proof=k;refresh(true);return;
     case 'stl':ui.proof(prefs.proof,prefs.whole,true,prefs.clip);return;

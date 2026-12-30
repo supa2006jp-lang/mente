@@ -1,3 +1,4 @@
+import {coatFields,coatPanel} from './organic-coat.js';
 import {applyLandmarks,landmarks} from './organic-landmarks.js';
 import {eyeRegion} from './organic-gaze.js';
 
@@ -15,7 +16,7 @@ export function portraitFields(s){
   '<input type="file" data-portrait accept="image/png,image/jpeg,image/webp" aria-label="参考写真を選ぶ">'+
   '<div data-photo-board hidden><p role="status" data-mark-tip></p><canvas width="640" height="540" data-portrait-pad></canvas>'+
   '<div class="od-choices"><button type="button" data-mark="back">1点戻す</button><button type="button" data-mark="clear">写真を外す</button>'+
-  '<button type="button" class="od-apply" data-mark="apply">特徴を反映</button></div></div>'+
+  '<button type="button" class="od-apply" data-mark="apply">特徴を反映</button></div>'+coatFields()+'</div>'+
   '<small>左右は正面から見た向きです。写真は端末内だけで使い、作品には保存しません。</small></div>';
 }
 const coord=(e,c)=>{const b=c.getBoundingClientRect();return [(e.clientX-b.left)*c.width/b.width,(e.clientY-b.top)*c.height/b.height];};
@@ -50,9 +51,9 @@ export function portraitPad(root,prefs,ui,feedback){
  }
  const pad=el('[data-portrait-pad]'),photo=el('[data-portrait]'),labels=landmarks(s);
  const buttons=k=>el('[data-mark="'+k+'"]');
- const g=pad.getContext('2d');
+ const g=pad.getContext('2d'),coat=coatPanel(el,prefs,ui,feedback,draw);
  function draw(){
-  const img=prefs.photo,pts=prefs.marks||[];
+  const img=prefs.photo,pts=coat.points();
   el('[data-photo-board]').hidden=!img;if(!img)return;
   g.clearRect(0,0,pad.width,pad.height);g.drawImage(img,0,0);
   pts.forEach(([x,y],i)=>{
@@ -61,8 +62,9 @@ export function portraitPad(root,prefs,ui,feedback){
    g.fillStyle='white';g.textAlign='center';g.font='bold 18px sans-serif';g.fillText(String(i+1),x,y+6);
   });
   buttons('back').disabled=!pts.length;
-  buttons('apply').disabled=pts.length!==labels.length||!ui.read().ready;
-  el('[data-mark-tip]').textContent=labels[pts.length]?((pts.length+1)+' / '+labels.length+'　'+labels[pts.length]+'を押す'):'目と鼻'+(labels.length>5?'、耳':'')+'の位置を合わせます。';
+  coat.sync();buttons('apply').hidden=coat.torso();
+  buttons('apply').disabled=coat.torso()||pts.length!==labels.length||!ui.read().ready;
+  el('[data-mark-tip]').textContent=coat.torso()?(['胴の左端を押す','同じ高さの右端を押す','下のボタンで毛色を調べます。'][pts.length]):labels[pts.length]?((pts.length+1)+' / '+labels.length+'　'+labels[pts.length]+'を押す'):'目と鼻'+(labels.length>5?'、耳':'')+'の位置を合わせます。';
  }
  photo.onchange=async()=>{
   const f=photo.files[0];if(!f)return;
@@ -75,13 +77,13 @@ export function portraitPad(root,prefs,ui,feedback){
     const ctx=image.getContext('2d'),r=Math.min(pad.width/bitmap.width,pad.height/bitmap.height);
     const w=r*bitmap.width,h=r*bitmap.height;
     ctx.drawImage(bitmap,(image.width-w)/2,(image.height-h)/2,w,h);
-    prefs.photo=image;prefs.marks=[];draw();
+    prefs.photo=image;prefs.marks=[];prefs.chest=[];coat.clear();draw();
    }finally{bitmap.close();}
   }catch(e){feedback(e.message);}
  };
- pad.onclick=e=>{if(prefs.marks.length<labels.length){prefs.marks.push(coord(e,pad));draw();}};
- buttons('clear').onclick=()=>{photo.value='';prefs.photo=null;prefs.marks=[];draw();};
- buttons('back').onclick=()=>{prefs.marks.pop();draw();};
+ pad.onclick=e=>{if(coat.points().length<(coat.torso()?2:labels.length)){coat.clear();coat.points().push(coord(e,pad));draw();}};
+ buttons('clear').onclick=()=>{photo.value='';prefs.photo=null;prefs.marks=[];prefs.chest=[];coat.clear();draw();};
+ buttons('back').onclick=()=>{coat.points().pop();coat.clear();draw();};
  buttons('apply').onclick=()=>{
   const {mesh,ready}=ui.read();
   if(!ui.unavailable()&&ready)ui.operation(a=>applyLandmarks(a,mesh,prefs.marks));

@@ -1,9 +1,14 @@
+import {addAccessories,removeOwn} from './organic-accessory.js';
+import {dressFigure} from './organic-costume.js';
 import {bird,hasEars,earAxes} from './organic-animals.js';
 import {spanField} from './organic-shapes.js';
 
 // These settings follow the head, back and wrists. Keep them separate from
 // editable branches so switching pose does not renumber stroke anchors.
 export const wardrobe={
+ collar:{none:'なし',tag:'首輪と迷子札',scarf:'マフラー'},
+ shirt:{none:'なし',vest:'ボタン付きベスト',pouch:'ポケット付きの服'},
+ pack:{none:'なし',bag:'リュック'},
  ear:{original:'元の耳',round:'丸耳',lop:'垂れ耳',cat:'猫耳',long:'長い耳'},
  tail:{original:'元の形',bob:'丸い尾',curl:'巻き尾',plume:'ふさふさ',sway:'長い尾'},
  horns:{none:'なし',one:'一本角',two:'二本角'},
@@ -19,11 +24,12 @@ export const hasAccent=s=>!!(s?.outfit?.accent&&s.outfit.accent!=='base'&&(s.out
 export const contourKeys=['cheek','chin','brow','snout'];
 export const canDress=s=>s?.mode==='shape'&&s.figureGuide==='cub'&&s.blobs?.length>=6&&s.branches?.[2]?.points?.length>1&&!s.targets?.length;
 export const canRemodel=s=>!s?.locks?.length&&!s?.equations&&!s?.articulations?.length&&!s?.joint&&!s?.separations?.length;
-const limits={propScale:[80,130,100],gripAngle:[-25,25,0],minimum:[1,24,12],...Object.fromEntries(contourKeys.map(k=>[k,[-100,100,0]]))};
+const limits={loft:[80,135,100],propScale:[80,130,100],gripAngle:[-25,25,0],minimum:[1,24,12],...Object.fromEntries(contourKeys.map(k=>[k,[-100,100,0]]))};
 export function checkWardrobe(s){
  const a=s.outfit;if(a==null)return;
  if(!canDress(s)||typeof a!=='object'||Array.isArray(a))throw Error('着せ替えには動物の作例を選んでください。');
  for(const [k,v] of Object.entries(a)){
+  if((k==='prop'||k==='hat')&&v==='own'&&s.own?.[k])continue;
   if(Object.hasOwn(wardrobe,k)&&Object.hasOwn(wardrobe[k],v)&&typeof v==='string')continue;
   if(Object.hasOwn(limits,k)&&Number.isFinite(v)&&v>=limits[k][0]&&v<=limits[k][1])continue;
   if(k==='strengthen'&&typeof v==='boolean')continue;
@@ -33,6 +39,7 @@ export function checkWardrobe(s){
 }
 export function setOption(s,key,value){
  if(!canDress(s)||!canRemodel(s))throw Error('動物を選び、関節・分割や固定の前に調整してください。');
+ if(value!=='own')removeOwn(s,key);
  const a=s.outfit??={};
  if(Object.hasOwn(wardrobe,key)&&value===Object.keys(wardrobe[key])[0]||Object.hasOwn(limits,key)&&value===limits[key][2]||key==='strengthen'&&value===false)delete a[key];
  else a[key]=value;
@@ -231,7 +238,8 @@ export function accents(s,info){
   oval(V(p,[0,-3,0],k),8*k,9*k,9*k);
   patch('リボン',p,32*k,18*k,1.0*k);
  }
- if(a.prop&&info.heldAt){
+ addAccessories(s,info,{rod,oval,crown,crownScale,u});
+ if(a.prop&&a.prop!=='own'&&info.heldAt){
   const [x,y,z,w]=info.heldAt,v=(a.propScale||100)*.01*u,sign=a.hand==='left'?-1:1;
   const p=[x,y-w*.3,z],angle=(a.gripAngle||0)*Math.PI/180;
   const along=(h,dx=0)=>V(p,[sign*(dx+h*Math.sin(angle)),0,h*Math.cos(angle)],v);
@@ -253,6 +261,7 @@ export function accents(s,info){
    }
   }
  }
+ dressFigure(s,info,{oval,rod,slab});
  if(a.strengthen)for(const q of rootSites(s,info))if(q.thin){
   rod(q.from,q.p,q.diameter*.94,q.diameter,q.w*.21);
   rod(q.p,q.to,q.diameter,q.w*.82,q.w*.18);

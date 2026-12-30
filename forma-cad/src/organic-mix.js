@@ -27,11 +27,11 @@ function styleFactor(n,k){
 }
 // Store the independent pre-slider proportions. When other controls have
 // changed, rebase just that channel. The extreme settings must not ratchet.
-export function stylize(s,n){
+export function stylize(s,n,keepHead=false){
  if(!Number.isInteger(n)||Math.abs(n)>100||!(canDress(s)||s.figureGuide==='stance')||!canRemodel(s))throw Error('動物か人形を選び、固定・分割・関節の前に体型を変えてください。');
  const old=s.stylization?.amount??0;
  const orig={},next={},side=structuredClone(s.limbRatios||{});
- const keys=['head',...ratioKeys];
+ const keys=keepHead?ratioKeys:['head',...ratioKeys];
  for(const k of keys){
   const prior=ratio(s,k),base=s.stylization?.from?.[k];
   orig[k]=Number.isFinite(base)&&Math.abs(trim(base*styleFactor(old,k))-prior)<.00001?base:prior/styleFactor(old,k);
