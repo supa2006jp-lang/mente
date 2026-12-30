@@ -50680,7 +50680,8 @@ async function quoteReply199(ctx, values, which=0, saveOnly=false) {
         }
         (saveOnly? f.querySelector('footer button[type=submit]'):fields.querySelector('button[type=submit]')).click();
     },values,which,saveOnly);
-    await page.waitFor("document.querySelector('#part-order-dialog[open]') || !document.querySelector('#outlook-quote-answers[open]') || document.querySelector('#outlook-quote-answers [role=alert]:not(:empty)')",'quotation result',8000);
+    // The close event removes the dialog and restores navigation after the open attribute is gone.
+    await page.waitFor("!document.getElementById('outlook-quote-answers') || document.querySelector('#outlook-quote-answers [role=alert]:not(:empty)')",'quotation saved or validation shown',8000);
     return run(()=>document.querySelector('#outlook-quote-answers [role=alert]:not(:empty)')?.textContent || '');
 }
 
