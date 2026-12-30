@@ -63,7 +63,7 @@ export async function organicDetails({page,assert,q,key,ready,preset,save,show,l
    if(k==='base'){
     const buttons=q('.og-presets button');
     assert.deepEqual(await buttons.evaluateAll(nodes=>nodes.map(n=>n.dataset.preset).sort()),
-     ['body','coral','cub','doll','ear','formula','grip','limb','tail','torso','u']);
+     ['body','cat','coral','cub','dog','doll','ear','formula','grip','kakapo','limb','penguin','rabbit','tail','torso','u']);
     assert(await buttons.evaluateAll(nodes=>nodes.every(n=>n.scrollWidth<=n.clientWidth+1)),'preset label overflow '+width);
    }
    assert(await q('.og-edit').evaluate(e=>e.scrollWidth<=e.clientWidth+1),k+' overflow '+width);
