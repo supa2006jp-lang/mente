@@ -52,8 +52,8 @@ export function organicView(host,{inspect=false}={}){
   if(platform.children.length)box.expandByObject(platform);
   if(box.isEmpty())box.set(new T.Vector3(-32,-24,0),new T.Vector3(32,24,16));
   const mid=box.getCenter(new T.Vector3());
-  range=Math.max(.1,box.getSize(new T.Vector3()).length())*(host.clientHeight<330?1.5:orient==='portrait'?1.1:1.24);
-  const dir=orient==='top'?[0,-.00001,1]:orient==='bottom'?[0,-.00001,-1]:orient==='front'?[0,-1,0]:orient==='back'?[0,1,0]:orient==='side'?[1,0,0]:orient==='portrait'?[.45,-1.55,.4]:orient==='exploded'?[.17,-1.55,.48]:direction;
+  range=Math.max(.1,box.getSize(new T.Vector3()).length())*(host.clientHeight<330?1.5:orient==='portrait'||orient==='quadruped'?1.1:1.24);
+  const dir=orient==='top'?[0,-.00001,1]:orient==='bottom'?[0,-.00001,-1]:orient==='front'?[0,-1,0]:orient==='back'?[0,1,0]:orient==='side'?[1,0,0]:orient==='quadruped'?[1.55,-1,.63]:orient==='portrait'?[.45,-1.55,.4]:orient==='exploded'?[.17,-1.55,.48]:direction;
   controls.target.copy(mid);
   camera.position.copy(mid).addScaledVector(new T.Vector3(...dir).normalize(),range*3);
   camera.zoom=1;camera.near=range/1000;camera.far=range*30;
@@ -348,6 +348,8 @@ export function organicView(host,{inspect=false}={}){
   clear(overlay);
   for(const [i,mesh] of solids.children.entries()){
    mesh.matrixAutoUpdate=false;mesh.matrix.copy(transforms[i]);mesh.matrixWorldNeedsUpdate=true;
+   const edge=edges.children[i];
+   if(inspect&&edge){edge.matrixAutoUpdate=false;edge.matrix.copy(transforms[i]);edge.matrixWorldNeedsUpdate=true;}
   }
   if(reframe)frame();draw();
  }

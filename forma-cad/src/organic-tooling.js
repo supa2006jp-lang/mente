@@ -1,6 +1,7 @@
+import {kitCore} from './organic-mounts.js';
 import {keyTrials} from './organic-key-trial.js';
 import {kitPlan} from './organic-kit-plan.js';
-import {splitKit} from './organic-kit-cad.js';
+import {splitKit,flatBack} from './organic-kit-cad.js';
 import {productPlan,cutBox} from './organic-products.js';
 import {hardware,samplePiece,orientedProof} from './organic-product-cad.js';
 import {pedestalPlan} from './organic-pedestal.js';
@@ -81,16 +82,41 @@ function fits(s,emit){
  });
  return {rows};
 }
+// A reprint starts from the already checked B-reps, not a second sampled
+// figure. Arrange just those sources, keeping mesh precision until STL export.
+function reprintKit(bodies,s,emit){
+ const {pieces}=s;
+ if(!Array.isArray(pieces)||!pieces.length||pieces.length>100||new Set(pieces.map(p=>p.source)).size!==pieces.length)
+  throw Error('再印刷する部品を選び直してください。');
+ const info={partNames:[],sectionTitles:{}};
+ arrangePrint({kit:{layout:'color'}},info,emit,send=>{
+  for(const [i,p] of pieces.entries()){
+   const {normal:n,color,name,source}=p;
+   if(typeof name!=='string'||!name||typeof color!=='string'||!/^#[0-9a-f]{6}$/i.test(color)||
+     n&&(!Array.isArray(n)||n.length!==3||!n.every(Number.isFinite)||Math.abs(Math.hypot(...n)-1)>1e-5))
+    throw Error('印刷する部品の色と向きを確認してください。');
+   const id=s.id+'-print-'+i,section='replacement-'+i;
+   info.partNames.push({id,name,section,source});info.sectionTitles[section]=name;
+   let shape=requireBody(bodies,source).clone();
+   try{
+    if(n)shape=flatBack(shape,n);
+    send(id,shape,undefined,color);
+   }finally{shape.delete();}
+  }
+ });
+ return info;
+}
 export function makeOrganic(bodies,s,emit,progress,preview=false){
+ if(s.mode==='kitPrint')return reprintKit(bodies,s,emit);
  if(s.mode==='fit')return s.keyTrial?keyTrials(s,emit):s.ballTrial?jointTrials(s,emit):fits(s,emit);
  if(s.mode==='sizes')return copies(bodies,s,emit);
  if(!['merge','shape'].includes(s.mode))throw Error('有機造形の操作を選んでください。');
- const mesh=organicSurface(s,id=>cadMesh(requireBody(bodies,id),{tolerance:.04,angularTolerance:.14}),progress);
+ const mesh=organicSurface(preview?s:kitCore(s),id=>cadMesh(requireBody(bodies,id),{tolerance:.04,angularTolerance:.14}),progress);
  const gaps=gapPlan(s);
  const colorCells=s.monochrome?[]:finishedRegions(s,preview,mesh.inkMotion);
  const info={...(mesh.relief?{relief:mesh.relief}:{}),...(preview&&mesh.inkMotion?{inkMotion:mesh.inkMotion}:{}),pitch:mesh.pitch,faces:mesh.triangles.length/3,...(mesh.direct?{direct:true}:{}),...(mesh.finish?{finish:mesh.finish}:{})};
  if(s.tailStand)info.tripod=organicProfile(s).tripod;
- if(s.kit)info.kit=kitPlan(s,mesh.inkMotion);
+ if(s.kit)info.kit=kitPlan(s,mesh.inkMotion,mesh);
  if(s.grasp)info.grasp=organicProfile(s).grasp;
  if(s.joint){
   const plan=jointPlan(s,mesh),failure=plan.find(p=>p.error);
@@ -175,7 +201,7 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
    else if(s.joint)Object.assign(info,splitKeyed(body,s,send,progress));
    else if(colorCells.length)Object.assign(info,splitRegions(body,s,colorCells,send,progress));
    else send(s.id,body);
-   if(mounted?.base){
+   if(mounted?.base&&!s.kit?.faceSet){
     const id=s.id+'-stand';
     if(info.proof?.base){
      const crop=samplePiece(mounted.base,info.proof.base);

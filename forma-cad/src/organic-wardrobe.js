@@ -7,6 +7,7 @@ import {spanField} from './organic-shapes.js';
 // editable branches so switching pose does not renumber stroke anchors.
 export const wardrobe={
  collar:{none:'なし',tag:'首輪と迷子札',scarf:'マフラー'},
+ fabric:{plain:'元の仕上げ',sewn:'襟・袖口・縫い目',folds:'縫い目と布のしわ'},
  shirt:{none:'なし',vest:'ボタン付きベスト',pouch:'ポケット付きの服'},
  pack:{none:'なし',bag:'リュック'},
  ear:{original:'元の耳',round:'丸耳',lop:'垂れ耳',cat:'猫耳',long:'長い耳'},
@@ -38,11 +39,17 @@ export function checkWardrobe(s){
  if(a.ear&&!hasEars(s))throw Error('この動物に耳はありません。');
 }
 export function setOption(s,key,value){
- if(!canDress(s)||!canRemodel(s))throw Error('動物を選び、関節・分割や固定の前に調整してください。');
+ const wear=['prop','propScale','gripAngle','hand','hat','bow','accent','shirt','collar','pack','loft','fabric'].includes(key);
+ if(!canDress(s)||!canRemodel(wear?{...s,articulations:null}:s))throw Error('動物を選び、関節・分割や固定の前に調整してください。');
  if(value!=='own')removeOwn(s,key);
  const a=s.outfit??={};
  if(Object.hasOwn(wardrobe,key)&&value===Object.keys(wardrobe[key])[0]||Object.hasOwn(limits,key)&&value===limits[key][2]||key==='strengthen'&&value===false)delete a[key];
  else a[key]=value;
+ if(!a[key]&&s.kit?.parts?.includes(key)){
+  const k=s.kit;k.parts=k.parts.filter(p=>p!==key);
+  if(k.fits)delete k.fits[key];
+  if(!k.parts.length&&!k.inlays.length&&!k.moving&&!s.articulations?.length)delete s.kit;
+ }
  if(!Object.keys(a).length)delete s.outfit;
  checkWardrobe(s);
 }
@@ -239,7 +246,7 @@ export function accents(s,info){
   patch('リボン',p,32*k,18*k,1.0*k);
  }
  addAccessories(s,info,{rod,oval,crown,crownScale,u});
- if(a.prop&&a.prop!=='own'&&info.heldAt){
+ if(a.prop&&a.prop!=='own'&&info.heldAt&&!(s.kitCore&&s.kit.parts.includes('prop'))){
   const [x,y,z,w]=info.heldAt,v=(a.propScale||100)*.01*u,sign=a.hand==='left'?-1:1;
   const p=[x,y-w*.3,z],angle=(a.gripAngle||0)*Math.PI/180;
   const along=(h,dx=0)=>V(p,[sign*(dx+h*Math.sin(angle)),0,h*Math.cos(angle)],v);

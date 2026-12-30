@@ -1,5 +1,5 @@
-export const mountNames={hat:'帽子',earL:'左耳',earR:'右耳',tail:'しっぽ',prop:'手の小物'};
-export const mountGroup=k=>k==='earL'||k==='earR'?'ears':k;
+export const mountNames={hat:'帽子',earL:'左耳',earR:'右耳',tail:'しっぽ',prop:'手の小物',face:'表情',shirt:'服',pack:'リュック'};
+export const mountGroup=k=>k==='earL'||k==='earR'?'ears':k==='flankR'||k==='flankL'?'shirt':k;
 export function fitOf(k,id){
  const local=k.fits?.[id];
  return {pin:local?.pin??k.pin,depth:local?.depth??k.depth,gap:local?.gap??k.gap};

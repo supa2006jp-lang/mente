@@ -1,3 +1,7 @@
+import {photoBuildPanel} from './organic-photo-build-panel.js';
+import {changePosture,setFur} from './organic-pet-pose-panel.js';
+import {walk} from './organic-quadruped.js';
+import {recordPanel} from './organic-kit-record-panel.js';
 import {fitPanel} from './organic-kit-fit-panel.js';
 import {accessoryPanel} from './organic-accessory-panel.js';
 import {compareTail} from './organic-tail-stand.js';
@@ -54,8 +58,8 @@ export function designDock(d,ui){
   '<div id="od-panel" hidden><div class="od-dual"><span>正面と右面を並べて編集</span><button type="button" aria-pressed="false" data-design="dual">2画面</button></div><div class="od-tabs"></div><div class="od-fields"></div><p role="status" class="od-alert" hidden></p></div>';
  const el=sel=>root.querySelector(sel);
  const opener=el('[data-design=open]'),panel=el('#od-panel'),bar=el('.od-tabs'),body=el('.od-fields'),alert=el('.od-alert');
- let open=false,key='',prior='',lastMesh,serial=0,priorS,job;
- function invalidate(){serial++;job?.abort();job=null;}
+ let printRecords,open=false,key='',prior='',lastMesh,serial=0,priorS,job,stopPhoto;
+ function invalidate(){stopPhoto?.();stopPhoto=null;serial++;job?.abort();job=null;}
  const prefs={radius:10,power:80,view:'front',mirror:false,proof:'face',cropMode:'box',cropView:'front',depth:100,clip:null,whole:false,angle:45};
  const pair=pairedView(ui,prefs);
  function feedback(msg){
@@ -82,11 +86,12 @@ export function designDock(d,ui){
   if(!hasEars(s)&&['left','right'].includes(prefs.proof))prefs.proof='face';
   try{
    const html=designFields(key,{s,info,ready,mesh,bodies:ui.bodies},prefs);
-   const needsMesh=['line','support','proof','goods','ideas','portrait','kit'].includes(key);
+   const needsMesh=['line','support','proof','goods','ideas','portrait','kit','reconstruct'].includes(key);
    if(!force&&prior===html&&(!needsMesh||mesh===lastMesh))return;
    prior=html;lastMesh=mesh;invalidate();feedback('');body.innerHTML=html;
-   if(key==='kit')fitPanel(body,ui,prefs);
+   if(key==='kit'){fitPanel(body,ui,prefs);printRecords=recordPanel(body,prefs,ui);}
    if(key==='dress')accessoryPanel(body,prefs,ui,feedback);
+   if(key==='reconstruct')stopPhoto=photoBuildPanel(body,prefs,ui);
    if(key==='portrait')portraitPad(body,prefs,ui,feedback);
    if(el('[data-hang]')&&info?.fittings?.hang&&mesh)hangDrawing(el('[data-hang]'),mesh,info);
    if(key==='line'&&ready&&mesh)tracePad(body,mesh,prefs,ui);
@@ -122,7 +127,7 @@ export function designDock(d,ui){
   const target=el('[data-kit-result]'),btn=el('[data-design="kit:preview"]'),input=ui.read().s;
   const current=()=>d.open&&serial===stamp&&ui.read().s===input&&target.isConnected;
   btn.disabled=true;
-  try{await kitImages(target,ui,request,current);}
+  try{await kitImages(target,ui,request,current,printRecords);}
   catch(err){if(current()){target.textContent='';throw err;}}
   finally{if(current())btn.disabled=false;}
  }
@@ -148,22 +153,25 @@ export function designDock(d,ui){
  root.addEventListener('input',e=>{
   e.stopPropagation();
   const t=e.target,k=t.dataset.slide;
-  if(key==='kit'&&!t.closest('[data-kit-result],[data-key-trial]')&&el('[data-kit-result]')){
+  if(key==='kit'&&!t.closest('[data-kit-result],[data-key-trial],[data-print-record]')&&el('[data-kit-result]')){
    invalidate();el('[data-kit-result]').textContent='「分割設定を更新」で変更を反映します。';
    el('[data-design="kit:preview"]').disabled=true;
   }
+  if(t.hasAttribute('data-fur-amount'))t.closest('label').querySelector('output').textContent=t.value+'%';
   if(k){const o=t.closest('label').querySelector('output');o.textContent=k==='look'?styleName(+t.value):t.value+o.dataset.suffix;}
  });
  root.addEventListener('change',e=>{
   e.stopPropagation();
   if(ui.unavailable())return;
   const t=e.target,k=t.dataset.slide,v=t.value,opt=t.dataset.optDesign;
-  if(k==='look')ui.operation(s=>stylize(s,+v));
+  if(t.dataset.poseCheck)ui.operation(s=>changePosture(s,t.dataset.poseCheck,t.checked),true);
+  else if(t.hasAttribute('data-fur-amount'))ui.operation(s=>changePosture(s,'amount',+v));
+  else if(k==='look')ui.operation(s=>stylize(s,+v));
   else if(k)ui.operation(s=>setOption(s,k,+v));
   else if(opt==='cropMode'||opt==='cropView'){prefs[opt]=v;prefs.clip=null;refresh(true);}
   else if(opt==='keep'){prefs.keep=v;refresh(true);}
   else if(opt==='angle'){prefs.angle=+v;refresh(true);}
-  else if(['hand','accent','collar','shirt','pack'].includes(opt))ui.operation(s=>setOption(s,opt,v));
+  else if(['hand','accent','collar','shirt','pack','fabric'].includes(opt))ui.operation(s=>setOption(s,opt,v));
   else if(t.hasAttribute('data-foot-base')){prefs.whole=t.checked;refresh(true);}
   else if(t.hasAttribute('data-reinforce'))ui.operation(s=>setOption(s,'strengthen',t.checked));
   else if(t.hasAttribute('data-radius'))prefs.radius=+v||10;
@@ -220,9 +228,11 @@ export function designDock(d,ui){
      try{await compareTail(ui,target,request,current);}finally{if(current())b.disabled=false;}
      return;
     }
+    case 'walk':ui.operation(s=>walk(s,k),true);return;
+    case 'fur':ui.operation(s=>setFur(s,k),true);return;
     case 'pose':ui.operation(s=>choosePose(s,k),true);return;
     case 'remove':case 'set':await product(k,action==='remove');return;
-    case 'bare':ui.operation(s=>{for(const k of ['collar','shirt','pack','loft'])setOption(s,k,k==='loft'?100:'none');});return;
+    case 'bare':ui.operation(s=>{for(const k of ['collar','shirt','pack','loft','fabric'])setOption(s,k,k==='loft'?100:k==='fabric'?'plain':'none');});return;
     case 'back':case 'front':pair.toggle(false);ui.frame(action);return;
     case 'base':ui.operation(s=>setMount(s,'shape','round'),true);return;
     case 'piece':prefs.proof=k;refresh(true);return;
@@ -232,5 +242,5 @@ export function designDock(d,ui){
    }
   }catch(e){feedback(e.message);ui.message(e.message,true);}
  });
- return {sync:()=>refresh(),dispose(){invalidate();pair.dispose();prefs.photo=null;}};
+ return {sync:()=>refresh(),dispose(){invalidate();pair.dispose();prefs.photo=null;prefs.views=null;}};
 }

@@ -6,7 +6,7 @@ import {bird} from './organic-animals.js';
 
 export const poseNames={stand:'元の姿勢',sit:'座る',walk:'歩く',wave:'手を振る',raise:'両手を上げる'};
 export function poseAvailable(s){
- if(s.mode!=='shape'||s.targets?.length||s.articulations?.length||s.joint||s.locks?.length||
+ if(s.quad||s.mode!=='shape'||s.targets?.length||s.articulations?.length||s.joint||s.locks?.length||
   s.equations||s.separations?.length||s.pointSections&&Object.keys(s.pointSections).length)return false;
  const doll=s.figureGuide==='stance',arms=doll?0:2,b=s.branches||[],n=s.quickPose?.count??b.length;
  const {n:axis,offset}=planeOf(s);

@@ -1,3 +1,4 @@
+import {updateMountFields} from './organic-mount-panel.js';
 import {fitOf,fitSteps,mountGroup,mountNames} from './organic-kit-fit.js';
 import {saveStl} from './save-stl.js';
 import {download} from './organic-proof.js';
@@ -65,6 +66,7 @@ export function fitPanel(body,ui,prefs){
  }
  function sync(){
   const active=select.value,chosen=new Set(Array.from(body.querySelectorAll('[data-kit-part]:checked'),b=>b.value));
+  updateMountFields(el,body,chosen,ui.read().s);
   const inlays=new Set(Array.from(body.querySelectorAll('[data-kit-ink]:checked'),b=>'ink'+b.value));
   let total=0;select.replaceChildren(new Option('共通の寸法','common'));
   for(const r of rows){

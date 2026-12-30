@@ -26,6 +26,8 @@ export async function petUI({page,assert,q,ready,save,show,commit,load,defaults}
  if(costume)await load([{...defaults,id:'gift',kind:'extrusion',name:'包み',width:22,height:15,depth:13}]);
  try{
   await show();await ready();await tap('sample-cat');await tap('next');await act('open');
+  if(process.argv.some(k=>/^--pet-(mech|delta)$/.test(k)))return await (await import('./organic-pet-mechanism-browser.mjs')).mechanismUI({page,assert,tab,act,tap,q,by,v,ready,save,commit,load,pick,press,capture,fetchFile});
+  if(process.argv.some(k=>/^--pet-(photo|walk)$/.test(k)))return await (await import('./organic-pet-studio-browser.mjs')).animalUI({page,assert,tab,act,tap,q,by,v,ready,save,commit,load,pick,press,capture,fetchFile});
   if(tall&&process.argv.includes('--assembled'))return await assembledTest({page,q,by,ready,tab,act,fetchFile,assert,capture,tap,commit,save});
   if(tall)return await kitTest({q,tab,tap,act,capture,fetchFile,assert,commit,save,load,ready,page,v,by});
   if(costume){

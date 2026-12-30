@@ -157,6 +157,7 @@ export function outlinePanel(s,t){
   photoImage(t,k)+'<path d="M100 0V232M0 116H200" stroke="#93aebd" stroke-width="1.4" stroke-dasharray="4 4"/><polygon points="'+padPoints(o[k])+'"/></svg>'+
   button('clear'+k,title+'を消す')+photoTools(t,k,title)+'</div>';
  return photoTools3D(t,s)+block('正面と右面から形を作る',note('両方の枠に外周をひと筆で描きます。線は自動で閉じて高さをそろえます。')+
+  (o.back?note('背面写真の輪郭も正面に反映中です。正面を描き直すと、新しい正面の線を使います。'):'')+
   '<div class="og-pads" data-wide="'+safe(t.widePad)+'">'+pad('front','正面')+pad('side','右面')+'</div>'+
   (t.pictures?.front||t.pictures?.side?toggle('keepPhotos','下絵もモデル内に保存する',t.keepPhotos)+note('下絵は端末内で読み込みます。保存の変更は輪郭を反映したときに適用されます。'):'')+
   group(field('ow','幅 X',o.width)+field('od','奥行き Y',o.depth)+field('oh','高さ Z',o.height))+

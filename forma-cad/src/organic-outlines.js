@@ -8,7 +8,7 @@ export function outlineExample(){
   side:contour([[47,16],[53,40],[49,75],[33,108],[29,135],[38,162],[40,185],[31,209],[12,218]])};
 }
 
-function drawing(points,name,width,base,height){
+function drawing(points,name,width,base,height,multi=false){
  if(!Array.isArray(points)||points.length<3||points.length>512||
   points.some(p=>!Array.isArray(p)||p.length!==2||p.some(n=>!Number.isFinite(n)||Math.abs(n)>1e5)))
   throw Error(name+'の外形をひと筆で囲んでください。');
@@ -20,15 +20,25 @@ function drawing(points,name,width,base,height){
  if(area<width*height*.025)throw Error(name+'の輪郭が細すぎるか交差しています。外周を順に描いてください。');
  return at=>{
   let lo=Infinity,hi=-Infinity,hits=0;
+  const edges=multi?[]:null;
   const t=Math.min(base+height*.99999999,Math.max(at,base+height*.00000001));
   for(let i=0;i<clean.length;i++){
    const [x,z]=clean[i],[xx,zz]=clean.at(i-1);
    if((z>t)===(zz>t))continue;
    const v=x+(xx-x)*(t-z)/(zz-z);
-   lo=Math.min(lo,v);hi=Math.max(hi,v);hits++;
+   lo=Math.min(lo,v);hi=Math.max(hi,v);hits++;edges?.push(v);
   }
   if(hits<2)throw Error(name+'の線を閉じて描き直してください。');
-  return [(hi+lo)*.5,Math.max(.0001,(hi-lo)*.5)];
+  const outer=[(hi+lo)*.5,Math.max(.0001,(hi-lo)*.5)];
+  if(!multi||hits<=2||hits%2||hits>12)return outer;
+  edges.sort((a,b)=>a-b);
+  const pieces=[];
+  for(let i=0;i<edges.length;i+=2){
+   if(i&&edges[i]-edges[i-1]<width*.055&&pieces.length)pieces.at(-1)[1]=edges[i+1];
+   else pieces.push([edges[i],edges[i+1]]);
+  }
+  const parts=pieces.filter(([u,v])=>v-u>width*.04).map(([u,v])=>[(u+v)*.5,(v-u)*.5]);
+  return parts.length>1?[...outer,parts]:outer;
  };
 }
 export function outlineField(o){
@@ -36,15 +46,25 @@ export function outlineField(o){
  const {width,depth,height,z=0}=o;
  if(![width,depth,height].every(n=>Number.isFinite(n)&&n>=1&&n<=2000)||!Number.isFinite(z)||Math.abs(z)>10000)
   throw Error('輪郭の幅・奥行き・高さは1〜2000 mm、底の位置は±10000 mmで指定してください。');
- const front=drawing(o.front,'正面',width,z,height),side=drawing(o.side,'右面',depth,z,height);
- let last,ox,oy,a,b;
+ const multi=o.separate===true;
+ const face=drawing(o.front,'正面',width,z,height,multi),side=drawing(o.side,'右面',depth,z,height,multi);
+ const rear=o.back?drawing(o.back,'背面',width,z,height,multi):null;
+ function front(h){
+  const row=face(h);if(!rear)return row;
+  const [x,r,parts]=row,[b,t]=rear(h),middle=(x+b)/2,radius=(r+t)/2;
+  return [middle,radius,parts?.map(([c,d])=>[middle+(c-x)*radius/r,d*radius/r])];
+ }
+ let last,ox,oy,a,b,xs,ys;
  return {bounds:[[-width/2,-depth/2,z],[width/2,depth/2,z+height]],
   section(u){
    const h=z+height*u,[x,rx]=front(h),[y,ry]=side(h);
    return {key:'body',u,o:[x,y,h],r:[rx,ry,height/2]};
   },field(x,y,h){
-  if(h!==last){[ox,a]=front(h);[oy,b]=side(h);last=h;}
-  const edge=(Math.sqrt(((x-ox)/a)**2+((y-oy)/b)**2)-1)*Math.min(a,b);
+  if(h!==last){[ox,a,xs]=front(h);[oy,b,ys]=side(h);last=h;}
+  let edge=Infinity;
+  if(!xs&&!ys)edge=(Math.sqrt(((x-ox)/a)**2+((y-oy)/b)**2)-1)*Math.min(a,b);
+  else for(const [cx,rx] of xs||[[ox,a]])for(const [cy,ry] of ys||[[oy,b]])
+   edge=Math.min(edge,(Math.hypot((x-cx)/rx,(y-cy)/ry)-1)*Math.min(rx,ry));
   return Math.max(edge,z-h,h-z-height);
  }};
 }

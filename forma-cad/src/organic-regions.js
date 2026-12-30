@@ -31,7 +31,11 @@ export function colorRegions(s,preview=false,motion=null){
   throw Error('本体と部品の4色を確認してください。');
  const ids=new Set(),out=[],info=s.regions.some(r=>r?.pins)?organicProfile(s):null;
  for(const item of s.regions){
-  const r=info?followed(info,item):item;
+  let r=info?followed(info,item):item;
+  if(s.quad&&info&&r.name==='おなか'&&item.pins?.[0]?.key==='blob0'){
+   const b=info.ellipsoids[0],n=info.blobFrames[0][2].map(x=>-x);
+   r={...r,center:n.map((x,i)=>b[i]+x*b[5]*.5),normal:n};
+  }
   if(preview&&r?.detached)continue;
   if(r?.detached&&!r.hidden)throw Error('色の接続先を復元できません。範囲を選び直してください。');
   checkLayer(r);

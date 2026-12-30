@@ -63,19 +63,21 @@ function rim(q,hold){
  }
  return shell;
 }
-function split(body,q,hold){
+function split(body,q,hold,trim=0){
  const [lo,hi]=bounds(body);
- const tool=d=>{
+ const tool=(d,gap=0)=>{
   const start=lo.map(x=>x-2),end=hi.map(x=>x+2);
   for(const [i,k] of [q.a,q.b].entries())if(q.span[i]){
-   start[k]=q.center[k]-q.span[i]/2;end[k]=q.center[k]+q.span[i]/2;
+   start[k]=q.center[k]-q.span[i]/2+gap;end[k]=q.center[k]+q.span[i]/2-gap;
   }
   (q.sign>0?start:end)[q.idx]=q.center[q.idx]+d*q.sign;
   if(start.some((x,i)=>x>=end[i]))throw Error('切り出す向きと中心を確認してください。');
   return hold(R.makeBox(start,end));
  };
  const stemSide=hold(clip('cut',body,tool(-q.base)));
- const cupSide=hold(clip('common',body,tool(q.cap)));
+ // Adjacent movable legs may share a cutting plane. Relieve both
+ // cheeks while leaving the stem blank and the spherical seat untouched.
+ const cupSide=hold(clip('common',body,tool(q.cap,trim)));
  validate(stemSide,'軸の根元');validate(cupSide,'受け側の部品');
  const ball=hold(fuseSolid(stemSide,hold(male(q)),{batchFaces:true}));
  const full=hold(fuseSolid(cupSide,rim(q,hold),{batchFaces:true}));
@@ -120,7 +122,7 @@ export function splitArticulations(pieces,s,keep,progress){
   const temps=[],hold=obj=>(temps.push(obj),obj);
   progress?.({stage:q.name+' の球と受けを作成中　'+q.order+' / '+plan.length,current:q.order,total:plan.length});
   try{
-   const [parent,child]=split(pieces[q.index],q,hold);
+   const [parent,child]=split(pieces[q.index],q,hold,s.kit?.moving?Math.max(.32,s.kit.gap):0);
    pieces[q.index]=keep(parent,pieces[q.index]);pieces.push(keep(child));
    sectionTitles[q.section]=q.name+' の受け';
    directions[q.section]=q.axis;

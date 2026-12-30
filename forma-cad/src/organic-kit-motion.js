@@ -4,7 +4,7 @@ import {printPlacementMatrix} from './print-layout.js';
 import {inks} from './organic-regions.js';
 
 const point=new Vector3();
-function restored(output,normal,bed,info,base){
+function restored(output,normal,bed,info,base,ArrayType){
  const m=new Matrix4();
  if(bed){
   const {p,dx}=bed;
@@ -17,7 +17,7 @@ function restored(output,normal,bed,info,base){
   }
  }else if(info.grasp?.delta)m.makeTranslation(...info.grasp.delta.map(n=>-n));
  if(base)m.premultiply(new Matrix4().makeTranslation(...info.pedestal.offset.map(n=>-n)));
- const a=output.vertices,b=new Float32Array(a.length);
+ const a=output.vertices,b=new ArrayType(a.length);
  for(let i=0;i<a.length;i+=3)point.fromArray(a,i).applyMatrix4(m).toArray(b,i);
  return b;
 }
@@ -31,7 +31,7 @@ function extent(parts,d){
 }
 // Undo bed pitch, placement and the keyed back rotation, in that order.
 // This gives the preview and the guide the same tessellation as the CAD kit.
-export function assemblyParts(data){
+export function assemblyParts(data,ArrayType=Float32Array){
  const info=data.analysis.organic,beds=new Map();
  info.packing?.plates.forEach((bed,i)=>{
   for(const p of bed.placements)for(const id of p.members)beds.set(id,{i,p,dx:i*info.packing.pitch});
@@ -42,10 +42,10 @@ export function assemblyParts(data){
   const f=info.kit.find(k=>section==='kit-'+k.id),bed=beds.get(o.id);
   if(!main&&!base&&!f||info.packing&&!bed)throw Error(name+'の取り付け位置を確認できません。');
   const normal=base?[0,0,-1]:f?.normal;
-  const vertices=restored(o,normal,bed,info,base);
+  const vertices=restored(o,normal,bed,info,base,ArrayType);
   const color=o.materialColor?.color||f?.color||info.regions?.find(r=>r.id===o.id)?.color||inks[0];
   const box=new Box3().setFromArray(vertices);
-  return {id:o.id,key:section.slice(4),i,name,main,base,normal,fit:f?.fit,pin:f?.pin,origin:f?.origin,
+  return {id:o.id,key:section.slice(4),i,name,main,base,normal,fit:f?.fit,pin:f?.pin,origin:f?.origin,owner:f?.owner,joint:f?.joint,
    plate:bed?bed.i+1:0,materialColor:{color},vertices,triangles:o.triangles,box,center:box.getCenter(new Vector3()).toArray()};
  });
  if(parts.filter(p=>p.main).length!==1)throw Error('組み立ての本体を確認できません。');
@@ -64,11 +64,23 @@ export function assemblyParts(data){
  return parts;
 }
 
-function indexed(part){
+function indexed(part,omit){
  const geo=new BufferGeometry();
  geo.setAttribute('position',new BufferAttribute(part.vertices,3));
  // Building a BVH can reorder indices. Never mutate a saved model.
- geo.setIndex(new BufferAttribute(new Uint32Array(part.triangles),1));
+ let triangles=part.triangles;
+ if(omit){
+  // The throat elastically passes over the ball. Ignore contacts only on
+  // its spherical surface. The root, cup and all other parts stay in play.
+  const v=part.vertices,keep=[],r=omit.diameter*.5+.002,c=omit.center;
+  const within=i=>Math.hypot(v[i*3]-c[0],v[i*3+1]-c[1],v[i*3+2]-c[2])<=r;
+  for(let i=0;i<triangles.length;i+=3){
+   const a=triangles[i],b=triangles[i+1],d=triangles[i+2];
+   if(!within(a)||!within(b)||!within(d))keep.push(a,b,d);
+  }
+  triangles=keep;
+ }
+ geo.setIndex(new BufferAttribute(new Uint32Array(triangles),1));
  geo.boundingBox=part.box.clone();
  geo.boundsTree=new MeshBVH(geo,{targetLeafSize:8});
  return geo;
@@ -93,12 +105,14 @@ export async function inspectMotion(parts,{current=()=>true,progress}={}){
    const hits=new Map();pairs.set(p,hits);
    sweep.copy(p.box).union(box.copy(p.box).translate(step.fromArray(p.shift)));
    const against=parts.filter(other=>p!==other&&sweep.intersectsBox(other.box));
+   const parent=p.joint&&against.find(other=>other.key===p.joint.parent);
+   if(parent)meshes.set(p.joint,indexed(parent,p.joint));
    const geo=meshes.get(p),dir=new Vector3(...p.normal);
    for(const d of offsets(p.distance)){
     step.copy(dir).multiplyScalar(d);box.copy(p.box).translate(step);m.makeTranslation(step.x,step.y,step.z);
     for(const other of against){
      if(hits.has(other)||!box.intersectsBox(other.box))continue;
-     if(meshes.get(other).boundsTree.intersectsGeometry(geo,m))hits.set(other,{part:p,other,d});
+     if(meshes.get(other===parent?p.joint:other).boundsTree.intersectsGeometry(geo,m))hits.set(other,{part:p,other,d});
     }
     if(hits.size===against.length)break;
     if(performance.now()-last>22){await yieldFrame();check();last=performance.now();}

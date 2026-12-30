@@ -297,13 +297,17 @@ export function createOrganicTool(api){
     const spec=structuredClone({...s,id,type:'organic'}),key=JSON.stringify(spec);
     if(kitCache?.key===key)return kitCache.data;
     const data=await api.kernel.run(before,spec,{foreground:true,signal,timeout:300000,onProgress});
-    if(!signal.aborted&&d.open)kitCache={key,data};
+    if(!signal.aborted&&d.open&&!s.kit?.faceSet)kitCache={key,data};
     return data;
    },
    stl:(input,op,signal)=>api.kernel.run(input,op,{foreground:true,signal,timeout:180000}),
    el,read:()=>({s:specs.shape,mode,busy,ready,mesh:activeMesh(),info:last?.info,step:lesson.step()}),
    operation(change,reframe){
-    const scroll=el('.og-edit').scrollTop,ok=operation(change,reframe);
+    const scroll=el('.og-edit').scrollTop,old=specs.shape.outlines;
+    const ok=operation(s=>{
+     change(s);
+     if(old!==s.outlines){tool.pads=null;sel=firstHandle(s);tool.traced={};}
+    },reframe);
     if(reframe)el('.og-edit').scrollTop=scroll;
     return ok;
    },
@@ -773,7 +777,7 @@ export function createOrganicTool(api){
    if(shape&&tool.snap&&!drawing&&!tool.grow&&guides)tip.textContent+=' ・ 吸着 '+tool.snap+' mm';
    panel();handles.sync();lesson.sync();copies.sync();designer.sync();staged.sync(mode,tool.brush);
   }
-  const startAngle=()=>lesson.active()&&['cub','stance'].includes(specs.shape.figureGuide)?'portrait':null;
+  const startAngle=()=>specs.shape.quad?'quadruped':lesson.active()&&['cub','stance'].includes(specs.shape.figureGuide)?'portrait':null;
   function previewShape(s){
    const mesh=draftMesh(organicProfile(s));
    if(!mesh)return;

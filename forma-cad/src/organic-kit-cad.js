@@ -1,3 +1,6 @@
+import {splitArticulations} from './organic-articulation.js';
+import {masks} from './organic-mounts.js';
+import {mountedPart} from './organic-mount-cad.js';
 import * as R from 'replicad';
 import {supportNonDestructiveBoolean as combine} from './print-support-boolean.js';
 import {cadSubshapes} from './cad-topology.js';
@@ -48,7 +51,9 @@ function splitOne(stock,f,k){
  try{
   const base=f.pin?0:-f.depth;
   rest=shape('cut',stock,tool(f.loop,base));
-  part=shape('common',stock,tool(offsetKey(f.loop,-k.gap),base));
+  const loop=offsetKey(f.loop,-k.gap);
+  const blank=['pack','shirt','prop'].includes(f.decor?.kind)?null:shape('common',stock,tool(loop,base));
+  part=mountedPart(f,loop,blank,{tool,shape,volume:p=>R.measureVolume(p)});
   const v=solid(part,'取り付け部品'),left=solid(rest,'本体');
   if(f.pin){
    const ring=shaftLoop(k.pin);
@@ -66,7 +71,7 @@ function splitOne(stock,f,k){
   return {rest:rest.clone(),part:part.clone()};
  }finally{for(const o of temps)o.delete();}
 }
-function flatBack(shape,normal){
+export function flatBack(shape,normal){
  const axis=[normal[1],-normal[0],0],deg=Math.acos(Math.max(-1,Math.min(1,normal[2])))*180/Math.PI;
  if(deg<.00001)return shape;
  return shape.rotate(deg,[0,0,0],Math.hypot(...axis)>.00001?axis:[1,0,0]);
@@ -75,15 +80,48 @@ export function splitKit(body,s,plan,send,progress){
  const k=s.kit,parts=[],partNames=[],regions=[],sectionTitles={};
  let stock=body.clone();
  try{
+  const jointFrames=plan.filter(f=>f.joint);
   for(const [j,f] of plan.entries()){
+   if(f.joint)continue;
    progress?.({stage:f.name+'の取り付け面を加工しています',current:j+1,total:plan.length});
    try{
+    // Reuse one undisturbed seat for all three expressions. Reproduce any
+    // earlier cuts in order (e.g. a low hat), then discard the host stock.
+    if(k.faceSet&&f.id==='face'){
+     for(const [style,label] of Object.entries(masks)){
+      const {rest,part}=splitOne(stock,{...f,decor:{...f.decor,style}},f.fit);
+      rest.delete();
+      parts.push({id:s.id+'-kit-face-'+style,section:'kit-face-'+style,name:'表情・'+label,color:f.color,shape:part,normal:f.normal});
+     }
+     break;
+    }
     const {rest,part}=splitOne(stock,f,f.fit||k);
     stock.delete();stock=rest;
+    if(k.faceSet){part.delete();continue;}
     parts.push({id:s.id+'-kit-'+f.id,section:'kit-'+f.id,name:f.name,color:f.color,shape:part,normal:f.normal});
    }catch(e){throw Error(f.name+'　'+(e.message||'分割できません。部位と寸法を見直してください。'));}
   }
-  parts.unshift({id:s.id,section:'kit-main',name:'本体',color:(s.inks||inks)[0],shape:stock});stock=null;
+  if(jointFrames.length&&!k.faceSet){
+   const pieces=[stock],keep=(shape,old)=>{const copy=shape.clone();old?.delete();return copy;};
+   stock=null;
+   try{
+    try{
+     splitArticulations(pieces,{kit:s.kit,articulations:jointFrames.map(f=>f.joint.spec)},keep,progress);
+    }catch(e){
+     if(s.articulations?.some(j=>j.kind==='neck')&&!k.parts.includes('tail')&&/一体につながりません/.test(e.message))
+      throw Error(e.message+' しっぽが首の高さを超える場合は、首の切り出す範囲を小さくするか、しっぽも取り外し式にしてください。');
+     throw e;
+    }
+    stock=pieces.shift();
+    for(const f of jointFrames){
+     const shape=pieces.shift();
+     parts.push({id:s.id+'-kit-'+f.id,section:'kit-'+f.id,name:f.name,color:f.color,shape,normal:f.normal});
+    }
+   }finally{for(const p of pieces)p.delete();}
+  }
+  if(!k.faceSet){
+   parts.unshift({id:s.id,section:'kit-main',name:'本体',color:(s.inks||inks)[0],shape:stock});stock=null;
+  }else if(parts.length!==3)throw Error('交換する顔を3つ用意できません。');
   for(const p of parts){
    const {id,name,section,color}=p;
    if(k.layout!=='assembled'&&p.normal)p.shape=flatBack(p.shape,p.normal);

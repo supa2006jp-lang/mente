@@ -4,12 +4,12 @@ const d2=(a,b)=>a.reduce((n,x,i)=>n+(x-b[i])**2,0);
 const rgb=a=>'#'+a.map(v=>Math.round(v).toString(16).padStart(2,'0')).join('');
 const mean=rows=>[0,1,2].map(k=>rows.reduce((n,p)=>n+p[k],0)/rows.length);
 const light=c=>c[0]*.3+c[1]*.58+c[2]*.12;
-function nearest(p,inks){
+export function nearest(p,inks){
  let at=0,best=Infinity;
  for(let i=0;i<inks.length;i++){const d=d2(p,inks[i]);if(d<best){best=d;at=i;}}
  return at;
 }
-function cluster(rows,count,limit){
+export function cluster(rows,count,limit){
  const centers=[mean(rows)];let groups;
  for(;;){
   for(let k=0;k<9;k++){
@@ -32,7 +32,7 @@ function cluster(rows,count,limit){
 const turn=([a,b],[c,d],[x,y])=>(c-a)*(y-b)-(d-b)*(x-a);
 // The outer envelope is traced on the image grid. Split diagonal contacts
 // by following the rightmost branch at a shared vertex. Preserve concavities.
-function outline(group,n){
+export function outline(group,n,maxSides=22,tolerance=2.6){
  const edges=new Map(),set=new Set(group);
  const edge=(a,b)=>{if(!edges.has(a))edges.set(a,[]);edges.get(a).push(b);};
  const w=n+1;
@@ -66,7 +66,7 @@ function outline(group,n){
    const d=Math.abs(turn(p.at(i-1),p[i],p[(i+1)%p.length]));
    if(d<cost){cost=d;index=i;}
   }
-  if(cost>2.6&&p.length<=22)break;
+  if(cost>tolerance&&p.length<=maxSides)break;
   p.splice(index,1);
  }
  return p.map(([x,y])=>[x/n-.5,.5-y/n]);

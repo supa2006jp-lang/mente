@@ -2,10 +2,10 @@ import {zipSync} from 'three/addons/libs/fflate.module.js';
 import {cleanBinaryStl} from './clean-stl.js';
 import {insertion,assemblyParts,inspectMotion} from './organic-kit-motion.js';
 
-const encode=t=>new TextEncoder().encode(t);
+export const encode=t=>new TextEncoder().encode(t);
 const bytes=d=>d instanceof ArrayBuffer?new Uint8Array(d):new Uint8Array(d.buffer,d.byteOffset,d.byteLength);
-const num=i=>String(i).padStart(2,'0');
-const cell=value=>'"'+String(value??'').replace(/^[\t\r\n ]*[=+@-]/,m=>"'"+m).replaceAll('"','""')+'"';
+export const num=i=>String(i).padStart(2,'0');
+export const cell=value=>'"'+String(value??'').replace(/^[\t\r\n ]*[=+@-]/,m=>"'"+m).replaceAll('"','""')+'"';
 export function plateBytes(data,dx){
  const stl=bytes(cleanBinaryStl(data));
  if(!dx)return stl;
@@ -24,12 +24,12 @@ export async function plateStl(parts,run,current,dx=0){
 }
 
 export function printRows(scene){
- const rows=[['順番','部品名','プレート','色','差し込み方向','D軸径 mm','軸長 mm','片側すき間 mm','取り付け前に確認','CAD ID']];
+ const rows=[['順番','部品名','プレート','色','差し込み方向','D軸径 mm','軸長 mm','片側すき間 mm','取り付け前に確認','CAD ID','球径 mm','球受け内径 mm','受け口径 mm']];
  const ordered=[scene.parts.find(p=>p.main),...scene.order];
  for(const [i,p] of ordered.entries()){
   const cautions=scene.alerts.filter(h=>h.part===p).map(h=>h.other.name+'と干渉 '+h.d.toFixed(2)+' mm');
   rows.push([i,p.name,'P'+num(p.plate),p.materialColor.color,p.main?'本体':insertion(p.normal),
-   p.pin?p.fit.pin:'',p.pin?p.fit.depth:'',p.fit?.gap,cautions.join('、'),p.id]);
+   p.pin?p.fit.pin:'',p.pin?p.fit.depth:'',p.fit?.gap,cautions.join('、'),p.id,p.joint?.diameter,p.joint?.seat,p.joint?.mouth]);
  }
  return '\uFEFF'+rows.map(row=>row.map(cell).join(',')).join('\r\n')+'\r\n';
 }
@@ -46,13 +46,14 @@ function directions(scene,plates){
   '4. 印刷前にスライサーで接地面、浮いた部分、サポート、細い突起を確認します。装着部の試し刷りをおすすめします。',
   '5. 本体を支え、D形の平らな側を合わせて順に押し込みます。小さなはめ込み部品の紛失にご注意ください。',
   '6. Kit.forma.json を FORMA CAD で開くと、部品や寸法を再調整できます。','',
+  ...(scene.parts.some(p=>p.joint)?['可動部は球受けと球の向きを合わせます。無理に押し込まず試し刷りで調整してください。','']:[]),
   '検査は差し込み方向だけの離散的な判定です。材料の収縮や、印刷誤差、保持力は実物でお確かめください。',
   scene.alerts.length?'次の衝突候補を解消してから印刷してください。':'この組み立て順で差し込み方向の干渉は検出されませんでした。',
   ...scene.alerts.map(h=>'・'+h.part.name+' と '+h.other.name+'　取付位置から約 '+h.d.toFixed(1)+' mm'),'',
   ...plates.map((plate,i)=>'P'+num(i+1)+' '+plate.color+'   '+scene.parts.filter(p=>p.plate===i+1).map(p=>p.name).join('、'))];
  return '\uFEFF'+note.join('\r\n')+'\r\n';
 }
-export async function zipKit({s,ui,data,signal,current,progress,scene}){
+export async function zipKit({s,ui,data,signal,current,progress,scene,record}){
  const ensure=()=>{if(!current()||signal.aborted)throw Error('一式の保存を中止しました。');};
  ensure();
  if(!data.analysis.organic.packing?.byColor){
@@ -80,14 +81,19 @@ export async function zipKit({s,ui,data,signal,current,progress,scene}){
  files['Assembly.png']=await assemblySheet(scene,plates,current);ensure();
  files['Parts.csv']=encode(printRows(scene));
  files['Kit.forma.json']=encode(editableKit(s,ui.id,data));
- files['Readme.txt']=encode(directions(scene,plates));
+ files['Readme.txt']=encode(directions(scene,plates)+(record?'\r\nFit.json は交換パーツ用の印刷記録です。組み立ての「印刷済みの本体」から読み込めます。\r\n':''));
+ if(record)files['Fit.json']=encode(JSON.stringify(record,null,2));
  progress('一式をまとめています…');
- const receipt={units:'mm',bed:[180,180,180],plates:plates.length,parts:scene.parts.length,files:[]};
+ const zip=await packArchive(files,plates.length,scene.parts.length,ensure);
+ return {zip,plates:plates.length,warnings:scene.alerts.length};
+}
+export async function packArchive(files,plates,parts,ensure){
+ const receipt={units:'mm',bed:[180,180,180],plates,parts,files:[]};
  for(const [file,b] of Object.entries(files)){
   const hash=globalThis.crypto?.subtle?await crypto.subtle.digest('SHA-256',b):null;
   receipt.files.push({file,bytes:b.byteLength,...(hash?{sha256:Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('')}:{})});
  }
  ensure();
  files['Manifest.json']=encode(JSON.stringify(receipt,null,2));
- return {zip:zipSync(files,{level:2}),plates:plates.length,warnings:scene.alerts.length};
+ return zipSync(files,{level:2});
 }

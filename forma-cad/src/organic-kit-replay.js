@@ -9,6 +9,7 @@ export function playAssembly(layer,scene,leave,inspect){
   '<input type="range" min="0" max="1000" value="0" step="1" aria-label="差し込みの進み具合"><button type="button" data-motion="in">完成</button></div>'+
   '<strong data-stage></strong><span data-impact></span></div>';
  const el=k=>layer.querySelector(k),select=el('select'),bar=el('input'),play=el('[data-motion=play]'),note=el('[data-impact]');
+ const snapping=scene.parts.some(p=>p.joint);
  const view=organicView(el('section'),{inspect:true});
  let frame=0,prior=0,progress=0,disposed=false;
  try{
@@ -25,7 +26,7 @@ export function playAssembly(layer,scene,leave,inspect){
   note.dataset.blocked=String(!!alert);
   note.textContent=alert?'要確認　'+alert.part.name+'と'+alert.other.name+'が、取付位置から約 '+alert.d.toFixed(1)+' mm で干渉します。'+
     (only>=0&&scene.waits.includes(alert)?'「順番に組み立てる」を選んでください。':'部位か寸法を調整してください。'):
-    '差し込み方向で干渉は見つかりませんでした（約0.1〜0.8 mm刻みの簡易検査）。';
+    (snapping?'差し込み方向で干渉候補はありません。球を押し込むときの弾性変形は検査に含めません。':'差し込み方向で干渉は見つかりませんでした（約0.1〜0.8 mm刻みの簡易検査）。');
   bar.value=String(Math.round(progress*1000));
   view.moveParts(shifts,progress===1?-1:active.i,alert?[alert.part.i,alert.other.i]:[],reset?'exploded':null);
  }

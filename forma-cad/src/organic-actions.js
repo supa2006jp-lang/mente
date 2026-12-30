@@ -130,7 +130,10 @@ export function organicActions(t,ui){
    },
    buildPads:s=>{
     outlineField(t.pads);
-    if(s.outlines)s.outlines=structuredClone(t.pads);
+    if(s.outlines){
+     if(s.outlines.back&&JSON.stringify(s.outlines.front)!==JSON.stringify(t.pads.front))delete t.pads.back;
+     s.outlines=structuredClone(t.pads);
+    }
     else replaceShape(s,{outlines:structuredClone(t.pads)});
     savePhotos(t,s);
     return null;

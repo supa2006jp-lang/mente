@@ -1,3 +1,6 @@
+import {mobileLimbs} from './organic-kit-joints.js';
+import {growFur} from './organic-pelt.js';
+import {poseFrame,neckLink,correctPosture} from './organic-posture.js';
 import {supportTail} from './organic-tail-stand.js';
 import {shapeOutfit,accents} from './organic-wardrobe.js';
 import {applySideLengths} from './organic-side-edit.js';
@@ -165,10 +168,15 @@ export function organicProfile(spec){
  const floor=spec.floorZ==null?null:numberIn(spec.floorZ,-10000,10000,'底面の高さ')+lower;
  const sourceBlend=spec.autoBlend&&path.length?Math.min(12,path[0][3]*.45):blend;
  const info={path,ellipsoids,blend,quality,targets,profile,tracks,floor,flatFeet:spec.flatFeet===true,sourceBlend,outlines,cuts:[],guards,blobFrames:mirroredBlobFrames(spec,ellipsoids)};
+ poseFrame(spec,info);
  shapeOutfit(spec,info);
+ correctPosture(spec,info);
+ mobileLimbs(spec,info);
  supportTail(spec,info);
  info.motifs=motifFields(spec,info);
+ neckLink(spec,info);
  accents(spec,info);
+ growFur(spec,info);
  graspPlan(spec,info);
  for(const [i,item] of (spec.cuts||[]).entries()){
   const c=followed(info,item);

@@ -137,4 +137,27 @@ export const designStyle=String.raw`
  #organic-dialog .od-movie .od-playback{font-size:11px;gap:2px;padding:4px 8px}
  #organic-dialog .od-movie [data-impact]{font-size:11px}
 }
+#organic-dialog .od-walk-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:8px}
+#organic-dialog .od-walk-grid button{display:grid;justify-items:center;gap:2px;min-width:0;color:#256867;background:#f9fdfc;border:1px solid #a1c6c4;padding:5px;font-size:12px}
+#organic-dialog .od-walk-grid button[aria-pressed=true]{background:#076c64;color:white}
+#organic-dialog [data-posture-summary]{font-weight:600;background:#e7f7f4;color:#0a6059;border-radius:7px;padding:7px}
+#organic-dialog .od-trace-model [hidden]{display:none!important}
+#organic-dialog .od-photo-row{display:grid;grid-template-columns:minmax(58px,27%) minmax(0,1fr);align-items:center;gap:8px;border-bottom:1px solid #d8e6e5;padding:8px 0}
+#organic-dialog .od-photo-row input{max-width:100%;font-size:11px;padding:4px}
+#organic-dialog .od-photo-row input[type=range]{padding:0;margin:4px}
+#organic-dialog .od-photo-row .od-choices{margin:0}
+#organic-dialog .od-photo-row canvas,#organic-dialog .od-photo-pair canvas{width:100%;height:auto;display:block;border-radius:7px}
+#organic-dialog .od-photo-pair{display:grid;gap:6px;grid-template-columns:1fr 1fr}
+#organic-dialog .od-photo-pair figure{margin:0;min-width:0;text-align:center;font-size:12px}
+#organic-dialog .od-photo-row [data-flip][aria-pressed=true]{color:white;background:#0b746c}
+#organic-dialog .od-trace-model .od-slide[hidden]{display:none!important}
+#organic-dialog .od-print-ledger{display:grid;gap:7px;min-width:0;background:#f2f9f7;border:1px solid #bedbd4;border-radius:12px;padding:11px 12px;margin:10px 0}
+#organic-dialog .od-print-ledger h4,#organic-dialog .od-print-ledger p{margin:0}
+#organic-dialog [data-print-record] input[type=file],#organic-dialog [data-print-record] select,#organic-dialog .od-print-ledger input{min-width:0;max-width:100%;width:100%}
+#organic-dialog [data-delta-summary]{display:grid;gap:4px;overflow-wrap:anywhere;border-top:1px solid #cddeda;padding-top:8px}
+#organic-dialog [data-delta-summary][data-warn=true]{color:#8c4204;background:#fff4de;padding:8px;border-radius:6px}
+#organic-dialog [data-delta-summary] strong{font-size:14px}
+#organic-dialog .od-choices [data-delta-print]:not([hidden]){background:#09685f;border-color:#09685f;color:#fff}
+#organic-dialog [data-kit-result] [hidden]{display:none!important}
+#organic-dialog .od-kit-actions [data-face-set]{flex:1 1 100%}
 `;

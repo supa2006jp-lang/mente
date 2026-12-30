@@ -1,3 +1,5 @@
+import {photoBuildFields} from './organic-photo-build-panel.js';
+import {poseFields} from './organic-pet-pose-panel.js';
 import {accessoryFields} from './organic-accessory-panel.js';
 import {standFields} from './organic-tail-stand.js';
 import {garmentsPanel} from './organic-costume.js';
@@ -14,17 +16,19 @@ import {canFinish,canSample,proofs} from './organic-products.js';
 import {poseChoices} from './organic-print-poses.js';
 
 const esc=x=>String(x).replace(/[&"<>]/g,c=>({'&':'&amp;','"':'&quot;','<':'&lt;','>':'&gt;'}[c]));
-export const tabNames={parts:'パーツ',ideas:'おまかせ',shape:'顔・体型',portrait:'写真・視線',props:'小物',dress:'衣装・自作',kit:'組み立て',line:'輪郭を描く',support:'補強・姿勢',goods:'グッズ',proof:'試し刷り'};
+export const tabNames={parts:'パーツ',ideas:'おまかせ',posture:'姿勢・毛並み',shape:'顔・体型',reconstruct:'写真から立体',portrait:'写真・視線',props:'小物',dress:'衣装・自作',kit:'組み立て',line:'輪郭を描く',support:'補強・姿勢',goods:'グッズ',proof:'試し刷り'};
 export function tabs(s){
  const animal=canDress(s),body=animal||s.figureGuide==='stance';
  if(s.proofPiece)return ['proof'];
  return Object.keys(tabNames).filter(key=>{
   switch(key){
    case 'line':return true;
-   case 'kit':return !!s.kit||animal&&canRemodel(s)&&!s.printPack;
+   case 'reconstruct':return s.mode==='shape'&&canRemodel(s)&&!s.targets?.length;
+   case 'kit':return !!s.kit||animal&&canRemodel({...s,articulations:null})&&!s.printPack;
+   case 'props':case 'dress':return animal&&canRemodel({...s,articulations:null});
    case 'goods':return canFinish(s)||s.fittings||s.pedestal?.label;
    case 'proof':return canFinish(s);
-   case 'shape':case 'support':return body&&canRemodel(s);
+   case 'posture':case 'shape':case 'support':return body&&canRemodel(s);
    default:return animal&&canRemodel(s);
   }
  });
@@ -141,6 +145,7 @@ function proof(s,p,ready){
 export function designFields(key,{s,info,ready,mesh,bodies},p){
  switch(key){
   case 'parts':return parts(s);
+  case 'posture':return poseFields(s,{button});
   case 'shape':return shape(s);
   case 'props':return props(s,bodies);
   case 'dress':return garmentsPanel(s,{select,slider,wardrobe,button})+accessoryFields(s,{esc});
@@ -149,6 +154,7 @@ export function designFields(key,{s,info,ready,mesh,bodies},p){
   case 'support':return (canDress(s)&&ready?standFields(s,mesh,info,button):'')+support(s,ready,p);
   case 'goods':return goods(s,info,mesh);
   case 'ideas':return '<label class="od-inline">6案の作り方'+select('keep',keepChoices,p.keep||'all')+'</label>'+button('suggest','この作品から6案を作る',main+(ready?'':' disabled'))+'<div data-variants aria-live="polite"></div>';
+  case 'reconstruct':return photoBuildFields(s);
   case 'portrait':return portraitFields(s);
   case 'proof':return proof(s,p,ready);
  }

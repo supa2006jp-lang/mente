@@ -33,7 +33,7 @@ export async function assemblySheet(scene,plates,current){
  label(parts.length+' 部品　・　'+onlyColor+'　・　'+plates.length+' プレート',w-58,75,36,'#fff',true,960,'right');
  box(40,190,1210,969,'white',25);
  label('分解図',79,248,39,ink,true);
- label('番号順に、軸と穴の平らな側を合わせます。',263,249,27,muted);
+ label(parts.some(p=>p.joint)?'球は受け口へ、D形は平らな側を合わせます。':'番号順に、軸と穴の平らな側を合わせます。',263,249,27,muted);
  box(40,1187,590,402,'white',22);box(659,1187,591,402,'white',22);
  label('完成',77,1234,32,ink,true);label('背面',696,1234,32,ink,true);
  box(1282,190,878,h-350,'white',25);
@@ -90,7 +90,7 @@ export async function assemblySheet(scene,plates,current){
    const y=367+131*i;
    box(1310,y-64,820,2,line);
    badge(i,1357,y);photo([p],false,'portrait',1410,y-49,113,98);
-   const fit=p.pin?'軸 ⌀'+p.fit.pin+' × '+p.fit.depth+'  ／  ':p.fit?'はめ込み  ／  ':'';
+   const fit=p.joint?'球 ⌀'+Number(p.joint.diameter.toFixed(2))+'  ／  ':p.pin?'軸 ⌀'+p.fit.pin+' × '+p.fit.depth+'  ／  ':p.fit?'はめ込み  ／  ':'';
    const spec=p.main?'安定した場所に置く':fit+insertion(p.normal)+(p.fit?'　片側 '+p.fit.gap+' mm':'');
    label(p.name,1553,y-20,30,ink,true,390);
    label(spec,1553,y+23,23,muted,false,549);

@@ -1,3 +1,5 @@
+import {canWalk,walk} from './organic-quadruped.js';
+import {fourPoses} from './organic-posture.js';
 import {massProperties} from './organic-analysis.js';
 import {canDress,canRemodel,setOption} from './organic-wardrobe.js';
 import {poseAvailable,quickPose} from './organic-quick-pose.js';
@@ -25,6 +27,10 @@ export function supportMetric(mesh,angle=45){
 export function poseChoices(s){
  if(!canRemodel(s)||!canDress(s)&&s.figureGuide!=='stance')return [];
  const list=[['current','今の姿勢']];
+ if(s.quad){
+  if(canWalk(s))for(const [id,[name]] of Object.entries(fourPoses))if(id!==s.quad.name&&id!=='upright')list.push(['walk-'+id,name]);
+  return list;
+ }
  if(canDress(s)){
   const a=s.outfit||{};
   if(a.rest!=='lower')list.push(['lower','腕を下げる']);
@@ -42,6 +48,7 @@ export function poseChoices(s){
 export function choosePose(s,k){
  if(!poseChoices(s).some(r=>r[0]===k))throw Error('今の形で姿勢を比較し直してください。');
  if(k==='current')return;
+ if(k.startsWith('walk-'))return walk(s,k.slice(5));
  if(['stand','sit','walk'].includes(k)){
   if(s.outfit?.rest)setOption(s,'rest','keep');
   quickPose(s,k);

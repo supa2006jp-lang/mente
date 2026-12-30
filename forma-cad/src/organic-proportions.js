@@ -1,3 +1,4 @@
+import {scaleHome} from './organic-posture.js';
 import {quickPose,scaleNeutral} from './organic-quick-pose.js';
 import {organicProfile,numberIn} from './organic-profile.js';
 import {bindRoots,currentRow} from './organic-edit.js';
@@ -36,7 +37,7 @@ export function resizeOrganic(s,factor,keep=true){
  usable(s);
  const k=numberIn(factor,.25,4,'倍率'),rig=identity(s);
  if(k===1)return;
- scaleNeutral(s.quickPose,k);
+ scaleNeutral(s.quickPose,k);scaleHome(s,k);
  for(const rows of curves(s))for(const p of rows)for(let j=0;j<p.length;j++)p[j]*=k;
  for(const b of s.branches||[])for(const a of [b.anchor,b.endAnchor])if(a?.offset)a.offset=xyz(a.offset,k);
  sizes(s,'floorZ blend',k);sizes(s.plane,'offset',k);sizes(s.outlines,'width height depth z',k);

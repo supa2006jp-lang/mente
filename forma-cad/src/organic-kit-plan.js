@@ -1,3 +1,5 @@
+import {checkMovement,jointFrames} from './organic-kit-joints.js';
+import {dressMount,faceSlot,garmentSlots,masks} from './organic-mounts.js';
 import {fitOf,checkOverrides,checkFit} from './organic-kit-fit.js';
 import {organicProfile} from './organic-profile.js';
 import {finishedRegions,inks} from './organic-regions.js';
@@ -12,6 +14,9 @@ export function kitOptions(s){
  if(s.outfit?.hat)parts.hat=s.own?.hat?.asset.label||'帽子';
  if(hasEars(s))parts.ears='両耳';
  parts.tail='しっぽ';
+ parts.face='交換式の顔';
+ if(s.outfit?.shirt)parts.shirt=s.quad?'服・左右のパネル':'服・前面の胸当て';
+ if(s.outfit?.pack)parts.pack='リュック';
  if(s.outfit?.prop)parts.prop=s.own?.prop?.asset.label||'手の小物';
  for(const r of s.regions||[]){
   if(!r.hidden&&r.kind==='oval'&&!r.through&&!/内側|垂れ耳|口元|足先|胸の羽|^顔$/.test(r.name)&&Math.min(r.width,r.height)>=2.2)
@@ -22,9 +27,18 @@ export function kitOptions(s){
 const unique=(a,allowed)=>Array.isArray(a)&&new Set(a).size===a.length&&a.every(v=>allowed.includes(v));
 export function validateKit(s){
  const k=s.kit,{parts,marks}=kitOptions(s);
- if(!canDress(s)||!canRemodel(s)||s.printPack||s.proofPiece)throw Error('組み立ては関節や他の分割を付ける前に設定してください。');
+ if(!canDress(s)||!canRemodel({...s,articulations:null})||s.printPack||s.proofPiece)throw Error('他の分割や配置を解除してから、組み立てを設定してください。');
+ checkMovement(s);
  if(!k||!unique(k.parts,Object.keys(parts))||!unique(k.inlays,marks.map(m=>m.id)))throw Error('取り外す部位が変わりました。「組み立て」で選び直してください。');
- if(!k.parts.length&&!k.inlays.length)throw Error('外すパーツか、別の色で印刷する部位を選んでください。');
+ if(!k.parts.length&&!k.inlays.length&&!k.moving&&!s.articulations?.length)throw Error('外すパーツか、別の色で印刷する部位を選んでください。');
+ if(k.version!=null&&k.version!==2)throw Error('分割の形式を確認してください。');
+ if(k.faceSet!=null&&(k.faceSet!==true||!k.parts.includes('face')||k.layout!=='color'))throw Error('表情セットは交換式の顔を選んで色別に出力します。');
+ if(k.mood!=null&&(!k.parts.includes('face')||!Object.hasOwn(masks,k.mood)))throw Error('交換する顔の表情を選んでください。');
+ for(const r of s.regions||[])if(k.inlays.includes(r.id)){
+  if(k.parts.includes('face')&&/目|瞳|鼻|口|頬|ほっぺ|くちばし/.test(r.name))throw Error('交換式の顔には目と口を彫り込みます。目や鼻の個別のはめ込みを外してください。');
+  if(k.parts.includes('shirt')&&/胸|おなか|腹/.test(r.name))throw Error('服を取り外す場合は胸やおなかのはめ込みを外してください。');
+ }
+ if(k.parts.includes('pack')&&s.fittings?.magnet)throw Error('リュックの座と重なるので背中の磁石穴を解除してください。');
  checkFit(k);checkOverrides(k);
  if(!['plate','color','assembled'].includes(k.layout))throw Error('配置を選び直してください。');
  if(k.parts.includes('hat')&&s.fittings?.loop)throw Error('頭のリングを外してから帽子を分けてください。');
@@ -50,7 +64,7 @@ export function keyed(loop){
  }
  return out.filter((p,i)=>Math.hypot(...p.map((v,j)=>v-out.at(i-1)[j]))>1e-5);
 }
-export function kitPlan(s,motion){
+export function kitPlan(s,motion,mesh){
  const k=validateKit(s),out=[],profile=organicProfile(s);
  const [b,h,,, ,t]=profile.ellipsoids,u=b[5]/35,w=h[3]/45;
  const colors=s.inks||inks,accent=colors[{dark:1,light:2,bright:3}[s.outfit?.accent]||3];
@@ -94,6 +108,9 @@ export function kitPlan(s,motion){
   const p=[x,y+d*(s.own?.prop?-.15:flower?-.12:.105),z],lim=Math.min(18*u,Math.abs(x-b[0])-(flower?10:12.2)*u);
   part('prop',s.own?.prop?.asset.label||'手の小物',p,[0,-1,0],X,Z,box(side>0?-lim:-32*u,(s.own?.prop?-25:-12)*u,side>0?32*u:lim,41*u),accent,(s.own?.prop?44:25)*u);
  }
+ for(const f of out)dressMount(s,f,profile);
+ if(k.parts.includes('face'))out.push(faceSlot(s,h));
+ out.push(...garmentSlots(s,profile));
  const layers=k.inlays.length?finishedRegions({...s,monochrome:false},false,motion):[];
  for(const id of k.inlays){
   const region=layers.find(r=>r.id===id);
@@ -105,5 +122,5 @@ export function kitPlan(s,motion){
     travel:Math.max(12*u,region.depth),depth:Math.max(2.8,region.depth)});
   }
  }
- return out;
+ return [...out,...jointFrames(s,profile,mesh,out)];
 }
