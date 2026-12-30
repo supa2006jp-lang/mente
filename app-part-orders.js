@@ -2347,7 +2347,8 @@
     P.openOutlookQuoteStatus = function () {
         if (this._outlookAssistTemplateSession || document.getElementById('outlook-quote-status') ||
             document.getElementById('outlook-quote-answers') || !this.saveOutlookAssistDraftFromForm()) return;
-        const session = this.getOutlookAssistState(), worker = session.selectedWorker;
+        let session = this.getOutlookAssistState();
+        const worker = session.selectedWorker;
         const departmentId = store.data.currentDepartmentId;
         if (!worker) return this.showToast('社員を選んでください。','warning');
         const current = () => this.currentView === 'outlookAssist' && departmentId === store.data.currentDepartmentId &&
@@ -2356,7 +2357,8 @@
         quoteReturn.delete(session);
         const opener = document.getElementById('outlook-open-quote-status');
         if (opener?.lastChild?.nodeType === Node.TEXT_NODE) opener.lastChild.textContent = ' 見積状況';
-        const rows = quoteStatusRows(this,worker,departmentId);
+        let rows = quoteStatusRows(this,worker,departmentId);
+        const pendingDays = new Map();
         const dialog = element(document.body,'dialog',null,'outlook-address-review');
         dialog.id = 'outlook-quote-status';
         const header = element(dialog,'header');
@@ -2381,19 +2383,33 @@
         const late = element(lateLabel,'input');
         Object.assign(late,{type:'checkbox',name:'lateReply'});
         lateLabel.append('返信期限超過');
+        let unset = !!resume?.unset;
+        const noDate = button(tools,'返信期限未設定',() => {
+            unset = !unset;
+            if (unset) late.checked = false;
+            render();
+        });
+        noDate.name = 'unsetReply';
         const overdue = row => !!row.waiting?.replyDue && row.waiting.replyDue < MaintenanceStore.toLocalDateString();
         const notice = element(dialog,'output',null,'po-quote-result');
         const list = element(dialog,'div',null,'po-quote-list');
         const stale = () => { close(); this.showToast('下書きが変わりました。見積状況を開き直してください。','warning'); };
-        const open = (page,reply,trigger,reference) => {
-            if (!current()) return stale();
+        const open = (page,reply,trigger,reference,owner) => {
+            if (!current() || !dialog.open || !trigger.isConnected) return stale();
             const pages = this.getOutlookAssistDraftPages(worker), index = pages.findIndex(p => p.pageId === page.pageId);
             const active = pages[index];
             if (!active || active.mailRevision !== page.mailRevision ||
                 JSON.stringify(active.partMail) !== JSON.stringify(page.partMail) ||
                 JSON.stringify(active.quoteAnswers) !== JSON.stringify(page.quoteAnswers) ||
                 JSON.stringify(active.quoteCancellations) !== JSON.stringify(page.quoteCancellations)) return stale();
-            const position = {worker,departmentId,pageId:page.pageId,filter,query:search.value,
+            if (owner) {
+                // The active reminder can change while the list is open. Never fall back to a different letter.
+                const row = quoteRequests(this,worker,departmentId).find(r => r.page.pageId === owner.pageId);
+                if (row?.waiting?.pageId !== page.pageId || active.mailStatus !== 'waiting' ||
+                    active.replyDue !== page.replyDue || active.reminderFor !== page.reminderFor) return stale();
+            }
+            const position = {worker,departmentId,pageId:page.pageId,filter,query:search.value,unset,
+                ...(owner ? {focusPageId:owner.pageId,waitingId:page.pageId} : {}),
                 due:due.checked,late:late.checked,top:dialog.scrollTop,reply,offset:trigger.getBoundingClientRect().top - dialog.getBoundingClientRect().top};
             if (reference) {
                 const order = (store.activeData.partOrders || []).find(o => o.id === reference.id && o.quoteReplyId === reference.answerId);
@@ -2434,6 +2450,25 @@
                 tag.dataset.due = !day ? 'unset' : day < today ? 'late' : day === today ? 'today' : 'future';
                 tag.append('返信期限 ' + (day || '未設定') +
                     (overdue({waiting}) ? '（期限超過）' : day === today ? '（本日）' : ''));
+                if (waiting.pageId !== page.pageId) {
+                    const go = button(article,waiting.reminderFor ? '返信待ちの催促メールを開く' : '返信待ちの依頼を開く',
+                        event => open(waiting,false,event.currentTarget,null,page),'secondary-btn po-quote-waiting');
+                    go.dataset.waiting = waiting.pageId;
+                }
+                if (unset && !day) {
+                    const edit = this.mountOutlookReplyDeadline(article,waiting,saved => {
+                        // An atomic rollback replaces the state object. Keep the entered day for a retry.
+                        session = this.getOutlookAssistState();
+                        if (!saved) return;
+                        pendingDays.delete(waiting.pageId);
+                        rows = quoteStatusRows(this,worker,departmentId);
+                        render();
+                        (list.querySelector('.outlook-inline-deadline input') || noDate).focus();
+                    });
+                    const input = edit.querySelector('input');
+                    input.value = pendingDays.get(waiting.pageId) || '';
+                    input.addEventListener('input',() => pendingDays.set(waiting.pageId,input.value));
+                }
             }
             for (const {part,answer,order,quantity,cancelled} of items) {
                 const line = element(article,'div',null,'po-quote-line');
@@ -2471,8 +2506,10 @@
             if (!current()) return stale();
             const terms = search.value.normalize('NFKC').trim().toLowerCase().split(/\s+/).filter(Boolean);
             const limit = Date.parse(MaintenanceStore.toLocalDateString()) + 7 * 86400000;
+            noDate.setAttribute('aria-pressed',String(unset));
             const visible = rows.filter(r => terms.every(t => r.search.includes(t)) &&
-                (!due.checked || (r.expires && Date.parse(r.expires) <= limit)) && (!late.checked || overdue(r)));
+                (!due.checked || (r.expires && Date.parse(r.expires) <= limit)) && (!late.checked || overdue(r)) &&
+                (!unset || (r.waiting && !r.waiting.replyDue)));
             for (const chip of filters.children) {
                 const key = chip.dataset.state;
                 const count = key === 'all' ? visible.length : visible.filter(r => r.state === key).length;
@@ -2486,7 +2523,7 @@
                 (rows.length ? '未発注の見積有効期限が近い順' : '部品管理や「まとめて見積依頼」で作成した見積がここに表示されます。');
             if (!selected.length && rows.length) {
                 element(list,'p','条件に一致する見積はありません。');
-                button(list,'条件をクリア',() => { filter = 'all'; search.value = ''; due.checked = late.checked = false; render(); search.focus(); });
+                button(list,'条件をクリア',() => { filter = 'all'; search.value = ''; due.checked = late.checked = unset = false; render(); search.focus(); });
             }
             for (const row of selected) card(row);
         };
@@ -2495,7 +2532,8 @@
             const chip = button(filters,'',() => { filter = key; render(); });
             chip.dataset.state = key;
         }
-        search.oninput = due.onchange = late.onchange = render;
+        search.oninput = due.onchange = render;
+        late.onchange = () => { if (late.checked) unset = false; render(); };
         watchQuoteDate(dialog,render);
         render();
         dialog.showModal();
@@ -2503,7 +2541,9 @@
             const article = [...list.children].find(el => el.dataset.page === (resume.focusPageId || resume.pageId));
             const trigger = resume.orderId && article
                 ? [...article.querySelectorAll('.po-quote-history')].find(el => el.dataset.order === String(resume.orderId))
-                : article?.querySelector(resume.reply ? '.po-quote-links .primary-btn' : '.po-quote-links .secondary-btn');
+                : resume.waitingId && article
+                    ? [...article.querySelectorAll('.po-quote-waiting')].find(el => el.dataset.waiting === resume.waitingId)
+                    : article?.querySelector(resume.reply ? '.po-quote-links .primary-btn' : '.po-quote-links .secondary-btn');
             dialog.scrollTop = resume.top;
             if (trigger) {
                 trigger.focus({preventScroll:true});
@@ -2813,6 +2853,7 @@
                 const waiting = answered() && waitingPage();
                 const expectedWaiting = waiting && snapshot(waiting);
                 const finish = waiting && confirm('全' + rows.length + '品目の回答がそろいました。\n' +
+                    (waiting.replyDue ? (waiting.reminderFor ? '催促メール' : 'この依頼') + 'の返信期限（' + waiting.replyDue + '）を解除します。\n' : '') +
                     'この依頼の「返信待ち」を「完了」に変更しますか？\nキャンセルすると、返信待ちのまま回答だけ保存します。');
                 busy = form.inert = true;
                 clearTimeout(this._outlookAssistSaveTimer);

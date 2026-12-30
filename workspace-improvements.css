@@ -5255,3 +5255,59 @@ dialog.outlook-address-review button { white-space:normal; font-size:.9rem; }
 @media (max-width:540px) {
     #outlook-quote-status .po-quote-line-status .po-quote-history { width:100%; }
 }
+
+/* Reply follow-up in the draft and quotation lists. */
+#outlook-assist-main .outlook-reply-links [data-bucket=unset],
+#outlook-draft-browser .outlook-mail-badges .outlook-reply-unset,
+#outlook-quote-status button[name=unsetReply] {
+    color:#66410b; background:#fff5dd; border-color:#c0994d;
+}
+#outlook-quote-status button[name=unsetReply][aria-pressed=true] {
+    color:#fff; background:#784809; border-color:#693f07;
+}
+#outlook-quote-status button.po-quote-waiting {
+    max-width:100%; white-space:normal; overflow-wrap:anywhere;
+    margin-bottom:.5rem; background:#e1f3f1; color:#075549; border:1px solid #5e9a94;
+}
+:is(#outlook-draft-browser,#outlook-quote-status) .outlook-inline-deadline:not([hidden]) {
+    display:flex; align-items:center; flex-wrap:wrap; gap:.48rem;
+    grid-column:1/-1; min-width:0; padding:.55rem .65rem; margin:.25rem 0 .5rem;
+    background:#ebf3fc; border:1px solid #a6bfdc; border-radius:.52rem;
+    font-size:.88rem; color:#143e6a; font-weight:750;
+}
+:is(#outlook-draft-browser,#outlook-quote-status) .outlook-inline-deadline label {
+    display:flex; margin:0; align-items:center; gap:.4rem; min-width:0; flex-wrap:wrap;
+}
+:is(#outlook-draft-browser,#outlook-quote-status) .outlook-inline-deadline :is(input,button) {
+    box-sizing:border-box; min-width:0; max-width:100%; width:auto; min-height:2.6rem;
+    border-radius:.45rem; font:inherit; padding:.4rem .65rem;
+}
+:is(#outlook-draft-browser,#outlook-quote-status) .outlook-inline-deadline input {
+    background:white; color:#14385c; border:1px solid #7294b7; font-weight:600;
+}
+:is(#outlook-draft-browser,#outlook-quote-status) .outlook-inline-deadline button {
+    background:#135695; border:1px solid #144c84; color:white; cursor:pointer; white-space:normal;
+}
+:is(#outlook-draft-browser,#outlook-quote-status) .outlook-inline-deadline button:hover { background:#0c4074; }
+:is(#outlook-draft-browser,#outlook-quote-status) .outlook-inline-deadline :focus-visible {
+    outline:3px solid #1771c5; outline-offset:2px;
+}
+.outlook-inline-deadline [role=alert] { flex:1 1 100%; color:#91152e; overflow-wrap:anywhere; }
+.outlook-inline-deadline [role=alert]:empty { display:none; }
+@media(max-width:540px) {
+    :is(#outlook-draft-browser,#outlook-quote-status) .outlook-inline-deadline :is(label,input,button) { width:100%; }
+    :is(#outlook-draft-browser,#outlook-quote-status) .outlook-inline-deadline input { flex:1 1 9.5rem; font-size:1rem; }
+    #outlook-quote-status button.po-quote-waiting { width:100%; }
+}
+.outlook-import-preview .outlook-quote-check[role=alert][data-info=true] {
+    background:#eaf6f3; color:#095448; border-color:#599c91;
+}
+#outlook-draft-browser .outlook-draft-page-list-row:has(> .outlook-inline-deadline:not([hidden])) {
+    grid-template-columns:minmax(0,1fr); gap:.32rem;
+}
+#outlook-draft-browser .outlook-draft-page-list-row:has(> .outlook-inline-deadline:not([hidden])) .outlook-draft-page-list-main :is(b,small) {
+    white-space:normal; overflow-wrap:anywhere; line-height:1.5;
+}
+#outlook-draft-browser .outlook-draft-page-list-row:has(> .outlook-inline-deadline:not([hidden])) .outlook-draft-page-list-actions {
+    justify-content:flex-start;
+}
