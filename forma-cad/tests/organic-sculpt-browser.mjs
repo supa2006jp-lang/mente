@@ -30,8 +30,8 @@ export async function sculptUI({page,assert,q,key,ready,preset,save,show,load,pa
  if(doPart('trial')){
   await start('doll');await panel('figure');await tap('ballAuto');await ready();
   await opt('ballIndex').selectOption('7');await open('trial');await opt('trialNozzle').selectOption('0.6');
-  const wait=page.waitForEvent('download',{timeout:60000});
-  await tap('trialSave');const file=await wait;await ready();
+  assert.ok(await q('[data-extra=trialSave]').isVisible(),'keep size samples visible after changing nozzle');
+  const [file]=await Promise.all([page.waitForEvent('download',{timeout:120000}),tap('trialSave')]);await ready();
   assert.match(file.suggestedFilename(),/ankle/);
   const json=JSON.parse(await fs.readFile(await file.path(),'utf8')),f=json.features[0];
   assert.equal(f.outputs.length,6);assert.equal(f.spec.ballTrial.kind,'ankle');assert.equal(f.spec.nozzle,.6);
@@ -56,7 +56,12 @@ export async function sculptUI({page,assert,q,key,ready,preset,save,show,load,pa
   console.log('Assembly displayed',await q('.og-status').innerText());await tap('bend-start');
   await opt('bendSelect').selectOption('7');await tap('bend-scan');
   await q('[data-extra=bend-limit-0]').waitFor({timeout:80000});
-  assert.match(await q('[data-bend-status]').innerText(),/接触候補/);await shot('ankle-collision');
+  assert.match(await q('[data-bend-status]').innerText(),/接触候補/);
+  assert.ok(await q('[data-extra=bend-clear-0]').evaluate(el=>{
+   const field=el.closest('.og-edit').getBoundingClientRect(),btn=el.getBoundingClientRect();
+   return btn.top>=field.top-1&&btn.bottom<=field.bottom+1;
+  }),'show the measured limit without manual scrolling');
+  await shot('ankle-collision');
   await tap('bend-clear-0');assert.match(await q('[data-bend-status]').innerText(),/交差は見つかりません/);
   await tap('bend-limit-0');assert.match(await q('[data-bend-status]').innerText(),/接触候補/);
   await close();console.log('PASS packed model, 14 joints, sweep, highlighted contact and previous clear angle');
@@ -104,8 +109,16 @@ export async function sculptUI({page,assert,q,key,ready,preset,save,show,load,pa
   await close();console.log('PASS issue recognition, automatic colour correction, repeat scan');
  }
  if(doPart('manual')){
-  await start('body');await frame('front');await open('gap');
-  await opt('gapPair').selectOption('manual');
+  await start('body');await frame('front');
+  // Selecting a field in the same task as opening a section must not fold
+  // the controls when the native toggle event has not yet fired.
+  await q('[data-og-open="gap"]').evaluate(el=>{
+   el.open=true;
+   const input=el.querySelector('[data-opt="gapPair"]');
+   input.value='manual';input.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  assert.ok(await q('[data-extra="gapPick"]').isVisible(),'keep manual controls open through a redraw');
+  await opt('gapAxis').selectOption('Y');await opt('gapAxis').selectOption('X');
   await tap('gapPick');await page.mouse.click(...await canvas(.5,.5));await ready();
   await q('[data-extra=gapGuide][aria-pressed=true]').waitFor();
   await shot('picked-gap');await tap('gapApply');await ready();await tap('gapDelete0');await ready();

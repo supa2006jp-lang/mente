@@ -200,6 +200,8 @@ export function motionTools(t,ui){
    limits=found;results();
    const hit=found[1].hits.length?found[1]:found[0];
    setAngle(hit.at??0);mark(hit.hits);
+   // The measurement button is often at the bottom of the scrollable form.
+   area.scrollIntoView?.({block:'nearest',inline:'nearest'});
   }catch(e){if(active()){area.textContent='';ui.note(e.message,true);}}
  }
 

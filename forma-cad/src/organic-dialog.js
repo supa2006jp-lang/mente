@@ -228,11 +228,21 @@ export function createOrganicTool(api){
   let previous=null,pendingMesh=null,frozen=null,inspectorId='';
   const activeMesh=()=>mode==='shape'&&last?.outputs?.[0];
   const numOpt=k=>Number(el('[data-opt="'+k+'"]')?.value);
+  // A <details> toggle is queued. Preserve its current state even when
+  // a field inside immediately causes the form to be replaced.
+  function rememberExpanders(){
+   const saved=tool.openBlocks??={};
+   for(const block of all('details[data-og-open]')){
+    const key=block.dataset.ogOpen;
+    if(block.open||Object.hasOwn(saved,key))saved[key]=block.open;
+   }
+  }
   function panel(force=false){
    if(mode!=='shape')return;
    const s=specs.shape,basic=tool.panel==='base',box=el('.og-more');
    const signature=[tool.panel,keyOf(sel),tool.group.map(keyOf),tool.grow,tool.brush,!!tool.firstHit,tool.inspect,tool.axis,tool.multi,tool.body,tool.confirm].join('|');
    if(force||inspectorId!==signature){
+    rememberExpanders();
     inspectorId=signature;
     updateRoute(el('.og-fields'),tool,bodies.some(b=>!b.imported));
     for(const b of all('[data-panel]'))b.setAttribute('aria-pressed',String(b.dataset.panel===tool.panel));
@@ -931,6 +941,7 @@ export function createOrganicTool(api){
    if(mode!=='shape'){tool.compare=false;view.previous(null);el('.og-reading').textContent='';}
    const y=el('.og-edit').scrollTop;
    for(const b of all('[data-tab]'))b.setAttribute('aria-pressed',String(b.dataset.tab===mode));
+   rememberExpanders();
    el('.og-fields').innerHTML=fields(mode,specs[mode],bodies,editing,sel,expanded);
    sync();if(!reframe)el('.og-edit').scrollTop=y;
    const colored=mode==='shape'&&specs.shape.regions?.some(r=>!r.hidden);
