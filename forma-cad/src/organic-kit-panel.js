@@ -1,3 +1,5 @@
+import {maskChoices} from './organic-mask-bank.js';
+import {masks} from './organic-mounts.js';
 import {balancePanel} from './organic-kit-balance.js';
 import {recordFields,printControls} from './organic-kit-record-panel.js';
 import {mountFields,readMountFields} from './organic-mount-panel.js';
@@ -24,6 +26,8 @@ export function kitFields(s,ready,{esc,button,num,main}){
   '<h4>1色ずつ印刷してはめ込む部位</h4>'+
   (marks.length?'<div class="od-kit-grid">'+marks.map(r=>tick('ink',r.id,r.name,k.inlays,(s.inks||inks)[r.ink])).join('')+'</div>':'<p>先に色分けで、楕円の模様を作ってください。</p>')+
   '<small>選んだ模様は裏面が平らな別部品です。白目や光など、選んでいない模様は本体と同色になります。小さな部品は紛失に注意してください。</small>'+
+  '<label class="od-tick"><input type="checkbox" data-kit-engrave'+(k.engrave?' checked':'')+'> 隠れる面に部品番号を刻印</label>'+
+  '<small>取り付け面を0.36 mm彫ります。左右のある部品は正面から見てL・Rを付けます。軸や球受けに近い箇所、狭い面、薄い面は省きます。</small>'+
   recordFields+'<h4>共通の寸法</h4><div class="od-choices">'+num('kitPin','軸径',k.pin,2,6)+num('kitDepth','軸長さ',k.depth,1.5,7)+num('kitGap','片側すき間',k.gap,.05,.6,.05)+'</div>'+
   fitFields(k,parts,marks,{esc,num})+
   '<label class="od-inline">配置<select data-kit-layout><option value="plate">印刷用に並べる（180 mm）</option><option value="color"'+(k.layout==='color'?' selected':'')+'>1色ずつ最適配置（A1 mini）</option><option value="assembled"'+(k.layout==='assembled'?' selected':'')+'>組み立て位置のまま</option></select></label>'+
@@ -36,6 +40,7 @@ export function applyKit(el,body,val,s){
  const old=s.kit;
  s.kit={parts:checked('part'),inlays:checked('ink').map(Number),pin:val('kitPin'),depth:val('kitDepth'),gap:val('kitGap'),layout:el('[data-kit-layout]').value};
  readMountFields(el,s.kit,old);
+ if(el('[data-kit-engrave]')?.checked)s.kit.engrave=true;
  if(old?.stance)s.kit.stance=old.stance;
  if(old?.reliefs?.length&&s.kit.moving===old.moving&&old.parts.every(p=>s.kit.parts.includes(p)))s.kit.reliefs=old.reliefs;
  collectFits(body,s.kit);
@@ -63,6 +68,20 @@ export async function kitImages(target,ui,request,current,records,revise,resume)
  const toolbar=document.createElement('div');toolbar.className='od-choices od-kit-actions';
  const large=document.createElement('button');large.type='button';large.textContent='部品を立体で見る';toolbar.append(large);
  target.replaceChildren(result,toolbar);
+ if(s.kit.engrave){
+  const list=document.createElement('details'),heading=document.createElement('summary');
+  list.dataset.markList='';list.className='od-fits';
+  const count=info.partNames.filter(p=>p.mark?.cut).length;
+  heading.textContent='部品番号の刻印　'+count+' / '+outputs.length+'部品';
+  list.append(heading);
+  for(const p of info.partNames){
+   const entry=document.createElement('div'),m=p.mark;
+   entry.textContent=(m?m.text+'　':'')+p.name+'　'+(m?.cut?'刻印済み':m?.reason||'台座には刻印しません');
+   if(m?.cut)entry.dataset.numbered=m.text;
+   list.append(entry);
+  }
+  target.append(list);
+ }
  const names=outputs.map((o,i)=>info.partNames.find(p=>p.id===o.id)?.name||'部品 '+(i+1));
  let viewer,layer,scene,assembled,preparing=false;
  const inPlace=async()=>{
@@ -126,6 +145,29 @@ export async function kitImages(target,ui,request,current,records,revise,resume)
   const moods=document.createElement('button');moods.type='button';moods.dataset.faceSet='';
   moods.textContent='表情3種類をまとめて保存';moods.title='笑顔・怒り顔・眠り顔を同じ取付寸法で並べて保存します。';
   toolbar.append(moods);
+  if(s.facePrints?.length){
+   const panel=document.createElement('details');panel.className='od-fits';panel.dataset.faceBatch='';
+   const cap=document.createElement('summary');cap.textContent='自作の顔を選んでまとめて保存';panel.append(cap);
+   for(const [id,name] of Object.entries(maskChoices(s,masks))){
+    const line=document.createElement('label'),box=document.createElement('input');line.className='od-tick';
+    box.type='checkbox';box.value=id;box.checked=id.startsWith('own');box.dataset.batchId=id;
+    line.append(box,document.createTextNode(name));panel.append(line);
+   }
+   panel.oninput=panel.onchange=e=>e.stopPropagation();
+   const batch=document.createElement('button');batch.type='button';batch.dataset.saveBatch='';batch.textContent='選択した顔を印刷用に保存';
+   panel.append(batch);target.append(panel);
+   action(batch,async()=>{
+    const order=Array.from(panel.querySelectorAll('input:checked'),box=>box.value);
+    if(!order.length)throw Error('印刷する顔を選んでください。');
+    progress(order.length+'種類の交換用の顔を作っています…');
+    const {expressionSet}=await import('./organic-kit-reprint.js');
+    const out=await expressionSet({s,ui,current,signal:request.signal,progress,order});
+    if(!current())return;
+    download(out.data,'FORMA-選択した顔'+order.length+'種類.'+out.ext,out.mime);
+    progress(order.length+'種類の顔を同じ取付寸法で保存しました。');
+   });
+  }
+
   action(moods,async()=>{
    progress('交換式の顔を作っています…');
    const {expressionSet}=await import('./organic-kit-reprint.js');
@@ -250,8 +292,9 @@ export async function kitImages(target,ui,request,current,records,revise,resume)
   const item=info.kit.find(p=>o.id.endsWith('-kit-'+p.id));
   const mesh=item&&info.packing?fromAbove(o):o;
   ui.picture(canvas,mesh,{inks:[o.materialColor?.color||inks[0],...inks.slice(1)]},'front');
-  btn.append(canvas,name+' ↓');items.append(btn);
-  saver(btn,[o],String(i+1).padStart(2,'0')+'-'+name);
+  const mark=info.partNames.find(p=>p.id===o.id)?.mark;
+  btn.append(canvas,(mark?mark.text+' ':'')+name+' ↓');items.append(btn);
+  saver(btn,[o],(mark?.text||String(i+1).padStart(2,'0'))+'-'+name);
  }
  if(resume?.angles)toolbar.querySelector('[data-test-limbs]')?.click();
  else if(!resume)show();

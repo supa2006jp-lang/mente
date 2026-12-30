@@ -1,3 +1,4 @@
+import {overlayPhoto} from './organic-photo-overlay.js';
 import {editPicture} from './organic-photo-editor.js';
 import {scanPhoto,photoViews} from './organic-photo-scan.js';
 import {reconstructPhotos} from './organic-photo-model.js';
@@ -13,7 +14,7 @@ const field=(k,label)=>'<div class="od-photo-row" data-photograph="'+k+'">'+
 export function photoBuildFields(s){
  const recipe=s.photoRecipe;
  return '<div class="od-trace-model"><h4>全身写真から立体を作る</h4>'+
-  (recipe&&Array.isArray(recipe.views)?'<p data-read-trace>前回は'+recipe.views.length+'方向から作成しました。写真を替えるには選び直してください。</p>':'')+
+  (recipe&&Array.isArray(recipe.views)?'<p data-read-trace>前回は'+recipe.views.length+'方向から作成しました。写真を替えるには選び直してください。'+(recipe.marked?'部位だけの再調整は「通常編集」の輪郭設定からできます。':'')+'</p>':'')+
   '<p>同じ姿勢で、全身の周りに余白を入れます。単色の背景か透過PNGがおすすめです。右側面は顔を左向きにします。</p>'+
   Object.entries(photoViews).map(([id,name])=>field(id,name)).join('')+
   '<small>水色が読み取った外周です。正面だけの場合、奥行きは幅の約76%を目安にします。写真は端末内だけで処理します。</small>'+
@@ -27,6 +28,7 @@ export function photoBuildFields(s){
   '<p data-trace-status role="status"></p><div data-trace-preview hidden><div class="od-photo-pair">'+
   '<figure><canvas width="320" height="320"></canvas><figcaption>正面</figcaption></figure>'+
   '<figure><canvas width="320" height="320"></canvas><figcaption>右側面</figcaption></figure></div>'+
+  '<div class="od-choices"><button type="button" data-overlay-photo>写真を重ねて厚みを調整</button></div>'+
   '<div class="od-choices"><button type="button" data-trace-use class="od-apply">この立体を採用</button></div></div></div>';
 }
 async function raster(file){
@@ -116,6 +118,28 @@ export function photoBuildPanel(root,prefs,ui){
   draw();
  }
  for(const c of [mode,power,height,colors])c.oninput=reset;
+ function display(result){
+   const {span,paint,model,mesh,simplified}=result;
+   for(const [i,c] of [...show.querySelectorAll('canvas')].entries())ui.picture(c,mesh,model,i?'side':'front');
+   proposal=result;show.hidden=false;
+   status.textContent='幅・奥行き・高さ　'+span.map(v=>v.toFixed(1)).join(' × ')+' mm'+
+    (model.photoRecipe.aligned?.length?'　位置合わせ '+model.photoRecipe.aligned.length+'方向':'')+
+    (model.photoRecipe.marked?'　部位 '+model.photoRecipe.marked+'本':'')+
+    (paint?'　模様 '+paint.count+' か所':'')+(simplified?'　細いすき間はつないでいます。':'');
+   show.scrollIntoView({block:'nearest'});
+ }
+ root.querySelector('[data-overlay-photo]').onclick=()=>{
+  if(!proposal||!current())return;
+  editor=overlayPhoto(ui,bank,proposal,(views,signal)=>reconstructPhotos(source,ui.read().mesh,views,prefs.photoOpts,
+   async s=>(await ui.preview(s,signal)).outputs[0],()=>current()&&!signal.aborted),(fresh,data)=>{
+    if(!current())return;
+    for(const [key,parts] of Object.entries(data)){
+     if(bank[key].edit)bank[key].edit.parts=parts;
+     bank[key].scan.parts=parts;
+    }
+    display(fresh);
+  });
+ };
  go.onclick=async()=>{
   if(!current()||go.disabled)return;
   const request=task=new AbortController(),alive=()=>current()&&task===request;
@@ -126,14 +150,7 @@ export function photoBuildPanel(root,prefs,ui){
    const result=await reconstructPhotos(source,ui.read().mesh,views,opts,
     async s=>(await ui.preview(s,request.signal)).outputs[0],alive);
    if(!alive())return;
-   const {span,paint,model,mesh,simplified}=result;
-   for(const [i,c] of [...show.querySelectorAll('canvas')].entries())ui.picture(c,mesh,model,i?'side':'front');
-   proposal=result;show.hidden=false;
-   status.textContent='幅・奥行き・高さ　'+span.map(v=>v.toFixed(1)).join(' × ')+' mm'+
-    (model.photoRecipe.aligned?.length?'　位置合わせ '+model.photoRecipe.aligned.length+'方向':'')+
-    (model.photoRecipe.marked?'　部位 '+model.photoRecipe.marked+'本':'')+
-    (paint?'　模様 '+paint.count+' か所':'')+(simplified?'　細いすき間はつないでいます。':'');
-   show.scrollIntoView({block:'nearest'});
+   display(result);
   }catch(e){if(alive())status.textContent=e.message;}
   finally{if(alive())go.disabled=false;}
  };

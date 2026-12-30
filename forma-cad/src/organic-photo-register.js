@@ -1,7 +1,7 @@
 import {photoViews} from './organic-photo-scan.js';
 
 export const labels={eye:'目',eye2:'反対の目',nose:'鼻先',ear:'耳の付け根',neck:'首元',feet:'足元'};
-export const anatomy={ear:'耳',leg:'脚',tail:'しっぽ',gap:'すき間'};
+export const anatomy={ear:'耳',leg:'脚',tail:'しっぽ',nose:'鼻',gap:'すき間'};
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 const norm=a=>a.map(v=>+v.toFixed(5));
 const mean=(a,b)=>[(a[0]+b[0])/2,(a[1]+b[1])/2];
@@ -67,7 +67,7 @@ function steps(rows,axis,flip=false){
   return a[j]+(x-a[k])*(b[j]-a[j])/(b[k]-a[k]);
  };
 }
-export function alignPhotos(views){
+export function alignPhotos(views,project){
  if(!views.front)throw Error('正面の写真を選んでください。');
  const ref=source(views.front,'front'),result={};
  for(const [id,v] of Object.entries(views)){
@@ -82,7 +82,12 @@ export function alignPhotos(views){
    (k!=='eye'||v.anchors.eye2&&views.front.anchors.eye2));
   const X=steps(center?[[marks[center],ref.marks[center]]]:[],0,true);
   const onto=p=>{const [x,y]=corrected(p);return [X(x),Y(y)];};
-  const parts=(v.parts||[]).map(({kind,points,r})=>({
+  if(project)project(id,([x,z])=>{
+   const [u,t]=inverse([X(x,true),Y(z,true)]);
+   return [v.box.x+(.5+(v.flip?-u:u))*v.box.w,v.box.y+(.5+t)*v.box.h];
+  });
+  const parts=(v.parts||[]).map(({kind,points,r,thickness,advance})=>({
+   ...(thickness!=null?{thickness}:{}),...(advance!=null?{advance}:{}),
    kind,view:id,r:+(r/v.box.h).toFixed(5),
    line:points.map(p=>{const [x,y]=onto(raw(p));return norm([id==='back'?.5-x:x-.5,1-y]);})
   }));

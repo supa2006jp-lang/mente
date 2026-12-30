@@ -42,6 +42,7 @@ export async function retouchUI(t){
    await set('feet');await line([103,230]);await set('neck');await line([127,134]);
    await mode('parts');assert.ok(await ed('.od-side-controls').evaluate(e=>e.scrollWidth<=e.clientWidth+1));await set('leg');await line([101,190],[99,233]);await line([155,190],[156,233]);
    await set('ear');await line([93,60],[85,27]);await line([162,60],[171,27]);await capture('photo-parts');
+   if(process.argv.includes('--depth')){await set('nose');await line([128,102]);}
   }else{
    await mode('align');
    if(id==='side'){
@@ -62,10 +63,38 @@ export async function retouchUI(t){
  await page.waitForFunction(()=>!document.querySelector('[data-trace-go]').disabled);
  console.log('Trace',await q('[data-trace-status]').textContent());
  assert.ok(await q('[data-trace-use]').isVisible());await capture('photo-retouch',q('[data-trace-preview]'));
+ if(process.argv.includes('--depth')){
+  await q('[data-overlay-photo]').click();
+  const layer=k=>q('.od-photo-stack '+k),canvas=layer('canvas');
+  await canvas.waitFor();
+  const rendered=()=>canvas.evaluate(c=>c.toDataURL().slice(-1000));
+  const photo=await rendered();
+  await layer('[data-alpha]').fill('17');assert.notEqual(await rendered(),photo);
+  await layer('[data-overlay-view=back]').click();await capture('overlay-back');
+  await layer('[data-layer-name]').selectOption('4');
+  await layer('[data-thick]').fill('125');
+  await layer('[data-overlay-view=side]').click();await layer('[data-advance]').fill('3');
+  await page.waitForFunction(()=>!document.querySelector('.od-photo-stack [data-save-edit]').disabled,null,{timeout:70000});
+  await capture('overlay-side');await layer('[data-overlay-view=front]').click();
+  await capture('overlay-front');
+  await page.setViewportSize({width:390,height:844});await page.waitForTimeout(250);
+  assert.ok(await layer('.od-side-controls').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+  await capture('overlay-mobile');
+  await layer('[data-save-edit]').click();await page.setViewportSize({width:1540,height:970});
+ }
  await press(q('[data-trace-use]'));await q('[data-read-trace]').waitFor();
- await tap('switch');await q('[data-panel=outlines]').click();await t.ready();await commit();
+ await tap('switch');await q('[data-panel=outlines]').click();await t.ready();
+ if(process.argv.includes('--depth')){
+  const sl=q('[data-opt=photoThick4]');assert.equal(await sl.inputValue(),'125');
+  await q('[data-og-open=photoPart4] summary').click();await sl.fill('115');
+  await q('[data-extra=buildPads]').click();await t.ready();
+ }
+ await commit();
  const doc=await save(),f=doc.features.at(-1);
- assert.equal(f.spec.outlines.parts.length,4);
+ assert.equal(f.spec.outlines.parts.length,process.argv.includes('--depth')?5:4);
+ if(process.argv.includes('--depth')){
+  const p=f.spec.outlines.parts[4];assert.equal(p.kind,'nose');assert.equal(p.advance,3);assert.equal(p.thickness,115);
+ }
  assert.equal(f.spec.photoRecipe.aligned.find(v=>v.view==='side').points.length,4);
  assert.ok(!JSON.stringify(f.spec).includes('matte')&&!JSON.stringify(f.spec).includes('data:image'));
  await fs.writeFile('tmp/pet-retouch.forma.json',JSON.stringify(doc));await load(doc.features);

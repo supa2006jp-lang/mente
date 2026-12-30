@@ -75,19 +75,25 @@ export function combStroke(s,f,hits,{width,length,density}){
  if(points.length>32)points=Array.from({length:32},(_,i)=>points[Math.round(i*(points.length-1)/31)]);
  return {i,width,length,density,points};
 }
+export function combPaths(s,f){
+ const shapes=maps(f);
+ return (s.fur?.strokes||[]).map(row=>shapes[row.i]?row.points.map(v=>{
+  const {p,n}=at(shapes,row.i,v);return {p:vec(p),n:vec(n)};
+ }):[]);
+}
 export function combPlan(s,f){
  const saved=s.fur?.strokes;
  if(!saved?.length)return;
  if(!Array.isArray(saved)||saved.length>24)throw Error('毛並みは24本までです。不要な線を取り消してください。');
  const shapes=maps(f),u=combUnit(f),strokes=[];
  for(const row of saved){
-  const {i,width,length,density,points}=row||{};
+  const {i,width,length,density,points,angle=0}=row||{};
   if(![0,1,2,3].includes(i)||![width,length,density].every(Number.isFinite)||width<4||width>26||length<30||length>175||
-   density<0||density>200||!Array.isArray(points)||points.length<2||points.length>32||points.some(v=>!valid(v,i===3?2:3)||(i===3?v[0]<0:Math.hypot(...v)<.98)))
+   !Number.isFinite(angle)||Math.abs(angle)>180||density<0||density>200||!Array.isArray(points)||points.length<2||points.length>32||points.some(v=>!valid(v,i===3?2:3)||(i===3?v[0]<0:Math.hypot(...v)<.98)))
    throw Error('毛並みブラシの範囲・長さ・密度を確認してください。');
   if(!shapes[i]||!enabled(s,i))continue;
   const line=points.filter(v=>allowed(s,i,v)).map(v=>at(shapes,i,v));
-  if(line.length>1)strokes.push({i,line,r:width*u*.5,length,density});
+  if(line.length>1)strokes.push({i,line,r:width*u*.5,length,density,angle});
  }
  // Most recent stroke wins, including the zero-density eraser.
  function covers(p,n,start=0){
@@ -117,7 +123,8 @@ export function combPlan(s,f){
       const hit=at(shapes,i,v);
       if(covers(hit.p,hit.n,index+1)||hit.p.z<(f.floor??-Infinity)+w*.42)continue;
       if(++count>190)throw Error('毛束が多すぎます。幅か密度を下げてください。');
-      lock(vec(hit.p),vec(hit.n),vec(F),i===3?w*.76:w,6.25*u*length/100,true);
+      const direction=stroke.angle?F.clone().applyAxisAngle(hit.n,stroke.angle*Math.PI/180):F;
+      lock(vec(hit.p),vec(hit.n),vec(direction),i===3?w*.76:w,6.25*u*length/100,true);
      }
     }
     rest-=len;

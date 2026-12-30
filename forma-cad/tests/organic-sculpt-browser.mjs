@@ -29,7 +29,14 @@ export async function sculptUI({page,assert,q,key,ready,preset,save,show,load,pa
  }
  if(doPart('trial')){
   await start('doll');await panel('figure');await tap('ballAuto');await ready();
-  await opt('ballIndex').selectOption('7');await open('trial');await opt('trialNozzle').selectOption('0.6');
+  await opt('ballIndex').selectOption('7');await open('individualFit');
+  const stem=Number(await opt('ballStem').inputValue());
+  await opt('ballIssue').selectOption('broken');await tap('ballRepair');await ready();
+  const changed=Number(await opt('ballStem').inputValue());assert.ok(Math.abs(changed-stem-.2)<.001);
+  await tap('ballRemember');await ready();await tap('ballNominal');await ready();
+  assert.equal(Number(await opt('ballStem').inputValue()),stem);
+  await tap('ballRecall');await ready();assert.equal(Number(await opt('ballStem').inputValue()),changed);
+  await shot('ball-correction');await tap('ballNominal');await ready();await open('trial');await opt('trialNozzle').selectOption('0.6');
   assert.ok(await q('[data-extra=trialSave]').isVisible(),'keep size samples visible after changing nozzle');
   const [file]=await Promise.all([page.waitForEvent('download',{timeout:120000}),tap('trialSave')]);await ready();
   assert.match(file.suggestedFilename(),/ankle/);
@@ -42,6 +49,26 @@ export async function sculptUI({page,assert,q,key,ready,preset,save,show,load,pa
   await load(json.features);await edit(f);assert.equal(await key('ballTrial.adjust').inputValue(),'0');
   await shot('ankle-trial');await close();
   console.log('PASS 5 cup sizes, saved fit, 6 real solids, sample project reopens');
+ }
+ if(part==='hands'){
+  await start('doll');await panel('figure');await tap('ballAuto');await ready();
+  await opt('packOn').check();await ready();await tap('proofShape');
+  await q('[data-extra=bend-start]').waitFor({timeout:300000});await tap('bend-start');
+  await q('.og-live-balance summary').click();assert.match(await q('.og-live-balance [data-current-summary]').innerText(),/接地|転倒|余裕/);
+  await tap('bend-hands');const layer=q('[data-hand-check]');
+  await layer.waitFor({timeout:20000});const ends=layer.locator('[data-reach]');
+  assert.equal(await ends.count(),4);
+  await ends.first().press('ArrowUp');
+  const point=await ends.last().boundingBox();assert.ok(point);
+  const x=point.x+point.width/2,y=point.y+point.height/2;
+  await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+27,y-36,{steps:6});await page.mouse.up();
+  await layer.locator('[data-stability-now]').click();
+  assert.ok(await layer.locator('[data-current-balance] svg').isVisible());
+  await shot('hands');assert.notEqual(await layer.locator('[data-bend-value]').inputValue(),'0');
+  assert.ok(await q('.og-live-balance').isHidden());assert.ok(await q('.og-hand-help').isVisible());
+  await page.keyboard.press('Escape');await layer.waitFor({state:'detached'});assert.ok(await q('.og-live-balance').isVisible());
+  assert.equal(await opt('bendAngle').inputValue(),'0');await close();
+  console.log('PASS four handles and live centre of mass for manual packed doll');
  }
  if(doPart('bend')||part==='stored'){
   if(part==='stored'){

@@ -1,3 +1,4 @@
+import {readTuning} from './organic-joint-fit.js';
 import {checkFit,mountNames} from './organic-kit-fit.js';
 import {assemblyParts} from './organic-kit-motion.js';
 
@@ -86,6 +87,10 @@ export function parseRecord(v){
  if(v.moving!=null){
   if(!['arms','legs','all','full'].includes(v.moving)||!Number.isFinite(v.adjust)||v.adjust<-.12||v.adjust>.03)fail();
   out.moving=v.moving;out.adjust=v.adjust;
+  if(v.tuning!=null){
+   out.tuning=readTuning(v.tuning);
+   if(Object.keys(out.tuning).some(key=>!parts.some(r=>r.key===key&&r.ball)))fail();
+  }
  }
  return out;
 }
@@ -100,13 +105,13 @@ export async function kitRecord(s,data,label='',current=()=>true){
    row.owner=p.joint?.parent||p.owner||'main';
    const frame=[p.origin||[],p.normal||[],f?.right||[],f?.up||[],...(f?.loop||[])].flat().map(dim);
    const joint=jointValues(p.joint);
-   row.seat=await hash(JSON.stringify([row.owner,frame,f?.depth??null,joint||p.fit||info.pedestal?.offset||null]));
+   row.seat=await hash(JSON.stringify([row.owner,frame,f?.depth??null,joint||p.fit||info.pedestal?.offset||null,...(joint&&k.tuning?.[p.key]?[p.joint.wall,p.joint.depth]:[])]));
    if(joint)row.ball=joint;
    if(p.fit)row.fit=fitValues(p.fit);
   }
   parts.push(row);
  }
- return parseRecord({format,version,units:'mm',label,date:Date.now(),common:k,parts,moving:k.moving,adjust:k.adjust??0});
+ return parseRecord({format,version,units:'mm',label,date:Date.now(),common:k,parts,moving:k.moving,adjust:k.adjust??0,tuning:k.tuning});
 }
 export async function readPrintRecord(v,label){
  if(v?.format!=='forma-cad')return parseRecord(v);
@@ -131,7 +136,10 @@ export function recalledFits(record){
   const own=Object.hasOwn(mountNames,id);
   if(f.gap!==k.gap||own&&(f.pin!==k.pin||f.depth!==k.depth))k.fits[id]=own?{...f}:{gap:f.gap};
  }
- if(record.moving)k.adjust=record.adjust;
+ if(record.moving){
+  k.adjust=record.adjust;
+  if(record.tuning)k.tuning=readTuning(record.tuning);
+ }
  return k;
 }
 export function differences(previous,next){

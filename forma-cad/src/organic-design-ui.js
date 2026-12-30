@@ -1,3 +1,4 @@
+import {tunePanel} from './organic-joint-fit-panel.js';
 import {photoBuildPanel} from './organic-photo-build-panel.js';
 import {changePosture,setFur} from './organic-pet-pose-panel.js';
 import {walk} from './organic-quadruped.js';
@@ -90,7 +91,7 @@ export function designDock(d,ui){
    if(!force&&prior===html&&(!needsMesh||mesh===lastMesh)&&!(reopen&&ready&&!busy))return;
    prior=html;lastMesh=mesh;invalidate();feedback('');body.innerHTML=html;
    if(key==='kit'){
-    fitPanel(body,ui,prefs);printRecords=recordPanel(body,prefs,ui);
+    fitPanel(body,ui,prefs);tunePanel(body,ui,prefs);printRecords=recordPanel(body,prefs,ui);
     if(reopen&&ready&&!busy){
      const pending=reopen;reopen=null;
      queueMicrotask(()=>{if(open&&key==='kit'&&ui.read().s?.kit===pending.kit&&d.open)checkPieces(pending.pose).catch(e=>feedback(e.message));});

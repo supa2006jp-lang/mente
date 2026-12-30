@@ -4,22 +4,32 @@ export {bentParts} from './organic-kit-kinematics.js';
 import {assemblyParts} from './organic-kit-motion.js';
 import {organicView} from './organic-view.js';
 
+import {poseIndicator} from './organic-kit-pose-balance.js';
+import {bindReach} from './organic-kit-targets.js';
+
 export function bendHits(parts,matrices){
  const {wear,other}=kitContacts(parts,matrices);
  return [...other,...wear.map(h=>h.label)];
 }
-export function bendKit(layer,data,close,{trim,resume}={}){
- const parts=assemblyParts(data),rows=parts.filter(p=>p.joint),angles=Object.create(null);
+export function bendKit(layer,data,close,{trim,resume,parts:provided}={}){
+ const parts=provided||assemblyParts(data),rows=parts.filter(p=>p.joint),angles=Object.create(null);
  layer.classList.add('od-movie','od-joint-test');
  layer.innerHTML='<div><select aria-label="動かす関節" data-pet-joint></select>'+
+  '<button type="button" data-hands aria-pressed="true" title="緑の点や手足の先をドラッグします。オフで視点だけを回せます。">手足をつかむ</button>'+
   '<button type="button" data-rest>すべて0°</button><button type="button" data-leave>編集へ戻る</button></div>'+
-  '<section></section><div class="od-playback"><div><select aria-label="動かす向き" data-bend-axis>'+
+  '<section><div data-current-balance hidden></div></section><div class="od-playback">'+
+  '<button type="button" data-stability-now aria-expanded="false"><strong>重心図</strong><span data-current-summary></span></button><div><select aria-label="動かす向き" data-bend-axis>'+
   '<option value="0">曲げる</option><option value="1">横に振る</option><option value="2">ひねる</option></select>'+
   '<input type="range" min="-90" max="90" step="1" value="0" aria-label="関節の角度" data-bend-value><output>0°</output></div>'+
   '<span role="status" data-impact></span><button type="button" data-path-hit hidden>途中で当たる姿勢を見る</button><div data-trim-row hidden><button type="button" data-trim-garment>衣装だけを自動で削る</button><small>この姿勢に合わせて削り、途中の角度も確認します。本体と軸穴は保護します。</small></div></div>';
  const el=sel=>layer.querySelector(sel),joint=el('[data-pet-joint]'),axis=el('[data-bend-axis]'),value=el('input');
+ if(provided)value.step='0.1';
  const note=el('[data-impact]'),viewer=organicView(el('section'),{inspect:true});
- let frame,waiting=false,disposed=false;
+ let frame,waiting=false,disposed=false,reach,indicator;
+ el('[data-stability-now]').onclick=e=>{
+  const map=el('[data-current-balance]');map.hidden=!map.hidden;
+  e.currentTarget.setAttribute('aria-expanded',String(!map.hidden));
+ };
  const controls=el('[data-trim-row]'),carve=el('[data-trim-garment]'),stop=new AbortController();
  const message=note,jump=el('[data-path-hit]');
  for(const row of rows)joint.add(new Option(row.name,row.key));
@@ -29,10 +39,14 @@ export function bendKit(layer,data,close,{trim,resume}={}){
   axis.value=resume.axis;
  }
  const active=()=>angles[joint.value]??=[0,0,0];
- function display(){
-  frame=0;jump.hidden=true;
+ function display(dragging=false){
+  if(frame)cancelAnimationFrame(frame);frame=0;jump.hidden=true;
   const matrices=bentParts(parts,angles);
-  viewer.posed(matrices,false);
+  reach?.set(matrices);viewer.posed(matrices,false);indicator(matrices);
+  if(dragging===true){
+   controls.hidden=true;note.dataset.blocked='false';
+   note.textContent='手足を移動中です。指を離すと接触も確認します。';return;
+  }
   const {wear,other:hits}=kitContacts(parts,matrices);
   controls.hidden=!trim||!wear.length;
   if(wear.length){
@@ -73,8 +87,11 @@ export function bendKit(layer,data,close,{trim,resume}={}){
   refresh();display();
  };
  try{
-  viewer.show(parts,true,'iso');refresh();display();
-  if(resume){
+  viewer.show(parts,true,parts.some(p=>p.key==='frontAnkleL')?'quadruped':'portrait');
+  indicator=poseIndicator(layer,parts);
+  reach=bindReach(layer,viewer,parts,angles,{joint,axis,refresh,display,busy:()=>waiting||disposed});
+  refresh();display();
+  if(resume?.path){
    const path=resume.path;
    let result=note.textContent;
    if(path?.steps&&!path.hits)result='0°から1°刻みで'+path.steps+'段階を確認し、接触は検出されませんでした。';
@@ -85,6 +102,6 @@ export function bendKit(layer,data,close,{trim,resume}={}){
    note.textContent='衣装を調整し、同じ姿勢で再検査しました。'+result;
   }
  }
- catch(e){viewer.dispose();throw e;}
- return {dispose(){disposed=true;stop.abort();if(frame)cancelAnimationFrame(frame);viewer.dispose();}};
+ catch(e){reach?.dispose();viewer.dispose();throw e;}
+ return {dispose(){disposed=true;reach?.dispose();stop.abort();if(frame)cancelAnimationFrame(frame);viewer.dispose();}};
 }

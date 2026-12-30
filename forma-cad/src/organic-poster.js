@@ -8,7 +8,7 @@ import {lineFrame} from './organic-contour-line.js';
 export function poster(renderer,scene,canvas,mesh,s,side,motion){
  const f=lineFrame(mesh,side),size=Math.min(renderer.domElement.width,renderer.domElement.height);
  if(!size)return f;
- const r=256/f.scale,dir=f.i?[1,0,0]:[0,-1,0];
+ const r=256/f.scale,dir=f.i?[1,0,0]:[0,side==='back'?1:-1,0];
  let near=Infinity,far=-Infinity;
  for(let j=1-f.i;j<mesh.vertices.length;j+=3){near=Math.min(near,mesh.vertices[j]);far=Math.max(far,mesh.vertices[j]);}
  const depth=(near+far)/2,span=Math.max(1,far-near,r);

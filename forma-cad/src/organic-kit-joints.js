@@ -1,3 +1,4 @@
+import {tuneJoints,readTuning} from './organic-joint-fit.js';
 import {multiLegs} from './organic-kit-flex.js';
 import {articulationPlan,inChild} from './organic-articulation-plan.js';
 import {hasEars} from './organic-animals.js';
@@ -17,6 +18,10 @@ function rig(t,row){
 }
 export function checkMovement(s){
  const k=s.kit;
+ if(k?.tuning!=null){
+  if(!k.moving)throw Error('個別調整する球体関節を選んでください。');
+  readTuning(k.tuning);
+ }
  if(!k?.moving)return;
  if(s.articulations?.length||s.quickPose||s.joint||s.grasp||s.tailStand||!hasEars(s)||s.quad&&s.quad.name!=='stand'||s.limbRatios||
    !Object.hasOwn(motionNames(s),k.moving)||s.branches?.length>4||!s.branches?.[2]?.mirror)
@@ -31,7 +36,9 @@ export function checkMovement(s){
 export function mobileLimbs(s,info){
  if(!s.kit?.moving)return;
  checkMovement(s);
- if(s.kit.moving==='full')return multiLegs(s,info,rig);
+ if(s.kit.moving==='full'){
+  multiLegs(s,info,rig);tuneJoints(info.mobility,s.kit.tuning);return;
+ }
  const [b]=info.ellipsoids,[x,y,z,w,d,h]=b,quad=s.quad,unit=h/(quad?30:35);
  const floor=info.floor??0,kind=s.kit.moving;
  const diameter=rounded(5.8*unit),wall=rounded(clamp(1.54*unit,1.28,4.4)),adjust=s.kit.adjust??0;
@@ -67,6 +74,7 @@ export function mobileLimbs(s,info){
   q.center=q.center.map(rounded);q.span=q.span.map(rounded);
   list.push({key:key+side,spec:q,label:(sign<0?'左':'右')+(quad?(fore?'前足':'後ろ足'):(fore?'腕':'脚'))});
  }
+ tuneJoints(list,s.kit.tuning);
  if(list.length!==(kind==='all'?4:2))throw Error('左右の腕・脚を確認してください。');
 }
 export function jointFrames(s,info,mesh,slots){
@@ -83,6 +91,6 @@ export function jointFrames(s,info,mesh,slots){
   const {key,spec,label}=rows[i];
   return {id:key,name:label||q.name,normal:q.n,origin:q.center,pin:false,color:(s.inks||inks)[0],
    joint:{spec,parent:q.parent===0?'main':rows[q.parent-1].key,center:q.center,diameter:q.diameter,
-    seat:q.seat,mouth:q.mouth,stem:q.stem,base:q.base,edge:q.edge,outer:q.outer}};
+    seat:q.seat,mouth:q.mouth,stem:q.stem,wall:q.wall,depth:q.depth,base:q.base,edge:q.edge,outer:q.outer}};
  });
 }

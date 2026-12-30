@@ -1235,6 +1235,11 @@ export function createOrganicTool(api){
     if(k==='escape'){event.preventDefault();event.stopImmediatePropagation();lesson.click('stay');}
     return;
    }
+   const returnFromPose=el('.od-joint-test [data-leave]');
+   if(returnFromPose){
+    if(k==='escape'){event.preventDefault();event.stopImmediatePropagation();returnFromPose.click();}
+    return;
+   }
    if(k==='escape'&&lesson.grip.dragging()){event.preventDefault();event.stopImmediatePropagation();lesson.grip.cancel();return;}
    if(k==='escape'&&piecePicker.dragging()){event.preventDefault();event.stopImmediatePropagation();piecePicker.cancel();return;}
    if(k==='escape'&&(tool.brush||pads.dragging())){

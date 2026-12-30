@@ -2,7 +2,7 @@ import {scanPhoto,photoViews} from './organic-photo-scan.js';
 import {alignPhotos,anatomy,labels,photoStroke} from './organic-photo-register.js';
 
 const clamp=(x,a,b)=>Math.min(b,Math.max(a,x));
-const inks={ear:'#f5ad33',leg:'#8ef0ae',tail:'#ef8deb',gap:'#ef5851'};
+const inks={ear:'#f5ad33',leg:'#8ef0ae',tail:'#ef8deb',nose:'#51ccfe',gap:'#ef5851'};
 function reduce(points){
  if(points.length<3)return points;
  const size=Math.min(32,Math.ceil(points.length/2)+1);
@@ -107,7 +107,7 @@ export function editPicture(host,bank,id,apply){
   const options=k==='matte'?{erase:'消す',keep:'戻す',auto:'自動に戻す'}:k==='align'?labels:anatomy;
   el('[data-hint]').textContent=k==='matte'?'水色の線が外周です。不要な影をなぞって消し、残したい所は「戻す」で塗ります。':
    k==='align'?'正面とほかの写真で同じ目印を選び、位置をタップします。横顔の目は1点、両目を指定すると傾きも補正します。':
-   '太さを合わせ、付け根から先端へ1本ずつなぞります。2本の脚や耳の間は自動で開きます。「すき間」は奥まで抜きます。';
+   '脚や耳は付け根から先へ、鼻は中央を短くなぞります。立体プレビューで厚みと前後位置を調整できます。「すき間」は奥まで抜きます。';
   el('[data-width]').hidden=k==='align';
   if(k==='parts')width.value='14';if(k==='matte')width.value='9';
   width.nextElementSibling.textContent=width.value+'%';
@@ -157,6 +157,7 @@ export function editPicture(host,bank,id,apply){
   move(e);
   if(stroke.points){
    const {kind,r,points}=stroke;
+   if(kind==='nose'&&points.length===1)points.push(points[0].slice());
    if(points.length>1)edit.parts.push({kind,r,points:reduce(points)});
    else undo.pop();
   }

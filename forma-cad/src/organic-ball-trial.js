@@ -29,7 +29,9 @@ const materials=['PETG','PLA','ABS','ASA','TPU','その他'];
 const key='forma.organic.ball-coupons.1';
 function signature(j,t){
  const q=dimensions(j);
- return [q.kind,mm(q.diameter),mm(q.wall),q.slits,q.window,t.trialMaterial,t.sliceNozzle].join(':');
+ const values=[q.kind,mm(q.diameter),mm(q.wall),q.slits,q.window,t.trialMaterial,t.sliceNozzle];
+ if(j.stem!=null||j.depth!=null)values.push(j.stem,j.depth);
+ return values.join(':');
 }
 function read(store){
  try{const data=JSON.parse(store.getItem(key)||'[]');if(Array.isArray(data))return data.slice(0,64).filter(a=>a&&typeof a.id==='string');}catch{}
@@ -55,7 +57,7 @@ export function rememberTrial(j,t,update,store){
 export function trialSpec(s,t){
  const joint=s.articulations?.[t.ballIndex];dimensions(joint);
  const ballTrial={kind:joint.kind,axis:'z+',center:[0,0,0],facing:'y+'};
- for(const k of ['diameter','adjust','window','slits','wall','reach'])if(joint[k]!=null)ballTrial[k]=joint[k];
+ for(const k of ['diameter','adjust','window','slits','wall','reach','stem','depth'])if(joint[k]!=null)ballTrial[k]=joint[k];
  return {type:'organic',mode:'fit',id:crypto.randomUUID(),ballTrial,material:t.trialMaterial,nozzle:t.sliceNozzle};
 }
 export function downloadTrial(spec,data,t){
@@ -73,7 +75,10 @@ export function downloadTrial(spec,data,t){
  return rememberTrial(j,t,{list:steps.map(a=>a.adjust)});
 }
 export function trialPanel(t,j){
- const {values,best,saved}=recallTrial(j,t);
+ let trial;
+ try{trial=recallTrial(j,t);}
+ catch(e){return note('試し刷り　'+safe(e.message));}
+ const {values,best,saved}=trial;
  const entries=values.map((v,i)=>[i,i+1+' 番　Ø '+mm(dimensions({...j,adjust:v}).mouth)+' mm']);
  const middle=Math.max(0,values.indexOf(best??j.adjust??0));
  const at=t.trialIndex!=null&&entries[t.trialIndex]?t.trialIndex:middle;

@@ -25,11 +25,14 @@ export async function plateStl(parts,run,current,dx=0){
 
 export function printRows(scene){
  const rows=[['順番','部品名','プレート','色','差し込み方向','D軸径 mm','軸長 mm','片側すき間 mm','取り付け前に確認','CAD ID','球径 mm','球受け内径 mm','受け口径 mm']];
+ const numbered=scene.parts.some(p=>p.mark);
+ if(numbered)rows[0].push('部品番号','刻印','深さ mm');
  const ordered=[scene.parts.find(p=>p.main),...scene.order];
  for(const [i,p] of ordered.entries()){
   const cautions=scene.alerts.filter(h=>h.part===p).map(h=>h.other.name+'と干渉 '+h.d.toFixed(2)+' mm');
   rows.push([i,p.name,'P'+num(p.plate),p.materialColor.color,p.main?'本体':insertion(p.normal),
    p.pin?p.fit.pin:'',p.pin?p.fit.depth:'',p.fit?.gap,cautions.join('、'),p.id,p.joint?.diameter,p.joint?.seat,p.joint?.mouth]);
+  if(numbered)rows.at(-1).push(p.mark?.text||num(p.i+1),p.mark?.cut?'あり':p.mark?.reason||'対象外',p.mark?.depth);
  }
  return '\uFEFF'+rows.map(row=>row.map(cell).join(',')).join('\r\n')+'\r\n';
 }
@@ -46,6 +49,9 @@ function directions(scene,plates){
   '4. 印刷前にスライサーで接地面、浮いた部分、サポート、細い突起を確認します。装着部の試し刷りをおすすめします。',
   '5. 本体を支え、D形の平らな側を合わせて順に押し込みます。小さなはめ込み部品の紛失にご注意ください。',
   '6. Kit.forma.json を FORMA CAD で開くと、部品や寸法を再調整できます。','',
+  ...(scene.parts.some(p=>p.mark)?['Placement.png は上から見た印刷配置です。取り外す前に数字と左右を確認してください。','組み立て図の丸と Parts.csv の「部品番号」が対応しています。L は正面から左、R は右です。',
+   '番号は部品の識別用です。取り付けは図の右側の表に沿って上から順に行います。刻印ありの部品は取り付け面に番号があります。',
+   ...scene.parts.map(p=>(p.mark?.text||num(p.i+1))+'　'+p.name+'　'+(p.mark?.cut?'刻印あり':p.mark?.reason||'刻印なし')),'']:[]),
   ...(scene.parts.some(p=>p.joint)?['可動部は球受けと球の向きを合わせます。無理に押し込まず試し刷りで調整してください。','']:[]),
   '検査は差し込み方向だけの離散的な判定です。材料の収縮や、印刷誤差、保持力は実物でお確かめください。',
   scene.alerts.length?'次の衝突候補を解消してから印刷してください。':'この組み立て順で差し込み方向の干渉は検出されませんでした。',
@@ -79,6 +85,13 @@ export async function zipKit({s,ui,data,signal,current,progress,scene,record}){
  progress('組み立て図を描いています…');
  const {assemblySheet}=await import('./organic-kit-sheet.js');
  files['Assembly.png']=await assemblySheet(scene,plates,current);ensure();
+ if(s.kit.engrave){
+  progress('プレートに部品番号を付けています…');
+  const {plateSheet}=await import('./organic-kit-plate-sheet.js');
+  for(let i=0;i<plates.length;i+=4){
+   files[i?'Placement-'+num(i/4+1)+'.png':'Placement.png']=await plateSheet(scene,data.outputs,plates,pitch,i,current);ensure();
+  }
+ }
  files['Parts.csv']=encode(printRows(scene));
  files['Kit.forma.json']=encode(editableKit(s,ui.id,data));
  files['Readme.txt']=encode(directions(scene,plates)+(record?'\r\nFit.json は交換パーツ用の印刷記録です。組み立ての「印刷済みの本体」から読み込めます。\r\n':''));

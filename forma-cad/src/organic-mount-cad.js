@@ -8,6 +8,33 @@ function arc(x,y,w,rise,t,slope=0){
  });
  return [...offset(path,0,-t/2),...offset(path.reverse(),0,t/2)];
 }
+// Recessed lines stay inside the same oval blank as the three legacy
+// expressions. The bridge of the nose and the D socket stay intact.
+export function faceCuts(sides){
+ const rows=[];
+ const limit=(v,a,b)=>Math.min(b,Math.max(a,v));
+ for(const [i,q] of sides.entries()){
+  const sign=i?1:-1,x=sign*7.35;
+  if(q.lid<.28){
+   rows.push([arc(x,1.66,6.1,limit(-q.curve*6,-1.65,1.65)||1.04,1.44+q.lid*1.45,sign*q.slant*1.4),2.2]);
+  }else{
+   const h=1.42+q.lid*2.56;
+   const path=ovalLoop(5.3,h,24).map(([u,z])=>[x+u,1.82+z+q.curve*(u*u/3.5-1)+sign*q.slant*u*.59]);
+   rows.push([path,2.2]);
+  }
+  if(q.lift!=null){
+   const y=limit(6.2+(q.lift-1.37)*1.95,5.2,7.58);
+   rows.push([arc(x*.9,y,5.44,.39,1.3,sign*q.tilt*1.91),1.48]);
+  }
+  if(q.puff>.025){
+   const wide=2.4+q.puff*1.1;
+   rows.push([offset(ovalLoop(wide,1.38+q.puff*.6,16),sign*9.25,-2.5-q.puff*.32),2.07]);
+  }
+ }
+ const [a,b]=sides.map(p=>p.corner);
+ rows.push([arc(0,-7.35+(a+b)*.64,10.88,-(a+b)*1.28,1.6,(b-a)*.64),3.3]);
+ return rows;
+}
 // All details are made on the actual solid in the same frame as the socket.
 // The recessed expression never touches the rear slot. It remains legible
 // when printed as a single colour, even without any paint or loose eyes.
@@ -15,7 +42,8 @@ function carveMask(blank,f,{shape,tool,volume}){
  const {style,ratio:k}=f.decor;
  if(k<.55)throw Error('顔が小さいため、頭を大きくしてから表情を付けてください。');
  const angry=style==='angry',sleep=style==='sleep';
- const rows=[];
+ const rows=f.decor.custom?faceCuts(f.decor.custom.sides):[];
+ if(!f.decor.custom){
  for(const t of [-1,1]){
   if(angry){
    rows.push([offset(ovalLoop(4,4.5,18),8*t,1.95),2.05]);
@@ -24,6 +52,7 @@ function carveMask(blank,f,{shape,tool,volume}){
  }
  if(sleep)rows.push([offset(ovalLoop(3.48,2.68,20),0,-7.48),4.2]);
  else rows.push([arc(0,angry?-8.55:-5.86,angry?9.6:11.8,angry?2.2:-2.48,1.65),3.52]);
+ }
  let part=blank;
  for(const [loop,depth] of rows){
   const old=volume(part);

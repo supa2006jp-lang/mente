@@ -1,3 +1,4 @@
+import {tunePhotoPart} from './organic-photo-parts.js';
 import {clearMask,recordMask,retainMask} from './organic-mask.js';
 import {attachLayer,rebound} from './organic-follow.js';
 import {editLayer,layerAction,addRegion} from './organic-layer-ui.js';
@@ -78,6 +79,12 @@ export function organicActions(t,ui){
    return true;
   }
   if(/^cut[012]$/.test(k)){if(v!=='')t.cut[+k.at(-1)]=+v;return true;}
+  const part=/^photo(Thick|Move)(\d+)$/.exec(k);
+  if(part){
+   const item=t.pads?.parts?.[+part[2]];
+   if(item)tunePhotoPart(item,part[1]==='Thick'?+v:item.thickness??100,part[1]==='Move'?+v:item.advance??0);
+   return true;
+  }
   if(['ow','od','oh','oz'].includes(k)){
    t.pads[{ow:'width',od:'depth',oh:'height',oz:'z'}[k]]=v===''?NaN:+v;return true;
   }

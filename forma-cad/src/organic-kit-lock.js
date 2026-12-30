@@ -1,3 +1,4 @@
+import {maskChoices} from './organic-mask-bank.js';
 import {organicView} from './organic-view.js';
 import {kitRecord,differences} from './organic-kit-record.js';
 import {assemblyParts,inspectMotion} from './organic-kit-motion.js';
@@ -22,7 +23,7 @@ export function checkFrozen(base,next){
 export function swapSpec(s,changes){
  const copy=structuredClone(s),k=copy.kit;
  for(const [key,value] of Object.entries(changes)){
-  if(!Object.hasOwn(styles,key)||!Object.hasOwn(styles[key],value)||value==='none'||
+  if(!Object.hasOwn(styles,key)||!Object.hasOwn(key==='face'?maskChoices(s,masks):styles[key],value)||value==='none'||
    (key==='fabric'?!k.parts.some(p=>['pack','shirt'].includes(p)):!k.parts.includes(key))||s.own?.[key])
    throw Error('交換できる部品を選んでください。');
   if(key==='face')k.mood=value;else copy.outfit[key]=value;
@@ -55,7 +56,7 @@ export function lockedEditor({s,data,ui,record,reference,current,signal}){
  function add(target,name,node){
   const l=document.createElement('label');l.className='od-inline';l.append(name,node);el(target).append(l);
  }
- for(const [key,options] of Object.entries(styles)){
+ for(const [key,options] of Object.entries({...styles,face:maskChoices(s,masks)})){
   if(key==='fabric'?!s.kit.parts.some(p=>p==='shirt'||p==='pack'):!s.kit.parts.includes(key)||s.own?.[key])continue;
   const select=document.createElement('select');select.dataset.swapStyle=key;
   for(const [k,label] of Object.entries(options))if(k!=='none')select.add(new Option(label,k));

@@ -1,3 +1,5 @@
+import {moveFigure} from './organic-figure-reach.js';
+import {poseScale,poseIndicator} from './organic-kit-pose-balance.js';
 import {Box3,Matrix4,Vector3,Line3} from 'three';
 import {sculptTree} from './sculpt-surface.js';
 import {printPlacementMatrix} from './print-layout.js';
@@ -167,6 +169,8 @@ export function keepAngles(s,plan,angles,name){
 }
 export function motionTools(t,ui){
  let data=null,angles=null,index=0,job=0,limits=null,frame=0;
+ let closeReach,calc,indicate;
+ function hide(){closeReach?.();closeReach=null;indicate=null;}
  function stop(forget=true){
   job++;if(frame)cancelAnimationFrame(frame);frame=0;
   if(forget)limits=null;
@@ -209,13 +213,15 @@ export function motionTools(t,ui){
   if(!data)return;
   const matrices=angles?jointTransforms(data,angles):data.outputs.map(identity);
   ui.view.posed(matrices,center);
+  if(angles)indicate?.(matrices);
   const status=ui.el('[data-bend-status]');if(status)status.textContent='';
  }
  function show(proof,reframe=false){
   const area=ui.el('[data-motion]');
   if(!area||!proof?.analysis?.organic?.articulations?.length)return;
   const plan=proof.analysis.organic.articulations;
-  if(data!==proof){stop();data=proof;angles=null;index=Math.min(t.ballIndex||0,plan.length-1);}
+  hide();
+  if(data!==proof){stop();calc=null;data=proof;angles=null;index=Math.min(t.ballIndex||0,plan.length-1);}
   const idx=plan[index];
   const examples=ui.shape().figureGuide==='stance';
   const s=ui.shape(),saved=Array.isArray(s.bendViews)?s.bendViews.slice(0,16):[];
@@ -230,8 +236,21 @@ export function motionTools(t,ui){
     (examples?group(button('bend-stand','立つ')+button('bend-sit','座る')+button('bend-walk','歩く')):'')+
     (angles?select('bendSelect','動かす関節',index,plan.map((q,k)=>[k,q.name]))+
      range('bendAngle',safe(idx.name),angles[index],-90,90,.1,'°')+
+     (plan.some(q=>['shoulder','elbow','hip','knee','wrist','ankle'].includes(q.kind))?
+      group(button('bend-hands','手足をつかんで動かす'))+
+      note('別画面で手足の先を動かし、重心図で倒れやすい向きを確認します。閉じると今の姿勢に戻ります。'):'')+
+     '<details class="og-live-balance"><summary>重心図　<span data-current-summary></span></summary><div data-current-balance></div></details>'+
      group(button('bend-test','この姿勢の接触を確認')+button('bend-scan','可動域を自動測定'))+'<p data-bend-status aria-live="polite"></p><div data-bend-range aria-live="polite"></div>':'')+
-    store+note('動きの確認用です。表示用の角度は作成時の形や印刷配置に影響しません。'));
+    store+note('動きの確認用です。表示用の角度は作成時の形や印刷配置に影響しません。'))+
+   '<aside class="og-hand-help"><b>手足を動かして確認中</b>'+
+   note('緑の点をドラッグすると、ひじや膝も曲がります。点にフォーカスすると矢印キーでも動かせます。')+
+   note('「重心図」の赤い点が緑の範囲に入るよう、手足の位置を調整します。確認が終わったら「元の姿勢に戻る」か Esc で閉じます。')+
+   note('この画面の角度は印刷用の形に影響しません。')+'</aside>';
+  if(angles){
+   const touch=data.outputs.map(p=>({...p,name:data.analysis.organic.partNames.find(v=>v.id===p.id)?.name||'本体'}));
+   calc??=poseScale(touch);indicate=poseIndicator(area,touch,calc);
+   if(!reframe)indicate(jointTransforms(data,angles));
+  }
   if(limits)results();if(reframe&&angles)apply(true);
  }
  function option(k,v){
@@ -246,6 +265,11 @@ export function motionTools(t,ui){
  function action(k){
   if(!data||!k.startsWith('bend-'))return false;
   const mode=k.slice(5);
+  if(mode==='hands'&&angles){
+   stop();results();closeReach?.();
+   closeReach=moveFigure(ui.view,data,jointTransforms(data,[]),ui.shape().articulations,angles,index);
+   return true;
+  }
   if(mode==='scan'){scan();return true;}
   if(mode==='stop'){stop();results();return true;}
   if(mode.startsWith('limit-')||mode.startsWith('clear-')){
@@ -273,5 +297,5 @@ export function motionTools(t,ui){
   }
   return true;
  }
- return {action,option,show,reset(){stop();data=null;angles=null;}};
+ return {action,option,show,hide,reset(){hide();stop();calc=null;data=null;angles=null;}};
 }

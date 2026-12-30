@@ -40,9 +40,15 @@ export function dimensions(j){
  const mouth=M*scale+adjust;
  if(seat<=diameter+.03||mouth>=diameter-.009||mouth<diameter*.88)
   throw Error('受け口が球を保持できないか、狭すぎます。「標準のきつさ」に戻してください。');
- const stem=Math.max(2.6,T*scale),lip=Math.max(.25,L*scale);
+ const stem=j.stem??Math.max(2.6,T*scale);
+ if(!Number.isFinite(stem)||stem<2.4||stem>Math.min(mouth-.64,diameter*.8))
+  throw Error('根元径は2.4〜'+(Math.floor(Math.min(mouth-.64,diameter*.8)*100)/100)+' mm です。');
  const outer=seat/2+wall,throat=Math.sqrt(seat*seat-mouth*mouth)*.5;
- const edge=throat+lip;
+ const minDepth=seat/2+throat+.14,maxDepth=seat/2+throat+Math.max(.9,diameter*.24);
+ if(j.depth!=null&&(!Number.isFinite(j.depth)||j.depth<minDepth||j.depth>maxDepth))
+  throw Error('受けの深さは '+(Math.ceil(minDepth*100)/100)+'〜'+(Math.floor(maxDepth*100)/100)+' mm です。');
+ const lip=j.depth==null?Math.max(.25,L*scale):j.depth-seat/2-throat;
+ const edge=throat+lip,depth=seat/2+edge;
  const window=j.window??['shoulder','elbow','hip','knee','ankle'].includes(kind);
  const slits=j.slits??['waist','shoulder','hip'].includes(kind);
  if(typeof window!=='boolean'||typeof slits!=='boolean')throw Error('受けの開口を選び直してください。');
@@ -60,7 +66,7 @@ export function dimensions(j){
  if(axisOf(facing)===idx)facing='xyz'[a]+'+';
  if(j.facing!=null)facing=j.facing;
  if(!directionLabels.some(([id])=>id===facing)||axisOf(facing)===idx)throw Error('切り欠きは球受けの軸に直交する向きを選びます。');
- return {center,kind,axis,diameter,seat,mouth,stem,wall,lip,edge,base,cap,window,slits,outer,facing,idx,a,b,n,sign,span};
+ return {center,kind,axis,diameter,seat,mouth,stem,wall,lip,edge,depth,base,cap,window,slits,outer,facing,idx,a,b,n,sign,span};
 }
 export function inChild(q,p){
  const {idx,sign,center:c,a,b,span}=q;

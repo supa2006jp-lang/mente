@@ -38,14 +38,14 @@ export function assemblyParts(data,ArrayType=Float32Array){
  });
  const names=new Map(info.partNames.map(p=>[p.id,p]));
  const parts=data.outputs.map((o,i)=>{
-  const {name,section}=names.get(o.id),base=section==='kit-base',main=section==='kit-main';
+  const {name,section,mark}=names.get(o.id),base=section==='kit-base',main=section==='kit-main';
   const f=info.kit.find(k=>section==='kit-'+k.id),bed=beds.get(o.id);
   if(!main&&!base&&!f||info.packing&&!bed)throw Error(name+'の取り付け位置を確認できません。');
   const normal=base?[0,0,-1]:f?.normal;
   const vertices=restored(o,normal,bed,info,base,ArrayType);
   const color=o.materialColor?.color||f?.color||info.regions?.find(r=>r.id===o.id)?.color||inks[0];
   const box=new Box3().setFromArray(vertices);
-  return {id:o.id,key:section.slice(4),i,name,main,base,normal,fit:f?.fit,pin:f?.pin,origin:f?.origin,owner:f?.owner,joint:f?.joint,
+  return {id:o.id,key:section.slice(4),i,name,main,base,normal,mark,fit:f?.fit,pin:f?.pin,origin:f?.origin,owner:f?.owner,joint:f?.joint,
    plate:bed?bed.i+1:0,materialColor:{color},vertices,triangles:o.triangles,box,center:box.getCenter(new Vector3()).toArray()};
  });
  if(parts.filter(p=>p.main).length!==1)throw Error('組み立ての本体を確認できません。');

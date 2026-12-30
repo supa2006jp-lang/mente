@@ -1,3 +1,5 @@
+import {anatomy} from './organic-photo-register.js';
+import {photoViews} from './organic-photo-scan.js';
 import {photoTools3D} from './organic-photo-compare.js';
 import {maskOn} from './organic-mask.js';
 import {safe,button,group,note,textField,toggle,range,select,block,xy} from './organic-fields.js';
@@ -156,12 +158,17 @@ export function outlinePanel(s,t){
  const pad=(k,title)=>'<div><b>'+title+'</b><svg data-outline="'+k+'" role="img" aria-label="'+title+'の輪郭" viewBox="0 0 200 232">'+
   photoImage(t,k)+'<path d="M100 0V232M0 116H200" stroke="#93aebd" stroke-width="1.4" stroke-dasharray="4 4"/><polygon points="'+padPoints(o[k])+'"/></svg>'+
   button('clear'+k,title+'を消す')+photoTools(t,k,title)+'</div>';
+ const depth=(o.parts||[]).map((p,i)=>p.kind==='gap'?'':'<details class="og-expander" data-og-open="photoPart'+i+'"'+(t.openBlocks?.['photoPart'+i]?' open':'')+'><summary>'+
+  safe(photoViews[p.view])+' ・ '+safe(anatomy[p.kind])+' '+o.parts.slice(0,i+1).filter(q=>q.view===p.view).length+'</summary>'+
+  range('photoThick'+i,'奥行きの厚み',p.thickness??100,45,175,5,'%')+
+  range('photoMove'+i,'前後（＋で正面へ）',p.advance??0,-12,12,.25,'%')+'</details>').join('');
  return photoTools3D(t,s)+block('正面と右面から形を作る',note('両方の枠に外周をひと筆で描きます。線は自動で閉じて高さをそろえます。')+
   (o.back?note('背面写真の輪郭も正面に反映中です。正面を描き直すと、新しい正面の線を使います。'):'')+
   '<div class="og-pads" data-wide="'+safe(t.widePad)+'">'+pad('front','正面')+pad('side','右面')+'</div>'+
   (t.pictures?.front||t.pictures?.side?toggle('keepPhotos','下絵もモデル内に保存する',t.keepPhotos)+note('下絵は端末内で読み込みます。保存の変更は輪郭を反映したときに適用されます。'):'')+
   group(field('ow','幅 X',o.width)+field('od','奥行き Y',o.depth)+field('oh','高さ Z',o.height))+
   group(textField('oz','底の位置 Z',o.z??0)+button('samplePads','見本に戻す'))+
+  (depth?'<b>写真の部位ごとの奥行き</b>'+depth+note('前後は全高に対する割合です。「輪郭を更新」で立体に反映します。'):'')+
   group(button('buildPads',s.outlines?'輪郭を更新':'この輪郭で作り直す'))+
   note('同じ高さのいちばん外側の線を使い、楕円の断面でつなぎます。穴や二股の形はあとから加工します。'));
 }

@@ -1,4 +1,4 @@
-import {photoFeatures} from './organic-photo-parts.js';
+import {photoFeatures,depthWarp} from './organic-photo-parts.js';
 // The two views share Z. At every height their outermost intercepts are the
 // diameters of a horizontal ellipse. Points are in drawing coordinates, Y up;
 // the measurements applied to the two closed paths are in world mm.
@@ -48,6 +48,12 @@ export function outlineField(o){
  if(![width,depth,height].every(n=>Number.isFinite(n)&&n>=1&&n<=2000)||!Number.isFinite(z)||Math.abs(z)>10000)
   throw Error('輪郭の幅・奥行き・高さは1〜2000 mm、底の位置は±10000 mmで指定してください。');
  const multi=o.separate===true,annotate=photoFeatures(o);
+ const shift=depthWarp(o);
+ const allowance=o.parts?.length?Math.max(...o.parts.filter(p=>p.kind!=='gap').map(p=>{
+  const r=Math.min(height*.18,Math.max(height*.022,p.r*height));
+  return Math.abs(p.advance||0)*height/100+Math.max(0,(p.thickness??100)/100-1)*(depth*.5+1.4*r)+r*1.2;
+ }),0):0;
+ const pad=shift||o.parts?.some(p=>p.kind==='nose')?allowance:0;
  const face=drawing(o.front,'正面',width,z,height,multi),side=drawing(o.side,'右面',depth,z,height,multi);
  const rear=o.back?drawing(o.back,'背面',width,z,height,multi):null;
  function front(h){
@@ -56,12 +62,13 @@ export function outlineField(o){
   return [middle,radius,parts?.map(([c,d])=>[middle+(c-x)*radius/r,d*radius/r])];
  }
  let last,ox,oy,a,b,xs,ys;
- return {bounds:[[-width/2,-depth/2,z],[width/2,depth/2,z+height]],
+ return {bounds:[[-width/2-pad,-depth/2-pad,z],[width/2+pad,depth/2+pad,z+height]],
   section(u){
    const h=z+height*u,[x,rx]=front(h),[y,ry]=side(h);
    return {key:'body',u,o:[x,y,h],r:[rx,ry,height/2]};
   },field(x,y,h){
   if(h!==last){[ox,a,xs]=front(h);[oy,b,ys]=side(h);last=h;}
+  if(shift)y=shift(x,y,h,ox,oy,a,b);
   let edge=Infinity;
   if(!xs&&!ys)edge=(Math.sqrt(((x-ox)/a)**2+((y-oy)/b)**2)-1)*Math.min(a,b);
   else for(const [cx,rx] of xs||[[ox,a]])for(const [cy,ry] of ys||[[oy,b]])

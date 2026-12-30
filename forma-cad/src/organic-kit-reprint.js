@@ -53,11 +53,15 @@ export async function deltaKit({ui,data,reference,record,current,signal,progress
  const files={},info=result.analysis.organic;
  const map=await printBeds(result,files,run,ensure,current,progress);
  const rows=[['プレート','部品名','色','変更内容','部位']];
+ const marks=new Map(all.filter(p=>p.mark).map(p=>[p.key,p.mark]));
+ if(marks.size)rows[0].push('部品番号','刻印');
  for(const [i,row] of changed.entries()){
   const oldId=pieces[i].source;
   const plate=map.get(info.partNames.find(p=>p.source===oldId)?.id);
   if(!plate)throw Error('部品の配置先が分かりません。');
   rows.push([plate,row.name,row.color,row.why.join('・'),row.key]);
+  const mark=marks.get(row.key);
+  if(marks.size)rows.at(-1).push(mark?.text,mark?.cut?'あり':mark?.reason||'対象外');
  }
  const names=items=>items.map(p=>p.name).join('、')||'なし';
  const review=!diff.bodySame||diff.mounts.length>0;
@@ -85,16 +89,17 @@ export function printSelection(record,selection){
  if(!changed.length||changed.length!==selection.length)throw Error('印刷したい部品を選び直してください。');
  return {same,changed,removed:[],mounts:[],bodySame:true};
 }
-export async function expressionSet({ui,s,signal,current,progress}){
+export async function expressionSet({ui,s,signal,current,progress,order}){
  const ensure=guard(signal,current);
- const spec={...s,kit:{...s.kit,layout:'color',faceSet:true}};
+ const spec={...s,kit:{...s.kit,layout:'color',faceSet:true,...(order?{faceOrder:order}:{})}};
  const data=await ui.assemble(spec,signal,p=>{if(current()&&p.stage)progress(p.stage);});
  ensure();
  const info=data.analysis.organic,plates=info.packing.plates.length;
- if(data.outputs.length!==3||!['smile','angry','sleep'].every(k=>info.partNames.some(p=>p.section==='kit-face-'+k)))
-  throw Error('表情の3部品を確認できません。');
+ const keys=order||['smile','angry','sleep'];
+ if(data.outputs.length!==keys.length||!keys.every(k=>info.partNames.some(p=>p.section==='kit-face-'+k)))
+  throw Error('表情の部品を確認できません。');
  const files={};
  await printBeds(data,files,(input,op)=>ui.stl(input,op,signal),ensure,current,progress);
  if(plates===1)return {data:Object.values(files)[0],ext:'stl',mime:'model/stl'};
- return {data:await packArchive(files,plates,3,ensure),ext:'zip',mime:'application/zip'};
+ return {data:await packArchive(files,plates,keys.length,ensure),ext:'zip',mime:'application/zip'};
 }

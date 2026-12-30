@@ -9,6 +9,7 @@ const num=n=>String(n).padStart(2,'0');
 // assembled meshes used in the motion inspector, including the far side.
 export async function assemblySheet(scene,plates,current){
  const {parts,order,alerts}=scene,rows=[parts.find(p=>p.main),...order];
+ const numbered=parts.some(p=>p.mark);
  const full=['shoulder','elbow','frontAnkle','hip','knee','rearAnkle'].every(k=>['L','R'].every(side=>parts.some(p=>p.key===k+side&&p.joint)));
  const w=2200,h=Math.max(1778,468+rows.length*131),c=document.createElement('canvas');
  c.width=w;c.height=h;
@@ -24,7 +25,7 @@ export async function assemblySheet(scene,plates,current){
  const circle=(x,y,r,color)=>{g.fillStyle=color;g.beginPath();g.arc(x,y,r,0,Math.PI*2);g.fill();};
  const badge=(n,x,y,size=24)=>{
   const color=alerts.some(a=>a.part===rows[n])?red:n?teal:ink;
-  circle(x,y,size+3,'white');circle(x,y,size,color);label(num(n),x,y,Math.floor(size*.95),'#fff',true,2*size,'center');
+  circle(x,y,size+3,'white');circle(x,y,size,color);label(rows[n].mark?.text||(numbered?num(rows[n].i+1):num(n)),x,y,Math.floor(size*(numbered ? .83 : .95)),'#fff',true,2*size,'center');
  };
  const onlyColor=plates.length===1?'1色':new Set(plates.map(p=>p.color)).size+'色';
  box(0,0,w,h,'#edf3f4');
@@ -34,12 +35,12 @@ export async function assemblySheet(scene,plates,current){
  label(parts.length+' 部品　・　'+onlyColor+'　・　'+plates.length+' プレート',w-58,75,36,'#fff',true,960,'right');
  box(40,190,1210,969,'white',25);
  label('分解図',79,248,39,ink,true);
- label(parts.some(p=>p.joint)?'球は受け口へ、D形は平らな側を合わせます。':'番号順に、軸と穴の平らな側を合わせます。',263,249,27,muted);
+ label(numbered?'丸の中は部品番号。右の表の上から順に組み立てます。':parts.some(p=>p.joint)?'球は受け口へ、D形は平らな側を合わせます。':'番号順に、軸と穴の平らな側を合わせます。',263,249,27,muted);
  box(40,1187,590,402,'white',22);box(659,1187,591,402,'white',22);
  label('完成',77,1234,32,ink,true);label('背面',696,1234,32,ink,true);
  box(1282,190,878,h-350,'white',25);
  label('取り付け順',1324,249,38,ink,true);
- label('P はプレート番号',2117,247,26,muted,false,420,'right');
+ label(numbered?'● は刻印あり　 P はプレート番号':'P はプレート番号',2117,247,26,muted,false,430,'right');
  const host=document.createElement('section');
  host.style.cssText='position:fixed;left:-5000px;top:0;width:1060px;height:960px;opacity:0;pointer-events:none;overflow:hidden';
  host.setAttribute('aria-hidden','true');document.body.append(host);
@@ -94,6 +95,7 @@ export async function assemblySheet(scene,plates,current){
    const fit=p.joint?'球 ⌀'+Number(p.joint.diameter.toFixed(2))+'  ／  ':p.pin?'軸 ⌀'+p.fit.pin+' × '+p.fit.depth+'  ／  ':p.fit?'はめ込み  ／  ':'';
    const spec=p.main?'安定した場所に置く':fit+insertion(p.normal)+(p.fit?'　片側 '+p.fit.gap+' mm':'');
    label(p.name,1553,y-20,30,ink,true,390);
+   if(p.mark?.cut)circle(1528,y-20,7,teal);
    label(spec,1553,y+23,23,muted,false,549);
    box(1978,y-44,36,36,line,9);box(1981,y-41,30,30,p.materialColor.color,7);
    label('P'+num(p.plate),2032,y-24,25,teal,true);

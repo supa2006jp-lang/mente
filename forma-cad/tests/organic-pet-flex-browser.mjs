@@ -28,6 +28,31 @@ export async function flexUI(t){
  for(const name of (quad?['shirt','pack','face']:['shirt','face','pack','hat','prop']))await q('[data-kit-part][value='+name+']').check();
  await q('[data-kit-moving]').selectOption(quad?'full':'all');
  if(quad)assert.ok(await q('[data-kit-part][value=tail]').isDisabled());
+ if(process.argv.includes('--tune')){
+  await q('[data-joint-tune] summary').click();
+  const target=q('[data-tune-part]'),dim=k=>q('[data-tune-dim='+k+']'),op=k=>q('[data-tune-action='+k+']'),apply=async k=>{await op(k).click();await op('use').click();};
+  assert.equal(await q('[data-tune-part] option').count(),14);
+  await target.selectOption('kneeL');
+  const before=+await dim('mouth').inputValue();
+  await apply('loose');assert.ok(Math.abs((+await dim('mouth').inputValue())-before+.05)<.002);
+  await op('pair').click();await target.selectOption('kneeR');
+  assert.ok(Math.abs((+await dim('mouth').inputValue())-before+.05)<.002);
+  await op('reset').click();await target.selectOption('kneeL');
+  const original=+await dim('stem').inputValue();
+  await apply('broken');assert.ok(Math.abs((+await dim('stem').inputValue())-original-.2)<.002);
+  await op('save').click();
+  await op('reset').click();await q('[data-joint-nozzle]').selectOption('.4');assert.ok(await op('recall').isDisabled());
+  await q('[data-joint-nozzle]').selectOption('.6');await apply('recall');
+  assert.ok(Math.abs((+await dim('stem').inputValue())-original-.2)<.002);
+  await target.selectOption('frontAnkleL');
+  await apply('escape');await dim('wall').fill('1.55');await dim('wall').press('Tab');
+  await target.selectOption('neck');await apply('tight');await target.selectOption('kneeL');
+  await op('broken').click();
+  await capture('tune-joint',q('[data-tune-part]'));
+  await q('[data-joint-tune] summary').click();
+  console.log('PASS tuning four symptoms, pair, reset and separate saved fits');
+ }
+ if(process.argv.includes('--mark'))await q('[data-kit-engrave]').check();
  await q('[data-kit-layout]').selectOption('color');
  const verify=async()=>{
   await Promise.race([q('[data-print-part]').first().waitFor({timeout:320000}),q('.od-alert:not([hidden])').waitFor({timeout:320000}).then(async()=>{throw Error(await q('.od-alert').innerText());})]);
@@ -36,6 +61,12 @@ export async function flexUI(t){
  const check=(bytes,n)=>{
   const files=unzipSync(bytes),read=f=>JSON.parse(new TextDecoder().decode(files[f]));
   assert.equal(read('Manifest.json').parts,n);
+  if(process.argv.includes('--mark')&&n>=10){
+   assert.ok(files['Placement.png']?.length>10000);
+   const csv=new TextDecoder().decode(files['Parts.csv']);
+   for(const entry of read('Kit.forma.json').features[0].analysis.organic.partNames)
+    assert.ok(csv.includes('"'+entry.mark.text+'"'));
+  }
   for(const [k,b] of Object.entries(files))if(k.endsWith('.stl')){
    const r=binaryStlReport(b);assert.ok(r.volume>0,k);
    for(const prop of ['nonmanifold','boundary','orientation','degenerate'])assert.equal(r[prop],0,k+' '+prop);
@@ -46,8 +77,41 @@ export async function flexUI(t){
   await page.waitForFunction(([selector,source])=>new RegExp(source).test(document.querySelector(selector)?.textContent||''),['#organic-dialog '+node,re.source],{timeout:time});
  };
  await act('kit:set');await by('kit:preview').click();await verify();
- await q('.od-inspect [data-leave]').click();await q('[data-test-limbs]').click();
+ await q('.od-inspect [data-leave]').click();
+ if(process.argv.includes('--mark')){
+  await q('[data-mark-list] summary').click();
+  assert.ok(await q('[data-numbered]').count()>=2);
+  console.log('marks',await q('[data-mark-list]').innerText());
+  await capture('engraved',q('[data-mark-list] summary'));
+  await q('[data-mark-list] summary').click();
+ }
+ await q('[data-test-limbs]').click();
  await q('[data-pet-joint]').waitFor();assert.equal(await q('[data-pet-joint] option').count(),quad?14:4);
+ if(process.argv.includes('--handles')){
+  const target=q('[data-reach=frontAnkleL]');
+  assert.equal(await q('[data-reach]').count(),4);
+  await q('[data-stability-now]').click();
+  const balance=q('[data-current-balance]'),summary=q('[data-current-summary]');
+  const original=await balance.innerHTML();
+  assert.ok(original.includes('正面'));
+  const b=await target.boundingBox(),x=b.x+b.width/2,y=b.y+b.height/2;
+  await page.mouse.move(x,y);await page.mouse.down();
+  await page.mouse.move(x-34,y-56,{steps:12});await page.mouse.up();
+  await page.waitForTimeout(300);
+  assert.notEqual(await balance.innerHTML(),original);
+  assert.ok(await summary.textContent());assert.ok(await balance.locator('path').count());
+  const angle=async key=>{await q('[data-pet-joint]').selectOption(key);return +await q('[data-bend-value]').inputValue();};
+  const changed=await angle('shoulderL'),bent=await angle('elbowL');
+  assert.ok(changed!==0&&bent!==0,'hand movement '+changed+' '+bent);
+  assert.equal(await angle('elbowR'),0);
+  await angle('elbowL');await capture('pose-reach');
+  await q('[data-hands]').click();assert.ok(await target.isHidden());await q('[data-hands]').click();
+  await q('.od-movie [data-rest]').click();assert.equal(await balance.innerHTML(),original);
+  await target.press('ArrowUp');assert.notEqual(await balance.innerHTML(),original);
+  await q('[data-stability-now]').click();await q('.od-movie [data-rest]').click();
+  console.log('PASS moving a foot and rechecking balance',changed,bent);
+  if(process.argv.includes('--reach-only'))return;
+ }
  if(quad){
   await q('[data-pet-joint]').selectOption('elbowL');await q('[data-bend-value]').fill('18');
   await q('[data-pet-joint]').selectOption('tailJoint');await q('[data-bend-value]').fill('12');
@@ -78,7 +142,18 @@ export async function flexUI(t){
  await capture(quad?'flex-finish':'trim-finish',q('[data-kit-zip]'));await q('.od-inspect [data-leave]').click();
  const full=check(await fetchFile(q('[data-kit-zip]'),quad?'Flex14.zip':'TrimKit.zip'),quad?19:10);
  const record=full('Fit.json'),doc=full('Kit.forma.json');
+ if(process.argv.includes('--mark')){
+  const names=doc.features[0].analysis.organic.partNames;
+  assert.equal(new Set(names.map(r=>r.mark.text)).size,names.length);
+  assert.ok(names.find(r=>r.section==='kit-face')?.mark.cut);
+  assert.ok(names.every(r=>!r.mark.cut||r.mark.depth===.36&&r.mark.removed>0));
+ }
  assert.equal(record.parts.filter(a=>a.ball).length,quad?14:4);assert.ok(doc.features[0].spec.kit.stance);
+ if(process.argv.includes('--tune')){
+  assert.deepEqual(record.tuning,doc.features[0].spec.kit.tuning);
+  assert.deepEqual(Object.keys(record.tuning).sort(),['frontAnkleL','kneeL','neck']);
+  assert.equal(record.tuning.frontAnkleL.wall,1.55);
+ }
  if(!quad)assert.ok(doc.features[0].spec.kit.reliefs.length);
  if(quad){
   await q('[data-kit-replay]').click();await q('.od-movie canvas').waitFor();await capture('flex-layout');

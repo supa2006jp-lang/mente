@@ -50,8 +50,9 @@ function fieldFor(m,s,reflected){
  const eye=['eye','brow','lip'].includes(m.motif),bow=eye?(m.bow??0):0,tilt=eye?(m.tilt??0):0;
  if(!Number.isFinite(bow)||!Number.isFinite(tilt)||Math.abs(bow)>.35||Math.abs(tilt)>.6)
   throw Error('まぶたの丸みと目尻の角度を確認してください。');
- const slope=tilt*(m.flipX?-1:1)*Math.sign((m.center[0]-mirrorRow(s,m.center)[0])*(m.right[0]||1)||1);
- const bounds=[-1,1].map(sign=>c.map((p,i)=>p+sign*w*(.1+(Math.abs(bow)+Math.abs(tilt))*.5+Math.max(...pads.map(([x,y,z,a,b,h])=>
+ if(m.motif==='lip'&&m.bows!=null&&(!Array.isArray(m.bows)||m.bows.length!==2||m.bows.some(v=>!Number.isFinite(v)||Math.abs(v)>.35)))throw Error('左右の口角を確認してください。');
+ const slope=m.motif==='lip'&&m.bows?(m.bows[1]-m.bows[0])*.5:tilt*(m.flipX?-1:1)*Math.sign((m.center[0]-mirrorRow(s,m.center)[0])*(m.right[0]||1)||1);
+ const bounds=[-1,1].map(sign=>c.map((p,i)=>p+sign*w*(.1+(Math.abs(bow)+Math.abs(slope))*.5+Math.max(...pads.map(([x,y,z,a,b,h])=>
   sign*(x*basis[0][i]+y*basis[1][i]+z*basis[2][i])+Math.hypot(a*basis[0][i],b*basis[1][i],h*basis[2][i]))))));
  const [u,v,n]=basis;
  function distance(X,Y,Z){

@@ -1,3 +1,5 @@
+import {markKit} from './organic-kit-mark.js';
+import {faceOrder,maskChoices,printFace} from './organic-mask-bank.js';
 import {trimClothing} from './organic-kit-trim.js';
 import {splitArticulations} from './organic-articulation.js';
 import {masks} from './organic-mounts.js';
@@ -89,10 +91,12 @@ export function splitKit(body,s,plan,send,progress){
     // Reuse one undisturbed seat for all three expressions. Reproduce any
     // earlier cuts in order (e.g. a low hat), then discard the host stock.
     if(k.faceSet&&f.id==='face'){
-     for(const [style,label] of Object.entries(masks)){
-      const {rest,part}=splitOne(stock,{...f,decor:{...f.decor,style}},f.fit);
-      rest.delete();
-      parts.push({id:s.id+'-kit-face-'+style,section:'kit-face-'+style,name:'表情・'+label,color:f.color,shape:part,normal:f.normal});
+     const labels=maskChoices(s,masks);
+     for(const style of faceOrder(s,masks)){
+      const label=labels[style];
+      const {rest,part}=splitOne(stock,{...f,decor:{...f.decor,style,custom:printFace(s,style)}},f.fit);
+      if(!k.engrave)rest.delete();
+      parts.push({host:k.engrave?{shape:rest}:null,id:s.id+'-kit-face-'+style,section:'kit-face-'+style,name:'表情・'+label,color:f.color,shape:part,normal:f.normal});
      }
      break;
     }
@@ -123,14 +127,15 @@ export function splitKit(body,s,plan,send,progress){
   if(!k.faceSet){
    parts.unshift({id:s.id,section:'kit-main',name:'本体',color:(s.inks||inks)[0],shape:stock});stock=null;
    trimClothing(parts,k,plan,solid,progress);
-  }else if(parts.length!==3)throw Error('交換する顔を3つ用意できません。');
+  }else if(parts.length!==faceOrder(s,masks).length)throw Error('交換する顔を用意できません。');
+  if(k.engrave)markKit(parts,plan,prism,solid,progress);
   for(const p of parts){
    const {id,name,section,color}=p;
    if(k.layout!=='assembled'&&p.normal)p.shape=flatBack(p.shape,p.normal);
-   partNames.push({id,name,section});sectionTitles[section]=name;
+   partNames.push({id,name,section,...(p.mark?{mark:p.mark}:{})});sectionTitles[section]=name;
    regions.push({id,name,color,volume:R.measureVolume(p.shape)});
    send(id,p.shape,undefined,color);
   }
   return {regions,partNames,sectionTitles};
- }finally{stock?.delete();for(const p of parts)p.shape.delete();}
+ }finally{stock?.delete();for(const p of parts){p.shape.delete();p.host?.shape.delete();}}
 }

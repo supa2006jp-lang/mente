@@ -15,6 +15,7 @@ export function fabrication(t,ui){
  let proof=null,proofKey='',placed=false;
  const figure=figureTools(t,{...ui,unprove:reset});
  function restore(){
+  motion.hide();
   if(placed&&ui.mesh())ui.view.show([ui.mesh()],true);
   placed=false;
  }

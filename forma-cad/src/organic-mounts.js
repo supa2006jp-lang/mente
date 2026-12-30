@@ -1,3 +1,4 @@
+import {maskChoices,printFace} from './organic-mask-bank.js';
 import {fitOf} from './organic-kit-fit.js';
 import {inks} from './organic-regions.js';
 import {hangingEars} from './organic-wardrobe.js';
@@ -28,9 +29,9 @@ export function kitCore(s){
 export function faceSlot(s,h){
  const colors=s.inks||inks;
  const mood=s.kit.mood||'smile',ratio=Math.min(h[3]/45,h[4]/34,h[5]/36);
- return {id:'face',name:'表情・'+masks[mood],origin:[h[0],h[1]-h[4]*.254,h[2]],normal:neg(Y),right:X,up:Z,
+ return {id:'face',name:'表情・'+maskChoices(s,masks)[mood],origin:[h[0],h[1]-h[4]*.254,h[2]],normal:neg(Y),right:X,up:Z,
   loop:ovalLoop(h[3]*.698,h[5]*.65),travel:h[4]*1.1,color:colors[2],pin:true,fit:fitOf(s.kit,'face'),
-  decor:{kind:'face',style:mood,ratio}};
+  decor:{kind:'face',style:mood,ratio,custom:printFace(s,mood)}};
 }
 export function garmentSlots(s,profile){
  const [b,,,,,t]=profile.ellipsoids,k=s.kit,colors=s.inks||inks,a=s.outfit;

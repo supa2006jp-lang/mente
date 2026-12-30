@@ -1,3 +1,4 @@
+import {maskChoices} from './organic-mask-bank.js';
 import {progressPanel} from './organic-kit-progress.js';
 import {animalNames} from './organic-animals.js';
 import {masks} from './organic-mounts.js';
@@ -79,7 +80,11 @@ export function recordPanel(body,prefs,ui){
    if(own)for(const [key,value] of Object.entries(own))val(id+'-'+key).value=value;
   }
   const tune=el('[data-kit-tune]');
-  if(tune&&Number.isFinite(f.adjust))tune.value=f.adjust;
+  if(tune&&Number.isFinite(f.adjust)){
+   tune.value=f.adjust;
+   if(current().moving===el('[data-kit-moving]').value)tune.dispatchEvent(new CustomEvent('joint-settings',{detail:f.tuning}));
+   else tune.dispatchEvent(new Event('change'));
+  }
   val('kitPin').dispatchEvent(new Event('input',{bubbles:true}));
   status.textContent='寸法を入力しました。'+fitText(f)+'。分割設定を更新して、形状と取付部の一致を確認してください。';
  };
@@ -99,7 +104,7 @@ export async function printControls({target,records,action,s,data,ui,current,sig
  const el=sel=>root.querySelector(sel),name=el('[data-print-name]'),status=el('[data-delta-summary]');
  const stamp=await kitRecord(s,data,'着せ替えセット',current);
  if(!current())return;
- name.value=[animalNames[s.animal]||'こぐま',s.quad?'四足':'',s.kit.moving?'可動':'',masks[s.kit.mood],stamp.parts.length+'部品'].filter(Boolean).join(' ・ ');
+ name.value=[animalNames[s.animal]||'こぐま',s.quad?'四足':'',s.kit.moving?'可動':'',maskChoices(s,masks)[s.kit.mood],stamp.parts.length+'部品'].filter(Boolean).join(' ・ ');
  const record=()=>({...stamp,date:Date.now(),label:name.value.trim()||stamp.label});
  const buttons=el('[data-record-actions]');
  const lock=button(buttons,'lockBody','本体を固定して交換パーツを作る');

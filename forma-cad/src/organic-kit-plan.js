@@ -1,3 +1,4 @@
+import {maskChoices,faceOrder} from './organic-mask-bank.js';
 import {checkMovement,jointFrames} from './organic-kit-joints.js';
 import {dressMount,faceSlot,garmentSlots,masks} from './organic-mounts.js';
 import {fitOf,checkOverrides,checkFit} from './organic-kit-fit.js';
@@ -32,8 +33,10 @@ export function validateKit(s){
  if(!k||!unique(k.parts,Object.keys(parts))||!unique(k.inlays,marks.map(m=>m.id)))throw Error('取り外す部位が変わりました。「組み立て」で選び直してください。');
  if(!k.parts.length&&!k.inlays.length&&!k.moving&&!s.articulations?.length)throw Error('外すパーツか、別の色で印刷する部位を選んでください。');
  if(k.version!=null&&k.version!==2)throw Error('分割の形式を確認してください。');
+ if(k.engrave!=null&&typeof k.engrave!=='boolean')throw Error('刻印の指定を確認してください。');
  if(k.faceSet!=null&&(k.faceSet!==true||!k.parts.includes('face')||k.layout!=='color'))throw Error('表情セットは交換式の顔を選んで色別に出力します。');
- if(k.mood!=null&&(!k.parts.includes('face')||!Object.hasOwn(masks,k.mood)))throw Error('交換する顔の表情を選んでください。');
+ if(k.faceOrder!=null){if(!k.faceSet)throw Error('表情の一括出力を選び直してください。');faceOrder(s,masks);}
+ if(k.mood!=null&&(!k.parts.includes('face')||!Object.hasOwn(maskChoices(s,masks),k.mood)))throw Error('交換する顔の表情を選んでください。');
  for(const r of s.regions||[])if(k.inlays.includes(r.id)){
   if(k.parts.includes('face')&&/目|瞳|鼻|口|頬|ほっぺ|くちばし/.test(r.name))throw Error('交換式の顔には目と口を彫り込みます。目や鼻の個別のはめ込みを外してください。');
   if(k.parts.includes('shirt')&&/胸|おなか|腹/.test(r.name))throw Error('服を取り外す場合は胸やおなかのはめ込みを外してください。');

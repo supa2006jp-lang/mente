@@ -1,5 +1,6 @@
+import {symptoms,recallRepair,storeRepair,proposeRepair,describeRepair,setJointField} from './organic-joint-fit.js';
 import {recallTrial,rememberTrial,trialPanel} from './organic-ball-trial.js';
-import {block,button,group,note,safe,select,textField,toggle,xy} from './organic-fields.js';
+import {block,button,expander,group,note,safe,select,textField,toggle,xy} from './organic-fields.js';
 import {axisOf,ballSizes,directionLabels,dimensions,jointName,jointSeed,midSurface,mirroredJoint} from './organic-articulation-plan.js';
 import {dollGuides} from './organic-doll.js';
 import {packControls} from './organic-arrange-ui.js';
@@ -11,6 +12,22 @@ function selected(s,t){
  const rows=s.articulations||[];
  t.ballIndex=Math.min(Math.max(0,t.ballIndex||0),Math.max(0,rows.length-1));
  return rows[t.ballIndex];
+}
+function manualSettings(t,j,q){
+ const label=jointName(j),profile={material:t.trialMaterial||'PETG',nozzle:t.sliceNozzle||.6};
+ const previous=recallRepair(j,label,profile),kind=t.repairIssue||'loose';
+ let text='',proposal;
+ try{proposal=proposeRepair(j,kind);text=describeRepair(j,proposal);}
+ catch(e){text=e.message;}
+ return expander(t,'individualFit','受けの深さ・根元・印刷後の補正',
+  group(num('ballMouth','受け口径 (mm)',q.mouth)+num('ballDepth','受けの深さ (mm)',q.depth))+
+  group(num('ballStem','根元径 (mm)',q.stem)+button('ballNominal','深さと根元を標準に'))+
+  note('深さは入口から球受けの底まで。根元径は球を支える軸の直径です。')+
+  select('ballIssue','印刷した結果',kind,Object.entries(symptoms))+
+  note(safe(text))+(proposal?group(button('ballRepair','提案を反映')):'')+
+  note('A1 mini ・ '+safe(profile.material)+' ・ '+safe(profile.nozzle)+' mm。「この関節だけ試し刷り」で材料とノズル径を選べます。合う寸法を確認したらこの端末に記憶します。')+
+  (previous?note('前回の寸法　'+safe(describeRepair(j,previous))):'')+
+  group(button('ballRemember','この寸法を記憶')+(previous?button('ballRecall','前回の寸法を使う'):'')));
 }
 function options(s,t){
  const rows=s.articulations||[],j=selected(s,t);
@@ -27,7 +44,8 @@ function options(s,t){
   group(select('ballChange','部位',j.kind,kinds)+select('ballAxis','球受けを作る方向',j.axis,directionLabels))+
   group(num('ballDia','球径 (mm)',j.diameter??spec[1])+num('ballWall','受けの肉厚 (mm)',j.wall??spec[5]))+
   compare+remark+(q?note('受け口 Ø'+fmt(q.mouth)+'　内径 Ø'+fmt(q.seat)+'　根元 Ø'+fmt(q.stem)+' mm'):'')+
-  note('調整は受け側だけです。印刷条件で固さが変わるので、まず1か所で確認してください。')+
+  note('きつさは受け側で調整します。まず1か所で試し刷りしてください。')+
+  (q?manualSettings(t,j,q):'')+
   '<details class="og-ball-limits" '+(t.ballDetails?'open':'')+'><summary>中心・切り出す範囲・曲げる方向</summary>'+
   xy('ballPos',j.center)+
   (q?num('ballReach','球の中心から軸の根元まで (mm)',q.base)+note('曲げると外側が当たる場合は、この距離を長くします。'):'')+
@@ -93,6 +111,22 @@ export function figureTools(t,ui){
    return true;
   }
   if(!k.startsWith('ball'))return false;
+  if(['ballRepair','ballNominal','ballRemember','ballRecall'].includes(k)){
+   const profile={material:t.trialMaterial||'PETG',nozzle:t.sliceNozzle||.6},part=jointName(j);
+   if(k==='ballRemember'){
+    const ok=storeRepair(j,part,profile);
+    ui.repaint();ui.note(ok?'関節の寸法をこの端末に記憶しました。':'記録できませんでした。',!ok);
+   }else change((s,a)=>{
+    if(k==='ballNominal'){delete a.stem;delete a.depth;}
+    else{
+     const next=k==='ballRepair'?proposeRepair(a,t.repairIssue||'loose'):recallRepair(a,part,profile);
+     if(!next)throw Error('この関節の記録がありません。');
+     Object.assign(a,next);
+    }
+    dimensions(a);
+   });
+   return true;
+  }
   if(k==='ballPins')ui.page('assembly');
   else if(k==='ballPick'||k==='ballRepick'){
    ui.unprove();t.ballMove=k==='ballRepick';ui.start('jointPick');
@@ -103,7 +137,7 @@ export function figureTools(t,ui){
    change(s=>{
     for(const row of targets){
      const prev=s.articulations?.find(q=>jointName(q)===jointName(row));
-     if(prev)for(const key of ['adjust','diameter','wall','window','slits','facing','reach'])if(prev[key]!=null)row[key]=prev[key];
+     if(prev)for(const key of ['adjust','diameter','depth','stem','wall','window','slits','facing','reach'])if(prev[key]!=null)row[key]=prev[key];
     }
     s.articulations=targets;t.ballIndex=0;t.showGuide=false;if(s.printPack)delete s.printPack.orientations;
    });
@@ -119,6 +153,7 @@ export function figureTools(t,ui){
   return true;
  }
  function option(k,v){
+  if(k==='ballIssue'){t.repairIssue=v;ui.repaint();return true;}
   if(k==='trialIndex'){t.trialIndex=+v;return true;}
   if(k==='trialMaterial'||k==='trialNozzle'){
    if(k==='trialMaterial')t.trialMaterial=v;else t.sliceNozzle=+v;
@@ -129,9 +164,9 @@ export function figureTools(t,ui){
   else if(k.startsWith('ballGroup-')){
    const kind=k.slice(10);t.ballGroups=t.ballGroups.filter(a=>a!==kind);
    if(v)t.ballGroups.push(kind);t.showGuide=true;
-  }else if(!/^ball(Dia|Reach|Wall|Pos[012]|Span[01]|Adjust)$/.test(k))change((s,j)=>{
+  }else if(!/^ball(Dia|Mouth|Depth|Stem|Reach|Wall|Pos[012]|Span[01]|Adjust)$/.test(k))change((s,j)=>{
    if(k==='ballAxis'){j.axis=v;delete j.facing;delete j.span;}
-   if(k==='ballChange'){j.kind=v;for(const key of ['window','slits','facing','diameter','wall','adjust','reach'])delete j[key];}
+   if(k==='ballChange'){j.kind=v;for(const key of ['window','slits','facing','diameter','depth','stem','wall','adjust','reach'])delete j[key];}
    if(k==='ballSlot')j.window=v;
    if(k==='ballSlits')j.slits=v;
    if(k==='ballFace')j.facing=v;
@@ -139,12 +174,13 @@ export function figureTools(t,ui){
   return true;
  }
  function finish(k,v){
-  if(!/^ball(Dia|Reach|Wall|Pos[012]|Span[01]|Adjust)$/.test(k))return false;
+  if(!/^ball(Dia|Mouth|Depth|Stem|Reach|Wall|Pos[012]|Span[01]|Adjust)$/.test(k))return false;
   change((s,j)=>{
    if(!v.trim()||!Number.isFinite(+v))throw Error('関節の数値を入力してください。');
    if(k.startsWith('ballPos'))j.center[+k.at(-1)]=+v;
    if(k.startsWith('ballSpan'))(j.span??=[0,0])[+k.at(-1)]=+v;
    if(k==='ballDia'){j.diameter=+v;delete j.reach;}
+   if(['ballMouth','ballDepth','ballStem'].includes(k))Object.assign(j,setJointField(j,k.slice(4).toLowerCase(),+v));
    if(k==='ballReach')j.reach=+v;
    if(k==='ballWall')j.wall=+v;
    if(k==='ballAdjust')j.adjust=+v;
