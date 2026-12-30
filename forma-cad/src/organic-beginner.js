@@ -94,7 +94,7 @@ function animalArt(k){
   '<g fill="#282131"><circle cx="42" cy="32" r="2.7"/><circle cx="62" cy="32" r="2.7"/></g>'+
   (k==='kakapo'?'<path d="M45 52L49 54M55 54L59 52M46 58L50 60M54 60L58 58" stroke="'+base+'" stroke-width="2" stroke-linecap="round"/>':'')+'</g>');
 }
-const art={
+export const sampleArt={
  ...Object.fromEntries(Object.keys(animalNames).map(k=>[k,animalArt(k)])),
  cub:svg('<g fill="#a9613c"><circle cx="32" cy="17" r="10"/><circle cx="72" cy="17" r="10"/><ellipse cx="52" cy="51" rx="19" ry="18"/><path stroke="#a9613c" stroke-width="11" stroke-linecap="round" d="m41 41-13 10m35-10 13 10"/></g>'+
   '<g fill="#ffcca1"><circle cx="32" cy="17" r="5"/><circle cx="72" cy="17" r="5"/><ellipse cx="52" cy="53" rx="11" ry="12"/></g>'+
@@ -110,7 +110,7 @@ export const beginnerSteps='<div class="og-steps" role="group" aria-label="か�
  ['形を選ぶ','調整する','仕上げ'].map((label,i)=>button('step-'+(i+1),'<span>'+(i+1)+'</span>'+label)).join('')+'</div>';
 export const beginnerFooter=button('back','前へ','hidden')+button('next','次へ','class="og-primary" hidden');
 export function samplePanel(picked,canUseSource,name,pending,editing,sources=''){
- const choices=Object.entries(samples).map(([id,[label,info]])=>button('sample-'+id,art[id]+'<strong>'+label+'</strong><small>'+info+'</small>','aria-pressed="'+(id===picked)+'"')).join('');
+ const choices=Object.entries(samples).map(([id,[label,info]])=>button('sample-'+id,sampleArt[id]+'<strong>'+label+'</strong><small>'+info+'</small>','aria-pressed="'+(id===picked)+'"')).join('');
  return '<h2>どんな形から始めますか？</h2><p>絵を押すと立体で確認できます。</p>'+
   '<div class="og-samples">'+choices+'</div>'+
   (sources?'<label class="og-source">使いたい部品<select data-beginner-source>'+sources+'</select></label>':'')+

@@ -39,6 +39,7 @@ import {organicStyle} from './organic-style.js';
 import {beginnerStart,rememberBeginner,beginnerSwitch,beginnerSteps,beginnerFooter} from './organic-beginner.js';
 import {beginnerStyle} from './organic-beginner-style.js';
 import {beginnerSession} from './organic-beginner-session.js';
+import {tutorButtonStyle,tutorEntry} from './organic-tutorial-entry.js';
 
 const tabs={shape:'曲線・ふくらみ',merge:'なめらか結合',fit:'はめ合い',sizes:'サイズ展開',probe:'接触位置',audit:'干渉検査'};
 const presetNames={tail:'しっぽ',ear:'耳',limb:'手足',torso:'胴体',u:'U字',grip:'グリップ',body:'頭と胴',cub:'こぐま',...animalNames,doll:'関節人形',coral:'サンゴ',formula:'数式'};
@@ -203,8 +204,8 @@ export function createOrganicTool(api){
   else if(startEasy)specs.shape=organicPreset('cub');
   const id=editing?.id||crypto.randomUUID();
   const d=document.createElement('dialog');d.id='organic-dialog';d.setAttribute('aria-label','有機造形');
-  d.innerHTML='<style>'+organicStyle+beginnerStyle+'</style><div class="og-title"><strong>有機造形</strong>'+
-   '<small>'+(editing?'履歴を編集 ・ ':'')+'単位 mm</small>'+beginnerSwitch+'<button type="button" data-extra="compare" aria-pressed="false">変更前と比較</button>'+btn('×','aria-label="閉じる" data-action="close"')+'</div>'+
+  d.innerHTML='<style>'+organicStyle+beginnerStyle+tutorButtonStyle+'</style><div class="og-title"><strong>有機造形</strong>'+
+   '<small>'+(editing?'履歴を編集 ・ ':'')+'単位 mm</small>'+tutorEntry+beginnerSwitch+'<button type="button" data-extra="compare" aria-pressed="false">変更前と比較</button>'+btn('×','aria-label="閉じる" data-action="close"')+'</div>'+
    beginnerSteps+'<div class="og-tabs" role="group" aria-label="操作">'+
    Object.entries(tabs).filter(([k])=>!editing||k===mode).map(([k,n])=>btn(n,'data-tab="'+k+'"')).join('')+'</div>'+
    '<div class="og-body"><div class="og-stage"><div class="og-view"><div class="og-views">'+
@@ -219,6 +220,7 @@ export function createOrganicTool(api){
   const status=el('.og-status'),apply=el('#organic-apply'),sculpt=el('#organic-sculpt'),report=el('.og-report'),legend=el('.og-info');
   let view;
   try{view=organicView(el('.og-view'));}catch(e){d.remove();api.notify('プレビューを開始できません。'+e.message);return;}
+  let tutorial=null,openingTutorial=false;
   let timer,job,revision=0,busy=false,ready=false,last=null,reset=true,row=0;
   let sel=firstHandle(specs.shape),drawing=false,guides=true,expanded=false,raf=0;
   let pending=null,groupKey='',groupTime=0;
@@ -895,13 +897,34 @@ export function createOrganicTool(api){
    cancelAnimationFrame(raf);raf=0;
    revision++;clearTimeout(timer);job?.abort();job=null;
   }
+  function usePractice(s,sample){
+   if(mode!=='shape'||!d.open||unavailable()||tool.patch)return false;
+   organicProfile(s);
+   const prev=snapshot();
+   lesson.stop();remember(prev);specs.shape=s;
+   loadDetails();sel=firstHandle(s);tool.pads=null;
+   lesson.recover({step:{easy:true,page:sample==='kakapo'?3:2},copy:{lesson:{sample}}});
+   expanded=false;render(true);return true;
+  }
+  async function practice(){
+   if(openingTutorial||tutorial||lesson.closing())return;
+   openingTutorial=true;
+   try{
+    const {openTutorial}=await import('./organic-tutorial.js');
+    if(!d.open||active!==d||unavailable())return;
+    tutorial=openTutorial({kernel:api.kernel,profile,editing:!!editing,
+     transfer:mode==='shape'&&!tool.patch?usePractice:null,
+     finish:()=>{tutorial=null;}});
+   }catch(error){message('練習画面を開けませんでした。'+error.message,true);}
+   finally{openingTutorial=false;}
+  }
   function requestClose(){
    if(!busy&&lesson.confirmExit())return;
    close();
   }
   function close(){
    if(active!==d)return;
-   lesson.dispose();copies.finish();
+   tutorial?.close();lesson.dispose();copies.finish();
    active=null;window.removeEventListener('keydown',keys,true);cancel();printTools.reset();piecePicker.dispose();paint.dispose();pads.cancel();handles.dispose();view.dispose();d.close();d.remove();
   }
   function message(text,error=false){status.dataset.error=String(error);status.textContent=text;}
@@ -1109,6 +1132,7 @@ export function createOrganicTool(api){
    const {action,tab,frame,show,preset,add,remove,clear,direct:cmd}=button.dataset,s=specs[mode];
    if(action==='close')return requestClose();
    if(unavailable())return;
+   if(button.dataset.tutor==='open')return practice();
    if(button.dataset.copy)return copies.click(button.dataset.copy);
    if(button.dataset.beginner==='discard'){copies.finish(true);return close();}
    if(button.dataset.beginner==='keep')return copies.save().then(ok=>{
@@ -1150,7 +1174,7 @@ export function createOrganicTool(api){
   });
   function unavailable(){return busy||handles.dragging()||piecePicker.dragging()||paint.dragging()||pads.dragging();}
   function keys(event){
-   if(!d.open||mode!=='shape'||event.isComposing||copies.opened())return;
+   if(!d.open||tutorial||mode!=='shape'||event.isComposing||copies.opened())return;
    const k=event.key.toLowerCase();
    if(lesson.closing()){
     if(k==='escape'){event.preventDefault();event.stopImmediatePropagation();lesson.click('stay');}
