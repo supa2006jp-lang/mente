@@ -3179,6 +3179,26 @@ class MaintenanceStore {
         return Number.isSafeInteger(value) && value >= 0 ? value : NaN;
     }
 
+    static quotationNumber(value) {
+        if (value == null) return '';
+        if (typeof value !== 'string' || /[\x00-\x1f\x7f]/.test(value) || value.trim().length > 64) {
+            throw Error('見積番号は64文字以内の1行で入力してください。');
+        }
+        return value.trim();
+    }
+
+    static checkedQuoteAnswer(source) {
+        if (!source || typeof source.id !== 'string' || !/^qr-[a-zA-Z0-9_-]{1,80}$/.test(source.id) ||
+            !source.stockCardId || typeof source.stockCardId !== 'string') throw Error('見積回答と部品の組み合わせを確認してください。');
+        const {id, stockCardId, quantity, dueDate} = source;
+        if (!Number.isSafeInteger(quantity) || quantity <= 0) throw Error('数量は1以上の整数で入力してください。');
+        if (dueDate !== '' && !MaintenanceStore.validOrderDay(dueDate)) throw Error('回答納期を確認してください。');
+        const quotationNumber = MaintenanceStore.quotationNumber(source.quotationNumber);
+        const unitPrice = MaintenanceStore.orderPricing(source.unitPrice,quantity)?.orderUnitPrice ?? null;
+        if (!quotationNumber && unitPrice == null && !dueDate) throw Error('単価・回答納期・見積番号のいずれかを入力してください。');
+        return {id, stockCardId, quantity, dueDate, quotationNumber, unitPrice};
+    }
+
     // The purchasing system may use one reference for several parts. Only id links receipts.
     static partSystemOrderNumber(value) {
         if (value == null) return '';
@@ -3303,6 +3323,17 @@ class MaintenanceStore {
             }
             // A past order keeps its name even if the employee has since left the roster.
             if (order.orderedBy != null && typeof order.orderedBy !== 'string') order.orderedBy = '';
+            if (order.quotationNumber != null) {
+                try { order.quotationNumber = MaintenanceStore.quotationNumber(order.quotationNumber); }
+                catch (error) {
+                    if (strict) throw Error('部品発注「' + order.name + '」の' + error.message);
+                    delete order.quotationNumber;
+                }
+            }
+            if (order.quoteReplyId != null && !/^qr-[a-zA-Z0-9_-]{1,80}$/.test(order.quoteReplyId)) {
+                if (strict) throw Error('部品発注「' + order.name + '」の見積回答を確認してください。');
+                delete order.quoteReplyId;
+            }
             if ('systemOrderNumber' in order) {
                 try {
                     const number = MaintenanceStore.partSystemOrderNumber(order.systemOrderNumber);
@@ -4112,6 +4143,16 @@ class MaintenanceStore {
             Object.assign(order, MaintenanceStore.orderPricing(value, quantity));
             const number = MaintenanceStore.partSystemOrderNumber(request.systemOrderNumber);
             if (number) order.systemOrderNumber = number;
+            if (request.quoteAnswer) {
+                const reply = MaintenanceStore.checkedQuoteAnswer(request.quoteAnswer);
+                if (master.stockCardId !== reply.stockCardId) throw Error('見積回答の部品が変わりました。');
+                if (orders.some(o => o.quoteReplyId === reply.id && (!o.cancelledOn || o.received))) {
+                    throw Error('この見積回答はすでに発注に使われています。発注リストで確認してください。');
+                }
+                order.quoteReplyId = reply.id;
+                const ref = MaintenanceStore.quotationNumber(request.quotationNumber);
+                if (ref) order.quotationNumber = ref;
+            }
             if (request.deliveryPlan != null) MaintenanceStore.setDeliveryPlan(order, request.deliveryPlan);
             if (orders.some(entry => entry.id === order.id)) throw Error('注文番号が重複しました。もう一度登録してください。');
             orders.push(order);

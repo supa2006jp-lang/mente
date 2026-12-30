@@ -20,7 +20,8 @@
     const orderNumber = order => '#' + String(order.id).replace(/^po-/, '');
     P.partOrderNumber = orderNumber;
     const systemNumberLabel = order => order.systemOrderNumber ? 'システム発注番号 ' + order.systemOrderNumber : '';
-    const orderReference = order => [orderNumber(order), systemNumberLabel(order)].filter(Boolean).join(' ／ ');
+    const quotationLabel = order => order.quotationNumber ? '見積番号 ' + order.quotationNumber : '';
+    const orderReference = order => [orderNumber(order), systemNumberLabel(order), quotationLabel(order)].filter(Boolean).join(' ／ ');
     P.partOrderReference = orderReference;
 
     const yen = n => n == null ? '未入力' : n.toLocaleString('ja-JP', typeof n === 'bigint' ? {} : {maximumSignificantDigits:16}) + '円';
@@ -201,6 +202,7 @@
         element(box, 'strong', label + (overdue ? '・納期超過' : ''), overdue ? 'po-danger' : 'po-state');
         element(box, 'span', order.date + ' 発注　' + amount(order.quantity, order.unit) + '　' + orderNumber(order));
         if (order.systemOrderNumber) element(box, 'span', systemNumberLabel(order), 'po-system-number');
+        if (order.quotationNumber) element(box, 'span', quotationLabel(order), 'po-quotation-number');
         if (order.orderedBy) element(box, 'span', ordererLabel(order), 'po-ordered-by');
         costLine(box,order);
         if (Array.isArray(order.ordererHistory) && order.ordererHistory.length) {
@@ -873,7 +875,7 @@
     // Keep a directory search on the same purchase when opening a supplier
     // report or its calendar. Only an unambiguous card can contribute a shelf.
     function orderSearchText(order, company, card) {
-        return MaintenanceStore.normalizePartText([orderNumber(order), order.id, order.systemOrderNumber, order.name, order.model,
+        return MaintenanceStore.normalizePartText([orderNumber(order), order.id, order.systemOrderNumber, order.quotationNumber, order.name, order.model,
             order.supplier, company?.label, order.orderedBy || '未指定', order.contact, order.date,
             card?.shelf, card?.useLocation, card?.manufacturer].join(' '));
     }
@@ -1258,6 +1260,8 @@
             rows[0].push('予定変更回数', '最終変更日時', '最終変更前の予定', '最終変更後の予定', '最終変更メモ');
             widths.push(14, 24, 42, 42, 36);
         }
+        const quoted = entries.some(({ order }) => order.quotationNumber);
+        if (quoted) { rows[0].push('見積番号'); widths.push(24); }
         const numbered = entries.some(({ order }) => order.systemOrderNumber);
         if (numbered) { rows[0].push('システム発注番号'); widths.push(26); }
         const priced = entries.some(({order}) => MaintenanceStore.orderExpense(order));
@@ -1276,6 +1280,7 @@
                 rows.at(-1).push(changes.length, last ? new Date(last.changedAt).toLocaleString('ja-JP') : '',
                     last ? planLabel(last.from, order.unit) : '', last ? planLabel(last.to, order.unit) : '', last?.memo || '');
             }
+            if (quoted) rows.at(-1).push(order.quotationNumber || '');
             if (numbered) rows.at(-1).push(order.systemOrderNumber || '');
             if (priced) {
                 const charge = MaintenanceStore.orderExpense(order);
@@ -1427,7 +1432,7 @@
         const part = element(row, 'div', null, 'po-due-item');
         element(part, 'h4', partLabel(order));
         const info = element(part, 'small');
-        for (const text of [orderNumber(order), systemNumberLabel(order), order.supplier || '仕入先未設定', order.contact,
+        for (const text of [orderNumber(order), systemNumberLabel(order), quotationLabel(order), order.supplier || '仕入先未設定', order.contact,
             ordererLabel(order) || '発注者未指定', shelf && '棚番 ' + shelf]) {
             if (!text) continue;
             if (info.childNodes.length) info.append('　');
@@ -1600,11 +1605,14 @@
         const rows = [['入荷予定日', '曜日', '状態', '入荷予定数', '単位', '部品名', '型番', '棚番', '発注時の仕入先', '担当者',
             '発注者', '注文番号', '発注日']];
         const widths = [17, 9, 15, 14, 10, 32, 24, 18, 28, 20, 20, 22, 17];
+        const quoted = entries.some(({entry}) => entry.order.quotationNumber);
+        if (quoted) { rows[0].push('見積番号'); widths.push(24); }
         const numbered = entries.some(({ entry }) => entry.order.systemOrderNumber);
         if (numbered) { rows[0].push('システム発注番号'); widths.push(26); }
         for (const { entry: { order, shelf }, dueDate, quantity, label } of entries) {
             rows.push([dueDate || '未定', weekday(dueDate), label, quantity, order.unit, order.name, order.model || '',
                 shelf, order.supplier || '', order.contact || '', buyerLabel(buyerName(order)), orderNumber(order), order.date]);
+            if (quoted) rows.at(-1).push(order.quotationNumber || '');
             if (numbered) rows.at(-1).push(order.systemOrderNumber || '');
         }
         return app.exportPartsSheet('入荷予定表', rows, widths);
@@ -1740,13 +1748,23 @@
     function requestedDelivery(app, draft) {
         const body = app.outlookResolvedBody(draft).normalize('NFKC')
             .replace(/(\d)[ \t]*([.\/年月-])[ \t]*(?=\d)/g, '$1$2');
-        const saved = draft.partMail?.quote?.dueDate;
         const warnings = new Set();
         let day;
         for (const match of body.matchAll(/希望納期(?:日)?(?:は|を)?[\s:]*([^\s、。]+)/gu)) {
             const text = match[1];
             if (/^未定/.test(text)) { day ??= ''; continue; }
-            if (!/^\d{4}(?:[./年-]|$)/.test(text)) continue;
+            if (!/^\d{4}(?:[./年-]|$)/.test(text)) {
+                const short = /^(\d{1,2})[./月-](\d{1,2})(?:日)?(?!\d|[./-]\d)/u.exec(text);
+                if (short) {
+                    // Do not infer a year (particularly around New Year or for February 29).
+                    const possible = MaintenanceStore.validOrderDay('2000-' + short[1].padStart(2,'0') + '-' + short[2].padStart(2,'0'));
+                    warnings.add('希望納期「' + text.slice(0,28) + (possible
+                        ? '」は年がありません。年・月・日を入力してください。'
+                        : '」は正しい日付ではありません。年・月・日を確認してください。'));
+                    day = '';
+                }
+                continue;
+            }
             const m = /^(\d{4})[./年-](\d{1,2})[./月-](\d{1,2})(?!\d|[./-]\d)/u.exec(text);
             const iso = m ? [m[1], m[2].padStart(2, '0'), m[3].padStart(2, '0')].join('-') : '';
             if (!MaintenanceStore.validOrderDay(iso)) {
@@ -1757,11 +1775,12 @@
             day ??= iso;
             if (pastQuoteWarning(iso)) warnings.add(pastQuoteWarning(iso));
         }
-        if (day == null) {
-            day = MaintenanceStore.validOrderDay(saved) ? saved : '';
-            if (pastQuoteWarning(day)) warnings.add(pastQuoteWarning(day));
-        }
-        return { day, warnings: [...warnings] };
+        // The visible draft is authoritative. Deleting the line means no requested date.
+        return { day: day || '', warnings: [...warnings] };
+    }
+    function clearedQuoteDate(requested) {
+        return (pastQuoteWarning(requested.day) ? '過去の希望納期を空欄に戻しました。' :
+            '希望納期の形式を確認できないため空欄に戻しました。') + requested.warnings.join('　');
     }
     function pastQuoteWarning(date) {
         return date && date < MaintenanceStore.toLocalDateString()
@@ -1799,19 +1818,29 @@
         const expected = ref.quote ? quotedParts(ref).map(q => ({
             part: partLabel(q), qty: amount(q.quantity, q.unit)
         })) : ref.orders.flatMap(order => (order.deliveries || []).map(d => ({
-            part: order.description, qty: amount(d.quantity, order.unit), day: displayDate(d.dueDate),
+            part: order.description, qty: amount(d.quantity, order.unit), day: displayDate(d.dueDate), placed:displayDate(order.date),
             number: order.number ? 'システム発注番号' + order.number : '当方管理番号' + orderNumber(order)
         })));
         const issues = new Set();
-        const parts = [], quantities = [], dates = [], numbers = [];
+        const parts = [], quantities = [], dates = [], placed = [], numbers = [];
+        let pendingPart = '';
         for (const line of lines) {
             if (ref.quote) {
-                if (line.startsWith('・')) parts.push(line.slice(1));
-                if (/^数量[\s:]/.test(line)) quantities.push(line.replace(/^数量[\s:]+/, ''));
+                // Bind each quantity to its own preceding item. A bullet in the notes is not a part.
+                if (line.startsWith('・')) pendingPart = line.slice(1).trim();
+                if (/^数量[\s:]/.test(line)) {
+                    parts.push(pendingPart || '記載なし');
+                    pendingPart = '';
+                    quantities.push(line.replace(/^数量[\s:]+/, ''));
+                }
             } else {
                 const item = /^・(.+?)\s+未入荷[\s:]+(.+)$/.exec(line);
                 if (item) { parts.push(item[1]); quantities.push(item[2]); }
-                if (/^入荷予定[\s:]/.test(line)) dates.push(line.replace(/^入荷予定[\s:]+/, '').split(/\s*発注日/)[0]);
+                if (/^入荷予定[\s:]/.test(line)) {
+                    const [day, ordered] = line.replace(/^入荷予定[\s:]+/, '').split(/\s*発注日[\s:]*/);
+                    dates.push(day);
+                    placed.push(ordered || '記載なし');
+                }
                 if (/^(システム発注番号|当方管理番号)/.test(line)) numbers.push(line.replace(':', ''));
             }
         }
@@ -1827,8 +1856,11 @@
                 }
             });
         };
+        const subject = app.applyOutlookAssistVariables(draft.subject, draft).normalize('NFKC');
+        if (expected[0]?.part && !clean(subject).includes(clean(expected[0].part))) {
+            issues.add('件名の部品名・型番が作成時と異なります。作成時　' + expected[0].part);
+        }
         if (!ref.quote) {
-            const subject = app.applyOutlookAssistVariables(draft.subject, draft).normalize('NFKC');
             const numbersInTitle = [...subject.matchAll(/システム発注番号[\s:]*([^\s]*)/g)].map(m => m[1]);
             const originalNumber = ref.orders.length === 1 && ref.orders[0].number;
             if (originalNumber && (numbersInTitle.length !== 1 || numbersInTitle[0] !== originalNumber)) {
@@ -1836,9 +1868,10 @@
             }
             compare('発注番号', numbers, 'number');
             compare('入荷予定日', dates, 'day');
+            compare('発注日', placed, 'placed');
         }
         compare(ref.quote ? '見積数量' : '未入荷数', quantities, 'qty');
-        if (!ref.quote || parts.length === expected.length) compare('部品名・型番', parts, 'part');
+        compare('部品名・型番', parts, 'part');
         return [...issues];
     }
 
@@ -1847,16 +1880,18 @@
         const dueWarnings = this.isOutlookQuote(draft) ? requestedDelivery(this, draft).warnings : [];
         if (!ref) {
             // Earlier versions saved only the visible text. Never guess an order from a 4-digit number.
-            if (dueWarnings.length) return dueWarnings;
-            return /^【納期確認】/.test(draft.subject) && draft.body.includes('下記の未入荷分について')
-                ? ['以前の下書きで注文と照合できません。最新の入荷状況と連絡先を確認してください。'] : [];
+            const problems = [...dueWarnings, ...this.outlookGreetingWarnings(draft)];
+            if (/^【納期確認】/.test(draft.subject) && draft.body.includes('下記の未入荷分について')) {
+                problems.push('以前の下書きで注文と照合できません。最新の入荷状況と連絡先を確認してください。');
+            }
+            return problems;
         }
         if (ref.departmentId !== store.data.currentDepartmentId || !Array.isArray(ref.orders)) {
             return ['作成元の部署や注文を確認できません。'];
         }
         const data = store.activeData;
         const problems = supplierRecipientWarnings(this, ref.company, draft);
-        problems.unshift(...dueWarnings, ...editedDetailWarnings(this, draft, ref));
+        problems.unshift(...dueWarnings, ...this.outlookGreetingWarnings(draft), ...editedDetailWarnings(this, draft, ref));
         if (ref.quote) {
             const parts = quotedParts(ref);
             for (const saved of parts) {
@@ -1947,6 +1982,175 @@
         if (worker) partMail.signer = worker;
         return { to: String(contact?.email || '').trim(), subject, body: body.join('\n'), partMail };
     }
+
+    // Look up the quoted card by its durable ID again before both saves. Never redirect a price to a successor.
+    function quoteCard(app, ref, saved) {
+        const matches = (store.activeData.partsMaster || []).filter(p => saved.stockCardId && p.stockCardId === saved.stockCardId);
+        const part = matches[0];
+        const cards = MaintenanceStore.indexPartCards(store.activeData.partsMaster);
+        if (matches.length !== 1 || !part?.name || store.isPartRetired(part.name,part.model) ||
+            part.name !== saved.name || (part.model || '') !== saved.model || (part.unit || '個') !== saved.unit ||
+            cards.duplicates.has(cards.key(part.name,part.model))) {
+            throw Error('見積時の部品・型番・単位を確認できません。部品管理で確認してください。');
+        }
+        const directory = app.getPartSupplierIndex(), link = directory.link(part);
+        if (!link.contact || link.mismatch || String(part.supplierContactId) !== String(saved.supplierContactId) ||
+            !ref.company || directory.resolve(link.contact.name) !== directory.resolve(ref.company)) {
+            throw Error('仕入先または担当者が変わりました。元の部品と業者一覧を確認してください。');
+        }
+        return part;
+    }
+    P.openOutlookQuoteAnswers = function () {
+        if (this._outlookAssistTemplateSession || document.getElementById('outlook-quote-answers') ||
+            document.getElementById('part-order-dialog') || !this.saveOutlookAssistDraftFromForm()) return;
+        const page = this.getCurrentOutlookAssistDraft(), ref = page.partMail, departmentId = store.data.currentDepartmentId;
+        const app = this, worker = this.getOutlookAssistState().selectedWorker;
+        const fail = () => this.showToast('見積依頼の部品と部署を確認してください。','warning');
+        if (!ref?.quote || departmentId !== ref.departmentId) return fail();
+        const parts = quotedParts(ref);
+        if (!parts.length || parts.some(p => !p?.stockCardId || !p.name || typeof p.stockCardId !== 'string') ||
+            new Set(parts.map(p => p.stockCardId)).size !== parts.length) return fail();
+        const snapshot = d => JSON.stringify([d.pageId,d.mailRevision,d.partMail,d.quoteAnswers]);
+        const initial = snapshot(page);
+        const current = () => this.currentView === 'outlookAssist' && departmentId === store.data.currentDepartmentId &&
+            !this._outlookAssistTemplateSession && this.getOutlookAssistState().selectedWorker === worker;
+        const dialog = element(document.body,'dialog',null,'outlook-address-review');
+        dialog.id = 'outlook-quote-answers';
+        element(dialog,'h3','見積回答を記録').id = 'outlook-quote-heading';
+        dialog.setAttribute('aria-labelledby','outlook-quote-heading');
+        element(dialog,'strong',ref.company + '　' + parts.length + '品目');
+        element(dialog,'p','回答が届いた部品だけ入力できます。「発注画面へ」で入力した回答を保存し、選んだ部品の発注内容を確認できます。');
+        const form = element(dialog,'form');
+        const status = element(form,'p','','po-danger');
+        status.setAttribute('role','alert');
+        const input = (box,label,name,value,type='text') => {
+            const field = element(element(box,'label',label),'input');
+            Object.assign(field,{name,type,value:value ?? '',autocomplete:'off'});
+            return field;
+        };
+        const linkedOrder = id => (store.activeData.partOrders || []).find(o => o.quoteReplyId === id && (!o.cancelledOn || o.received));
+        const rows = parts.map((saved,index) => {
+            const box = element(form,'fieldset');
+            element(box,'legend',partLabel(saved));
+            const old = page.quoteAnswers?.find(r => r.stockCardId === saved.stockCardId);
+            const id = old?.id || 'qr-' + (globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + '-' + store.generateId());
+            const linked = linkedOrder(id);
+            const grid = element(box,'div',null,'outlook-quote-fields');
+            const qty = input(grid,'数量（' + saved.unit + '）','quantity',old?.quantity ?? saved.quantity,'number');
+            Object.assign(qty,{min:'1',step:'1',inputMode:'numeric'});
+            const price = input(grid,'回答単価（円／' + saved.unit + '）','unitPrice',old?.unitPrice);
+            price.inputMode = 'decimal';
+            const due = input(grid,'回答納期','dueDate',old?.dueDate,'date');
+            const number = input(grid,'見積番号','quotationNumber',old?.quotationNumber);
+            number.maxLength = 64;
+            number.placeholder = '仕入先の見積書の番号';
+            const subtotal = element(box,'output');
+            function show() {
+                try {
+                    const cost = MaintenanceStore.orderPricing(price.value,qty.valueAsNumber);
+                    subtotal.textContent = cost ? '見積額 ' + yen(cost.orderAmount) : '単価未入力';
+                } catch (err) { subtotal.textContent = err.message; }
+            }
+            const error = element(box,'p','','po-danger');
+            error.setAttribute('role','alert');
+            box.oninput = () => { error.textContent = ''; status.textContent = ''; show(); };
+            show();
+            const open = element(box,'button','発注画面へ','secondary-btn');
+            open.type = 'submit';
+            open.value = String(index);
+            if (linked) {
+                box.disabled = true;
+                open.hidden = true;
+                element(box,'strong','発注登録済み　' + orderReference(linked),'po-state');
+            }
+            return {saved,old,box,error,id,read(target) {
+                if (linked) return old;
+                if (!target && !old && !number.value.trim() && !price.value.trim() && !due.value) return null;
+                if (linkedOrder(id)) throw Error('すでに発注に使用されています。発注リストを確認してください。');
+                const part = quoteCard(app,ref,saved);
+                const answer = MaintenanceStore.checkedQuoteAnswer({id,stockCardId:part.stockCardId,quantity:qty.valueAsNumber,
+                    unitPrice:price.value,dueDate:due.value,quotationNumber:number.value});
+                return answer;
+            }};
+        });
+        const footer = element(form,'footer');
+        button(footer,'閉じる',() => dialog.close());
+        const save = element(footer,'button','回答を保存','primary-btn');
+        save.type = 'submit';
+        save.value = 'all';
+        save.disabled = rows.every(row => row.box.disabled);
+        // Enter in a later line must never submit the first line's order button.
+        form.onkeydown = event => {
+            if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.target.tagName !== 'INPUT') return;
+            event.preventDefault();
+            if (!save.disabled) form.requestSubmit(save);
+        };
+        let busy = false;
+        dialog.oncancel = event => { if (busy) event.preventDefault(); };
+        dialog.onclose = () => dialog.remove();
+        form.onsubmit = async event => {
+            event.preventDefault();
+            if (busy || !dialog.open || !form.reportValidity()) return;
+            status.textContent = '';
+            for (const row of rows) row.error.textContent = '';
+            const target = rows[event.submitter?.value], answers = [];
+            const changed = '見積依頼が変わりました。もう一度開いてください。';
+            const check = () => {
+                if (!current() || snapshot(this.getCurrentOutlookAssistDraft()) !== initial) throw Error(changed);
+            };
+            const read = () => {
+                check();
+                answers.length = 0;
+                for (const row of rows) {
+                    try {
+                        const answer = row.read(row === target);
+                        if (answer) answers.push(answer);
+                    } catch (error) {
+                        row.error.textContent = error.message;
+                        row.box.scrollIntoView({block:'center'});
+                        throw error;
+                    }
+                }
+                if (!answers.length) throw Error('単価・回答納期・見積番号のいずれかを入力してください。');
+            };
+            try {
+                read();
+                busy = form.inert = true;
+                clearTimeout(this._outlookAssistSaveTimer);
+                await store.runAtomicSaveBatch(() => {
+                    read();
+                    this.setCurrentOutlookAssistDraft({...this.getCurrentOutlookAssistDraft(),quoteAnswers:answers,updatedAt:new Date().toISOString()});
+                });
+                dialog.close();
+                if (!current()) return;
+                const updated = this.getCurrentOutlookAssistDraft();
+                if (updated.pageId !== page.pageId) return;
+                this.renderOutlookAssist();
+                if (!target) return this.showToast('見積回答を保存しました。発注・在庫は変わりません。','success');
+                const answer = answers.find(a => a.id === target.id);
+                const savedSnapshot = snapshot(updated);
+                const part = quoteCard(this,ref,target.saved);
+                this.openPartOrderDialog(part,'place',null,departmentId,'',{
+                    quoteAnswer:answer,worker,
+                    verifyAnswer:() => {
+                        if (!current() || snapshot(this.getCurrentOutlookAssistDraft()) !== savedSnapshot) throw Error(changed);
+                        quoteCard(this,ref,target.saved);
+                    },
+                    saved:message => {
+                        if (current()) this.renderOutlookAssist();
+                        this.showToast(message,'success');
+                    }
+                });
+            } catch (error) {
+                busy = form.inert = false;
+                if (!dialog.open) return this.showToast(error.message,'error');
+                status.textContent = error.message || '回答を保存できませんでした。';
+                if (!rows.some(row => row.error.textContent)) status.scrollIntoView({block:'nearest'});
+            }
+        };
+        dialog.showModal();
+        (dialog.querySelector('fieldset:not([disabled]) [name=unitPrice]') || footer.querySelector('button')).focus();
+    };
 
     // Follow durable IDs within the current department. The four-digit external number can repeat.
     P.openOutlookPartSource = function (kind) {
@@ -2174,7 +2378,7 @@
                     if (!(source.quote.required > 0)) quantity.value = '';
                     const requested = requestedDelivery(this, original);
                     if (requested.day && !requested.warnings.length) dueDate.value = requested.day;
-                    if (requested.warnings.length) element(form, 'p', '過去の希望納期や不正な日付を空欄に戻しました。' + requested.warnings.join('　'), 'po-mail-rebuild-note');
+                    if (requested.warnings.length) element(form, 'p', clearedQuoteDate(requested), 'po-mail-rebuild-note');
                 }
             }
             const dateNotice = element(form, 'p', '', 'po-mail-date-warning');
@@ -2363,7 +2567,7 @@
                 const requested = requestedDelivery(this, original);
                 due.value = requested.warnings.length ? '' : requested.day;
                 element(form, 'p', '現在の補充目安で別ページを作成します。元の下書きは残ります。CC・BCCは引き継ぎません。' +
-                    (requested.warnings.length ? '希望納期を空欄に戻しました。' + requested.warnings.join('　') : ''), 'po-mail-rebuild-note');
+                    (requested.warnings.length ? clearedQuoteDate(requested) : ''), 'po-mail-rebuild-note');
             } else {
                 element(form, 'p', '業者一覧と紐付いた部品を選び、数量を確認してください。仕入先ごとに1通ずつ下書きを作成します。');
             }
@@ -3471,6 +3675,8 @@
             return this.showToast(message, 'error');
         }
         const placing = action === 'place', cancel = action === 'cancel';
+        const reply = placing && context.quoteAnswer;
+        if (reply && reply.stockCardId !== part.stockCardId) return this.showToast('見積回答の部品と一致しません。','error');
         const reschedule = action === 'reschedule', correcting = action === 'correct';
         const pricing = action === 'changeOrderPrice';
         const changing = action === 'changeOrderer', numbering = action === 'changeSystemOrderNumber';
@@ -3531,12 +3737,12 @@
             input.required = true;
             return input;
         };
-        let price, quantity, date, plan, arrival, notes, orderedBy, systemNumber, confirmDuplicate, confirmOldModel, readCorrection;
+        let price, quantity, date, plan, arrival, notes, orderedBy, systemNumber, quotation, confirmDuplicate, confirmOldModel, readCorrection;
         const successorKey = successor && MaintenanceStore.partIdentityKey(successor.name, successor.model);
         if (successor) {
             const warning = element(form, 'div', null, 'part-review-notice po-old-model');
             element(warning, 'strong', '旧型番です。切替先は ' + partLabel(successor) + ' です。');
-            button(warning, '新型番で発注', () => {
+            if (!reply) button(warning, '新型番で発注', () => {
                 if (saving || !dialog.open) return;
                 const latest = store.data.currentDepartmentId === departmentId && store.partOrderSuccessor(store.getPartMaster(part.name, part.model));
                 if (!latest || MaintenanceStore.partIdentityKey(latest.name, latest.model) !== successorKey) {
@@ -3583,14 +3789,23 @@
             const fields = placing ? element(form, 'div', null, 'po-place-fields') : form;
             quantity = field('quantity', 'number', (placing ? '発注数' : '今回の入荷数') + '（' + unit + '）', '', fields);
             quantity.min = '1'; quantity.step = '1'; quantity.inputMode = 'numeric';
-            if (forecast?.required) quantity.value = forecast.required;
+            if (reply) quantity.value = reply.quantity;
+            else if (forecast?.required) quantity.value = forecast.required;
             if (placing) {
                 orderedBy = element(element(fields, 'label', '発注者（基幹社員）'), 'select');
                 orderedBy.name = 'orderedBy';
                 orderedBy.autocomplete = 'off';
                 fillOrderers(orderedBy);
                 price = priceField(fields, part, quantity);
-                element(fields, 'small', '標準単価を初期表示します。実際の単価に変更できます。発注額は注文ごとに1円単位で四捨五入します。', 'po-price-help');
+                if (reply) {
+                    if ([...orderedBy.options].some(o => o.value === context.worker)) orderedBy.value = context.worker;
+                    price.value = price.defaultValue = reply.unitPrice ?? '';
+                    price.dispatchEvent(new Event('input'));
+                    quotation = field('quotationNumber','text','見積番号（仕入先）',reply.quotationNumber,fields);
+                    quotation.maxLength = 64;
+                    quotation.required = false;
+                    element(fields,'small','見積回答を反映しました。数量・発注者・単価・予定日を確認してから登録してください。標準単価は変わりません。','po-price-help');
+                } else element(fields, 'small', '標準単価を初期表示します。実際の単価に変更できます。発注額は注文ごとに1円単位で四捨五入します。', 'po-price-help');
                 systemNumber = systemNumberField(fields, '', '会社の発注システムの4桁の番号です。発注リストから後で入力・変更できます。');
             } else {
                 arrival = receiptTarget(form, order, quantity, unit, context.deliveryDate, row.stock);
@@ -3600,6 +3815,11 @@
             date.max = today;
             if (placing) {
                 plan = deliveryFields(dates, field, null, quantity, date, unit);
+                if (reply) {
+                    plan.focus.value = reply.dueDate;
+                    plan.focus.dispatchEvent(new Event('input'));
+                    if (reply.dueDate && reply.dueDate < today) element(dates,'p','回答納期が過去です。発注日と入荷予定日を確認してください。','po-danger');
+                }
             } else {
                 date.min = order.date;
                 notes = receiptNotes(form);
@@ -3633,12 +3853,18 @@
             const request = { ...base, ...correction, ...schedule, ...arrival?.read(), ...notes?.read(),
                 date: date?.value || today, quantity: quantity?.valueAsNumber,
                 orderedBy: orderedBy?.value, orderUnitPrice:price?.value, systemOrderNumber,
+                ...(reply ? {quoteAnswer:reply,quotationNumber:quotation.value} : {}),
                 confirmOldModel: confirmOldModel?.checked ? successorKey : '',
                 confirmDuplicate: !!confirmDuplicate?.checked };
             saving = close.disabled = submit.disabled = true;
             message.textContent = '保存中…';
             try {
-                await store.savePartOrder(request);
+                if (reply) {
+                    await store.runAtomicSaveBatch(() => {
+                        context.verifyAnswer();
+                        return store.applyPartOrder(request);
+                    });
+                } else await store.savePartOrder(request);
             } catch (error) {
                 message.textContent = error.message || '保存できませんでした。';
                 saving = close.disabled = submit.disabled = false;
@@ -3854,7 +4080,7 @@
         const searchOrders = new Map([...scope, ...historyOrders].map(order => {
             const card = targets.get(order);
             // Use the supplier at order time. A reassigned card only supplies the shelf and location.
-            return [order, MaintenanceStore.normalizePartText([order.orderedBy || '未指定', orderNumber(order), order.id, order.systemOrderNumber,
+            return [order, MaintenanceStore.normalizePartText([order.orderedBy || '未指定', orderNumber(order), order.id, order.systemOrderNumber, order.quotationNumber,
                 order.name, order.model, order.supplier, order.contact, card?.shelf, card?.useLocation, card?.manufacturer].join(' '))];
         }));
         let groups;

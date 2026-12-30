@@ -4958,3 +4958,73 @@ dialog.outlook-address-review button { white-space:normal; font-size:.9rem; }
     #part-outlook-batch .primary-btn { width:100%; }
     #outlook-assist-main .outlook-mail-progress small { flex-basis:100%; }
 }
+
+/* Outlook: actionable checks, deadlines and supplier answers. */
+#outlook-draft-browser .outlook-page-results { display:flex; flex-direction:column; }
+#outlook-draft-browser .outlook-draft-page-list-row { flex:none; min-width:0; }
+#outlook-draft-browser .outlook-issue-links {
+    grid-column:1/-1; display:flex; flex-wrap:wrap; gap:.36rem; padding:.1rem .3rem .28rem;
+}
+#outlook-draft-browser .outlook-issue-links:empty { display:none; }
+#outlook-draft-browser .outlook-issue-link {
+    border:1px solid #df9a58; background:#fff5e6; color:#8c390d; border-radius:.45rem;
+    min-height:2rem; padding:.22rem .6rem; font:inherit; font-size:.84rem; font-weight:700; cursor:pointer;
+}
+#outlook-draft-browser .outlook-issue-link:hover { background:#ffe5c2; }
+#outlook-draft-browser [data-reply=today] .outlook-reply-date, #outlook-assist-main .outlook-reply-soon {
+    color:#823f06; background:#ffecbf; font-size:.85rem; padding:.28rem .45rem; border-radius:.4rem; font-weight:800;
+}
+#outlook-draft-browser [data-reply=week] .outlook-reply-date { color:#104981; background:#deedff; }
+#outlook-assist-main #outlook-make-reminder, #outlook-assist-main #outlook-quote-answer {
+    color:#fff; background:#08665c; border:1px solid #035149; padding:.4rem .72rem;
+    border-radius:.52rem; font-size:.88rem; font-weight:750; white-space:normal;
+}
+#outlook-assist-main :is(#outlook-make-reminder,#outlook-quote-answer):hover { background:#064940; }
+#outlook-assist-main .outlook-mail-progress[data-status=sent] { background:#e9f2ff; border-color:#84a9da; }
+#outlook-assist-main .outlook-mail-progress .outlook-sent-note { font-weight:750; color:#13447e; }
+#outlook-assist-main #outlook-order-warning:focus { outline:3px solid #226cbd; outline-offset:2px; }
+#outlook-template-privacy .outlook-private-items { display:grid; gap:.35rem; }
+#outlook-template-privacy .outlook-private-items label {
+    display:flex; gap:.45rem; flex-wrap:wrap; align-items:center; color:#17395d; padding:.48rem;
+    background:#ecf5ff; border:1px solid #b1cce3; border-radius:.5rem; overflow-wrap:anywhere; cursor:pointer;
+}
+#outlook-template-privacy .outlook-private-items label:has(:not(:checked)[type=checkbox]) {
+    background:#fff3e6; border-color:#dc9650;
+}
+#outlook-template-privacy .outlook-private-items input { accent-color:#086255; width:1.15rem; height:1.15rem; flex:none; }
+#outlook-template-privacy .outlook-private-items strong { margin-left:auto; font-size:.9em; }
+#outlook-template-privacy [role=status] { font-size:.87rem; color:#704208; }
+#outlook-template-privacy textarea { min-height:7rem; }
+#outlook-quote-answers { width:min(42rem,94vw); }
+#outlook-quote-answers fieldset {
+    margin:.8rem 0; padding:.8rem; min-width:0; border:1px solid #91b6cf; border-radius:.8rem; background:#f2f8fe;
+}
+#outlook-quote-answers fieldset:disabled { background:#edf7f2; border-color:#97c4b8; }
+#outlook-quote-answers legend { color:#153d70; font-weight:800; max-width:98%; padding:0 .35rem; overflow-wrap:anywhere; }
+#outlook-quote-answers .outlook-quote-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.8rem; }
+#outlook-quote-answers .outlook-quote-fields label { display:flex; flex-direction:column; min-width:0; font-size:.92rem; }
+#outlook-quote-answers input {
+    color:#102d49; background:white; border:1px solid #88a6bf; font:inherit; border-radius:.55rem;
+    min-height:2.55rem; box-sizing:border-box; min-width:0; max-width:100%; width:100%; padding:.45rem .56rem;
+}
+#outlook-quote-answers output { display:inline-block; margin:.75rem .65rem 0 0; color:#08665c; font-weight:800; }
+#outlook-quote-answers .po-danger:empty, #outlook-quote-answers [hidden] { display:none; }
+#outlook-quote-answers .po-danger { color:#a01e2b; font-weight:700; }
+#outlook-quote-answers fieldset button { margin-top:.65rem; background:#095b89; color:#fff; }
+#outlook-quote-answers :is(button,input):focus-visible { outline:3px solid #175cc6; outline-offset:1px; }
+.po-quotation-number { color:#145c58; font-weight:700; overflow-wrap:anywhere; }
+@media(max-width:540px) {
+    #outlook-quote-answers .outlook-quote-fields { grid-template-columns:minmax(0,1fr); gap:.5rem; }
+    #outlook-quote-answers fieldset button { width:100%; }
+    #outlook-template-privacy .outlook-private-items strong { margin-left:0; }
+}
+
+#outlook-assist-main .outlook-reply-links { display:flex; align-items:center; flex-wrap:wrap; gap:.4rem; flex-basis:100%; }
+#outlook-assist-main .outlook-reply-links:empty { display:none; }
+#outlook-assist-main .outlook-reply-links button {
+    font:inherit; font-size:.84rem; font-weight:700; color:#144779; border:1px solid #86acca;
+    padding:.26rem .55rem; border-radius:.45rem; background:#fff; cursor:pointer; min-height:2.05rem;
+}
+#outlook-assist-main .outlook-reply-links [data-bucket=overdue] { color:#951728; border-color:#cf7482; background:#fff2f4; }
+#outlook-assist-main .outlook-reply-links [data-bucket=today] { color:#803e08; border-color:#d59f42; background:#fff6d8; }
+#outlook-assist-main .outlook-reply-links button:hover { text-decoration:underline; }
