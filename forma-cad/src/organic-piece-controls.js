@@ -119,8 +119,8 @@ export function bindPiecePick(view,api){
   }
  };
  on('pointerdown',e=>{
-  const {s,tool:t,ready,busy,grow,draw}=api.state();
-  if(!s||!ready||busy||grow||draw||t.brush||!e.isPrimary||e.button||gesture||
+  const {s,tool:t,ready,busy,grow,draw,easy}=api.state();
+  if(easy||!s||!ready||busy||grow||draw||t.brush||!e.isPrimary||e.button||gesture||
     !['base','layers','colors','parts'].includes(t.panel))return;
   const start=pos(e);
   // The first click of a centreline double-click belongs to point insertion.

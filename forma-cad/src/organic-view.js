@@ -46,8 +46,8 @@ export function organicView(host){
   const box=new T.Box3().setFromObject(solids);
   if(box.isEmpty())box.set(new T.Vector3(-32,-24,0),new T.Vector3(32,24,16));
   const mid=box.getCenter(new T.Vector3());
-  range=Math.max(.1,box.getSize(new T.Vector3()).length())*(host.clientHeight<330?1.5:1.24);
-  const dir=orient==='top'?[0,-.00001,1]:orient==='front'?[0,-1,0]:orient==='side'?[1,0,0]:direction;
+  range=Math.max(.1,box.getSize(new T.Vector3()).length())*(host.clientHeight<330?1.5:orient==='portrait'?1.1:1.24);
+  const dir=orient==='top'?[0,-.00001,1]:orient==='front'?[0,-1,0]:orient==='side'?[1,0,0]:orient==='portrait'?[.45,-1.55,.4]:direction;
   controls.target.copy(mid);
   camera.position.copy(mid).addScaledVector(new T.Vector3(...dir).normalize(),range*3);
   camera.zoom=1;camera.near=range/1000;camera.far=range*30;
@@ -66,7 +66,7 @@ export function organicView(host){
   dot.material.depthTest=false;dot.renderOrder=5;dot.material.transparent=true;
   dot.position.fromArray(point);
  }
- function show(outputs,reset=false){
+ function show(outputs,reset=false,orient=null){
   clear(solids);clear(overlay);
   for(const [i,o] of outputs.entries()){
    const geometry=o.geometry?.clone()||new T.BufferGeometry();
@@ -77,7 +77,7 @@ export function organicView(host){
    }
    add(solids,geometry,o.materialColor?.color||colors[i%colors.length]);
   }
-  if(first||reset)frame();
+  if(first||reset)frame(orient);
   draw();
  }
  function probe(s,row){

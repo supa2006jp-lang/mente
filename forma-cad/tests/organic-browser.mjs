@@ -34,12 +34,18 @@ async function save(){const event=page.waitForEvent('download',{timeout:60000});
  const d=page.locator('#organic-dialog'),q=s=>d.locator(s),key=k=>q('[data-key="'+k+'"]');
  page.setDefaultTimeout(30000);
  const ready=async()=>{await page.waitForFunction(()=>{const el=document.getElementById('organic-apply');return el&&(!el.disabled||document.querySelector('.og-status')?.dataset.error==='true')},null,{timeout:70000});assert.equal(await q('.og-status').getAttribute('data-error'),'false',await q('.og-status').innerText());};
+ const beginner=process.argv.includes('--beginner');
+ // Other suites cover the existing workspace with a saved full-mode preference.
+ if(!beginner)await page.evaluate(()=>localStorage.setItem('forma.organic.beginner.v1','full'));
  const show=async()=>{await page.locator('#organic-tool').dispatchEvent('click');await d.waitFor();};
  const tab=k=>q('[data-tab="'+k+'"]').click();
  const preset=k=>q('[data-preset="'+k+'"]').click();
  const commit=async()=>{await ready();await q('#organic-apply').click();await d.waitFor({state:'hidden',timeout:115000});};
  try{
-  if(process.argv.some(k=>/^--(surface|plus|figures|characters|sculpt)(=|$)/.test(k))){
+  if(beginner){
+   await (await import('./organic-beginner-browser.mjs')).beginnerUI({page,assert,q,ready,save,show,commit,load,defaults});
+   assert.deepEqual(errors,[]);
+  }else if(process.argv.some(k=>/^--(surface|plus|figures|characters|sculpt)(=|$)/.test(k))){
    await (await import('./organic-surface-browser.mjs')).organicSurfaceUI({page,assert,q,key,ready,preset,save,show,load,defaults,commit});
    assert.deepEqual(errors,[]);
   }else if(process.argv.includes('--details')){
