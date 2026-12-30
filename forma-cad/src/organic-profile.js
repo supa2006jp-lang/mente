@@ -10,9 +10,11 @@ import {evaluateDimensionExpression,normalizeDimensionExpression} from './dimens
 
 // Point rows use world XYZ and full diameters, never radii. All distances in mm.
 import {poseDoll} from './organic-doll.js';
+import {animal,animalNames} from './organic-animals.js';
 import {cub} from './organic-cub.js';
 export function organicPreset(name){
  const common={type:'organic',mode:'shape',targets:[],blend:4,detail:'normal',points:[],blobs:[],keep:false};
+ if(Object.hasOwn(animalNames,name))return {...common,...animal(name)};
  switch(name){
   case 'tail':return {...common,points:[[-28,0,8,14],[-12,-4,8,16],[6,-5,8,12],[21,1,8,9],[23,14,8,7],[14,19,8,4]]};
   case 'ear':return {...common,blend:4,blobs:[[0,0,6,26,12,13],[1,0,12,20,10,13],[2,0,18,14,8,12],[3,0,23,8,6,9]]};
@@ -158,6 +160,7 @@ export function organicProfile(spec){
  const floor=spec.floorZ==null?null:numberIn(spec.floorZ,-10000,10000,'底面の高さ');
  const sourceBlend=spec.autoBlend&&path.length?Math.min(12,path[0][3]*.45):blend;
  const info={path,ellipsoids,blend,quality,targets,profile,tracks,floor,flatFeet:spec.flatFeet===true,sourceBlend,outlines,cuts:[],guards,blobFrames:mirroredBlobFrames(spec,ellipsoids)};
+ if(spec.animal==='cat'&&spec.figureGuide==='cub')info.taperEars=true;
  info.motifs=motifFields(spec,info);
  for(const [i,item] of (spec.cuts||[]).entries()){
   const c=followed(info,item);

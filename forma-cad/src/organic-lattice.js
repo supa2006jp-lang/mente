@@ -62,7 +62,8 @@ export function sample(info,bounds,sources,h,phase=0){
   paint(measures(axes?[cx,cy,cz,Math.max(dx,dy,dz)]:blob),(x,y,z)=>{
    x-=cx;y-=cy;z-=cz;
    if(axes)[x,y,z]=axes.map(v=>dot(v,x,y,z));
-   const u=x/a,v=y/b,w=z/c;
+   const w=z/c,taper=info.taperEars&&(index===3||index===4)?Math.max(.24,1-.65*w):1;
+   const u=x/(a*taper),v=y/(b*taper);
    return (Math.sqrt(u*u+v*v+w*w)-1)*Math.min(a,b,c);
   },true);
  }

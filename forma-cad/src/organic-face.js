@@ -65,7 +65,7 @@ export function faceState(s){
  const shape=k=>rows.filter(a=>a.k==='motifs'&&a.q.motif===k);
  const eyes=shape('eye');
  if(!eyes.length)eyes.push(...rows.filter(a=>a.k==='regions'&&(a.q.kind==='oval'||a.q.faceH)&&/目|瞳|eye/i.test(a.name)));
- return {rows,eyes,nose:shape('nose')[0],cheek:shape('cheek')[0],mouth:rows.find(a=>a.p.faceMouth)};
+ return {rows,eyes,nose:shape('nose')[0]||shape('beak')[0],cheek:shape('cheek')[0],mouth:rows.find(a=>a.p.faceMouth)};
 }
 function applyRow(s,a,values){
  const p={...a.q,...values};delete p.pins;

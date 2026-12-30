@@ -1,3 +1,4 @@
+import {quickPose,scaleNeutral} from './organic-quick-pose.js';
 import {organicProfile,numberIn} from './organic-profile.js';
 import {bindRoots,currentRow} from './organic-edit.js';
 import {identity,poses} from './organic-pose-bank.js';
@@ -35,6 +36,7 @@ export function resizeOrganic(s,factor,keep=true){
  usable(s);
  const k=numberIn(factor,.25,4,'倍率'),rig=identity(s);
  if(k===1)return;
+ scaleNeutral(s.quickPose,k);
  for(const rows of curves(s))for(const p of rows)for(let j=0;j<p.length;j++)p[j]*=k;
  for(const b of s.branches||[])for(const a of [b.anchor,b.endAnchor])if(a?.offset)a.offset=xyz(a.offset,k);
  sizes(s,'floorZ blend',k);sizes(s.plane,'offset',k);sizes(s.outlines,'width height depth z',k);
@@ -64,10 +66,10 @@ export function resizeOrganic(s,factor,keep=true){
 const names={head:'頭の大きさ',shoulder:'肩幅',trunk:'胴の長さ',arms:'腕の長さ',legs:'脚の長さ',belly:'お腹のふくらみ'};
 function anatomy(s){
  const b=s.blobs||[],a=s.branches||[];
- const doll=!!dollGuides(s).length;
+ const doll=!!dollGuides(s).length||s.figureGuide==='stance'&&!!s.quickPose;
  const cub=!doll&&b.length>=6&&(s.figureGuide==='cub'||a[0]?.name==='右脚'&&a[1]?.name==='左脚'&&a[2]?.name==='腕');
  const ids=re=>a.flatMap((r,i)=>re.test(r.name||'')?[i]:[]);
- const arms=doll?[0]:ids(/腕|うで|arm/i),legs=doll?[1]:ids(/脚|足|あし|leg/i);
+ const arms=doll?[0]:ids(/腕|うで|arm|翼/i),legs=doll?[1]:ids(/脚|足|あし|leg/i);
  return {doll,cub,arms,legs,head:!!b[1],shoulder:!!arms.length,belly:!!b[0],trunk:!!b[0],faces:cub?[1,2,3,4]:[1]};
 }
 function ratio(s,key){
@@ -130,6 +132,10 @@ function adjustRows(s,rig,key,k,onlyPositions=false){
 }
 export function proportion(s,key,value){
  usable(s);
+ if(s.quickPose&&['legs','arms','shoulder','trunk'].includes(key)){
+  const {name}=s.quickPose;
+  quickPose(s,'stand');proportion(s,key,value);quickPose(s,name);return;
+ }
  const rig=anatomy(s);
  if(!Object.hasOwn(names,key)||!(Array.isArray(rig[key])?rig[key].length:rig[key]))throw Error('この体型に対応する点や枝がありません。');
  const k=numberIn(value,60,150,'体型（%）')/ratio(s,key);

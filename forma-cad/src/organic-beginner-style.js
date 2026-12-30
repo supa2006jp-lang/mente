@@ -87,4 +87,53 @@ export const beginnerStyle=String.raw`
 }
 @media(max-width:465px){#organic-dialog .og-title{height:auto;gap:4px}#organic-dialog .og-title:has([data-beginner=switch]:not([hidden])) small{display:none}}
 @media(max-width:755px) and (min-width:570px) and (max-height:550px){#organic-dialog.og-easy .og-body{grid-template-columns:minmax(0,1fr) 46%;grid-template-rows:1fr}}
+
+#organic-dialog .og-work{margin-bottom:10px}
+#organic-dialog .og-reminder{display:flex;align-items:center;justify-content:space-between;gap:5px;background:#e6f4ef;color:#146357;font-size:12px;border-radius:7px;padding:5px 8px;margin-bottom:10px}
+#organic-dialog .og-reminder button{font-size:12px;white-space:nowrap;flex:none;padding:4px 7px}
+#organic-dialog .og-work-line,#organic-dialog .og-comparisons :is(.og-copy-title,section div),#organic-dialog .og-diagnostic>b:first-child{display:flex;align-items:center;gap:6px;justify-content:space-between}
+#organic-dialog .og-work-line span{min-width:0;color:#466276;font-size:11.5px}
+#organic-dialog .og-work-line button{background:#eef6f6;border-color:#d1e7e6;color:#0f5d59;font-size:12px;padding:5px 9px}
+#organic-dialog .og-recovery{background:#fff2de;border-radius:9px;padding:10px;margin:0 0 8px}
+#organic-dialog .og-recovery p{margin:0 0 5px}
+#organic-dialog .og-recovery button{font-size:12px;margin-right:4px}
+#organic-dialog .og-samples{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+#organic-dialog .og-samples button{padding:6px 1px 8px;min-width:0}
+#organic-dialog .og-samples button svg{max-width:100%;height:63px}
+#organic-dialog .og-samples strong{font-size:14px}
+#organic-dialog .og-samples small{font-size:11px;white-space:normal}
+#organic-dialog .og-samples [aria-pressed=true]::after{top:4px;right:4px;width:15px;height:15px;font-size:10px}
+#organic-dialog .og-beginner .og-pick,#organic-dialog .og-beginner .og-setting{display:flex;align-items:center;flex-direction:row;gap:9px;margin:10px 0 4px;line-height:1.5;font-size:13px;font-weight:600;color:#244555}
+#organic-dialog .og-beginner .og-pick select{flex:1;background:#f3fafa;color:#0c635b;border-color:#b3d7d0}
+#organic-dialog .og-beginner .og-setting input{width:17px;height:17px;flex:none;accent-color:#057565;margin:0}
+#organic-dialog .og-pose{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+#organic-dialog .og-pose button{min-width:0;white-space:normal;font-size:12px}
+#organic-dialog .og-pose button:last-child{grid-column:span 2}
+#organic-dialog .og-beginner .og-diagnostic{margin:14px 0 8px;padding:11px 13px;border:1px solid #d1e1e8;border-radius:9px;background:#f7fafc;color:#294856}
+#organic-dialog .og-diagnostic button{color:#0a5f59;background:white;padding:6px 10px;border-color:#b1d5d2}
+#organic-dialog .og-diagnostic>b:first-child{margin-bottom:7px;font-size:14px}
+#organic-dialog .og-diagnostic .og-finding{padding:7px 0;border-top:1px solid #dae5eb}
+#organic-dialog .og-finding b{font-size:13px;color:#176859}
+#organic-dialog .og-finding[data-warn=true] b{color:#984500}
+#organic-dialog .og-finding p{font-size:12px;overflow-wrap:anywhere;margin:3px 0}
+#organic-dialog .og-comparisons{color:inherit;background:white;width:min(90vw,850px);border:1px solid #d2dfdf;border-radius:14px;padding:18px 22px;box-shadow:0 15px 58px #10243338;overflow:auto}
+#organic-dialog .og-comparisons::backdrop{background:#192c3d61}
+#organic-dialog .og-comparisons strong{font-size:17px}
+#organic-dialog .og-triptych{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+#organic-dialog .og-triptych section{display:flex;gap:7px;padding:11px;flex-direction:column;min-width:0;margin:0;border:1px solid #d2e1e3;border-radius:10px}
+#organic-dialog .og-triptych section :is(img,span){display:grid;place-items:center;color:#6e8694;aspect-ratio:1;object-fit:contain;width:100%;background:radial-gradient(white,#eef3f4);border-radius:6px}
+#organic-dialog .og-triptych section>button,#organic-dialog .og-recovery [data-copy=continue]{background:#0c7468;color:white;border-color:#0c7468}
+#organic-dialog .og-triptych button{padding:7px;white-space:normal;min-width:0;line-height:1.4}
+#organic-dialog .og-triptych small{font-variant-numeric:tabular-nums}
+#organic-dialog .og-triptych section div button{flex:1}
+@media(max-width:755px){
+ #organic-dialog .og-samples button svg{height:47px}
+ #organic-dialog .og-samples small{font-size:10px}
+ #organic-dialog .og-comparisons{padding:11px 10px}
+ #organic-dialog .og-triptych{gap:4px}
+ #organic-dialog .og-triptych section{padding:5px}
+ #organic-dialog .og-triptych section div{flex-direction:column;align-items:stretch}
+ #organic-dialog .og-triptych :is(button,small){font-size:11px;padding:4px 1px}
+ #organic-dialog .og-work-line button{font-size:11px;padding:4px}
+}
 `;

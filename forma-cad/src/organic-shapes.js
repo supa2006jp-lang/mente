@@ -119,8 +119,10 @@ export function mirrorSweep(s,track){
   ...profile,frames:profile.frames.map(n=>mirrorVector(s,new Vector3(...n)).toArray())
  }};
 }
+import {earAxes,hasEars} from './organic-animals.js';
 export function mirroredBlobFrames(s,blobs){
- if(!s.symmetric)return;
- return blobs.map((b,i)=>!onAxis(s,b)&&blobs.slice(0,i).some(p=>mirrorMatch(s,p,b))?
+ const ears=hasEars(s)&&s.ears;
+ if(!s.symmetric&&!ears)return;
+ return blobs.map((b,i)=>ears&&(i===3||i===4)?earAxes(s,i):s.symmetric&&!onAxis(s,b)&&blobs.slice(0,i).some(p=>mirrorMatch(s,p,b))?
   axes.map(a=>mirrorVector(s,new Vector3(...a)).toArray()):null);
 }

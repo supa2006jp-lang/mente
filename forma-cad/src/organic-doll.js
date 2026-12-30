@@ -11,7 +11,7 @@ export function poseDoll(){
 }
 export function dollGuides(s){
  const [a,b]=s.branches||[];
- if(!s.blobs?.[4]||!a?.points?.[5]||!b?.points?.[5]||s.figureGuide!=='stance')return [];
+ if(s.quickPose||!s.blobs?.[4]||!a?.points?.[5]||!b?.points?.[5]||s.figureGuide!=='stance')return [];
  if(!s.blobs[0]||!s.blobs[2])return [];
  const waist=s.blobs[0].slice(0,3).map((v,k)=>v+(s.blobs[2][k]-v)*13/34);
  const rows=[{kind:'waist',axis:'z+',center:waist},{kind:'neck',axis:'z+',center:s.blobs[4].slice(0,3)}];

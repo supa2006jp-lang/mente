@@ -79,8 +79,8 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
  if(!['merge','shape'].includes(s.mode))throw Error('有機造形の操作を選んでください。');
  const mesh=organicSurface(s,id=>cadMesh(requireBody(bodies,id),{tolerance:.04,angularTolerance:.14}),progress);
  const gaps=gapPlan(s);
- const colorCells=colorRegions(s,preview,mesh.inkMotion);
- const info={...(preview&&mesh.inkMotion?{inkMotion:mesh.inkMotion}:{}),pitch:mesh.pitch,faces:mesh.triangles.length/3,...(mesh.direct?{direct:true}:{}),...(mesh.finish?{finish:mesh.finish}:{})};
+ const colorCells=s.monochrome?[]:colorRegions(s,preview,mesh.inkMotion);
+ const info={...(mesh.relief?{relief:mesh.relief}:{}),...(preview&&mesh.inkMotion?{inkMotion:mesh.inkMotion}:{}),pitch:mesh.pitch,faces:mesh.triangles.length/3,...(mesh.direct?{direct:true}:{}),...(mesh.finish?{finish:mesh.finish}:{})};
  if(s.joint){
   const plan=jointPlan(s,mesh),failure=plan.find(p=>p.error);
   info.keyFits=!failure;
@@ -97,7 +97,7 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
  if(preview)return {...info,mesh:gapPreview(mesh,gaps)};
  progress?.({stage:'接続と面の向きを検査してソリッドに変換しています'});
  const source=s.targets?.length===1&&requireBody(bodies,s.targets[0]);
- const original=mesh.direct&&!s.surface?.some(layer=>!layer.hidden);
+ const original=mesh.direct&&!mesh.relief&&!s.surface?.some(layer=>!layer.hidden);
  const base=original?source.clone():solidFromSurface(mesh);
  let protectedBody,separated;
  try{

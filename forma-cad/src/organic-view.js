@@ -144,7 +144,7 @@ export function organicView(host){
  function painted(s,motion,replace=false){
   if(replace)clear(overlay);
   const mesh=solids.children[0];if(!mesh)return;
-  const regions=colorRegions(s,true,motion);
+  const regions=s.monochrome?[]:colorRegions(s,true,motion);
   if(!regions.length)return tint([]);
   tint([]);
   mesh.material.color.set((s.inks??inks)[0]);
@@ -237,10 +237,25 @@ export function organicView(host){
   }
   if(reframe)frame();draw();
  }
+ function thumbnail(){
+  const target=document.createElement('canvas'),size=Math.min(canvas.width,canvas.height);
+  target.width=target.height=448;
+  const box=new T.Box3().setFromObject(solids),mid=box.getCenter(new T.Vector3());
+  const angle=camera.position.clone().sub(controls.target).normalize(),snap=camera.clone();
+  const extent=Math.max(.1,box.getSize(new T.Vector3()).length()),r=extent*.54;
+  snap.position.copy(mid).addScaledVector(angle,extent*3);snap.lookAt(mid);snap.zoom=1;snap.far=extent*20;
+  snap.right=r*canvas.width/size;snap.left=-snap.right;snap.top=r*canvas.height/size;snap.bottom=-snap.top;snap.updateProjectionMatrix();
+  const showGhost=ghost.visible;
+  try{
+   ghost.visible=false;renderer.render(scene,snap);
+   target.getContext('2d').drawImage(canvas,(canvas.width-size)/2,(canvas.height-size)/2,size,size,0,0,448,448);
+   return target.toDataURL('image/png');
+  }finally{ghost.visible=showGhost;draw();}
+ }
  function dispose(){
   clear(ghost);
   observer.disconnect();controls.dispose();clear(solids);clear(overlay);
   renderer.dispose();renderer.forceContextLoss();canvas.remove();
  }
- return {show,posed,contact,frame,orientation,indicate,boundary,previous,hit,captureSurface,live,tint,painted,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;},after:fn=>{afterDraw=fn;}};
+ return {show,thumbnail,posed,contact,frame,orientation,indicate,boundary,previous,hit,captureSurface,live,tint,painted,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;},after:fn=>{afterDraw=fn;}};
 }

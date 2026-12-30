@@ -1,5 +1,6 @@
 import {advect,trackInks} from './organic-ink-motion.js';
 import {organicProfile} from './organic-profile.js';
+import {faceGuards,hasExpression} from './organic-expression-print.js';
 import {brushMask} from './organic-mask.js';
 import {Vector3} from 'three';
 import {simplifyLoop} from './organic-regions.js';
@@ -145,6 +146,8 @@ export function paintInput(view,api){
   if(['cut','guard','bridge','region','repin','stamp','faceSeed','jointPick','gapPick'].includes(brush)){api.pick(hit);return;}
   const stroke={brush,path:[sample(hit)],radius:t.radius,strength:t.power/100,mirror:t.brushMirror,follow:t.follow};
   if(brush==='flowGuide')stroke.radius=2;
+  const state=api.state();
+  if(state.easy&&s.protectFace!==false&&hasExpression(s)&&!['mask','flowGuide'].includes(brush))stroke.protectFace=true;
   trackInks(s,t,stroke);
   if(patterns.includes(brush))Object.assign(stroke,{spacing:t.spacing,depth:t.reliefDepth,invert:t.invert});
   if(brush==='scale'){
@@ -159,7 +162,7 @@ export function paintInput(view,api){
   try{if(brush!=='mask'&&brush!=='flowGuide')readGestures([stroke]);}catch(err){api.note(err.message,true);return;}
   const profile=s.maskStack?.length?organicProfile(s):null,mask=brushMask(s,profile);
   drag={id:e.pointerId,base,stroke,profile,mode:t.pullMode,start:p,pixels:[p],picker:view.captureSurface(),
-    normals:surfaceData(base),guards:[...readGuards(s.guards),...mask?[mask]:[]],floor:s.floorZ};
+    normals:surfaceData(base),guards:[...readGuards(s.guards),...stroke.protectFace?faceGuards(s,profile,state.motion):[],...mask?[mask]:[]],floor:s.floorZ};
   controls.enabled=false;canvas.setPointerCapture(e.pointerId);
   ring(p,t);proposal();
  });

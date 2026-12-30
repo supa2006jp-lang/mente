@@ -1,3 +1,7 @@
+import {animalNames} from './organic-animals.js';
+import {workBar,workCopies,workKey} from './organic-workcopies.js';
+import {fitPreview,lockInfo} from './organic-size-lock.js';
+import {previewSize} from './organic-beginner.js';
 import {fixDetails,detailMarkers} from './organic-print-detail.js';
 import {standUp,footChoices,contactStatus} from './organic-stance.js';
 import {brushMask} from './organic-mask.js';
@@ -37,7 +41,7 @@ import {beginnerStyle} from './organic-beginner-style.js';
 import {beginnerSession} from './organic-beginner-session.js';
 
 const tabs={shape:'曲線・ふくらみ',merge:'なめらか結合',fit:'はめ合い',sizes:'サイズ展開',probe:'接触位置',audit:'干渉検査'};
-const presetNames={tail:'しっぽ',ear:'耳',limb:'手足',torso:'胴体',u:'U字',grip:'グリップ',body:'頭と胴',cub:'こぐま',doll:'関節人形',coral:'サンゴ',formula:'数式'};
+const presetNames={tail:'しっぽ',ear:'耳',limb:'手足',torso:'胴体',u:'U字',grip:'グリップ',body:'頭と胴',cub:'こぐま',...animalNames,doll:'関節人形',coral:'サンゴ',formula:'数式'};
 const fmt=x=>Number.isFinite(x)?Number(x.toFixed(3)):'—';
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const num=x=>x.trim()===''?NaN:Number(x);
@@ -59,6 +63,11 @@ function coordinates(key,rows){
   '<td>'+btn('×','aria-label="'+(i+1)+'番を削除" data-remove="'+key+'.'+i+'"')+'</td></tr>').join('')+'</tbody></table>';
 }
 const presetArt={
+ rabbit:'M17 10 Q10 -4 17 1 L22 9 H24 L28 1 Q35 -4 29 10 C41 26 6 28 17 10Z',
+ cat:'M12 17 L11 3 L20 8 H25 L34 3 L33 17 Q23 30 12 17Z',
+ dog:'M15 6 Q23 1 31 6 Q42 22 32 19 Q23 30 14 19 Q4 22 15 6Z',
+ penguin:'M13 14 C14 -3 32 -3 33 14 L38 20 L32 18 Q23 30 14 18 L8 20 Z M20 12 L26 12 L23 16Z',
+ kakapo:'M13 22 Q4 6 20 3 Q35 0 35 13 L40 21 Q30 27 13 22Z M18 12 L24 12 L21 18Z',
  doll:'M22 1 A3.5 3.5 0 1 0 22.1 1 M4 9 H40 V12 H27 L26 19 L28 27 H24 L22 20 L20 27 H16 L18 19 L17 12 H4 Z',
  cub:'M14 9 C8 3 16 -2 19 4 Q23 2 27 4 C32 -2 37 4 32 9 Q34 14 29 16 L33 21 Q33 24 29 22 C29 28 23 25 23 22 C21 26 16 27 16 22 Q11 25 13 20 L17 16 Q11 14 14 9Z M18 9 H20 V11 H18Z M26 9 H28 V11 H26Z',
  tail:'M5 18 Q10 4 23 13 Q36 21 39 4 Q42 23 25 19 Q13 14 9 22 Q3 25 5 18Z',
@@ -201,9 +210,9 @@ export function createOrganicTool(api){
    '<div class="og-body"><div class="og-stage"><div class="og-view"><div class="og-views">'+
     [['iso','立体'],['top','上面'],['front','正面'],['side','右面']].map(([k,n])=>btn(n,'data-frame="'+k+'"')).join('')+'</div>'+
     directTools()+'<div class="og-reading"></div><div class="og-legend"><span class="og-info">プレビュー</span><span class="og-instruction"></span></div></div>'+
-    quickTools()+'</div><div class="og-edit"><div class="og-beginner" hidden></div><div class="og-fields"></div><div class="og-report"></div></div></div>'+
+    quickTools()+'</div><div class="og-edit">'+workBar+'<div class="og-beginner" hidden></div><div class="og-fields"></div><div class="og-report"></div></div></div>'+
    '<div class="og-foot"><div class="og-leave" role="alert" hidden>調整した形はまだ確定していません。'+
-    btn('編集を続ける','data-beginner="stay"')+btn('破棄して閉じる','data-beginner="discard"')+'</div><div class="og-status" role="status"></div>'+btn('閉じる','data-action="close"')+
+    btn('編集を続ける','data-beginner="stay"')+btn('下書きを残して閉じる','data-beginner="keep"')+btn('破棄して閉じる','data-beginner="discard"')+'</div><div class="og-status" role="status"></div>'+btn('閉じる','data-action="close"')+
    btn('再計算','data-action="refresh"')+btn(editing?'更新してスカルプト':'作成してスカルプト','id="organic-sculpt" title="形を確定して、続けて表面をブラシで加工します" disabled')+beginnerFooter+btn('作成','class="og-primary" id="organic-apply" disabled')+'</div>';
   document.body.append(d);
   const el=q=>d.querySelector(q),all=q=>[...d.querySelectorAll(q)];
@@ -234,7 +243,8 @@ export function createOrganicTool(api){
   let previous=null,pendingMesh=null,frozen=null,inspectorId='';
   const activeMesh=()=>mode==='shape'&&last?.outputs?.[0];
   const lesson=beginnerSession(d,startEasy,!!editing,tool,{
-   el,all,read:()=>({mode,s:specs.shape,busy,ready,outputs:last?.outputs,hasUndo:!!undo.length}),
+   el,all,read:()=>({mode,s:specs.shape,busy,ready,outputs:last?.outputs,hasUndo:!!undo.length,info:last?.info}),
+   view,dirty:()=>copies.changed(),draft:previewShape,refresh:()=>last&&display(last),
    snapshot,operation,message,extra,unavailable,sourceName:()=>esc(lookup(tool.source)),
    sources:()=>valid.length>1?valid.map(id=>option(id,lookup(id),tool.source)).join(''):'',
    contacts:()=>contactStatus(specs.shape,tool,activeMesh()),
@@ -260,6 +270,17 @@ export function createOrganicTool(api){
    },
    reset(prev){remember(snapshot());restore(structuredClone(prev));},
    update(){panel(true);sync();review();}
+  });
+  const copies=workCopies(d,workKey(editing,before),valid,{
+   el,read:()=>({busy,mode,ready}),unavailable,message,snapshot,step:lesson.step,size:lesson.size,
+   resume(record){
+    const s=record.copy.s;
+    organicProfile(s);lesson.stop();
+    const prev=snapshot();remember(prev);
+    specs.shape=s;loadDetails();sel=firstHandle(s);tool.pads=null;
+    lesson.recover(record);expanded=false;render(true);
+   },
+   thumbnail:view.thumbnail,dimensions:()=>previewSize(last.outputs)
   });
   const numOpt=k=>Number(el('[data-opt="'+k+'"]')?.value);
   // A <details> toggle is queued. Preserve its current state even when
@@ -633,7 +654,7 @@ export function createOrganicTool(api){
   function state(){return {s:mode==='shape'?specs.shape:null,sel,draw:drawing,easy:lesson.active(),guides:!lesson.active()&&guides&&!tool.brush,busy,tool,grow:tool.grow,ready,motion:last?.info?.inkMotion,base:activeMesh()};}
   function snapshot(){return {s:structuredClone(specs.shape),sel:sel&&{...sel},lesson:lesson.mark()};}
   function remember(prev,key=''){
-   lesson.changed();
+   lesson.changed();copies.changed();
    const stamp=performance.now();
    if(!key||key!==groupKey||stamp-groupTime>600){
     previous=pendingMesh||activeMesh()||previous;pendingMesh=null;
@@ -643,7 +664,7 @@ export function createOrganicTool(api){
   }
   function restore(prev){
    const reframe=lesson.active()&&lesson.mark().sample!==prev.lesson?.sample;
-   specs.shape=prev.s;sel=prev.sel;lesson.restore(prev.lesson);drawing=false;tool.group=[];tool.grow=false;tool.pads=null;
+   specs.shape=prev.s;sel=prev.sel;lesson.restore(prev.lesson);copies.changed();drawing=false;tool.group=[];tool.grow=false;tool.pads=null;
    clearPartPick(tool);
    restorePhotos(tool,specs.shape);
    recallSettings(specs.shape,tool,tool.brush);
@@ -720,21 +741,24 @@ export function createOrganicTool(api){
     }
    }
    if(shape&&tool.snap&&!drawing&&!tool.grow&&guides)tip.textContent+=' ・ 吸着 '+tool.snap+' mm';
-   panel();handles.sync();lesson.sync();
+   panel();handles.sync();lesson.sync();copies.sync();
   }
   const startAngle=()=>lesson.active()&&['cub','stance'].includes(specs.shape.figureGuide)?'portrait':null;
+  function previewShape(s){
+   const mesh=draftMesh(organicProfile(s));
+   if(!mesh)return;
+   const refs=s.targets.map(k=>api.meshes.get(k)?.geometry).filter(Boolean).map(geometry=>({geometry}));
+   view.show([mesh,...refs],reset,startAngle());reset=false;
+   if(s.regions?.length&&!s.monochrome)view.painted(s);
+   legend.textContent=refs.length?'操作中 ・ 結合は操作後に計算':'操作中のプレビュー';
+  }
   function draft(){
    if(mode!=='shape'||raf||tool.brush==='bridge')return;
    raf=requestAnimationFrame(()=>{
     raf=0;
     if(mode!=='shape'||!d.open||busy)return;
     try{
-     const s=specs.shape,mesh=draftMesh(organicProfile(s));
-     if(mesh){
-      const refs=s.targets.map(k=>api.meshes.get(k)?.geometry).filter(Boolean).map(geometry=>({geometry}));
-      view.show([mesh,...refs],reset,startAngle());reset=false;
-      legend.textContent=refs.length?'操作中 ・ 結合は操作後に計算':'操作中のプレビュー';
-     }
+     previewShape(specs.shape);
     }catch{/* The full validation reports invalid or incomplete input. */}
    });
   }
@@ -877,13 +901,14 @@ export function createOrganicTool(api){
   }
   function close(){
    if(active!==d)return;
+   lesson.dispose();copies.finish();
    active=null;window.removeEventListener('keydown',keys,true);cancel();printTools.reset();piecePicker.dispose();paint.dispose();pads.cancel();handles.dispose();view.dispose();d.close();d.remove();
   }
   function message(text,error=false){status.dataset.error=String(error);status.textContent=text;}
   function lock(value){
    busy=value;el('.og-quick').inert=el('.og-direct').inert=value;el('.og-fields').inert=value;el('.og-tabs').inert=value;
    el('[data-action="refresh"]').disabled=value;sculpt.disabled=apply.disabled=value||!ready||!!tool.patch||tool.grow||tool.brush==='bridge';
-   lesson.sync();
+   lesson.sync();copies.sync();
   }
   function showRow(i){
    if(!last?.rows?.length)return;
@@ -955,7 +980,7 @@ export function createOrganicTool(api){
     if(inspect==='proofShape'&&savedFigure&&JSON.stringify(spec)===savedFigure){
      printTools.receive(spec,editing,inspect,true);return;
     }
-    const data=(commit&&printTools.prior(spec))||await api.kernel.run(before,spec,{foreground:true,signal:controller.signal,timeout:spec.articulations?.length?300000:120000,
+    let data=(commit&&printTools.prior(spec))||await api.kernel.run(before,spec,{foreground:true,signal:controller.signal,timeout:spec.articulations?.length?300000:120000,
      onProgress:p=>{if(isCurrent()&&p.stage)message(p.stage);}});
     if(!isCurrent())return;
     if(inspect){printTools.receive(spec,data,inspect);return;}
@@ -964,6 +989,7 @@ export function createOrganicTool(api){
      // First-time users may finish without ever pressing the mode switch.
      // Reopen their saved feature on the adjustment step in the same editor.
      if(lesson.active())rememberBeginner(true);
+     if(mode==='shape')copies.finish(true);
      close();
      if(thenSculpt){
       try{
@@ -972,6 +998,21 @@ export function createOrganicTool(api){
       }catch(error){api.notify(error.message);}
      }
      return;
+    }
+    if(mode==='shape'&&lockInfo(specs.shape)){
+     const fit=await fitPreview(specs.shape,data,async shape=>{
+      message('仕上がり寸法を合わせています…');
+      return api.kernel.run(before,{...shape,id,type:'organicPreview'},{foreground:true,signal:controller.signal,timeout:120000});
+     },isCurrent);
+     if(!isCurrent())return;
+     if(fit.s!==specs.shape){
+      specs.shape=fit.s;data=fit.data;copies.changed();
+      if(!lesson.active()){el('.og-fields').innerHTML=fields(mode,specs.shape,bodies,editing,sel,expanded);sync();}
+     }
+     if(fit.error>.05){
+      display(data);ready=false;
+      message('指定寸法との差が大きいため、仕上げで固定を解除するか、指定値を調整してください。',true);return;
+     }
     }
     display(data);
    }catch(e){
@@ -994,7 +1035,7 @@ export function createOrganicTool(api){
    rememberExpanders();
    el('.og-fields').innerHTML=lesson.active()?'':fields(mode,specs[mode],bodies,editing,sel,expanded);
    sync();if(!reframe)el('.og-edit').scrollTop=y;
-   const colored=mode==='shape'&&specs.shape.regions?.some(r=>!r.hidden);
+   const colored=mode==='shape'&&!specs.shape.monochrome&&specs.shape.regions?.some(r=>!r.hidden);
    sculpt.hidden=!['shape','merge'].includes(mode)||!!(specs[mode].joint||specs[mode].printPack||specs[mode].articulations?.length)&&!colored;
    sculpt.textContent=colored?'色付きスカルプト':editing?'更新してスカルプト':'作成してスカルプト';
    sculpt.title=colored?'この画面で色と一緒に表面を動かします。最後に作成または更新します。':'形を確定して、続けて表面をブラシで加工します';
@@ -1026,8 +1067,8 @@ export function createOrganicTool(api){
   d.addEventListener('input',event=>{
    if(busy)return;
    const t=event.target,s=specs[mode],{key,body,adjust}=t.dataset;
-   if(t.hasAttribute('data-beginner-size')){lesson.sizing();return;}
-   if(t.dataset.beginnerRange){t.closest('label').querySelector('output').textContent=t.value+' '+t.dataset.unit;return;}
+   if(t.hasAttribute('data-beginner-size')){lesson.sizing(true);return;}
+   if(t.dataset.beginnerRange){t.closest('label').querySelector('output').textContent=t.value+' '+t.dataset.unit;lesson.slide(t);return;}
    if(tool.brush==='bridge'&&['otherBody','body'].includes(t.dataset.opt))stopBrush();
    if(t.dataset.opt)return optionChange(t);
    if(t.hasAttribute('data-mirror'))return operation(o=>symmetry(o,sel,t.checked));
@@ -1068,7 +1109,12 @@ export function createOrganicTool(api){
    const {action,tab,frame,show,preset,add,remove,clear,direct:cmd}=button.dataset,s=specs[mode];
    if(action==='close')return requestClose();
    if(unavailable())return;
-   if(button.dataset.beginner==='discard')return close();
+   if(button.dataset.copy)return copies.click(button.dataset.copy);
+   if(button.dataset.beginner==='discard'){copies.finish(true);return close();}
+   if(button.dataset.beginner==='keep')return copies.save().then(ok=>{
+    if(ok)close();
+    else{lesson.click('stay');message('下書きを保存できません。端末の空き容量を確認してください。',true);}
+   });
    if(button.dataset.beginner)return lesson.click(button.dataset.beginner);
    if(button.dataset.brush)return startBrush(button.dataset.brush);
    if(button.dataset.panel){
@@ -1080,10 +1126,10 @@ export function createOrganicTool(api){
    if(button.dataset.extra)return extra(button.dataset.extra);
    if(frame){view.frame(frame==='iso'&&startAngle()||frame);return;}
    if(cmd)return direct(cmd);
-   if(button===sculpt&&mode==='shape'&&s.regions?.some(r=>!r.hidden)){
+   if(button===sculpt&&mode==='shape'&&!s.monochrome&&s.regions?.some(r=>!r.hidden)){
     tool.sculptColors=true;stopBrush();startBrush('grab');return;
    }
-   if(button===apply||button===sculpt){if(!lesson.sizing())return run(true,button===sculpt);return;}
+   if(button===apply||button===sculpt){if(!lesson.sizing())return run(true,button===sculpt);message('「かんたん」の仕上げで寸法を反映または取り消してください。',true);return;}
    if(action==='refresh')return schedule(0);
    if(action==='boss'){close();api.openBoss();return;}
    if(show!=null)return showRow(Number(show));
@@ -1104,7 +1150,7 @@ export function createOrganicTool(api){
   });
   function unavailable(){return busy||handles.dragging()||piecePicker.dragging()||paint.dragging()||pads.dragging();}
   function keys(event){
-   if(!d.open||mode!=='shape'||event.isComposing)return;
+   if(!d.open||mode!=='shape'||event.isComposing||copies.opened())return;
    const k=event.key.toLowerCase();
    if(lesson.closing()){
     if(k==='escape'){event.preventDefault();event.stopImmediatePropagation();lesson.click('stay');}
