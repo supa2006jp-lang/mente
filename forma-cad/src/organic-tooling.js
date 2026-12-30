@@ -1,3 +1,5 @@
+import {kitPlan} from './organic-kit-plan.js';
+import {splitKit} from './organic-kit-cad.js';
 import {productPlan,cutBox} from './organic-products.js';
 import {hardware,samplePiece,orientedProof} from './organic-product-cad.js';
 import {pedestalPlan} from './organic-pedestal.js';
@@ -17,7 +19,8 @@ import {splitFigure} from './organic-assembly.js';
 import * as R from 'replicad';
 import {validCadShape} from './cad-shape-check.js';
 import {organicSurface} from './organic-field.js';
-import {numberIn,series} from './organic-profile.js';
+import {finishHold} from './organic-grasp-cad.js';
+import {organicProfile,numberIn,series} from './organic-profile.js';
 import {cadMesh} from './cad-mesh.js';
 
 function solidFromSurface(mesh){
@@ -85,6 +88,8 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
  const gaps=gapPlan(s);
  const colorCells=s.monochrome?[]:finishedRegions(s,preview,mesh.inkMotion);
  const info={...(mesh.relief?{relief:mesh.relief}:{}),...(preview&&mesh.inkMotion?{inkMotion:mesh.inkMotion}:{}),pitch:mesh.pitch,faces:mesh.triangles.length/3,...(mesh.direct?{direct:true}:{}),...(mesh.finish?{finish:mesh.finish}:{})};
+ if(s.kit)info.kit=kitPlan(s,mesh.inkMotion);
+ if(s.grasp)info.grasp=organicProfile(s).grasp;
  if(s.joint){
   const plan=jointPlan(s,mesh),failure=plan.find(p=>p.error);
   info.keyFits=!failure;
@@ -99,7 +104,7 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
  }
  if(s.printPack)packingOptions(s);
  if(s.pedestal)info.pedestal=pedestalPlan(s,mesh);
- if(s.fittings)info.fittings=productPlan(s,mesh);
+ if(s.fittings)info.fittings=productPlan(s,mesh,info.pedestal);
  if(s.proofPiece){
   info.proof=cutBox(s,mesh,info.pedestal);
   if(s.proofPiece==='feet'){
@@ -124,7 +129,7 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
  const source=s.targets?.length===1&&requireBody(bodies,s.targets[0]);
  const original=mesh.direct&&!mesh.relief&&!s.surface?.some(layer=>!layer.hidden);
  const base=original?source.clone():solidFromSurface(mesh);
- let protectedBody,separated,mounted,decorated,proof;
+ let protectedBody,separated,mounted,decorated,held,proof,proofPlan;
  try{
   if(source&&!original&&s.guards?.length){
    progress?.({stage:'保護した元の加工面を復元しています'});
@@ -145,20 +150,26 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
    mounted=mountBase(originalBody,info.pedestal);
   }
   let body=mounted?.body||originalBody;
+  if(info.grasp){
+   progress?.({stage:'抱える部品を避けて両手の内側を仕上げています'});
+   held=finishHold(body,info.grasp);body=held;
+  }
   if(info.proof){
-   proof=samplePiece(body,info.proof);body=proof;
+   proofPlan={...info.proof};
+   proof=samplePiece(body,proofPlan);body=proof;
   }
   function produce(send){
    if(info.proof){
     const take=(id,part,...args)=>{
-     const oriented=orientedProof(part,info.proof);
+     const oriented=orientedProof(part,proofPlan);
      try{send(id,oriented,...args);}finally{oriented.delete();}
     };
     // Single-colour STL uses the unpartitioned proof. Preserve the user's
     // relief setting; forcing monochrome here would also emboss the eyes.
     if(!s.proofSingle&&colorCells.length)Object.assign(info,splitRegions(body,s,colorCells,take,progress,true));
     else take(s.id,body);
-   }else if(s.articulations?.length||s.joint&&(s.printPack||s.joint.more?.length||colorCells.length))Object.assign(info,splitFigure(body,s,colorCells,send,progress));
+   }else if(info.kit)Object.assign(info,splitKit(body,s,info.kit,send,progress));
+   else if(s.articulations?.length||s.joint&&(s.printPack||s.joint.more?.length||colorCells.length))Object.assign(info,splitFigure(body,s,colorCells,send,progress));
    else if(s.joint)Object.assign(info,splitKeyed(body,s,send,progress));
    else if(colorCells.length)Object.assign(info,splitRegions(body,s,colorCells,send,progress));
    else send(s.id,body);
@@ -168,11 +179,16 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
      const crop=samplePiece(mounted.base,info.proof.base);
      try{send(id,crop);}finally{crop.delete();}
     }else send(id,mounted.base);
-    (info.partNames??=[{id:s.id,name:'本体'}]).push({id,name:'着脱式台座'});
+    if(s.kit)(info.sectionTitles??={})['kit-base']='着脱式台座';
+    (info.partNames??=[{id:s.id,name:'本体'}]).push({id,name:'着脱式台座',...(s.kit?{section:'kit-base'}:{})});
    }
   }
-  if(s.printPack)arrangePrint(s,info,emit,produce);else produce(emit);
- }finally{proof?.delete();decorated?.delete();mounted?.base?.delete();mounted?.body?.delete();separated?.delete();protectedBody?.delete();base.delete();}
+  const place=info.grasp&&!info.proof?(id,shape,...args)=>{
+   const moved=shape.clone().translate(info.grasp.delta);
+   try{emit(id,moved,...args);}finally{moved.delete();}
+  }:emit;
+  if(s.printPack||s.kit?.layout==='plate')arrangePrint(s,info,emit,produce);else produce(place);
+ }finally{proof?.delete();held?.delete();decorated?.delete();mounted?.base?.delete();mounted?.body?.delete();separated?.delete();protectedBody?.delete();base.delete();}
  return info;
 }
 export function previewOrganic(bodies,s,progress,features=[]){

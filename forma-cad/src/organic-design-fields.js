@@ -1,3 +1,6 @@
+import {kitFields} from './organic-kit-panel.js';
+import {totalPanel,hangPanel} from './organic-height-panel.js';
+import {portraitFields} from './organic-portrait-panel.js';
 import {canDress,canRemodel,rootSites,wardrobe} from './organic-wardrobe.js';
 import {organicProfile} from './organic-profile.js';
 import {hasEars} from './organic-animals.js';
@@ -7,15 +10,16 @@ import {canFinish,canSample,proofs} from './organic-products.js';
 import {poseChoices} from './organic-print-poses.js';
 
 const esc=x=>String(x).replace(/[&"<>]/g,c=>({'&':'&amp;','"':'&quot;','<':'&lt;','>':'&gt;'}[c]));
-export const tabNames={parts:'パーツ',shape:'顔・体型',props:'小物',line:'輪郭を描く',support:'補強・姿勢',goods:'グッズ',proof:'試し刷り'};
+export const tabNames={parts:'パーツ',ideas:'おまかせ',shape:'顔・体型',portrait:'写真・視線',props:'小物',kit:'組み立て',line:'輪郭を描く',support:'補強・姿勢',goods:'グッズ',proof:'試し刷り'};
 export function tabs(s){
  const animal=canDress(s),body=animal||s.figureGuide==='stance';
  if(s.proofPiece)return ['proof'];
  return Object.keys(tabNames).filter(key=>{
   switch(key){
    case 'line':return true;
+   case 'kit':return !!s.kit||animal&&canRemodel(s)&&!s.printPack;
    case 'goods':return canFinish(s)||s.fittings||s.pedestal?.label;
-   case 'proof':return canSample(s);
+   case 'proof':return canFinish(s);
    case 'shape':case 'support':return body&&canRemodel(s);
    default:return animal&&canRemodel(s);
   }
@@ -40,7 +44,19 @@ function parts(s){
   '<div class="od-duo">'+catalogue(s,'horns','角')+catalogue(s,'wings','羽')+'</div>'+
   button('compare','造形案を保存・組み合わせる')+'<small>翼は作品を回して背中側から確認できます。</small>';
 }
-function props(s){
+function graspFields(s,bodies=[]){
+ const g=s.grasp;
+ const options=bodies.map(o=>'<option value="'+esc(o.id)+'" '+(g?.id===o.id?'selected':'')+'>'+esc(o.name||o.id)+'</option>').join('');
+ return '<h4>両手で抱きかかえる</h4>'+
+  (g?'<p>抱えている部品　'+esc(g.name)+' ・ 高さ '+Number(g.height).toFixed(1)+' mm</p>'+button('release','腕を元に戻す'):'')+
+  (options?'<label class="od-inline">元の部品<select data-grasp>'+options+'</select></label>'+
+   '<div class="od-duo">'+num('gripGap','片側のすき間',g?.gap??.45,.1,6,.05)+
+   '<label>回り込み (°)<input type="number" min="0" max="75" step="1" data-val="reach" value="'+esc(g?.reach??25)+'"></label></div>'+
+   button('grasp',g?'部品に合わせ直す':'部品に腕を沿わせる',main)+
+   '<small>手の小物を外し、部品を動かさず動物を合わせます。上から抜き差しできるよう外周に沿わせます。部品を編集したときは合わせ直してください。</small>':
+   '<small>まずペンなどの見本になる立体を作っておくと、形と位置に合わせて両腕を伸ばせます。</small>');
+}
+function props(s,bodies){
  const a=s.outfit||{};
  return '<p>持ち物を選ぶと、手が持ち手に合わせて動きます。</p>'+
   catalogue(s,'prop','手に持つもの')+(a.prop?
@@ -48,7 +64,7 @@ function props(s){
   slider('propScale','大きさ',a.propScale||100,80,130,'%')+slider('gripAngle','傾き',a.gripAngle||0,-25,25,'°'):'')+
   '<div class="od-duo">'+catalogue(s,'hat','帽子')+catalogue(s,'bow','リボン')+'</div>'+
   (!s.monochrome&&(a.prop||a.hat||a.bow)?'<label class="od-inline">小物の差し色'+select('accent',wardrobe.accent,a.accent||'base')+'</label>':'')+
-  '<small>「なし」を選ぶと外れます。帽子と角が重なったら片方を外してください。</small>';
+  '<small>「なし」を選ぶと外れます。帽子と角が重なったら片方を外してください。</small>'+graspFields(s,bodies);
 }
 function shape(s){
  const a=s.outfit||{},n=Number.isFinite(s.stylization?.amount)?s.stylization.amount:0;
@@ -84,14 +100,14 @@ function support(s,ready,p){
   button('poses','姿勢を比較する',main+(ready?'':' disabled'))+'</div><div data-poses aria-live="polite"></div>';
  return text;
 }
-function goods(s,info){
+function goods(s,info,mesh){
  const {loop:l,magnet:m}=s.fittings||{},w=s.pedestal?.label,p=info?.fittings;
  const group=(key,title,hint,enabled,params)=>'<div class="od-product"><h4>'+title+'</h4><p>'+hint+'</p>'+
   params+'<div class="od-choices">'+(enabled?button('remove:'+key,'外す'):'')+
   (canFinish(s)?button('set:'+key,enabled?'変更を反映':'取り付ける',main):'')+'</div></div>';
- return group('loop','キーホルダーの穴','一番高いところにリングを一体で付けます。',l,
+ return totalPanel(s,mesh,info)+group('loop','キーホルダーの穴','最高点に取り付けた後、吊るしたときの向きを調整できます。',l,
    '<div class="od-numbers">'+num('ring','内径',l?.diameter??4,2,12)+num('wall','肉厚',l?.wall??2,1.5,6)+'</div>'+
-   (p?.loop?'<small>リング込みの高さ 約 '+p.height.toFixed(1)+' mm（台座を除く）</small>':''))+
+   (p?.loop?'<small>リング込みの高さ 約 '+p.height.toFixed(1)+' mm（台座を除く）</small>':'')+hangPanel(s,p))+
   group('magnet','背面のマグネット穴','背面の厚みを調べ、磁石を収める丸いくぼみを作ります。',m,
    '<div class="od-numbers">'+num('bore','直径',m?.diameter??6.2,2,30)+num('depth','深さ',m?.depth??2.2,.6,12)+'</div>'+
    (p?.magnet?button('back','背面を見る')+'<small>丸印が加工位置です。確定すると穴が開きます。</small>':''))+
@@ -103,25 +119,32 @@ function goods(s,info){
 function proof(s,p,ready){
  const k=s.proofPiece||p.proof;
  if(s.proofPiece)return '<h4>'+esc(proofs[k])+'の試し刷りを編集中</h4><p>編集画面では元の作品を使い、確定時に色付きの範囲を切り出します。</p><canvas width="260" height="260" data-proof></canvas>'+button('whole','切り出しを解除して全体に戻す');
- const keys=Object.keys(proofs).filter(t=>hasEars(s)||!['left','right'].includes(t));
+ const keys=canSample(s)?Object.keys(proofs).filter(t=>hasEars(s)||!['left','right'].includes(t)):['custom'];
  return '<p>厚みや色の出方を確かめたい部分を選びます。元の作品は変わりません。</p>'+
   '<div class="od-choices">'+keys.map(t=>button('piece:'+t,proofs[t],'aria-pressed="'+(k===t)+'"')).join('')+'</div>'+
   (k==='feet'&&!s.pedestal?'<p>足との接合を試すには台座が必要です。</p>'+button('base','円形の台座を付ける'):
-   (ready?'<canvas data-proof width="260" height="260" aria-label="切り出す範囲"></canvas>':'')+
+   (ready?k==='custom'?
+    '<div class="od-choices">'+select('cropView',{front:'正面',side:'右面'},p.cropView)+select('cropMode',{box:'長方形',free:'自由に囲む'},p.cropMode)+'</div>'+
+    '<p>下の図で残したいところをドラッグします。離すと線が閉じます。</p><canvas width="512" height="512" data-crop aria-label="切り出す形を描く"></canvas>'+
+    '<label class="od-slide"><span>手前からの奥行き</span><input type="range" data-crop-depth min="1" max="100" value="'+p.depth+'"><output data-depth-label>'+p.depth+'%</output></label><small data-crop-note></small>':
+    '<canvas data-proof width="260" height="260" aria-label="切り出す範囲"></canvas>':'')+
    (k==='feet'?check('foot-base','台座を丸ごと残す',p.whole):'')+
-   '<small>'+(k==='feet'?(p.whole?'台座全体を含めます。':'足の接合部の周りだけを残し、刻印を省きます。')+'着脱式なら横に並びます。':k==='face'?'顔の前面を切り出し、切り口を下に置きます。':'根元付近を含めて切り出します。')+'</small>'+
+   '<small>'+(k==='feet'?(p.whole?'台座全体を含めます。':'足の接合部の周りだけを残し、刻印を省きます。')+'着脱式なら横に並びます。':k==='custom'?'最も大きなひと続きを残し、奥側を下にして保存します。':k==='face'?'顔の前面を切り出し、切り口を下に置きます。':'根元付近を含めて切り出します。')+'</small>'+
    '<div class="od-choices">'+button('stl','単色STLを保存',main+(ready?'':' disabled'))+
    button('download',proofs[k]+'を保存（.forma）',ready?'':' disabled')+'</div>')+
   '<p>単色STLは色の境目をなくして保存します。色を残す場合は .forma.json を「開く」で読み込み、「色付き3MF」から出力してください。</p>';
 }
-export function designFields(key,{s,info,ready},p){
+export function designFields(key,{s,info,ready,mesh,bodies},p){
  switch(key){
   case 'parts':return parts(s);
   case 'shape':return shape(s);
-  case 'props':return props(s);
+  case 'props':return props(s,bodies);
+  case 'kit':return kitFields(s,ready,{esc,button,num,main});
   case 'line':return outline(p,ready);
   case 'support':return support(s,ready,p);
-  case 'goods':return goods(s,info);
+  case 'goods':return goods(s,info,mesh);
+  case 'ideas':return '<p>顔立ちと体型を変えた6案です。今の色や持ち物を残します。</p>'+button('suggest','この作品から6案を作る',main+(ready?'':' disabled'))+'<div data-variants aria-live="polite"></div>';
+  case 'portrait':return portraitFields(s);
   case 'proof':return proof(s,p,ready);
  }
 }

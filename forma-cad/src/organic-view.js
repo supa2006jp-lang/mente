@@ -1,3 +1,4 @@
+import {poster} from './organic-poster.js';
 import {guardWeight,readGuards} from './organic-brush.js';
 import {printReview,jointFrame} from './organic-analysis.js';
 import {tintGeometry} from './organic-region-view.js';
@@ -6,7 +7,8 @@ import * as T from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 
 const colors=[0x398987,0xe3a05a,0x5483b3,0x9a82bb,0xc5785a,0x64985c];
-export function organicView(host){
+export function organicView(host,{inspect=false}={}){
+ const edges=new T.Group();
  const renderer=new T.WebGLRenderer({antialias:true,alpha:true});
  renderer.setPixelRatio(Math.min(devicePixelRatio||1,2));
  const canvas=renderer.domElement;
@@ -15,7 +17,7 @@ export function organicView(host){
  camera.up.set(0,0,1);
  const controls=new OrbitControls(camera,canvas);
  controls.zoomToCursor=true;
- const platform=new T.Group();scene.add(platform);
+ const platform=new T.Group();scene.add(platform,edges);
  const stroke=new T.Group();
  scene.add(stroke);
  const solids=new T.Group(),ghost=new T.Group(),overlay=new T.Group();
@@ -51,11 +53,22 @@ export function organicView(host){
   if(box.isEmpty())box.set(new T.Vector3(-32,-24,0),new T.Vector3(32,24,16));
   const mid=box.getCenter(new T.Vector3());
   range=Math.max(.1,box.getSize(new T.Vector3()).length())*(host.clientHeight<330?1.5:orient==='portrait'?1.1:1.24);
-  const dir=orient==='top'?[0,-.00001,1]:orient==='front'?[0,-1,0]:orient==='back'?[0,1,0]:orient==='side'?[1,0,0]:orient==='portrait'?[.45,-1.55,.4]:direction;
+  const dir=orient==='top'?[0,-.00001,1]:orient==='bottom'?[0,-.00001,-1]:orient==='front'?[0,-1,0]:orient==='back'?[0,1,0]:orient==='side'?[1,0,0]:orient==='portrait'?[.45,-1.55,.4]:direction;
   controls.target.copy(mid);
   camera.position.copy(mid).addScaledVector(new T.Vector3(...dir).normalize(),range*3);
   camera.zoom=1;camera.near=range/1000;camera.far=range*30;
-  controls.update();resize();first=false;
+  controls.update();resize();
+  if(inspect){
+   // Fit the projected corners, especially on a flat, wide plate.
+   camera.updateMatrixWorld();
+   let peak=.01;
+   for(const x of [box.min.x,box.max.x])for(const y of [box.min.y,box.max.y])for(const z of [box.min.z,box.max.z]){
+    const p=new T.Vector3(x,y,z).project(camera);
+    peak=Math.max(peak,Math.abs(p.x),Math.abs(p.y));
+   }
+   camera.zoom=Math.min(5,.86/peak);camera.updateProjectionMatrix();draw();
+  }
+  first=false;
  }
  function saveCamera(){
   return {position:camera.position.clone(),target:controls.target.clone(),zoom:camera.zoom,range,
@@ -112,6 +125,10 @@ export function organicView(host){
  function fittings(plan){
   if(plan?.loop){
    const {x,y,z,r,outer,thick}=plan.loop;
+   if(plan.loop.stem){
+    const {radius,bottom,height}=plan.loop.stem;
+    add(platform,new T.CylinderGeometry(radius,radius,height,32).rotateX(Math.PI/2),0xd1923d).position.set(x,y,bottom+height/2);
+   }
    const shape=new T.Shape();shape.absarc(0,0,outer,0,Math.PI*2,false);
    const inner=new T.Path();inner.absarc(0,0,r,0,Math.PI*2,true);shape.holes.push(inner);
    const ring=new T.ExtrudeGeometry(shape,{depth:thick,curveSegments:36,bevelEnabled:false});
@@ -124,9 +141,15 @@ export function organicView(host){
    add(platform,new T.RingGeometry(r*.9,r,64).rotateX(Math.PI/2),0xe09528).position.set(x,y+reach+.01,z);
   }
  }
- function show(outputs,reset=false,orient=null,plan=null,additions=null){
+ function show(outputs,reset=false,orient=null,plan=null,additions=null,grasp=null,source=null){
   pedestal(plan);fittings(additions);
-  clear(solids);clear(overlay);
+  if(grasp){
+   const geom=source?.clone()||new T.ExtrudeGeometry(new T.Shape(grasp.outline.map(p=>new T.Vector2(...p))),{depth:grasp.height,bevelEnabled:false});
+   const part=add(platform,geom,0x34788b,.42);
+   part.position.fromArray(source?grasp.delta.map(x=>-x):grasp.center);
+   part.material.depthWrite=false;
+  }
+  clear(edges);clear(solids);clear(overlay);
   for(const [i,o] of outputs.entries()){
    const geometry=o.geometry?.clone()||new T.BufferGeometry();
    if(!o.geometry){
@@ -134,7 +157,13 @@ export function organicView(host){
     geometry.setIndex(Array.from(o.triangles));
     geometry.computeVertexNormals();
    }
-   add(solids,geometry,o.materialColor?.color||colors[i%colors.length]);
+   const mesh=add(solids,geometry,o.materialColor?.color||colors[i%colors.length]);
+   if(inspect){
+    mesh.material.polygonOffset=true;mesh.material.polygonOffsetFactor=1;mesh.material.polygonOffsetUnits=1;
+    const ink=mesh.material.color.getHSL({}).l<.11?0xb6d5d9:0x233747;
+    const outline=new T.LineSegments(new T.EdgesGeometry(geometry,49),new T.LineBasicMaterial({color:ink,transparent:true,opacity:.78}));
+    edges.add(outline);
+   }
   }
   if(first||reset)frame(orient);
   draw();
@@ -323,9 +352,12 @@ export function organicView(host){
   }finally{ghost.visible=showGhost;draw();}
  }
  function dispose(){
-  clear(platform);clear(stroke);clear(ghost);
+  clear(edges);clear(platform);clear(stroke);clear(ghost);
   observer.disconnect();controls.dispose();clear(solids);clear(overlay);
   renderer.dispose();renderer.forceContextLoss();canvas.remove();
  }
- return {show,strokeSurface,saveCamera,restoreCamera,focusPoint,thumbnail,posed,contact,frame,orientation,indicate,boundary,previous,hit,captureSurface,live,tint,painted,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;},after:fn=>{afterDraw=fn;}};
+ function picture(...args){
+  try{return poster(renderer,scene,...args);}finally{draw();}
+ }
+ return {picture,show,strokeSurface,saveCamera,restoreCamera,focusPoint,thumbnail,posed,contact,frame,orientation,indicate,boundary,previous,hit,captureSurface,live,tint,painted,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;},after:fn=>{afterDraw=fn;}};
 }

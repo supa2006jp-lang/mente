@@ -30,6 +30,10 @@ export function hardware(original,p){
    let loop;
    try{
     loop=combine('cut',blank,drill);
+     if(p.loop.stem){
+      const {bottom,radius,height}=p.loop.stem,neck=R.makeCylinder(radius,height,[x,y,bottom]);
+      try{const next=combine('fuse',loop,neck);loop.delete();loop=next;}finally{neck.delete();}
+     }
     const next=combine('fuse',stock,loop);
     stock.delete();stock=next;
     check(stock,'リングを取り付けられません。肉厚を変えてください。');
@@ -67,7 +71,13 @@ export function engraving(base,plan){
  }finally{all?.delete();cut?.delete();for(const p of punches)p.delete();}
 }
 export function samplePiece(body,plan){
- const box=R.makeBox(plan.lo,plan.hi);
+ let box;
+ if(plan.kind==='custom'){
+  const i=plan.view==='side'?1:0,j=1-i,at=plan.lo[j],length=plan.hi[j]-at;
+  const face=R.makePolygon(plan.loop.map(([u,z])=>i?[at,u,z]:[u,at,z]));
+  const v=new R.Vector(i?[length,0,0]:[0,length,0]);
+  try{box=R.basicFaceExtrusion(face,v);}finally{v.delete();face.delete();}
+ }else box=R.makeBox(plan.lo,plan.hi);
  let cut;
  try{
   cut=combine('common',body,box);
@@ -83,13 +93,18 @@ export function samplePiece(body,plan){
     }
    }finally{for(const solid of solids)solid.delete();}
   }
+  if(plan.kind==='custom'){
+   const bounds=cut.boundingBox;
+   try{plan.bottom=plan.view==='side'?bounds.bounds[0][0]:-bounds.bounds[1][1];}finally{bounds.delete();}
+  }
   const result=cut;cut=null;return result;
  }finally{cut?.delete();box.delete();}
 }
 // Apply exactly the same rigid transform to every colour of the proof.
 export function orientedProof(piece,plan){
  let moved=piece.clone();
- if(plan.kind==='face')moved=moved.rotate(-90,[0,0,0],[1,0,0]).translateZ(plan.hi[1]);
+ if(plan.kind==='custom')moved=moved.rotate(-90,[0,0,0],plan.view==='side'?[0,1,0]:[1,0,0]).translateZ(-plan.bottom);
+ else if(plan.kind==='face')moved=moved.rotate(-90,[0,0,0],[1,0,0]).translateZ(plan.hi[1]);
  else moved=moved.translateZ(-(plan.bottom??plan.lo[2]));
  return moved;
 }

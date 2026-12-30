@@ -111,6 +111,7 @@ export function pathSamples(spec){
  }
  return [...rows,pts.at(-1)];
 }
+import {graspPlan} from './organic-grasp.js';
 export function organicProfile(spec){
  if(spec.expressions!=null)expressions(spec);
  const blend=numberIn(spec.blend??4,0,200,'なじませ幅');
@@ -166,6 +167,7 @@ export function organicProfile(spec){
  shapeOutfit(spec,info);
  info.motifs=motifFields(spec,info);
  accents(spec,info);
+ graspPlan(spec,info);
  for(const [i,item] of (spec.cuts||[]).entries()){
   const c=followed(info,item);
   if(c.hidden||c.detached)continue;

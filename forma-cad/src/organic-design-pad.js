@@ -65,8 +65,13 @@ export function projection(canvas,m,view='front',warning=null,clip=null){
  if(clip){
   const {lo,hi}=clip;
   const [x,y]=f.point(lo[f.i],hi[2]),[right,btm]=f.point(hi[f.i],lo[2]);
-  c.lineWidth=3;c.setLineDash([9,6]);c.strokeStyle='#97631b';c.strokeRect(x,y,right-x,btm-y);
-  c.beginPath();c.rect(x,y,right-x,btm-y);c.clip();cutProjection(c,m,f,clip);
+  c.lineWidth=3;c.setLineDash([9,6]);c.strokeStyle='#97631b';
+  c.beginPath();
+  if(clip.loop){
+   for(const p of clip.loop)c.lineTo(...f.point(...p));
+   c.closePath();
+  }else c.rect(x,y,right-x,btm-y);
+  c.stroke();c.clip();cutProjection(c,m,f,clip);
  }
  c.restore();return f;
 }

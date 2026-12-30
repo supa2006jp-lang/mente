@@ -125,7 +125,7 @@ export function brushTip(brush){
  return presetBrush[brush]||'余白をドラッグで回転 ・ ホイールで拡大縮小';
 }
 function range([id,name,value,min,max,step,unit]){
- return '<label class="og-slider"><span>'+name+'<output>'+value+' '+unit+'</output></span>'+
+ return '<label class="og-slider"><span>'+name+'<output>'+Number(Number(value).toFixed(2))+' '+unit+'</output></span>'+
  '<input aria-label="'+name+'" data-beginner-range="'+id+'" type="range" min="'+min+'" max="'+max+'" step="'+step+'" value="'+value+'" data-unit="'+unit+'"></label>';
 }
 function chooseTarget(s,part){
@@ -160,20 +160,23 @@ export function tunePanel(s,t,changed,part='',which='both',partTools=''){
   button('reset','調整前の形に戻す','class="og-wide" '+(changed?'':'disabled'));
 }
 function displayMm(v){return +(v.toFixed(1));}
-export function finishPanel(s,dims,editing,contact='',check={},typed=null,standPanel=''){
+export function finishPanel(s,dims,editing,contact='',check={},typed=null,standPanel='',totalHeight=null){
  const painted=s.regions?.some(r=>!r.hidden),colors=painted&&!s.monochrome,figure=s.figureGuide==='stance',cub=s.figureGuide==='cub';
  const labels=['幅','奥行き','高さ'];
  const longest=dims?.indexOf(Math.max(...dims));
  const lock=Number.isFinite(s.sizeLock?.mm)&&[0,1,2].includes(s.sizeLock.axis)?s.sizeLock:null;
  const axis=typed?.axis??lock?.axis??(figure||cub?2:longest);
+ const complete=axis===2&&lock?.complete;
+ if(complete)labels[2]='完成品の高さ';
+ const shown=complete&&totalHeight?[dims[0],dims[1],totalHeight]:dims;
  const adjustable=dims&&canScale(s);
  return '<h2>大きさと仕上がりを確認</h2>'+
  '<p>立体を回して、裏側や底も見てみましょう。</p>'+
- (dims?'<div class="og-measures" aria-label="プレビュー寸法の目安">'+dims.map((v,i)=>'<span>'+labels[i]+'<strong>'+displayMm(v)+'</strong> mm</span>').join('')+'</div>':'<p>寸法はプレビューの更新後に表示します。</p>')+
- (adjustable?'<div class="og-scale"><label>'+labels[axis]+'を指定<input aria-label="仕上がりの'+labels[axis]+'" data-beginner-size="'+axis+'" type="number" inputmode="decimal" step="any" min="0.01" value="'+displayMm(dims[axis])+'">mm</label>'+button('scale','反映','data-preview-required')+'</div>'+
+ (dims?'<div class="og-measures" aria-label="プレビュー寸法の目安">'+shown.map((v,i)=>'<span>'+labels[i]+'<strong>'+displayMm(v)+'</strong> mm</span>').join('')+'</div>':'<p>寸法はプレビューの更新後に表示します。</p>')+
+ (adjustable?'<div class="og-scale"><label>'+labels[axis]+'を指定<input aria-label="仕上がりの'+labels[axis]+'" data-beginner-size="'+axis+'" type="number" inputmode="decimal" step="any" min="0.01" value="'+displayMm(shown[axis])+'">mm</label>'+button('scale','反映','data-preview-required')+'</div>'+
  toggle('lock','仕上がりの'+labels[axis]+'を固定'+(lock?'　'+lock.mm+' mm':''),!!lock)+
  '<p><span data-size-tip>比率を保って全体を調整します。寸法は目安です。</span>'+button('cancel-size','入力を取り消す','hidden')+(s.articulations?.length?'球と受け口の径はそのままです。':'')+'</p>':'')+
- (dims?.some(n=>n>180)?'<p class="og-alert">この向きでは 180 mm を超えます。A1 mini で印刷する場合は大きさや向きを確認してください。</p>':'')+
+ (shown?.some(n=>n>180)?'<p class="og-alert">この向きでは 180 mm を超えます。A1 mini で印刷する場合は大きさや向きを確認してください。</p>':'')+
  ((cub||figure)&&s.branches?.length>=2&&!s.articulations?.length?button('stand',s.limbRatios?.legs?'脚の長さをそろえて接地':'両足の高さをそろえる','class="og-wide" data-preview-required'):'')+
  (painted?toggle('mono','単色印刷用に'+(hasExpression(s)?'表情':'色の境目')+'を凹凸にする',!!s.monochrome,'data-preview-required'):'')+
  (s.monochrome?'<p>色の境界で分割しません。チェックを外すと色分けが戻ります。</p>':'')+

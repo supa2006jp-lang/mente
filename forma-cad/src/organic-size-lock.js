@@ -1,3 +1,4 @@
+import {finishedHeight} from './organic-balance.js';
 import {canScale,previewSize,setPreviewSize} from './organic-beginner.js';
 
 export function lockInfo(s){
@@ -11,15 +12,17 @@ export async function fitPreview(s,data,recompute,active=()=>true){
  const lock=lockInfo(s);
  if(!lock)return {s,data};
  const {axis,mm}=lock;
+ const complete=axis===2&&lock.complete===true;
  let best={s,data,error:Infinity},model=s;
- for(let i=0;i<=3;i++){
+ for(let i=0;i<=(complete?6:3);i++){
   const size=previewSize(data.outputs);
   if(!size||!active())break;
-  const error=Math.abs(size[axis]-mm);
+  const current=complete?finishedHeight(size,data.info):size[axis];
+  const error=Math.abs(current-mm);
   if(error<best.error)best={s:model,data,error};
-  if(error<=.015||i===3)break;
+  if(error<=.015||i===(complete?6:3))break;
   const next=structuredClone(model);
-  try{setPreviewSize(next,size,axis,mm);data=await recompute(next);}
+  try{setPreviewSize(next,size,axis,complete?size[axis]+mm-current:mm);data=await recompute(next);}
   catch(e){if(!active()||e.name==='AbortError')throw e;break;}
   model=next;
  }

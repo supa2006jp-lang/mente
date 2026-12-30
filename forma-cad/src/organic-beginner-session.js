@@ -1,3 +1,4 @@
+import {finishedHeight} from './organic-balance.js';
 import {canScale,adjustSimple,brushTip,finishPanel,previewSize,rememberBeginner,samplePanel,setPreviewSize,tunePanel} from './organic-beginner.js';
 import {quickPose} from './organic-quick-pose.js';
 import {changeTarget,hitTarget,targetNames,targetRanges} from './organic-target-controls.js';
@@ -28,7 +29,7 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   const lock=s.sizeLock,info=typed||lock;
   reminder.hidden=mode!=='shape'||!info||easy&&page===3&&canScale(s)&&read().ready;
   if(reminder.hidden)return;
-  const name=['幅','奥行き','高さ'][info.axis]||'寸法';
+  const name=info.complete?'完成品の高さ':['幅','奥行き','高さ'][info.axis]||'寸法';
   const text=typed?'未反映の'+name+'　'+(typed.raw||'未入力')+' mm。仕上げで確認してください。':
    canScale(s)?name+'を '+lock.mm+' mm に固定中':'固定点や元の部品を使っているので、寸法の固定は一時停止中です。';
   const b=reminder.querySelector('button');b.textContent=typed?'入力を取り消す':'固定を解除';b.disabled=busy;
@@ -130,7 +131,7 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   grip.sync(page===2&&!tool.brush?part:'',which);
   const tools=page===2&&!tool.brush&&part?partPanel(s,part,which,grip.focused(),grip.auto(),!!targetRanges(before.s,part,which).length):'';
   html=page===1?samplePanel(picked,!!tool.source,ui.sourceName(),pending,editing,ui.sources()):
-   page===2?tunePanel(s,tool,marker.id!==before.lesson.id,part,which,tools):finishPanel(s,dims,editing,contact,check,typed,mountPanel(s,read().info?.pedestal));
+   page===2?tunePanel(s,tool,marker.id!==before.lesson.id,part,which,tools):finishPanel(s,dims,editing,contact,check,typed,mountPanel(s,read().info?.pedestal),finishedHeight(dims,read().info));
   }catch{
    html='<p class="og-alert">調整項目を読み込めません。前の操作に戻すか、形を選び直してください。</p>';
   }
@@ -264,8 +265,9 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
  function applySize(axis,mm,lock){
   const input=typed;
   const applied=ui.operation(s=>{
-   setPreviewSize(s,dims,axis,mm);
-   if(lock)s.sizeLock={axis,mm};else delete s.sizeLock;
+   const complete=axis===2&&!!s.sizeLock?.complete;
+   setPreviewSize(s,dims,axis,complete?dims[2]+mm-finishedHeight(dims,read().info):mm);
+   if(lock)s.sizeLock={axis,mm,...(complete?{complete:true}:{})};else delete s.sizeLock;
    typed=null;
   },true);
   if(!applied)typed=input;

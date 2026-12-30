@@ -1,3 +1,5 @@
+import {customCut} from './organic-crop.js';
+import {hangPlan} from './organic-balance.js';
 import {insideLoop} from './organic-loop.js';
 import {canDress,canRemodel} from './organic-wardrobe.js';
 import {hasEars,earAxes} from './organic-animals.js';
@@ -74,6 +76,7 @@ export function setFitting(s,key,val){
 export function validateFittings(s){
  const a=s.fittings;if(a==null)return;
  if(!canFinish(s)||typeof a!=='object'||!a.loop&&!a.magnet)throw Error('リングと磁石穴は関節や分割を設定する前の造形に付けられます。');
+ if(a.loop?.balanced!=null&&typeof a.loop.balanced!=='boolean')throw Error('リングの配置方法を選び直してください。');
  if(a.loop&&(!between(a.loop.diameter,2,12)||!between(a.loop.wall,1.5,6)))throw Error('リングの内径は2〜12 mm、肉厚は1.5〜6 mmです。');
  if(a.magnet&&(!between(a.magnet.diameter,2,30)||!between(a.magnet.depth,.6,12)))throw Error('磁石穴の直径は2〜30 mm、深さは0.6〜12 mmです。');
 }
@@ -116,7 +119,7 @@ function socket(mesh,a,hint){
  if(!best)throw Error('背面に十分な厚みのある場所がありません。磁石穴を小さくするか、穴を外してください。');
  return best;
 }
-export function productPlan(s,mesh){
+export function productPlan(s,mesh,base){
  validateFittings(s);
  if(!s.fittings)return;
  const {min,max}=measureBox(mesh),p={},a=s.fittings;
@@ -131,11 +134,13 @@ export function productPlan(s,mesh){
   const center=min.map((x,i)=>(x+max[i])/2),size=min.map((x,i)=>max[i]-x);
   p.magnet=socket(mesh,a.magnet,canDress(s)?s.blobs[0]:[...center,...size]);
  }
+ if(p.loop)p.hang=hangPlan(mesh,p,base,a.loop.balanced);
  return p;
 }
-export const proofs={face:'顔',left:'正面で左の耳',right:'正面で右の耳',feet:'足と台座'};
+export const proofs={face:'顔',left:'正面で左の耳',right:'正面で右の耳',feet:'足と台座',custom:'囲んだ部分'};
 export function cutBox(s,mesh,mount){
  const kind=s.proofPiece;
+ if(kind==='custom'&&canFinish(s)){const {min,max}=measureBox(mesh);return customCut(s.proofClip,min,max);}
  if(!canSample(s)||!Object.hasOwn(proofs,kind)||['left','right'].includes(kind)&&!hasEars(s))
   throw Error('この作例で切り出せる部分を選んでください。');
  const {min,max}=measureBox(mesh),head=s.blobs[1];

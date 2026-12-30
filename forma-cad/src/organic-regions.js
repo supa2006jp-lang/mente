@@ -1,3 +1,4 @@
+import {gazeLayers} from './organic-gaze.js';
 import {Vector3} from 'three';
 import {organicProfile} from './organic-profile.js';
 import {checkLayer,followed} from './organic-follow.js';
@@ -57,7 +58,7 @@ export function colorRegions(s,preview=false,motion=null){
 // Generate accent colours only for the assembled view and CAD output.
 // These regions are anchored to the accessories, never added to user layers.
 export function finishedRegions(s,preview=false,motion=null){
- const user=colorRegions(s,preview,motion);
+ const user=gazeLayers(s,colorRegions(s,preview,motion),regionFrame,s.inks??inks);
  if(!s.outfit?.accent||s.monochrome)return user;
  const trim=organicProfile(s).trim;
  if(!trim?.length)return user;

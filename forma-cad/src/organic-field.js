@@ -38,7 +38,7 @@ function distanceSource(mesh){
 let sampled;
 function baseKey(s){
  return JSON.stringify([s.points,s.equations,s.blobs,s.branches,s.section,s.pointSections,s.roundness,
-  s.blend,s.autoBlend,s.detail,s.plane,s.symmetric,s.floorZ,s.flatFeet,s.outlines,s.cuts,s.guards,s.motifs,s.ears,s.outfit,s.animal,s.figureGuide,s.limbRatios,s.proportions]);
+  s.blend,s.autoBlend,s.detail,s.plane,s.symmetric,s.floorZ,s.flatFeet,s.outlines,s.cuts,s.guards,s.motifs,s.ears,s.outfit,s.kit?.parts,s.grasp,s.animal,s.figureGuide,s.limbRatios,s.proportions]);
 }
 export function organicSurface(spec,bodyMesh,progress){
  const info=organicProfile(spec),sources=[];
@@ -65,7 +65,7 @@ export function organicSurface(spec,bodyMesh,progress){
    sources.push(distanceSource(mesh));
   }
   const {bounds,span:longest}=fieldBounds(info,sources);
-  const decorated=spec.outfit?.prop||spec.outfit?.bow||spec.outfit?.hat;
+  const decorated=spec.grasp||spec.outfit?.prop||spec.outfit?.bow||spec.outfit?.hat;
   const budget={draft:decorated?2200:1500,normal:decorated?5800:3500,fine:7400}[info.quality];
   let pitch=longest/27,mesh;
   for(let i=0;i<4;i++){
@@ -88,13 +88,13 @@ export function organicSurface(spec,bodyMesh,progress){
     const phase=pass<5?pass:(pass-5)%4;
     if(pass===5)progress?.({stage:'面のつながりを確認し、格子間隔を微調整しています'});
     const grid=sample(info,bounds,sources,step,phase);
-    if(pass>=(spec.outfit||spec.stylization?2:8))resolveSaddles(grid,pass%2===0);
+    if(pass>=(spec.grasp||spec.outfit||spec.stylization?2:8))resolveSaddles(grid,pass%2===0);
     mesh=contour(grid);
    }
    if(!mesh.triangles.length||mesh.triangles.length>30000)continue;
    const checked=inspectSculptSurface(mesh);
    if(!checked.ok)continue;
-   if(checked.checked.shells.length!==1&&spec.outfit&&pass<steps.length-1)continue;
+   if(checked.checked.shells.length!==1&&(spec.grasp||spec.outfit)&&pass<steps.length-1)continue;
    if(checked.checked.shells.length!==1)throw Error('離れた部分か閉じた空洞があります。部品を重ねて、なじませ幅を調整してください。');
    if(key)sampled={key,vertices:[...mesh.vertices],triangles:[...mesh.triangles],pitch:step};
    return finishOrganic({...mesh,pitch:step},spec,info.guards,progress,info);

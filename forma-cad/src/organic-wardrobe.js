@@ -194,15 +194,17 @@ export function accents(s,info){
    normal:top?[0,0,1]:[0,-1,0],ink:['base','dark','light','bright'].indexOf(a.accent)});
  }
  const crown=[head[0],head[1],head[2]+head[5]*(.5+.07*(a.brow||0)/100)];
+ // Keep the detachable brim inside the space between upright ears.
+ const crownScale=s.kit?.parts?.includes('hat')&&hasEars(s)&&!hangingEars(s)?k*.566:k;
  if(a.hat==='cap'){
-  oval(V(crown,[0,-1,2],k),35*k,32*k,17*k,.13);
-  oval(V(crown,[0,-14,.6],k),30*k,16*k,5.8*k);
-  oval(V(crown,[-1,-1,10],k),7*k,7*k,5*k);
-  patch('帽子',V(crown,[0,-3,1.5],k),37*k,44*k,2.5*k,true);
+  oval(V(crown,[0,-1,2],crownScale),35*crownScale,32*crownScale,17*crownScale,.13);
+  oval(V(crown,[0,-14,.6],crownScale),30*crownScale,16*crownScale,5.8*crownScale);
+  oval(V(crown,[-1,-1,10],crownScale),7*crownScale,7*crownScale,5*crownScale);
+  patch('帽子',V(crown,[0,-3,1.5],crownScale),37*crownScale,44*crownScale,2.5*crownScale,true);
  }else if(a.hat==='silk'){
-  disk(V(crown,[0,0,-.8],k),18*k,5*k);
-  disk(V(crown,[0,0,7],k),11.6*k,16*k);
-  patch('帽子',V(crown,[0,0,3],k),26*k,26*k,1.6*k,true);
+  disk(V(crown,[0,0,-.8],crownScale),18*crownScale,5*crownScale);
+  disk(V(crown,[0,0,7],crownScale),11.6*crownScale,16*crownScale);
+  patch('帽子',V(crown,[0,0,3],crownScale),26*crownScale,26*crownScale,1.6*crownScale,true);
  }
  for(const {path:[p,q,tip]} of hornPaths(s,head)){
   rod(p,q,p[3],q[3]);rod(q,tip,q[3],tip[3]);

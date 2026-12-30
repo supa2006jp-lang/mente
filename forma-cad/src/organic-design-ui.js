@@ -1,6 +1,17 @@
+import {applyKit,kitImages} from './organic-kit-panel.js';
+import {cadPosition} from './cad-coordinates.js';
+import {captureGrasp} from './organic-grasp.js';
+import {organicProfile} from './organic-profile.js';
+import {variantGallery} from './organic-gallery.js';
+import {portraitPad} from './organic-portrait-panel.js';
+import {pairedView} from './organic-paired-view.js';
+import {setTotalHeight} from './organic-balance.js';
+import {previewSize} from './organic-beginner.js';
+import {hangDrawing} from './organic-height-panel.js';
+import {cropPad} from './organic-crop-pad.js';
 import {designFields,button,tabs,tabNames} from './organic-design-fields.js';
 import {projection,tracePad} from './organic-design-pad.js';
-import {setOption,contourKeys} from './organic-wardrobe.js';
+import {setOption,contourKeys,canDress} from './organic-wardrobe.js';
 import {styleName,replaceEars,stylize} from './organic-mix.js';
 import {comparePoses,choosePose} from './organic-print-poses.js';
 import {cutBox,labelProfile,setFitting} from './organic-products.js';
@@ -37,12 +48,13 @@ export function designDock(d,ui){
  const root=document.createElement('div');root.className='og-design';root.hidden=true;
  ui.el('.og-beginner').before(root);
  root.innerHTML='<button type="button" data-design="open" aria-expanded="false" aria-controls="od-panel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" aria-hidden="true"><path d="m4 16 11-11 4 4L8 20H4zM12 8l4 4M5 2v7M1.5 5.5h7M19 14v7M15.5 17.5h7"/></svg>作品アレンジ<span></span></button>'+
-  '<div id="od-panel" hidden><div class="od-tabs"></div><div class="od-fields"></div><p role="status" class="od-alert" hidden></p></div>';
+  '<div id="od-panel" hidden><div class="od-dual"><span>正面と右面を並べて編集</span><button type="button" aria-pressed="false" data-design="dual">2画面</button></div><div class="od-tabs"></div><div class="od-fields"></div><p role="status" class="od-alert" hidden></p></div>';
  const el=sel=>root.querySelector(sel);
  const opener=el('[data-design=open]'),panel=el('#od-panel'),bar=el('.od-tabs'),body=el('.od-fields'),alert=el('.od-alert');
  let open=false,key='',prior='',lastMesh,serial=0,priorS,job;
  function invalidate(){serial++;job?.abort();job=null;}
- const prefs={radius:10,power:80,view:'front',mirror:false,proof:'face',whole:false,angle:45};
+ const prefs={radius:10,power:80,view:'front',mirror:false,proof:'face',cropMode:'box',cropView:'front',depth:100,clip:null,whole:false,angle:45};
+ const pair=pairedView(ui,prefs);
  function feedback(msg){
   alert.hidden=!msg;alert.textContent=msg;
  }
@@ -50,24 +62,31 @@ export function designDock(d,ui){
   const {s,mode,busy,mesh,step,ready,info}=ui.read();
   root.hidden=mode!=='shape'||!!(step.easy&&step.page===1&&!s.proofPiece);
   root.inert=busy;
-  if(root.hidden){prior='';invalidate();return;}
+  if(root.hidden){prior='';invalidate();pair.toggle(false);return;}
   if(s.proofPiece&&!priorS?.proofPiece){open=true;key='proof';}
   priorS=s;
   const list=tabs(s);
   if(!list.includes(key))key=list[0];
   opener.setAttribute('aria-expanded',String(open));panel.hidden=!open;
   opener.querySelector('span').textContent=s.proofPiece?'部分試し刷り':list.includes('parts')?'パーツ・輪郭・グッズ':list.map(x=>tabNames[x]).slice(0,3).join('・');
-  if(!open){prior='';invalidate();return;}
+  if(!open){prior='';invalidate();pair.toggle(false);return;}
+  el('.od-dual').hidden=!!s.proofPiece;
+  if(s.proofPiece)pair.toggle(false);else pair.sync();
   const head=tabBar(list,key);
   if(head!==bar.dataset.tabs){bar.innerHTML=head;bar.dataset.tabs=head;}
+  if(!canDress(s))prefs.proof='custom';
+  if(lastMesh!==mesh)prefs.clip=null;
   if(!hasEars(s)&&['left','right'].includes(prefs.proof))prefs.proof='face';
   try{
-   const html=designFields(key,{s,info,ready},prefs);
-   const needsMesh=['line','support','proof'].includes(key);
+   const html=designFields(key,{s,info,ready,mesh,bodies:ui.bodies},prefs);
+   const needsMesh=['line','support','proof','goods','ideas','portrait','kit'].includes(key);
    if(!force&&prior===html&&(!needsMesh||mesh===lastMesh))return;
    prior=html;lastMesh=mesh;invalidate();feedback('');body.innerHTML=html;
+   if(key==='portrait')portraitPad(body,prefs,ui,feedback);
+   if(el('[data-hang]')&&info?.fittings?.hang&&mesh)hangDrawing(el('[data-hang]'),mesh,info);
    if(key==='line'&&ready&&mesh)tracePad(body,mesh,prefs,ui);
-   if(el('[data-proof]')&&ready&&mesh)projection(el('[data-proof]'),mesh,'front',null,cutBox({...s,proofPiece:s.proofPiece||prefs.proof,fullProofBase:s.proofPiece?s.fullProofBase:prefs.whole},mesh,info?.pedestal));
+   if(el('[data-crop]')&&ready&&mesh)cropPad(body,mesh,prefs,ui);
+   if(el('[data-proof]')&&ready&&mesh)projection(el('[data-proof]'),mesh,s.proofClip?.view||'front',null,cutBox({...s,proofPiece:s.proofPiece||prefs.proof,fullProofBase:s.proofPiece?s.fullProofBase:prefs.whole},mesh,info?.pedestal));
   }catch(e){prior='';body.replaceChildren();feedback(e.message);}
  }
  async function poses(){
@@ -83,10 +102,29 @@ export function designDock(d,ui){
    if(current()){showPoses(host,rows);host.scrollIntoView({block:'nearest'});}
   }finally{if(request===job)job=null;if(current())btn.disabled=false;}
  }
+ async function suggest(){
+  if(!ui.read().ready)return;
+  invalidate();const request=job=new AbortController(),stamp=serial;
+  const target=el('[data-variants]'),btn=el('[data-design=suggest]'),input=ui.read().s;
+  const current=()=>d.open&&serial===stamp&&ui.read().s===input&&target.isConnected;
+  btn.disabled=true;
+  try{await variantGallery(target,ui,request,current);}
+  finally{if(current())btn.disabled=false;if(job===request)job=null;}
+ }
+ async function checkPieces(){
+  if(!ui.read().ready)return;
+  pair.toggle(false);invalidate();const request=job=new AbortController(),stamp=serial;
+  const target=el('[data-kit-result]'),btn=el('[data-design="kit:preview"]'),input=ui.read().s;
+  const current=()=>d.open&&serial===stamp&&ui.read().s===input&&target.isConnected;
+  btn.disabled=true;
+  try{await kitImages(target,ui,request,current);}
+  catch(err){if(current()){target.textContent='';throw err;}}
+  finally{if(current())btn.disabled=false;}
+ }
  const val=k=>el('[data-val="'+k+'"]').valueAsNumber;
  async function product(key,remove){
   if(key!=='label'){
-   const value=remove?null:key==='loop'?{diameter:val('ring'),wall:val('wall')}:{diameter:val('bore'),depth:val('depth')};
+   const value=remove?null:key==='loop'?{diameter:val('ring'),wall:val('wall'),...(ui.read().s.fittings?.loop?.balanced?{balanced:true}:{})}:{diameter:val('bore'),depth:val('depth')};
    ui.operation(s=>setFitting(s,key,value),true);return;
   }
   if(remove){ui.operation(s=>{delete s.pedestal.label;},true);return;}
@@ -105,6 +143,10 @@ export function designDock(d,ui){
  root.addEventListener('input',e=>{
   e.stopPropagation();
   const t=e.target,k=t.dataset.slide;
+  if(key==='kit'&&el('[data-kit-result]')){
+   invalidate();el('[data-kit-result]').textContent='「分割設定を更新」で変更を反映します。';
+   el('[data-design="kit:preview"]').disabled=true;
+  }
   if(k){const o=t.closest('label').querySelector('output');o.textContent=k==='look'?styleName(+t.value):t.value+o.dataset.suffix;}
  });
  root.addEventListener('change',e=>{
@@ -113,6 +155,7 @@ export function designDock(d,ui){
   const t=e.target,k=t.dataset.slide,v=t.value,opt=t.dataset.optDesign;
   if(k==='look')ui.operation(s=>stylize(s,+v));
   else if(k)ui.operation(s=>setOption(s,k,+v));
+  else if(opt==='cropMode'||opt==='cropView'){prefs[opt]=v;prefs.clip=null;refresh(true);}
   else if(opt==='angle'){prefs.angle=+v;refresh(true);}
   else if(opt==='hand'||opt==='accent')ui.operation(s=>setOption(s,opt,v));
   else if(t.hasAttribute('data-foot-base')){prefs.whole=t.checked;refresh(true);}
@@ -129,12 +172,32 @@ export function designDock(d,ui){
    if(b.dataset.outfit){
     if(b.getAttribute('aria-pressed')==='true')return;
     const [k,v]=b.dataset.outfit.split(':');
-    ui.operation(s=>k==='ear'?replaceEars(s,v):setOption(s,k,v));
+    ui.operation(s=>{
+     if(k==='prop'&&v!=='none')delete s.grasp;
+     if(k==='ear')replaceEars(s,v);else setOption(s,k,v);
+    },k==='prop');
     return;
    }
    const [action,k]=(b.dataset.design||'').split(':');
    switch(action){
     case 'open':open=!open;refresh(true);return;
+    case 'kit':{
+     if(k==='clear')ui.operation(s=>{delete s.kit;},true);
+     else if(k==='set'){if(ui.operation(s=>applyKit(el,body,val,s),true))refresh(true);}
+     else if(k==='preview')await checkPieces();
+     return;
+    }
+    case 'release':ui.operation(s=>{delete s.grasp;},true);return;
+    case 'grasp':{
+     const id=el('[data-grasp]').value,ref=ui.bodies.find(o=>o.id===id);
+     const target=captureGrasp(cadPosition(ui.source(id))?.array,id,ref?.name,val('gripGap'),val('reach'));
+     ui.operation(s=>{setOption(s,'prop','none');s.grasp=target;organicProfile(s);},true);return;
+    }
+    case 'suggest':await suggest();return;
+    case 'dual':ui.host.querySelector('.od-inspect [data-leave]')?.click();pair.toggle(!pair.active());return;
+    case 'fixTotal':ui.operation(s=>setTotalHeight(s,val('total'),previewSize([ui.read().mesh]),ui.read().info),true);return;
+    case 'unfix':ui.operation(s=>{delete s.sizeLock;});return;
+    case 'balance':ui.operation(s=>{const r=s.fittings.loop;r.balanced=!r.balanced;},true);return;
     case 'tab':key=k;refresh(true);return;
     case 'line':prefs.view=k;refresh(true);return;
     case 'look':ui.operation(s=>stylize(s,+k));return;
@@ -143,14 +206,14 @@ export function designDock(d,ui){
     case 'poses':await poses();return;
     case 'pose':ui.operation(s=>choosePose(s,k),true);return;
     case 'remove':case 'set':await product(k,action==='remove');return;
-    case 'back':ui.frame('back');return;
+    case 'back':pair.toggle(false);ui.frame('back');return;
     case 'base':ui.operation(s=>setMount(s,'shape','round'),true);return;
     case 'piece':prefs.proof=k;refresh(true);return;
-    case 'stl':ui.proof(prefs.proof,prefs.whole,true);return;
-    case 'download':ui.proof(prefs.proof,prefs.whole);return;
-    case 'whole':ui.operation(s=>{delete s.proofPiece;delete s.fullProofBase;},true);return;
+    case 'stl':ui.proof(prefs.proof,prefs.whole,true,prefs.clip);return;
+    case 'download':ui.proof(prefs.proof,prefs.whole,false,prefs.clip);return;
+    case 'whole':ui.operation(s=>{delete s.proofPiece;delete s.fullProofBase;delete s.proofClip;},true);return;
    }
   }catch(e){feedback(e.message);ui.message(e.message,true);}
  });
- return {sync:()=>refresh(),dispose:invalidate};
+ return {sync:()=>refresh(),dispose(){invalidate();pair.dispose();prefs.photo=null;}};
 }
