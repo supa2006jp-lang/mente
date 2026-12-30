@@ -1938,6 +1938,8 @@
         }
         const data = store.activeData;
         const problems = supplierRecipientWarnings(this, ref.company, draft);
+        const staleReminder = this.outlookQuoteReminderIssue(draft);
+        if (staleReminder) problems.push(staleReminder);
         problems.unshift(...dueWarnings, ...this.outlookGreetingWarnings(draft), ...editedDetailWarnings(this, draft, ref));
         if (ref.quote) {
             const parts = quotedParts(ref);
@@ -2097,6 +2099,33 @@
     }
 
     const orderFromQuote = order => !!order.quoteReplyId && (!order.cancelledOn || order.received > 0);
+    const quoteOrders = () => new Map((store.activeData.partOrders || []).filter(orderFromQuote).map(o => [o.quoteReplyId,o]));
+    // A document number or validity date can be entered before the supplier has replied.
+    // A quoted zero is a price. Never infer a price from a blank field.
+    const hasQuoteResponse = (answer, order) => !!order || answer?.unitPrice != null || !!answer?.dueDate;
+
+    P.outlookQuoteAnswerSummary = function (page, pages) {
+        const answers = this.outlookSavedQuotePage(page,pages)?.quoteAnswers;
+        if (!answers?.length) return '';
+        const orders = quoteOrders();
+        const done = answers.filter(a => hasQuoteResponse(a,orders.get(a.id))).length;
+        const drafts = answers.length - done;
+        return '（' + [done && '回答 ' + done + '件',drafts && '入力途中 ' + drafts + '件'].filter(Boolean).join('・') + '）';
+    };
+
+    function recordedQuoteComparison(parent, answer, order) {
+        const quoted = MaintenanceStore.orderPricing(answer.unitPrice,answer.quantity)?.orderAmount;
+        const actual = MaintenanceStore.orderExpense(order)?.orderAmount;
+        const diff = actual != null && quoted != null ? actual - quoted : null;
+        const box = element(parent,'div',null,'po-quote-recorded');
+        element(box,'span','見積額 ' + yen(quoted));
+        element(box,'span','発注額 ' + yen(actual));
+        const delta = element(box,'b',diff == null ? '差額は未確定' :
+            '差額 ' + (diff > 0 ? '＋' : diff < 0 ? '−' : '') + yen(Math.abs(diff)));
+        if (diff) delta.className = diff > 0 ? 'po-more' : 'po-less';
+        element(box,'small',[systemNumberLabel(order), '発注数 ' + amount(order.quantity,order.unit),
+            order.cancelledOn && '残数取消済み（発注時の金額）'].filter(Boolean).join('　'));
+    }
     function validQuotedParts(parts) {
         return parts.length && parts.every(p => p?.stockCardId && p.name && typeof p.stockCardId === 'string') &&
             new Set(parts.map(p => p.stockCardId)).size === parts.length;
@@ -2105,14 +2134,68 @@
     function quoteThreadKey(page) {
         const ref = page.partMail;
         if (!ref?.quote || !validQuotedParts(quotedParts(ref))) return '';
-        return JSON.stringify([page.reminderFor || page.pageId,ref.departmentId,ref.company,
-            quotedParts(ref).map(p => p.stockCardId).sort()]);
+        const ids = quotedParts(ref).map(p => p.stockCardId);
+        // A partial reminder carries only outstanding lines. Match it to the original request,
+        // within this employee and department, using the original set of stable stock IDs.
+        const original = page.reminderFor && ref.requestCardIds;
+        const keys = Array.isArray(original) && original.every(id => typeof id === 'string') &&
+            ids.every(id => original.includes(id)) ? original.slice() : ids;
+        return JSON.stringify([page.reminderFor || page.pageId,ref.departmentId,ref.company,keys.sort()]);
     }
 
     P.outlookSavedQuotePage = function (page, pages) {
         if (!page.partMail?.quote || page.quoteAnswers?.length) return page;
+        const group = quoteThread(page,pages);
+        // Keep new replies on the original so even an unsent reminder can be regenerated safely.
+        return group.find(p => p.quoteAnswers?.length) || group.find(p => !p.reminderFor) || page;
+    };
+
+    function quoteThread(page, pages) {
         const key = quoteThreadKey(page);
-        return (key && pages.find(p => p.quoteAnswers?.length && quoteThreadKey(p) === key)) || page;
+        return key ? pages.filter(p => (p.reminderFor || p.pageId) === (page.reminderFor || page.pageId) &&
+            quoteThreadKey(p) === key) : [];
+    }
+
+    function pendingQuote(page, pages) {
+        const group = quoteThread(page,pages);
+        const original = group.find(p => !p.reminderFor) || group.find(p => p.quoteAnswers?.length) || page;
+        const parts = quotedParts(original.partMail), completed = new Set();
+        const orders = quoteOrders();
+        for (const item of group) for (const a of item.quoteAnswers || []) {
+            if (hasQuoteResponse(a,orders.get(a.id))) completed.add(a.stockCardId);
+        }
+        const pending = parts.filter(p => !completed.has(p.stockCardId));
+        return {original,parts,pending};
+    }
+
+    P.outlookQuoteReminderIssue = function (draft, pages) {
+        if (!draft.reminderFor || !draft.partMail?.quote || draft.mailStatus !== 'unsent') return '';
+        const {pending} = pendingQuote(draft,pages || this.getOutlookAssistDraftPages());
+        if (!pending.length) return 'すべての品目に回答があります。この催促メールは不要です。';
+        const included = quotedParts(draft.partMail);
+        if (included.length !== pending.length || pending.some(part => !included.some(p => p.stockCardId === part.stockCardId)))
+            return '回答状況が変わっています。返信待ちの下書きから「催促メールを作成」で未回答の品目に更新してください。';
+        return '';
+    };
+
+    P.outlookQuoteReminder = function (source, pages) {
+        if (!source.partMail?.quote) return null;
+        const {original,parts,pending} = pendingQuote(source,pages);
+        if (!pending.length) return {warning:'すべての品目に回答があります。催促メールは作成しません。'};
+        if (pending.length === parts.length) return null;
+        // Regenerate the item section instead of quoting the old subject, notes or answered lines.
+        const quantity = quotedQuantities(this,original,parts);
+        const lines = pending.map(p => ({...p,quantity:quantity(p)}));
+        if (lines.some(p => p.quantity == null))
+            return {warning:'未回答の品目の数量を特定できません。元の依頼の部品名・型番・単位と数量を確認してください。'};
+        const originalDate = requestedDelivery(this,original);
+        const dueDate = originalDate.warnings.length ? '' : originalDate.day;
+        const ref = {...original.partMail,requestCardIds:parts.map(p => p.stockCardId),
+            quote:{...lines[0],dueDate},quotes:lines};
+        const subject = '【再確認】【見積依頼】 ' + partLabel(lines[0]) + (lines.length > 1 ? ' ほか' + (lines.length-1) + '件' : '');
+        const text = ['未回答の品目', ...lines.flatMap(p => ['・' + partLabel(p),'　数量　' + amount(p.quantity,p.unit)]),
+            ...(dueDate ? ['　希望納期　' + displayDate(dueDate)] : []), ...(ref.signer ? ['',ref.signer] : [])].join('\n');
+        return {subject,text,ref};
     };
 
     // Do not count an unanswered reminder as another quotation. Retain any independently saved answers.
@@ -2134,7 +2217,7 @@
     }
 
     function quoteStatusRows(app, worker, departmentId) {
-        const orders = new Map((store.activeData.partOrders || []).filter(orderFromQuote).map(o => [o.quoteReplyId,o]));
+        const orders = quoteOrders();
         const requests = quoteRequests(app,worker,departmentId);
         return requests.map(page => {
             const ref = page.partMail;
@@ -2145,9 +2228,10 @@
                 const order = answer && orders.get(answer.id);
                 return {part,answer,order,quantity:answer?.quantity ?? requested(part)};
             });
-            const count = items.length, answered = items.filter(i => i.answer).length, placed = items.filter(i => i.order).length;
-            const state = !answered ? 'none' : placed === count ? 'ordered' : answered < count ? 'partial' :
-                placed ? 'ordering' : 'answered';
+            const count = items.length, answered = items.filter(i => hasQuoteResponse(i.answer,i.order)).length;
+            const placed = items.filter(i => i.order).length;
+            const state = !answered ? (items.some(i => i.answer) ? 'draft' : page.mailStatus === 'unsent' ? 'unsent' : 'none') :
+                placed === count ? 'ordered' : answered < count ? 'partial' : placed ? 'ordering' : 'answered';
             const expires = items.flatMap(i => !i.order && i.answer?.validUntil ? [i.answer.validUntil] : []).sort()[0];
             const search = [page.subject,ref.company,page.pageTitle, ...items.flatMap(i => [
                 partLabel(i.part),i.answer?.quotationNumber,i.order?.systemOrderNumber
@@ -2157,6 +2241,14 @@
             Number(a.state === 'ordered') - Number(b.state === 'ordered'));
     }
 
+    // Only a trip from the list to a draft in this worker's session owns a return position.
+    const quoteReturn = new WeakMap();
+    P.outlookQuoteReturn = function (page) {
+        const state = this.getOutlookAssistState(), saved = quoteReturn.get(state);
+        return saved && saved.worker === state.selectedWorker && saved.departmentId === store.data.currentDepartmentId &&
+            saved.pageId === page.pageId ? saved : null;
+    };
+
     P.openOutlookQuoteStatus = function () {
         if (this._outlookAssistTemplateSession || document.getElementById('outlook-quote-status') ||
             document.getElementById('outlook-quote-answers') || !this.saveOutlookAssistDraftFromForm()) return;
@@ -2165,6 +2257,10 @@
         if (!worker) return this.showToast('社員を選んでください。','warning');
         const current = () => this.currentView === 'outlookAssist' && departmentId === store.data.currentDepartmentId &&
             !this._outlookAssistTemplateSession && session === this.getOutlookAssistState() && session.selectedWorker === worker;
+        const resume = this.outlookQuoteReturn(this.getCurrentOutlookAssistDraft());
+        quoteReturn.delete(session);
+        const opener = document.getElementById('outlook-open-quote-status');
+        if (opener?.lastChild?.nodeType === Node.TEXT_NODE) opener.lastChild.textContent = ' 見積状況';
         const rows = quoteStatusRows(this,worker,departmentId);
         const dialog = element(document.body,'dialog',null,'outlook-address-review');
         dialog.id = 'outlook-quote-status';
@@ -2174,7 +2270,7 @@
         const close = () => { dialog.close(); dialog.remove(); };
         button(header,'閉じる',close);
         dialog.onclose = () => dialog.remove();
-        const labels = {all:'すべて',none:'未回答',partial:'一部回答',answered:'回答済み・未発注',ordering:'一部発注',ordered:'発注済み'};
+        const labels = {all:'すべて',unsent:'未送信',none:'未回答',draft:'入力途中',partial:'一部回答',answered:'回答済み・未発注',ordering:'一部発注',ordered:'発注済み'};
         const filters = element(dialog,'div',null,'po-quote-filters');
         filters.setAttribute('role','group');
         filters.setAttribute('aria-label','見積状況で絞り込む');
@@ -2189,13 +2285,15 @@
         const notice = element(dialog,'output',null,'po-quote-result');
         const list = element(dialog,'div',null,'po-quote-list');
         const stale = () => { close(); this.showToast('下書きが変わりました。見積状況を開き直してください。','warning'); };
-        const open = (page,reply) => {
+        const open = (page,reply,trigger) => {
             if (!current()) return stale();
             const pages = this.getOutlookAssistDraftPages(worker), index = pages.findIndex(p => p.pageId === page.pageId);
             const active = pages[index];
             if (!active || active.mailRevision !== page.mailRevision ||
                 JSON.stringify(active.partMail) !== JSON.stringify(page.partMail) ||
                 JSON.stringify(active.quoteAnswers) !== JSON.stringify(page.quoteAnswers)) return stale();
+            quoteReturn.set(session,{worker,departmentId,pageId:page.pageId,filter,query:search.value,
+                due:due.checked,top:dialog.scrollTop,reply,offset:trigger.getBoundingClientRect().top - dialog.getBoundingClientRect().top});
             close();
             this.jumpOutlookAssistDraftPage(index);
             if (reply && this.getCurrentOutlookAssistDraft().pageId === page.pageId) this.openOutlookQuoteAnswers();
@@ -2203,6 +2301,7 @@
         const card = ({page,items,state,answered,placed,count}) => {
             const article = element(list,'article');
             article.dataset.state = state;
+            article.dataset.page = page.pageId;
             const top = element(article,'div',null,'po-quote-card-header');
             element(top,'span',labels[state],'po-quote-state');
             element(top,'strong',page.partMail.company || '仕入先未設定');
@@ -2214,17 +2313,21 @@
                 element(main,'b',partLabel(part));
                 const cost = answer && MaintenanceStore.orderPricing(answer.unitPrice,answer.quantity);
                 element(main,'small',[amount(quantity,part.unit),answer?.quotationNumber && quotationLabel(answer),
-                    cost && '見積額 ' + yen(cost.orderAmount),answer?.dueDate && '回答納期 ' + displayDate(answer.dueDate)]
+                    !order && cost && '見積額 ' + yen(cost.orderAmount),answer?.dueDate && '回答納期 ' + displayDate(answer.dueDate)]
                     .filter(Boolean).join('　'));
                 const side = element(line,'div',null,'po-quote-line-status');
-                if (count > 1 || order) element(side,'b',order ? '発注済み ' + orderNumber(order) : answer ? '回答済み・未発注' : '未回答');
+                if (order) recordedQuoteComparison(main,answer,order);
+                if (count > 1 || order) element(side,'b',order ? '発注済み ' + orderNumber(order) :
+                    hasQuoteResponse(answer) ? labels.answered : answer ? labels.draft : state === 'unsent' ? labels.unsent : labels.none);
                 if (answer?.validUntil) quoteExpiry(element(side,'span'),answer.validUntil);
             }
             const actions = element(article,'div',null,'po-quote-links');
-            button(actions,'下書きを開く',() => open(page,false));
-            button(actions,placed === count ? '回答を確認' : '見積回答・発注',() => open(page,true),'primary-btn');
+            button(actions,'下書きを開く',event => open(page,false,event.currentTarget));
+            button(actions,placed === count ? '回答を確認' : '見積回答・発注',event => open(page,true,event.currentTarget),'primary-btn');
         };
-        let filter = 'all';
+        let filter = resume?.filter || 'all';
+        search.value = resume?.query || '';
+        due.checked = !!resume?.due;
         const render = () => {
             if (!current()) return stale();
             const terms = search.value.normalize('NFKC').trim().toLowerCase().split(/\s+/).filter(Boolean);
@@ -2249,7 +2352,7 @@
             for (const row of selected) card(row);
         };
         for (const key of Object.keys(labels)) {
-            if (key === 'ordering' && !rows.some(r => r.state === key)) continue;
+            if (key === 'ordering' && filter !== key && !rows.some(r => r.state === key)) continue;
             const chip = button(filters,'',() => { filter = key; render(); });
             chip.dataset.state = key;
         }
@@ -2257,7 +2360,103 @@
         watchQuoteDate(dialog,render);
         render();
         dialog.showModal();
+        if (resume) {
+            const article = [...list.children].find(el => el.dataset.page === resume.pageId);
+            const trigger = article?.querySelector(resume.reply ? '.po-quote-links .primary-btn' : '.po-quote-links .secondary-btn');
+            dialog.scrollTop = resume.top;
+            if (trigger) {
+                trigger.focus({preventScroll:true});
+                dialog.scrollTop += trigger.getBoundingClientRect().top - dialog.getBoundingClientRect().top - resume.offset;
+            }
+        }
     };
+
+    // Only selected, editable rows receive shared document fields. Existing entries win.
+    function commonQuoteFields(form,rows) {
+        const editable = rows.filter(row => !row.box.disabled);
+        if (editable.length < 2) return null;
+        const panel = element(form,'details',null,'po-quote-common');
+        form.insertBefore(panel,rows[0].box);
+        element(panel,'summary','見積番号・有効期限を一括入力');
+        element(panel,'p','同じ見積書の部品を選びます。入力済みの欄は変更しません。');
+        const fields = element(panel,'div',null,'outlook-quote-fields');
+        const number = element(element(fields,'label','共通の見積番号'),'input');
+        Object.assign(number,{name:'commonQuotationNumber',type:'text',maxLength:64,autocomplete:'off'});
+        const until = element(element(fields,'label','共通の見積有効期限'),'input');
+        Object.assign(until,{name:'commonValidUntil',type:'date',autocomplete:'off'});
+        const targets = element(panel,'div',null,'po-quote-targets');
+        const choices = editable.map(row => {
+            const label = element(targets,'label');
+            const check = element(label,'input');
+            Object.assign(check,{type:'checkbox',checked:true});
+            element(label,'span',partLabel(row.saved));
+            return {check,row};
+        });
+        const actions = element(panel,'div',null,'po-quote-bulk-buttons');
+        const message = element(panel,'p');
+        message.setAttribute('role','status');
+        const feedback = (msg,bad=false) => {
+            message.classList.toggle('po-danger',bad);
+            message.textContent = msg;
+        };
+        const choose = button(actions,'',() => {
+            const select = !choices.every(c => c.check.checked);
+            for (const c of choices) c.check.checked = select;
+            refresh();
+        });
+        const clear = () => { number.value = ''; until.value = ''; };
+        button(actions,'入力をクリア',() => { clear(); feedback('一括入力欄をクリアしました。各部品の値はそのままです。'); });
+        const pending = () => !!(number.value.trim() || until.value || until.validity.badInput);
+        const apply = button(actions,'',() => {
+            if (!pending()) return feedback('見積番号か有効期限を入力してください。',true);
+            if (!until.reportValidity()) return;
+            let value;
+            try { value = MaintenanceStore.quotationNumber(number.value); }
+            catch (error) { feedback(error.message,true); number.focus(); return; }
+            const selected = choices.filter(c => c.check.checked);
+            let changed = 0, skipped = 0;
+            for (const {row} of selected) {
+                let dirty = false;
+                for (const [field,content] of [[row.number,value],[row.until,until.value]]) {
+                    if (!content) continue;
+                    if (field.value.trim() || field.validity.badInput) { skipped++; continue; }
+                    field.value = content;
+                    dirty = true;
+                }
+                if (dirty) {
+                    changed++;
+                    row.number.dispatchEvent(new Event('input',{bubbles:true}));
+                }
+            }
+            if (changed) clear();
+            feedback(changed + '品目に反映しました。' + (skipped ? '入力済みの' + skipped + '欄はそのままです。' : '') +
+                (changed ? ' 「回答を保存」で確定します。' : ' 対象の空欄がありません。'),!changed);
+        },'primary-btn');
+        function refresh() {
+            const count = choices.filter(c => c.check.checked).length;
+            choose.textContent = count === choices.length ? '選択解除' : 'すべて選択';
+            apply.textContent = count + '品目の空欄に反映';
+            apply.disabled = !count;
+            feedback('');
+        }
+        panel.addEventListener('input',refresh);
+        panel.addEventListener('keydown',event => {
+            if (event.key === 'Enter' && event.target.tagName === 'INPUT' && !event.isComposing && event.keyCode !== 229) {
+                event.preventDefault();
+                event.stopPropagation();
+                apply.click();
+            }
+        });
+        refresh();
+        return () => {
+            if (!pending()) return true;
+            panel.open = true;
+            feedback('一括入力が未反映です。空欄に反映するか、入力をクリアしてください。',true);
+            (apply.disabled ? choose : apply).focus();
+            panel.scrollIntoView({block:'nearest'});
+            return false;
+        };
+    }
 
     P.openOutlookQuoteAnswers = function () {
         if (this._outlookAssistTemplateSession || document.getElementById('outlook-quote-answers') ||
@@ -2271,12 +2470,16 @@
         const pages = this.getOutlookAssistDraftPages(worker);
         const savedPage = this.outlookSavedQuotePage(page,pages);
         if (savedPage.pageId !== page.pageId) {
+            const navigation = this.outlookQuoteReturn(page);
+            if (navigation) navigation.pageId = savedPage.pageId;
             this.jumpOutlookAssistDraftPage(pages.indexOf(savedPage));
             if (this.getCurrentOutlookAssistDraft().pageId !== savedPage.pageId) return fail();
-            this.showToast('同じ依頼の見積回答を保存した下書きを開きました。','info');
+            this.showToast(savedPage.quoteAnswers?.length ? '同じ依頼の見積回答を保存した下書きを開きました。' :
+                '元の見積依頼に回答をまとめて記録します。','info');
             return this.openOutlookQuoteAnswers();
         }
-        const snapshot = d => JSON.stringify([d.pageId,d.mailRevision,d.partMail,d.quoteAnswers]);
+        const back = this.outlookQuoteReturn(page);
+        const snapshot = d => JSON.stringify([d.pageId,d.mailRevision,d.partMail,d.quoteAnswers,d.mailStatus,d.replyDue]);
         const initial = snapshot(page);
         const current = () => this.currentView === 'outlookAssist' && departmentId === store.data.currentDepartmentId &&
             !this._outlookAssistTemplateSession && this.getOutlookAssistState().selectedWorker === worker;
@@ -2285,7 +2488,7 @@
         element(dialog,'h3','見積回答を記録').id = 'outlook-quote-heading';
         dialog.setAttribute('aria-labelledby','outlook-quote-heading');
         element(dialog,'strong',ref.company + '　' + parts.length + '品目');
-        element(dialog,'p','回答が届いた部品だけ入力できます。「発注画面へ」で入力した回答を保存し、選んだ部品の発注内容を確認できます。');
+        element(dialog,'p','単価か回答納期があれば「回答済み」、番号・期限だけなら「入力途中」で保存します。「発注画面へ」で回答を保存し、発注内容を確認できます。');
         const form = element(dialog,'form');
         const status = element(form,'p','','po-danger');
         status.setAttribute('role','alert');
@@ -2298,7 +2501,8 @@
         const requestedQuantity = quotedQuantities(this,page,parts);
         const rows = parts.map((saved,index) => {
             const box = element(form,'fieldset');
-            element(box,'legend',partLabel(saved));
+            const legend = element(box,'legend',partLabel(saved));
+            const badge = element(legend,'span',null,'po-quote-row-tag');
             const old = page.quoteAnswers?.find(r => r.stockCardId === saved.stockCardId);
             const id = old?.id || 'qr-' + (globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + '-' + store.generateId());
             const linked = linkedOrder(id);
@@ -2332,7 +2536,10 @@
                 try {
                     const cost = MaintenanceStore.orderPricing(price.value,qty.valueAsNumber);
                     subtotal.textContent = cost ? '見積額 ' + yen(cost.orderAmount) : '単価未入力';
-                } catch (err) { subtotal.textContent = err.message; }
+                    badge.textContent = linked ? '発注済み' : cost || due.value ? '回答済み' :
+                        number.value.trim() || until.value || startingQty !== qty.value ? '入力途中' : '未回答';
+                } catch (err) { subtotal.textContent = err.message; badge.textContent = '要確認'; }
+                badge.dataset.done = String(!!linked || badge.textContent === '回答済み');
             }
             const error = element(box,'p','','po-danger');
             error.setAttribute('role','alert');
@@ -2345,8 +2552,9 @@
                 box.disabled = true;
                 open.hidden = true;
                 element(box,'strong','発注登録済み　' + orderReference(linked),'po-state');
+                recordedQuoteComparison(box,old,linked);
             }
-            return {saved,old,box,error,id,show,read(target) {
+            return {saved,old,box,error,id,show,number,until,read(target) {
                 if (linked) return old;
                 if (!target && !old && !number.value.trim() && !price.value.trim() && !due.value && !until.value &&
                     qty.value === startingQty) return null;
@@ -2357,10 +2565,11 @@
                 return answer;
             }};
         });
+        const commonReady = commonQuoteFields(form,rows);
         const footer = element(form,'footer');
         watchQuoteDate(dialog,() => rows.forEach(row => row.show()));
-        const close = button(footer,'閉じる',null);
-        const save = element(footer,'button','回答を保存','primary-btn');
+        const close = button(footer,back ? '見積状況に戻る' : '閉じる',null);
+        const save = element(footer,'button',back ? '回答を保存して一覧へ' : '回答を保存','primary-btn');
         save.type = 'submit';
         save.value = 'all';
         save.disabled = rows.every(row => row.box.disabled);
@@ -2372,10 +2581,22 @@
         };
         let busy = false;
         close.onclick = protectQuoteInputs(dialog,form,save,() => busy);
-        dialog.onclose = () => dialog.remove();
+        const returnToList = () => {
+            if (!back || !current() || this.getCurrentOutlookAssistDraft().pageId !== back.pageId) return;
+            // A failed atomic save restores the data, including a fresh Outlook state object.
+            // Keep this dialog's position for a retry, still scoped to its worker, department and page.
+            quoteReturn.set(this.getOutlookAssistState(),back);
+            this.openOutlookQuoteStatus();
+        };
+        dialog.onclose = () => {
+            dialog.remove();
+            const order = document.querySelector('#part-order-dialog[open]');
+            if (back && order) order.addEventListener('close',returnToList,{once:true});
+            else returnToList();
+        };
         form.onsubmit = async event => {
             event.preventDefault();
-            if (busy || !dialog.open || !form.reportValidity()) return;
+            if (busy || !dialog.open || (commonReady && !commonReady()) || !form.reportValidity()) return;
             status.textContent = '';
             for (const row of rows) row.error.textContent = '';
             const target = rows[event.submitter?.value], answers = [];
@@ -2400,18 +2621,35 @@
             };
             try {
                 read();
+                const answered = () => rows.every(row => row.box.disabled ||
+                    hasQuoteResponse(answers.find(a => a.stockCardId === row.saved.stockCardId)));
+                const waitingPage = () => quoteThread(page,this.getOutlookAssistDraftPages(worker)).find(p => p.mailStatus === 'waiting');
+                const waiting = answered() && waitingPage();
+                const expectedWaiting = waiting && snapshot(waiting);
+                const finish = waiting && confirm('全' + rows.length + '品目の回答がそろいました。\n' +
+                    'この依頼の「返信待ち」を「完了」に変更しますか？\nキャンセルすると、返信待ちのまま回答だけ保存します。');
                 busy = form.inert = true;
                 clearTimeout(this._outlookAssistSaveTimer);
                 await store.runAtomicSaveBatch(() => {
                     read();
-                    this.setCurrentOutlookAssistDraft({...this.getCurrentOutlookAssistDraft(),quoteAnswers:answers,updatedAt:new Date().toISOString()});
+                    if (finish && (!answered() || snapshot(waitingPage() || {}) !== expectedWaiting)) throw Error(changed);
+                    const updatedAt = new Date().toISOString();
+                    this.setCurrentOutlookAssistDraft({...this.getCurrentOutlookAssistDraft(),quoteAnswers:answers,updatedAt});
+                    // A reminder can own the waiting deadline while the original owns the answer.
+                    // Commit both changes together. Do not complete unrelated requests for the same parts.
+                    if (finish) {
+                        const tracked = waitingPage();
+                        if (!tracked || tracked.pageId !== waiting.pageId) throw Error(changed);
+                        Object.assign(tracked,{mailStatus:'complete',replyDue:'',updatedAt});
+                    }
                 });
                 dialog.close();
                 if (!current()) return;
                 const updated = this.getCurrentOutlookAssistDraft();
                 if (updated.pageId !== page.pageId) return;
                 this.renderOutlookAssist();
-                if (!target) return this.showToast('見積回答を保存しました。発注・在庫は変わりません。','success');
+                if (!target) return this.showToast(finish ? '見積回答を保存し、返信待ちを完了にしました。' :
+                    '見積回答を保存しました。発注・在庫は変わりません。','success');
                 const answer = answers.find(a => a.id === target.id);
                 const savedSnapshot = snapshot(updated);
                 const part = quoteCard(this,ref,target.saved);
@@ -2434,7 +2672,14 @@
             }
         };
         dialog.showModal();
-        (dialog.querySelector('fieldset:not([disabled]) [name=unitPrice]') || footer.querySelector('button')).focus();
+        const next = rows.find(row => !row.box.disabled && !hasQuoteResponse(row.old)) ||
+            rows.find(row => !row.box.disabled);
+        const first = next?.box.querySelector('[name=unitPrice]') || close;
+        first.focus();
+        if (next && rows.indexOf(next) > 0) {
+            next.box.scrollIntoView({block:'start'});
+            first.scrollIntoView({block:'nearest'});
+        }
     };
 
     // Follow durable IDs within the current department. The four-digit external number can repeat.
@@ -4200,6 +4445,13 @@
                 ...(reply ? {quoteAnswer:reply,quotationNumber:quotation.value} : {}),
                 confirmOldModel: confirmOldModel?.checked ? successorKey : '',
                 confirmDuplicate: !!confirmDuplicate?.checked };
+            if (reply?.validUntil && request.date > reply.validUntil) {
+                const label = [partLabel(part), quotationLabel(reply), '見積有効期限 ' + displayDate(reply.validUntil),
+                    '発注日 ' + displayDate(request.date)].filter(Boolean).join('　');
+                if (!confirm('見積の有効期限が切れています。\n' + label +
+                    '\n\n仕入先に最新の条件を確認しましたか？ 確認済みの場合のみ発注を登録してください。')) return;
+                request.confirmedQuoteExpiry = reply.validUntil;
+            }
             saving = close.disabled = submit.disabled = true;
             message.textContent = '保存中…';
             try {

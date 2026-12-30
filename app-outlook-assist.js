@@ -2399,7 +2399,7 @@
         },
 
         isOutlookAssistDraftBlank(draft = {}) {
-            if (mailState(draft) !== 'unsent') return false;
+            if (mailState(draft) !== 'unsent' || draft.quoteAnswers?.length) return false;
             return [...MAIL_FIELDS, ...INSERTS.map(slot => slot.value), 'pageTitle']
                 .every(field => !String(draft[field] || '').trim());
         },
@@ -2508,11 +2508,20 @@
             if (!source.body.trim() && !source.subject.trim()) return this.showToast('元の件名または本文を入力してください。','warning');
             const pages = this.getOutlookAssistDraftPages(worker);
             const root = threadId(source);
-            const existing = pages.findIndex(page => page.reminderFor === root && mailState(page) === 'unsent');
-            if (existing >= 0) {
+            const quote = this.outlookQuoteReminder(source,pages);
+            if (quote?.warning) return this.showToast(quote.warning,'info');
+            // An older draft can own the only stored reply. Never overwrite it to regenerate a reminder.
+            const reminderIndex = items => items.findIndex(p => p.reminderFor === root && mailState(p) === 'unsent' &&
+                !(p.quoteAnswers?.length && this.outlookQuoteReminderIssue(p,items)));
+            const existing = reminderIndex(pages);
+            const old = pages[existing];
+            if (old && !this.outlookQuoteReminderIssue(old,pages)) {
                 this.jumpOutlookAssistDraftPage(existing);
                 return this.showToast('作成済みの催促メールを開きました。','info');
             }
+            const expectedQuote = JSON.stringify(quote);
+            const expectedReminder = JSON.stringify(old);
+            if (old && !confirm('回答状況が変わりました。作成済みの未送信の催促メールを未回答の品目だけで作り直しますか？\n手入力した変更は置き換わります。')) return;
             const bccRisk = disclosureOnReuse(this, source);
             if (bccRisk) return this.showToast(bccRisk + ' 元の文面から削除して再度お試しください。','warning');
             const greeting = outlookSalutation(source);
@@ -2526,10 +2535,11 @@
                 while (text.startsWith(prefix)) text = text.slice(prefix.length);
                 if (text === message) text = '';
             }
-            const body = [greeting?.text, message, text && divider + text].filter(Boolean).join('\n\n');
-            const subject = '【再確認】' + (source.subject.replace(/^(?:【再確認】\s*)+/, '') || source.pageTitle || 'ご回答のお願い');
+            const body = [greeting?.text, message, quote?.text || (text && divider + text)].filter(Boolean).join('\n\n');
+            const subject = quote?.subject || '【再確認】' + (source.subject.replace(/^(?:【再確認】\s*)+/, '') || source.pageTitle || 'ご回答のお願い');
             const copy = normalizeOutlookAssistDraftRecord({
-                ...source, pageId:newOutlookPageId(),mailRevision:newOutlookRecordId('rev'), reminderFor:root,
+                ...source, partMail:quote?.ref || source.partMail,
+                pageId:newOutlookPageId(),mailRevision:newOutlookRecordId('rev'), reminderFor:root,
                 mailStatus:'unsent',replyDue:'',pageTitleLocked:false,cc:'',bcc:'',quoteAnswers:undefined,
                 pageTitle:this.getUniqueOutlookAssistDraftPageTitleExact(subject, pages), subject, body,
                 autoWrap:false,manualLayout:false,softBreaks:[],updatedAt:new Date().toISOString()
@@ -2543,14 +2553,21 @@
                         active.pageId !== source.pageId || active.mailRevision !== source.mailRevision || mailState(active) !== 'waiting') {
                         throw Error('元の下書きが変わりました。');
                     }
-                    const current = this.getOutlookAssistDraftPages(worker), index = state.draftPageIndexByWorker[worker] + 1;
-                    current.splice(index,0,copy);
+                    const current = this.getOutlookAssistDraftPages(worker);
+                    const pending = current[reminderIndex(current)];
+                    if (JSON.stringify(this.outlookQuoteReminder(active,current)) !== expectedQuote ||
+                        JSON.stringify(pending) !== expectedReminder || pending?.quoteAnswers?.length)
+                        throw Error('回答状況が変わりました。');
+                    const index = old ? current.indexOf(pending) : state.draftPageIndexByWorker[worker] + 1;
+                    if (old) delete state.copyStatus[pageStatusKey(worker,old)];
+                    current.splice(index,old ? 1 : 0,copy);
                     state.draftPageIndexByWorker[worker] = index;
                     state.draftsByWorker[worker] = copy;
                 });
                 if (state !== this.getOutlookAssistState() || worker !== state.selectedWorker || this.currentView !== 'outlookAssist') return;
                 this.renderOutlookAssist();
-                this.showToast('催促用の下書きを作りました。CC・BCCは引き継いでいません。送信前に宛先と前回の内容を確認してください。','success');
+                this.showToast(quote ? '未回答の' + quote.ref.quotes.length + '品目だけで催促文を作りました。元の追記とCC・BCCは含みません。送信前に確認してください。' :
+                    '催促用の下書きを作りました。CC・BCCは引き継いでいません。送信前に宛先と前回の内容を確認してください。','success');
             } catch {
                 this.showToast('催促用の下書きを保存できません。元のページを確認してください。','error');
             } finally {
@@ -2991,7 +3008,10 @@
             const currentIndex = Math.max(0, Math.min(pages.length - 1, Number(state.draftPageIndexByWorker[worker]) || 0));
             const index = targetIndex === null ? currentIndex : Math.max(0, Math.min(pages.length - 1, Number(targetIndex) || 0));
             const page = pages[index];
-            if (!page || !confirm(`${worker} の「${page.pageTitle || page.subject || '空白ページ'}」を削除しますか？`)) return;
+            if (!page) return;
+            const warning = page.quoteAnswers?.length ? 'このページの見積回答' + page.quoteAnswers.length +
+                '件も一覧から削除されます。登録済みの発注は残ります。回答を残すにはキャンセルして「クリア」を使ってください。\n\n' : '';
+            if (!confirm(warning + `${worker} の「${page.pageTitle || page.subject || '空白ページ'}」を削除しますか？`)) return;
             const stack = this.outlookRemovedPages();
             stack.push({ page, index, previousId: pages[index-1]?.pageId, nextId: pages[index+1]?.pageId,
                 recipients: this.rememberOutlookRecipients(page), flags: state.copyStatus[pageStatusKey(worker, page)],
@@ -3142,7 +3162,7 @@
             container.outlookState = state;
             const bodyTopCollapsed = !!state.bodyTopCollapsed;
             const draftPages = this.getOutlookAssistDraftPages(worker);
-            const answerCount = this.outlookSavedQuotePage?.(draft,draftPages)?.quoteAnswers?.length || 0;
+            const answerSummary = this.outlookQuoteAnswerSummary?.(draft,draftPages) || '';
             const draftPageIndex = this.getOutlookAssistDraftPageIndex(worker);
             const draftPageColor = normalizeOutlookAssistTemplateColor(draft.pageColor || '');
             const draftPageTextColor = getReadableTextColor(draftPageColor);
@@ -3178,7 +3198,7 @@
                             <button type="button" class="secondary-btn" onclick="document.getElementById('outlook-personal-import-file')?.click()"><i class="fa-solid fa-file-import"></i> ${TXT.importPersonal}</button>
                             <input id="outlook-personal-import-file" type="file" accept="application/json,.json" hidden onchange="app.importOutlookAssistPersonalDataFromFile(this.files?.[0]); this.value = '';">
                             ${editingTemplate ? '' : `<button type="button" class="secondary-btn po-open-quote-batch" onclick="app.openOutlookQuoteBatch()">まとめて見積依頼</button>
-                                <button type="button" class="secondary-btn" id="outlook-open-quote-status" onclick="app.openOutlookQuoteStatus()"><i class="fa-solid fa-list-check" aria-hidden="true"></i> 見積状況</button>`}
+                                <button type="button" class="secondary-btn" id="outlook-open-quote-status" onclick="app.openOutlookQuoteStatus()"><i class="fa-solid fa-list-check" aria-hidden="true"></i> ${this.outlookQuoteReturn(draft) ? '見積状況に戻る' : '見積状況'}</button>`}
                             <button type="button" class="secondary-btn" onclick="app.clearOutlookAssistDraft()"><i class="fa-solid fa-eraser"></i> ${TXT.clear}</button>
                             <button type="button" class="primary-btn outlook-copy-btn" title="宛先・CC・件名・本文をコピーします。BCCは別にコピーしてください。" onclick="app.copyOutlookAssistAll()"><i class="fa-regular fa-copy"></i> ${TXT.copyAll}<small id="outlook-bcc-note" ${draft.bcc ? '' : 'hidden'}>（BCC除外）</small></button>
                         </div>
@@ -3205,7 +3225,7 @@
                             <span><i class="fa-solid fa-box" aria-hidden="true"></i> ${draft.partMail.quote ? '見積依頼' : '納期確認'}　${this.escapeHtml(String(draft.partMail.company || ''))}</span>
                             <button type="button" class="secondary-btn" id="outlook-open-part" onclick="app.openOutlookPartSource('part')">元の部品</button>
                             ${draft.partMail.quote ? '' : `<button type="button" class="secondary-btn" id="outlook-open-order" onclick="app.openOutlookPartSource('order')">注文履歴</button>`}
-                            ${draft.partMail.quote ? `<button type="button" class="secondary-btn" id="outlook-quote-answer" onclick="app.openOutlookQuoteAnswers()">見積回答・発注${answerCount ? '（' + answerCount + '件）' : ''}</button>` : ''}
+                            ${draft.partMail.quote ? `<button type="button" class="secondary-btn" id="outlook-quote-answer" onclick="app.openOutlookQuoteAnswers()">見積回答・発注${answerSummary}</button>` : ''}
                             <button type="button" class="secondary-btn" id="outlook-rebuild-part" onclick="app.rebuildOutlookPartDraft()">
                                 <i class="fa-solid fa-rotate" aria-hidden="true"></i> 最新情報で再作成</button>
                         </div>` : ''}
@@ -4460,6 +4480,11 @@
             let draft = this.getCurrentOutlookAssistDraft();
             let plan = this.getOutlookAssistRecipientPlan(draft);
             const requested = all ? ['to', 'cc', 'subject', 'body'] : [field];
+            const stale = this.outlookQuoteReminderIssue(draft);
+            if (stale && (all || field === 'subject' || field === 'body')) {
+                this.showToast(stale,'warning');
+                return false;
+            }
             const unknown = unknownOutlookInsert(draft, requested);
             if (unknown) {
                 this.showToast(unknown.message, 'warning');
@@ -5574,7 +5599,9 @@
             const worker = state.selectedWorker;
             if (!worker) return;
             const current = this.getCurrentOutlookAssistDraft();
-            const applyToNewPage = target === 'new';
+            const keepQuote = !!current.quoteAnswers?.length && target !== 'new';
+            if (keepQuote && !confirm('この下書きには見積回答があります。回答を残し、別ページにテンプレートを適用しますか？')) return;
+            const applyToNewPage = target === 'new' || keepQuote;
             template.useCount = Math.max(0, Number(template.useCount) || 0) + 1;
             template.lastUsedAt = new Date().toISOString();
             const appliedDraft = normalizeOutlookAssistDraftRecord({
@@ -6227,7 +6254,14 @@
         clearOutlookAssistDraft() {
             const state = this.getOutlookAssistState();
             const worker = state.selectedWorker;
-            if (!worker || !confirm(`${worker}${TXT.draftClearAsk}`)) return;
+            if (!worker) return;
+            const answers = this.getCurrentOutlookAssistDraft().quoteAnswers?.length;
+            if (answers && !this._outlookAssistTemplateSession) {
+                if (!confirm('見積回答が' + answers + '件あります。元の下書きと回答を残し、空白ページを開きますか？')) return;
+                this.newOutlookDraftPage();
+                return;
+            }
+            if (!confirm(`${worker}${TXT.draftClearAsk}`)) return;
             const empty = createEmptyDraft();
             this.beginOutlookMailChange('クリア', empty);
             this.setCurrentOutlookAssistDraft(empty);
