@@ -32,7 +32,7 @@ import {reach,endpoint} from './organic-reach.js';
 import {patchStroke,patchWire} from './organic-patch.js';
 import {paintPair,readGestures,readGuards} from './organic-brush.js';
 import {organicStyle} from './organic-style.js';
-import {beginnerStart,beginnerSwitch,beginnerSteps,beginnerFooter} from './organic-beginner.js';
+import {beginnerStart,rememberBeginner,beginnerSwitch,beginnerSteps,beginnerFooter} from './organic-beginner.js';
 import {beginnerStyle} from './organic-beginner-style.js';
 import {beginnerSession} from './organic-beginner-session.js';
 
@@ -960,7 +960,11 @@ export function createOrganicTool(api){
     if(!isCurrent())return;
     if(inspect){printTools.receive(spec,data,inspect);return;}
     if(commit){
-     await api.apply(spec,data,editing,original,isCurrent);close();
+     await api.apply(spec,data,editing,original,isCurrent);
+     // First-time users may finish without ever pressing the mode switch.
+     // Reopen their saved feature on the adjustment step in the same editor.
+     if(lesson.active())rememberBeginner(true);
+     close();
      if(thenSculpt){
       try{
        if(!api.bodies(api.getFeatures()).some(b=>b.id===spec.id))throw Error('後続の加工で対象が変わりました。仕上げる部品を選んでスカルプトを開いてください。');

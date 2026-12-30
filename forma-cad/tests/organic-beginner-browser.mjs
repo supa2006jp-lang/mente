@@ -79,16 +79,21 @@ export async function beginnerUI({page,assert,q,ready,save,show,commit,load,defa
  assert.equal(await q('[data-panel=outlines]').getAttribute('aria-pressed'),'true');
  await close();
  console.log('PASS beginner UI, actual brush, safeguards, sizes, mobile, create and re-edit');
+ // A first-time user can create, save and reopen without ever toggling modes.
+ await page.evaluate(()=>{localStorage.removeItem('forma.organic.beginner.v1');localStorage.removeItem('forma.organic.guide.v1');});
  await load([]);await show();await ready();await step(1);
  await tap('next');await q('[data-frame=front]').click();await tap('face-smile');await ready();
  await tap('next');await ready();
  await size.fill('80');await tap('scale');await ready();
  assert.ok(Math.abs(+(await size.inputValue())-80)<1);
  await shot('cub-final');await commit();
- const bear=(await save()).features.at(-1);
+ const firstProject=await save(),bear=firstProject.features.at(-1);
  assert.ok(bear.outputs.length>=4);assert.ok(bear.outputs.every(o=>o.brep));
  assert.equal(bear.spec.figureGuide,'cub');
- console.log('PASS create the illustrated quick start as a colored CAD solid',bear.outputs.length);
+ await load(firstProject.features);
+ await page.locator('[data-history-feature="'+bear.id+'"] .row-label').first().dispatchEvent('click');
+ await ready();await step(2);assert.ok(await btn('face-smile').isVisible());await close();
+ console.log('PASS create and reopen the colored sample without a mode change',bear.outputs.length);
  const base={...defaults,kind:'extrusion',profile:'rect',width:25,height:16,depth:14};
  await load([{...base,id:'piece1',name:'最初の部品',x:0},{...base,id:'piece2',name:'二番目の部品',x:55}]);
  await show();await ready();await step(1);
