@@ -220,7 +220,18 @@ export function organicView(host){
   }
   draw();return label;
  }
+ function contact(points=[]){
+  clear(overlay);
+  for(const p of points){
+   const r=Math.max(.25,Math.min(2,range*.006));
+   const dot=add(overlay,new T.SphereGeometry(r,16,12),0xff152d);
+   dot.material.emissive.setHex(0xcd0022);dot.material.depthTest=false;dot.material.depthWrite=false;
+   dot.renderOrder=12;dot.material.transparent=true;dot.position.fromArray(p);
+  }
+  draw();
+ }
  function posed(transforms,reframe){
+  clear(overlay);
   for(const [i,mesh] of solids.children.entries()){
    mesh.matrixAutoUpdate=false;mesh.matrix.copy(transforms[i]);mesh.matrixWorldNeedsUpdate=true;
   }
@@ -231,5 +242,5 @@ export function organicView(host){
   observer.disconnect();controls.dispose();clear(solids);clear(overlay);
   renderer.dispose();renderer.forceContextLoss();canvas.remove();
  }
- return {show,posed,frame,orientation,indicate,boundary,previous,hit,captureSurface,live,tint,painted,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;},after:fn=>{afterDraw=fn;}};
+ return {show,posed,contact,frame,orientation,indicate,boundary,previous,hit,captureSurface,live,tint,painted,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;},after:fn=>{afterDraw=fn;}};
 }

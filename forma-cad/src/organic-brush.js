@@ -5,7 +5,9 @@ import {patterns,relief,regionalChange} from './organic-relief.js';
 // One gesture is one reversible feature entry. Samples store world positions
 // and hit normals, never transient triangle indices or camera coordinates.
 export const brushNames={grab:'伸ばす',inflate:'膨らませる',deflate:'へこませる',smooth:'滑らかにする',
+ pinch:'つまむ',crease:'折り目',plane:'平らに削る',carve:'鋭く彫る',
  ridge:'盛り線',groove:'溝',refine:'部分を細かく',cut:'楕円で削る',guard:'保護',bridge:'両端をつなぐ',fur:'毛並み',feather:'羽',scales:'うろこ',scale:'部分サイズ',rebuild:'面を作り直す',mask:'保護を塗る',patch:'囲んで変形',region:'色別ボディ'};
+export const detailBrushes=['pinch','crease','plane','carve'];
 const limit=(v,min,max)=>Number.isFinite(v)&&v>=min&&v<=max;
 const row=(p,n)=>Array.isArray(p)&&p.length===n&&p.every(v=>limit(v,-50000,50000));
 const clamp=x=>Math.max(0,Math.min(1,x));
@@ -39,7 +41,7 @@ export function readGestures(strokes=[]){
  let total=0;
  for(const s of strokes){
   checkLayer(s);
-  if(!s||!['grab','inflate','deflate','smooth','ridge','groove','refine','scale','rebuild','patch',...patterns].includes(s.brush)||
+  if(!s||!['grab','inflate','deflate','smooth','ridge','groove','refine','scale','rebuild','patch',...detailBrushes,...patterns].includes(s.brush)||
      !limit(s.radius,.2,1000)||!limit(s.strength,.01,1)||!Array.isArray(s.path)||!s.path.length||s.path.length>192||
      s.path.some(p=>!row(p,6)||!limit(Math.hypot(p[3],p[4],p[5]),.85,1.15)))
    throw Error('表面操作の範囲・強さ・軌跡を確認してください。');
@@ -86,6 +88,7 @@ export function paintSurface(mesh,stroke,guards=[],data=surfaceData(mesh),floor=
  const {vertices:v}=mesh,{normals:n,neighbors}=data;
  const {path,radius:r,brush,strength}=stroke,grab=brush==='grab',line=brush==='ridge'||brush==='groove';
  const weights=new Float64Array(v.length/3),seeds=new Set();
+ const close=detailBrushes.includes(brush)?new Float64Array(v.length):null;
  const pattern=patterns.includes(brush),samples=pattern?new Map():null;
  let length=0;
  for(let j=0;j<path.length;j++){
@@ -108,6 +111,9 @@ export function paintSurface(mesh,stroke,guards=[],data=surfaceData(mesh),floor=
    if(d<best){near=i/3;best=d;}
    const u=1-Math.sqrt(d2)/r;
    const weight=fade(u)*clamp((facing+.04)*4);
+   if(close&&weight>weights[i/3]){
+    close[i]=x-dx*k;close[i+1]=y-dy*k;close[i+2]=z-dz*k;
+   }
    weights[i/3]=Math.max(weights[i/3],line?weight*weight:weight);
    if(pattern&&scale&&d2<(samples.get(i/3)?.dist??Infinity)){
     const across=((a[4]*dz-a[5]*dy)*x+(a[5]*dx-a[3]*dz)*y+(a[3]*dy-a[4]*dx)*z)/seg;
@@ -124,7 +130,23 @@ export function paintSurface(mesh,stroke,guards=[],data=surfaceData(mesh),floor=
   const i=id*3;if(floor!=null&&v[i+2]<=floor+1e-6)continue;
   const w=weights[id]*strength*(1-guardWeight(guards,v[i],v[i+1],v[i+2]));
   if(w<=0)continue;
-  let displacement;
+  // The two pinching tools squeeze sideways in the local tangent plane.
+  // The chisel has a V profile, while shaving uses one plane through the
+  // entire stroke, recessed from first contact, and cannot fill hollows.
+  let displacement,along=0,bite=0,press=0;
+  if(close){
+   const q=path[0];
+   const t=Math.hypot(close[i],close[i+1],close[i+2])/r;
+   along=close[i]*n[i]+close[i+1]*n[i+1]+close[i+2]*n[i+2];
+   if(brush==='plane'){
+    const z=(v[i]-q[0])*q[3]+(v[i+1]-q[1])*q[4]+(v[i+2]-q[2])*q[5];
+    bite=-Math.min(.38*r,Math.max(0,z+.17*r));
+   }else if(brush==='carve')bite=-.36*r*Math.max(0,1-t/.56);
+   else{
+    press=brush==='pinch'?.82:.56;
+    bite=brush==='pinch'?.17*r*clamp(1-t):-.21*r*clamp(1-t/.46);
+   }
+  }
   if(pattern){
    const at=samples.get(id);
    const across=at?.across??(v[i]-path[0][0]);
@@ -132,7 +154,9 @@ export function paintSurface(mesh,stroke,guards=[],data=surfaceData(mesh),floor=
   }
   for(let k=0;k<3;k++){
    let d;
-   if(pattern)d=n[i+k]*displacement;
+   if(close){
+    d=brush==='plane'?bite*path[0][3+k]:n[i+k]*bite-press*(close[i+k]-along*n[i+k]);
+   }else if(pattern)d=n[i+k]*displacement;
    else if(grab)d=stroke.delta[k];
    else if(brush==='smooth'){
     let avg=0;for(const q of neighbors[id])avg+=v[3*q+k];

@@ -304,4 +304,23 @@ export const organicStyle=String.raw`
 @media(min-width:756px) and (max-width:1040px){#organic-dialog .og-nav button{font-size:12px;letter-spacing:-.35px;padding-inline:0}}
 @media(max-width:380px){#organic-dialog .og-nav button{font-size:11px;letter-spacing:-.35px;padding-inline:0}}
 @media(max-width:335px){#organic-dialog .og-nav button{font-size:10px}}
+
+#organic-dialog .og-route{margin-bottom:8px}
+#organic-dialog .og-route label{display:flex;align-items:center;gap:8px;flex-direction:row;font-size:12px;font-weight:600;min-width:0;color:#376172;white-space:nowrap}
+#organic-dialog .og-route select{min-width:0;flex:1;width:100%;font-size:13px;padding:6px 4px;background:#f8fbfc}
+#organic-dialog .og-way{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:5px;margin-top:6px}
+#organic-dialog .og-way button{font-size:12px;padding:6px}
+#organic-dialog .og-way label{font-size:0;gap:0}
+#organic-dialog .og-way button:last-child{background:#08786f;color:white;border-color:#08786f}
+#organic-dialog .og-route p{font-size:12px;line-height:1.65;color:#215656;padding:7px 9px;background:#e7f5f1;border-radius:7px}
+#organic-dialog .og-start-body .og-more:not([hidden]){display:flex;flex-direction:column}
+#organic-dialog .og-start-body .og-source{order:-1;border:1px solid #b7dcd5;padding:9px;border-radius:8px;margin-bottom:10px}
+#organic-dialog .og-has-route .og-presets{grid-template-columns:repeat(2,minmax(0,1fr))}
+#organic-dialog .og-source{margin-top:8px}
+#organic-dialog .og-expander{margin:10px 0 6px;padding:8px 10px;border:1px solid #d6e3e7;border-radius:8px;background:#fbfdfd;color:#234c55}
+#organic-dialog .og-expander>summary{cursor:pointer;font-size:13px;font-weight:650}
+#organic-dialog .og-expander[open]>summary{margin-bottom:8px}
+#organic-dialog .og-expander input[type=text]{min-width:0;width:100%;box-sizing:border-box}
+#organic-dialog .og-expander .og-tip{margin:7px 0;color:#496673;font-size:12px;line-height:1.55}
+
 `;

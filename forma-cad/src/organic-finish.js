@@ -43,7 +43,7 @@ function region(mesh,stroke,guards){
 
 function refine(base,stroke,guards){
  const explicit=stroke.brush==='refine'||stroke.brush==='rebuild';
- const target=explicit?stroke.edge:patterns.includes(stroke.brush)?Math.min(stroke.spacing/3.2,stroke.radius/3):stroke.radius/(stroke.brush==='ridge'||stroke.brush==='groove'?4.5:3);
+ const target=explicit?stroke.edge:patterns.includes(stroke.brush)?Math.min(stroke.spacing/3.2,stroke.radius/3):stroke.radius/(stroke.brush==='carve'?6:['ridge','groove','crease','pinch'].includes(stroke.brush)?4.5:3);
  let mesh=base,limited=false;
  const maxTriangles=Math.min(cap,base.triangles.length/3+(explicit?3400:1300));
  for(let i=0;i<9;i++){

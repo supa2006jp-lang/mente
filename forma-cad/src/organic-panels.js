@@ -60,6 +60,10 @@ const hints={
  inflate:'膨らませたいところを軽く押すか、なぞります。',
  deflate:'くぼませたいところを押すか、なぞります。',
  smooth:'表面の凹凸や継ぎ目をなぞると、角が丸くなります。',
+ pinch:'線の両側を引き寄せて細く盛り上げます。耳のふちなどに使えます。',
+ crease:'しわに沿ってなぞります。両側の面を寄せて谷折りにします。',
+ plane:'最初に触れた面に沿って出っ張りを削ります。切り始めの向きで平面が決まります。',
+ carve:'細く深いV字の溝を彫ります。小さい模様は部分を細かくしてからなぞります。',
  ridge:'なぞった場所が細く盛り上がります。毛並みや羽の軸に使えます。',
  groove:'表面に沿って溝を彫ります。口や羽の境目を描くのに向いています。',
  refine:'細かくしたい所を押すか、なぞります。あとから小さな半径で描き込めます。',
@@ -70,6 +74,7 @@ const hints={
 export function surfaceHint(t){
  if(t.brush==='flowOutline')return '模様を入れる範囲をひと筆で囲みます。';
  if(t.brush==='flowGuide')return '模様の向きを根元から先へなぞります。';
+ if(t.brush==='gapPick')return 'すき間の中心を選びます。厚みがあるときは裏面までの中間に印を置きます。';
  if(t.brush==='faceSeed')return '正面から片方の黒目の位置をクリックします。';
  if(t.brush==='jointPick')return '関節の位置をクリックしてください。';
  if(t.brush==='mask')return t.maskErase?'紫の保護をなぞって消します。':'動かしたくない所を塗ります。紫は保護、薄紫は境目です。';
@@ -131,14 +136,16 @@ export function surfacePanel(s,t,bodies){
  return (s.regions?.some(r=>!r.hidden)?toggle('sculptColors','色を保ってスカルプト',t.sculptColors!==false):'')+block(b?brushNames[b]:'表面を直接編集',note(surfaceHint(t))+tools+
    (b?group(button('stopBrush','操作を終了（Esc）')):''))+
    (maskOn(s)?block('塗った保護'+(s.maskInverse?' ・ 反転中':''),group(button('maskInvert','反転',!!s.maskInverse)+button('maskClear','塗った保護を解除'))):'')+
+   block('彫刻ブラシ',group(brushButton('pinch',t)+brushButton('crease',t))+
+    group(brushButton('plane',t)+brushButton('carve',t)))+
    block('描く・削る・保護する',group(brushButton('ridge',t)+brushButton('groove',t)+brushButton('cut',t))+
     group(brushButton('fur',t)+brushButton('feather',t)+brushButton('scales',t))+
     group(brushButton('scale',t)+brushButton('patch',t)+brushButton('rebuild',t))+
     group(brushButton('refine',t)+brushButton('guard',t)+brushButton('mask',t))+
     (s.surface?.length?group(button('removeStroke','最後の表面操作を消す（'+s.surface.length+'）')):'')+
     note('余白をドラッグすると視点を変えられます。'))+
-   (bodies.length?block('既存の部品から始める',select('source','使う部品',t.source||bodies[0].id,bodies.map(p=>[p.id,p.name]))+
-    group(button('useBody','この部品の表面を編集'))+note('いまの作業を置き換えます。作成前なら「元に戻す」で戻れます。')):'');
+   (bodies.length?'<div class="og-source">'+block('既存の部品から始める',select('source','使う部品',t.source||bodies[0].id,bodies.map(p=>[p.id,p.name]))+
+    group(button('useBody','この部品の表面を編集'))+note('いまの作業を置き換えます。作成前なら「元に戻す」で戻れます。'))+'</div>':'');
 }
 
 export function padPoints(pts){

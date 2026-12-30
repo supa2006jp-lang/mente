@@ -1,3 +1,4 @@
+import {photoPicker} from './organic-photo-fit.js';
 import {showDifference} from './organic-silhouette.js';
 import {Vector3} from 'three';
 import {photoImage} from './organic-reference.js';
@@ -33,7 +34,11 @@ export function photoTools3D(t,s){
   toggle('photoDiff','形の差を赤と青で表示',!!t.photoDiff)+
   (t.photoDiff?select('photoSource','比較する輪郭',t.photoSource||'auto',[['auto','手描き優先・未指定は写真'],['image','写真の背景から推定'],['trace','なぞった輪郭']])+
    range('photoThreshold','背景色の許容差',t.photoThreshold??42,4,140,1,'')+
-   note('正面か右面で比較します。背景が複雑な写真は輪郭をなぞってください。')+'<div class="og-tip" data-photo-result aria-live="polite"></div>':'')+
+   note('正面か右面で比較します。背景が複雑な写真は輪郭をなぞってください。')+'<div class="og-tip" data-photo-result aria-live="polite"></div>'+
+   (t.overlay?toggle('photoPick','赤・青を選んで輪郭を補正',t.photoPick)+(t.photoPick?
+    range('photoStrength','補正の強さ',t.photoStrength,1,100,1,' %')+range('photoRadius','補正の半径',t.photoRadius,.5,100,.5,' mm')+
+    '<div class="og-tip" data-photo-pick aria-live="polite">赤か青の部分をクリックしてください。</div>'+
+    group(button('photoApply','選んだ部分を輪郭に合わせる',false,'disabled'))+note('1回で動く量を制限しています。差が大きい場合は再度選びます。'):''):''):'')+
   note('下絵の「濃さ」「倍率」「左右」「上下」で合わせます。斜めに回すと下絵が隠れます。正面・右面で再表示できます。'));
 }
 export function bindPhotoComparison(d,view,t,state){
@@ -44,23 +49,24 @@ export function bindPhotoComparison(d,view,t,state){
  layer.style.display='none';host.append(layer);
  const clear=document.createElement('button');clear.className='og-overlay-off';clear.type='button';clear.dataset.extra='overlay-off';
  clear.textContent='重ね表示を終了';clear.hidden=true;host.append(clear);
- let saved={},stamp=null,snap=null,seen=null,ticket=0;
+ const picker=photoPicker(d,view,layer,t,state);
+ let saved={},stamp=null,snap=null,seen=null,seenResult=null,ticket=0;
  function refresh(force=false){
   const {s,base}=state(),k=view.orientation(),active=s&&t.overlay;
   clear.hidden=!active;
   if(!active||!['front','side'].includes(k)||!t.pictures?.[k]&&!s.outlines){
-   if(stamp!=null){ticket++;stamp=null;seen=null;}layer.style.display='none';if(!active){saved={};snap=stamp=null;layer.replaceChildren();}return;
+   if(stamp!=null){picker.set(null);ticket++;stamp=null;seen=null;}layer.style.display='none';if(!active){saved={};snap=stamp=null;layer.replaceChildren();}return;
   }
   const photo=t.pictures?.[k],o=s.outlines;
   const trace=(t.traced?.[k]?t.pads?.[k]:o?.[k]),result=d.querySelector('[data-photo-result]');
-  const hash=[k,!!result,t.photoDiff,t.photoSource,t.photoThreshold,t.traced?.[k],photo?.opacity,photo?.zoom,photo?.x,photo?.y,t.overlayLine,o?.width,o?.height,o?.depth,o?.z].join('|');
+  const hash=[k,!!result,t.photoPick,t.photoDiff,t.photoSource,t.photoThreshold,t.traced?.[k],photo?.opacity,photo?.zoom,photo?.x,photo?.y,t.overlayLine,o?.width,o?.height,o?.depth,o?.z].join('|');
   if(!saved[k]&&!base)return;
-  if(hash!==stamp||snap!==photo?.src||force||t.photoDiff&&base&&seen!==base){
-   const id=++ticket;seen=base;
+  if(hash!==stamp||result&&result!==seenResult||snap!==photo?.src||force||t.photoDiff&&base&&seen!==base){
+   const id=++ticket;seen=base;seenResult=result;picker.set(null);
    if(base&&(o||!saved[k]))saved[k]=photoCalibration(base,k,o);
    const pts=trace&&t.overlayLine!==false?trace.map(([x,y])=>Number(x)+','+(232-Number(y))).join(' '):'';
    layer.innerHTML=photoImage(t,k)+(pts?'<polygon points="'+pts+'" fill="none" vector-effect="non-scaling-stroke" stroke="#ec7218" stroke-width="2" stroke-dasharray="6 3"/>':'');
-   if(t.photoDiff&&base)showDifference(layer,result,base,saved[k],t.photoSource==='trace'?null:photo,t.photoSource==='image'?null:trace,t.photoThreshold??42,()=>id===ticket&&d.open);
+   if(t.photoDiff&&base)showDifference(layer,result,base,saved[k],t.photoSource==='trace'?null:photo,t.photoSource==='image'?null:trace,t.photoThreshold??42,()=>id===ticket&&d.open,picker.set);
    stamp=hash;snap=photo?.src;
   }
   const {i,x0,z0,sx,sz}=saved[k],w=view.canvas.clientWidth,h=view.canvas.clientHeight;
@@ -79,5 +85,5 @@ export function bindPhotoComparison(d,view,t,state){
   if(t.overlay)view.frame(t.overlay);
   refresh(true);return true;
  }
- return {refresh,action};
+ return {refresh,action,picker};
 }

@@ -117,7 +117,7 @@ function validateNew(s){
  organicProfile(s);bindRoots(s);
 }
 export function clearDetails(s){
- for(const key of ['pointSections','outlines','surface','cuts','guards','direct','regions','inks','referencePictures','motifs','maskStack','maskInverse','partSerial','poseBank','articulations','printPack','figureGuide','bendViews'])delete s[key];
+ for(const key of ['pointSections','outlines','surface','cuts','guards','direct','regions','inks','referencePictures','motifs','maskStack','maskInverse','partSerial','poseBank','articulations','printPack','figureGuide','bendViews','separations','proportions','expressions'])delete s[key];
 }
 export function redraw(s,trace,tool,h){
  const kind=h&&isBranch(h.kind)?h.kind:'points';

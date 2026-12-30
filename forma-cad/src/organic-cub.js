@@ -6,7 +6,7 @@ export function cub(){
  const nose={...front,center:[0,-22.3,49.9],bundle:2,bundleName:'鼻'};
  const arm=(x,sign)=>({name:sign<0?'右脚':'左脚',anchor:{kind:'blobs',i:0,offset:[x,0,-7]},
   points:[[x,0,23,15],[x*1.12,-5.2,sign<0?14:15,12],[x*1.22,sign<0?1.4:2.6,sign<0?8.1:9.4,14.4]]});
- return {blend:3.1,autoBlend:true,roundness:.46,partSerial:2,
+ return {figureGuide:'cub',blend:3.1,autoBlend:true,roundness:.46,partSerial:2,
   inks:['#b76a3f','#272438','#ffe4b7','#df826f'],
   blobs:[[0,0,30,34,30,35],[0,-1.8,52,45,34,36],[0,-17.6,48,19,10,12],
    [16,0,65,15,10,16],[-16,0,65,15,10,16],[0,13,24,12,10,12]],

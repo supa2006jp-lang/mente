@@ -70,7 +70,7 @@ const source=async(photo,threshold,w,h)=>{
  }
  return out;
 };
-export async function showDifference(layer,element,mesh,cal,photo,trace,threshold,valid){
+export async function showDifference(layer,element,mesh,cal,photo,trace,threshold,valid,ready){
  const w=400,h=464;
  try{
   let mask;
@@ -79,12 +79,13 @@ export async function showDifference(layer,element,mesh,cal,photo,trace,threshol
   }else if(photo)mask=await source(photo,threshold,w,h);
   if(!valid())return;
   if(!mask?.some(Boolean))throw Error('輪郭を区別できません。下絵の輪郭を手でなぞってください。');
-  const {excess,missing,common,data}=silhouetteDelta(projectSilhouette(mesh,cal),mask);
+  const shape=projectSilhouette(mesh,cal);
+  const {excess,missing,common,data}=silhouetteDelta(shape,mask);
   const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;
   canvas.getContext('2d').putImageData(new ImageData(data,w,h),0,0);
   const overlay=document.createElementNS(layer.namespaceURI,'image');
   overlay.setAttribute('width','200');overlay.setAttribute('height','232');overlay.setAttribute('href',canvas.toDataURL());
-  overlay.dataset.shapeDiff='true';layer.append(overlay);
+  overlay.dataset.shapeDiff='true';layer.append(overlay);ready?.({shape,target:mask,mesh,cal,w,h});
   if(element){
    const ratio=n=>(100*n/(missing+common)).toFixed(1)+'%';
    element.textContent=(trace?'なぞった輪郭':'写真の背景から推定')+'　赤・出すぎ '+ratio(excess)+'　青・不足 '+ratio(missing)+'（枠内の輪郭面積比）';

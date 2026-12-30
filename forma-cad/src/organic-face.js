@@ -1,3 +1,4 @@
+import {orderedEyes,expressionPanel,expressionOf,blendExpression} from './organic-expressions.js';
 import {DoubleSide,Ray,Vector3} from 'three';
 import {sculptTree} from './sculpt-surface.js';
 import {partRows,newBundle} from './organic-parts.js';
@@ -161,6 +162,20 @@ export function changeFace(s,mesh,k,value,scope='both'){
  }
  organicProfile(s);colorRegions(s);
 }
+const choices=['smile','sleep','angry','neutral'].map(k=>[k,label[k],settings[k]]);
+export function mixFace(s,mesh,keyA,keyB,percent){
+ const a=expressionOf(s,choices,keyA),b=expressionOf(s,choices,keyB);
+ const state=faceState(s),targets=orderedEyes(state);
+ const mixed=blendExpression(a,b,percent/100,targets.length);
+ for(const [i,target] of targets.entries()){
+  const [opening,bow,tilt]=mixed.eyes[i];
+  eyeControls(s,target,state,{opening,bow,tilt},mesh);
+ }
+ if(mixed.mouth!=null)mouth(s,mesh,state,mixed.mouth);
+ else if(state.mouth)s.regions.splice(state.mouth.i,1);
+ if(mixed.puff||state.cheek?.q.puff)changeFace(s,mesh,'puff',mixed.puff);
+ organicProfile(s);colorRegions(s);
+}
 export function facePanel(s,t){
  const {eyes,nose,cheek,mouth}=faceState(s);
  if(!eyes.length)return block('顔の位置',note('正面に向けた頭に、左右の目と鼻を付けます。「目の位置を指定」で片方の黒目の中心を押すと、その高さと間隔を使います。')+
@@ -173,7 +188,7 @@ export function facePanel(s,t){
  return block('表情', (eyes.length>1?select('eyeSide','調整する目',selected?.key||'both',[['both','両目'],...eyes.map(e=>[e.key,e.name+' ・ X '+rnd(e.center[0])])]):'')+
   group(Object.entries(label).filter(([k])=>k!=='wink'||selected&&!selected.p.mirror).map(([k,n])=>button('mood-'+k,n)).join(''))+
   note('まぶたと口角は個別に微調整できます。目の形に色が付いていれば一緒に変わります。'))+
-  block('目のバランス',slider('gap','左右の間隔',width,Math.max(.3,size*.8),Math.max(size*4,width*1.32))+
+  expressionPanel(s,t,choices)+block('目のバランス',slider('gap','左右の間隔',width,Math.max(.3,size*.8),Math.max(size*4,width*1.32))+
    slider('height','高さの調整',q.faceShift||0,-size,size)+slider('size','大きさ',size,Math.max(.5,size*.4),size*1.8)+
    percent('opening','まぶたの開き',q.opening??1,0,130)+percent('tilt','目尻の傾き',q.tilt||0,-60,60)+percent('bow','まぶたの丸み',q.bow||0,-35,35)+
    (q.mirror?group(button('singleEye','両目を分けて片方ずつ編集')):''))+

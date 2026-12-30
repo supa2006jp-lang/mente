@@ -1,3 +1,6 @@
+import {jointTrials} from './organic-articulation.js';
+import {gapPlan} from './organic-clearance.js';
+import {gapPreview,cutGaps} from './organic-gap-cut.js';
 import {articulationPlan} from './organic-articulation-plan.js';
 import {arrangePrint,packingOptions} from './organic-packing.js';
 import {splitRegions} from './organic-split.js';
@@ -71,10 +74,11 @@ function fits(s,emit){
  return {rows};
 }
 export function makeOrganic(bodies,s,emit,progress,preview=false){
- if(s.mode==='fit')return fits(s,emit);
+ if(s.mode==='fit')return s.ballTrial?jointTrials(s,emit):fits(s,emit);
  if(s.mode==='sizes')return copies(bodies,s,emit);
  if(!['merge','shape'].includes(s.mode))throw Error('有機造形の操作を選んでください。');
  const mesh=organicSurface(s,id=>cadMesh(requireBody(bodies,id),{tolerance:.04,angularTolerance:.14}),progress);
+ const gaps=gapPlan(s);
  const colorCells=colorRegions(s,preview,mesh.inkMotion);
  const info={...(preview&&mesh.inkMotion?{inkMotion:mesh.inkMotion}:{}),pitch:mesh.pitch,faces:mesh.triangles.length/3,...(mesh.direct?{direct:true}:{}),...(mesh.finish?{finish:mesh.finish}:{})};
  if(s.joint){
@@ -90,19 +94,23 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
   catch(e){if(!preview)throw e;info.jointError=e.message;}
  }
  if(s.printPack)packingOptions(s);
- if(preview)return {...info,mesh};
+ if(preview)return {...info,mesh:gapPreview(mesh,gaps)};
  progress?.({stage:'接続と面の向きを検査してソリッドに変換しています'});
  const source=s.targets?.length===1&&requireBody(bodies,s.targets[0]);
  const original=mesh.direct&&!s.surface?.some(layer=>!layer.hidden);
  const base=original?source.clone():solidFromSurface(mesh);
- let protectedBody;
+ let protectedBody,separated;
  try{
   if(source&&!original&&s.guards?.length){
    progress?.({stage:'保護した元の加工面を復元しています'});
    protectedBody=preserveMachining(source,base,s.guards);
    info.protected=s.guards.length;
   }
-  const body=protectedBody||base;
+  if(gaps.length){
+   progress?.({stage:'指定幅ですき間を作り、根元の接続を検査しています'});
+   separated=cutGaps(protectedBody||base,gaps);
+  }
+  const body=separated||protectedBody||base;
   function produce(send){
    if(s.articulations?.length||s.joint&&(s.printPack||s.joint.more?.length||colorCells.length))Object.assign(info,splitFigure(body,s,colorCells,send,progress));
    else if(s.joint)Object.assign(info,splitKeyed(body,s,send,progress));
@@ -110,7 +118,7 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
    else send(s.id,body);
   }
   if(s.printPack)arrangePrint(s,info,emit,produce);else produce(emit);
- }finally{protectedBody?.delete();base.delete();}
+ }finally{separated?.delete();protectedBody?.delete();base.delete();}
  return info;
 }
 export function previewOrganic(bodies,s,progress,features=[]){

@@ -1,3 +1,4 @@
+import {expressions} from './organic-expressions.js';
 import {checkMasks} from './organic-mask.js';
 import {motifFields} from './organic-motif.js';
 import {followed,mirroredCut} from './organic-follow.js';
@@ -107,6 +108,7 @@ export function pathSamples(spec){
  return [...rows,pts.at(-1)];
 }
 export function organicProfile(spec){
+ if(spec.expressions!=null)expressions(spec);
  const blend=numberIn(spec.blend??4,0,200,'なじませ幅');
  const quality=spec.detail??'normal';
  if(!['draft','normal','fine'].includes(quality))throw Error('細かさを選んでください。');

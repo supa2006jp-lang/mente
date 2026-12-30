@@ -12,14 +12,16 @@ export function poseDoll(){
 export function dollGuides(s){
  const [a,b]=s.branches||[];
  if(!s.blobs?.[4]||!a?.points?.[5]||!b?.points?.[5]||s.figureGuide!=='stance')return [];
- const rows=[{kind:'waist',axis:'z+',center:[0,0,107]},{kind:'neck',axis:'z+',center:s.blobs[4].slice(0,3)}];
+ if(!s.blobs[0]||!s.blobs[2])return [];
+ const waist=s.blobs[0].slice(0,3).map((v,k)=>v+(s.blobs[2][k]-v)*13/34);
+ const rows=[{kind:'waist',axis:'z+',center:waist},{kind:'neck',axis:'z+',center:s.blobs[4].slice(0,3)}];
  for(const sign of [1,-1]){
   const center=p=>[sign*p[0],p[1],p[2]];
   const axis='x'+(sign>0?'+':'-');
   for(const [i,kind] of ['shoulder','elbow','wrist'].entries())
-   rows.push({kind,center:center(a.points[1+i*2]),axis,span:[0,34],...(kind==='shoulder'?{facing:'z-'}:{})});
+   rows.push({kind,center:center(a.points[1+i*2]),axis,span:[0,Math.max(2*a.points[0][3]+s.blobs[4][5]/9,14.1)],...(kind==='shoulder'?{facing:'z-'}:{})});
   for(const [i,kind] of ['hip','knee','ankle'].entries())
-   rows.push({kind,center:center(b.points[1+i*2]),axis:'z-',span:[22,0]});
+   rows.push({kind,center:center(b.points[1+i*2]),axis:'z-',span:[Math.max(2*Math.abs(b.points[1+i*2][0]),15.6),0]});
  }
  return rows;
 }

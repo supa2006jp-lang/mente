@@ -142,7 +142,7 @@ export function paintInput(view,api){
   const hit=view.hit(p);
   if(!hit)return;
   consume(e);hide();
-  if(['cut','guard','bridge','region','repin','stamp','faceSeed','jointPick'].includes(brush)){api.pick(hit);return;}
+  if(['cut','guard','bridge','region','repin','stamp','faceSeed','jointPick','gapPick'].includes(brush)){api.pick(hit);return;}
   const stroke={brush,path:[sample(hit)],radius:t.radius,strength:t.power/100,mirror:t.brushMirror,follow:t.follow};
   if(brush==='flowGuide')stroke.radius=2;
   trackInks(s,t,stroke);

@@ -8,7 +8,7 @@ export const printTabs={slices:sectionPanel,assembly:arrangePanel,figure:figureP
 export function printDefaults(t){
  const sliceNozzle=[.2,.4,.6,.8].includes(t.checkNozzle)?t.checkNozzle:.4;
  const slicePitch=Number.isFinite(t.checkLayer)&&t.checkLayer>=.04&&t.checkLayer<=1?t.checkLayer:.2;
- Object.assign(t,{slicePitch,sliceNozzle,slicePlate:0,pinAxis:'auto',pinWall:1.2,ballKind:'neck',ballIndex:0,ballGroups:Object.keys(ballSizes),showGuide:false,bendOpen:false,bendName:'',ballDetails:false,ballMove:false});
+ Object.assign(t,{trialMaterial:'PETG',trialIndex:null,slicePitch,sliceNozzle,slicePlate:0,pinAxis:'auto',pinWall:1.2,ballKind:'neck',ballIndex:0,ballGroups:Object.keys(ballSizes),showGuide:false,bendOpen:false,bendName:'',ballDetails:false,ballMove:false});
 }
 export function fabrication(t,ui){
  const slices=sectionViewer(t,ui),pack=arrangeTools(t,ui),motion=motionTools(t,ui);
@@ -24,9 +24,11 @@ export function fabrication(t,ui){
  // A saved viewing angle changes no solid. Reuse the proved geometry.
  const key=spec=>JSON.stringify({...spec,bendViews:undefined});
  function prior(spec){return proof&&proofKey===key(spec)?proof:null;}
- function receive(spec,data,task){
-  reset();proof=data;proofKey=key(spec);
-  ui.repaint();ui.note('加工後の形を表示しました。モデルにはまだ反映していません。');
+ function receive(spec,data,task,stored=false){
+  // A previously saved proof may be inspected, never substituted for a
+  // fresh kernel result on commit.
+  reset();proof=data;proofKey=stored?'':key(spec);
+  ui.repaint();ui.note(stored?'保存済みの部品で動きを確認できます。':'加工後の形を表示しました。モデルにはまだ反映していません。');
   if(task==='proofScan')slices.scan();
  }
  function before(){

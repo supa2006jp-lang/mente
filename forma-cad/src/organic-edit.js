@@ -57,6 +57,17 @@ export function structural(s,fn){
  }
  const arms=[...s.branches||[]],blobs=[...s.blobs||[]];
  const result=fn();
+ // A branch number may be reused. Rebind the slot to the two original
+ // branches, or drop it when one of those parts was explicitly removed.
+ if(s.separations?.length){
+  s.separations=s.separations.flatMap(g=>{
+   if(g.pair==='manual')return [g];
+   const pair=g.pair.split('-').map(k=>/^\d+$/.test(k)?(s.branches||[]).indexOf(arms[+k]):k);
+   if(pair.includes(-1)||pair[1]==='body'&&!s.blobs?.length)return [];
+   return [{...g,pair:pair.join('-')}];
+  });
+  if(!s.separations.length)delete s.separations;
+ }
  // Preserve the identity of a painted limb after an unrelated deletion.
  for(const layer of [...s.surface||[],...s.cuts||[],...s.regions||[],...s.motifs||[],...(s.maskStack||[]).filter(p=>p.path)]){
   for(const p of layer.pins||[]){

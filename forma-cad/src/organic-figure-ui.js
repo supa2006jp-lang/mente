@@ -1,3 +1,4 @@
+import {recallTrial,rememberTrial,trialPanel} from './organic-ball-trial.js';
 import {block,button,group,note,safe,select,textField,toggle,xy} from './organic-fields.js';
 import {axisOf,ballSizes,directionLabels,dimensions,jointName,jointSeed,midSurface,mirroredJoint} from './organic-articulation-plan.js';
 import {dollGuides} from './organic-doll.js';
@@ -36,6 +37,7 @@ function options(s,t){
   (q?.window?select('ballFace','切り欠きの向き',q.facing,directionLabels.filter(([key])=>axisOf(key)!==idx)):'')+
   toggle('ballSlits','受けに4本のスリット',!!(q?.slits??j.slits))+
   num('ballAdjust','受け口の直径調整 (mm)',j.adjust??0)+'</details>'+
+  (q?trialPanel(t,j):'')+
   group(button('ballRepick','中心を選び直す',t.brush==='jointPick'&&t.ballMove)+button('ballMirror','反対側にも追加')+button('ballDrop','外す')));
 }
 export function figurePanel(s,t){
@@ -77,8 +79,20 @@ export function figureTools(t,ui){
   return true;
  }
  function action(k){
-  if(!k.startsWith('ball'))return false;
   const spec=ui.shape(),j=selected(spec,t);
+  if(k==='trialSave'){ui.prove('trial');return true;}
+  if(k==='trialUse'||k==='trialRecall'){
+   const batch=recallTrial(j,t);
+   const value=k==='trialRecall'?batch.best:batch.values[Number(ui.el('[data-opt=trialIndex]').value)];
+   if(!Number.isFinite(value))throw Error('試験片の番号を選び直してください。');
+   if(change((s,a)=>{a.adjust=value;dimensions(a);})){
+    t.trialIndex=null;
+    const ok=k==='trialRecall'||rememberTrial(j,t,{best:value,list:batch.values});
+    ui.repaint();ui.note(ok?'選んだ関節の受け口だけ調整しました。':'調整しましたが、この端末に記録できませんでした。',!ok);
+   }
+   return true;
+  }
+  if(!k.startsWith('ball'))return false;
   if(k==='ballPins')ui.page('assembly');
   else if(k==='ballPick'||k==='ballRepick'){
    ui.unprove();t.ballMove=k==='ballRepick';ui.start('jointPick');
@@ -105,8 +119,13 @@ export function figureTools(t,ui){
   return true;
  }
  function option(k,v){
+  if(k==='trialIndex'){t.trialIndex=+v;return true;}
+  if(k==='trialMaterial'||k==='trialNozzle'){
+   if(k==='trialMaterial')t.trialMaterial=v;else t.sliceNozzle=+v;
+   t.trialIndex=null;ui.repaint();return true;
+  }
   if(!k.startsWith('ball'))return false;
-  if(k==='ballKind'||k==='ballIndex'){t[k]=k==='ballIndex'?+v:v;ui.repaint();}
+  if(k==='ballKind'||k==='ballIndex'){t.trialIndex=null;t[k]=k==='ballIndex'?+v:v;ui.repaint();}
   else if(k.startsWith('ballGroup-')){
    const kind=k.slice(10);t.ballGroups=t.ballGroups.filter(a=>a!==kind);
    if(v)t.ballGroups.push(kind);t.showGuide=true;

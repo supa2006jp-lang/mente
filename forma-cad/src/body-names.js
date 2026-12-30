@@ -18,6 +18,11 @@ export function bodyIndex(features){
   if(type==='organic'&&Array.isArray(f.analysis?.organic?.rows)){
    for(const row of f.analysis.organic.rows){
     if(!row?.id||typeof row.label!=='string')continue;
+    if(f.analysis.organic.trial&&row.pin){
+     original.set(row.pin,{name:'試験用の球'});
+     original.set(row.id,{name:'球受け '+row.label+(Number.isFinite(row.mouth)?'　Ø'+Number(row.mouth.toFixed(4))+' mm':'')});
+     continue;
+    }
     if(row.pin)original.set(row.pin,{name:'ピン '+row.label});
     original.set(row.id,{name:(row.pin?'穴 ':'サイズ ')+row.label});
    }

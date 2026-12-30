@@ -11,7 +11,7 @@ import {layerPanel,colorPanel} from './organic-layer-ui.js';
 import {axes} from './organic-shapes.js';
 
 import {safe,button,group,note,textField,toggle,range,select,block,xy} from './organic-fields.js';
-export const nav=()=>'<div class="og-nav" role="group" aria-label="造形の設定">'+['基本','変形','太さ','線と枝','2方向','表面','顔・表情','部位','パーツ','レイヤー','色分け','自動模様','ポーズ','色断面','分割配置','可動化','仕上げ','保存'].map((n,i)=>'<button type="button" data-panel="'+['base','move','width','line','outlines','surface','face','parts','library','layers','colors','flow','poses','slices','assembly','figure','print','save'][i]+'">'+n+'</button>').join('')+'</div>';
+export {nav} from './organic-guided.js';
 export function planeText(s){
  const n=s.plane?.normal||axes[0],offset=s.plane?.offset||0;
  const index=axes.findIndex(a=>a.every((v,i)=>v===n[i]));

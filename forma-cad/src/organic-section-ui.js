@@ -1,3 +1,4 @@
+import {applyColorFixes,checkColorFixes,colorFindings} from './organic-color-repair.js';
 import {sectionModel,layerAt,layerZ,readSection,scanSections} from './organic-slices.js';
 import {safe,button,group,note,range,select,block} from './organic-fields.js';
 
@@ -13,11 +14,11 @@ export function sectionPanel(s,t){
 const mm=v=>Number(v.toFixed(2))+' mm';
 const rgb=c=>[1,3,5].map(i=>parseInt(c.slice(i,i+2),16));
 export function sectionViewer(t,ui){
- let model,stage,report,job=0,layer=0,chosen='',element;
+ let fixes=[],again=false,model,stage,report,job=0,layer=0,chosen='',element;
  function hide(){
   stage?.remove();stage=null;job++;element=null;
  }
- function reset(){hide();model=null;report=null;}
+ function reset(){hide();model=null;report=null;fixes=[];again=false;}
  function draw(){
   if(!stage||!model)return;
   const {width:w,height:h,items,size,step}=model;
@@ -48,21 +49,37 @@ export function sectionViewer(t,ui){
   const host=ui.el('[data-section-scan]');if(!host||!report)return;
   const {problems,marks}=report;
   host.innerHTML=note((model.exact?'加工後':'編集中')+' ・ '+model.count+' 層を検査　'+(problems.length?'要確認 '+problems.length+' 件':marks.length?'欠け・浮きの候補なし':'別色の部位はありません'))+
-   problems.map((p,i)=>button('sliceIssue-'+i,safe(p.name)+'　'+p.layer+' 層<br>'+safe(p.reason),false,'data-layer-warning')).join('');
+   problems.map((p,i)=>button('sliceIssue-'+i,safe(p.name)+'　'+p.layer+' 層<br>'+safe(p.reason),false,'data-layer-warning')).join('')+
+   (fixes.length?block('食い込み・色の厚みを自動補正',fixes.map(a=>note(safe(a.name)+'　'+safe(a.lines.join(' ／ ')))).join('')+
+     group(button('sliceFix','補正して全層を再検査'))+note('配色はそのままです。反対側の壁と、周囲の色への影響を確認してから変更します。')):'');
  }
  async function scan(){
   if(!model)return;
   const stamp=++job,active=()=>stamp===job&&t.panel==='slices';
   const host=ui.el('[data-section-scan]');if(!host)return;
-  report=null;
+  report=null;fixes=[];
   host.innerHTML=note('断面を確認中…')+button('sliceCancel','検査を中止');
   try{
    const result=await scanSections(model,{active,progress:(a,b)=>{if(active())host.querySelector('p').textContent=a+' / '+b+' 層を確認中…';}});
    if(!active()||!result)return;
+   fixes=colorFindings(ui.shape(),ui.mesh(),model,result,ui.state().motion);
    report=result;renderReport();jump(report.problems[0]?.layer||layer);
    ui.note('断面の検査が終わりました。'+(report.problems.length?'気になる部位を押すと、その層が見られます。':''));
   }catch(e){if(active()){host.textContent='';ui.note(e.message,true);}}
   finally{if(active()&&host.querySelector('[data-extra=sliceCancel]'))host.textContent='';}
+ }
+ async function fix(){
+  if(!model||!report||!fixes.length||!ui.state().ready)return;
+  const stamp=++job,mesh=ui.mesh(),list=fixes,host=ui.el('[data-section-scan]');
+  const active=()=>job===stamp&&mesh===ui.mesh()&&t.panel==='slices';
+  const opts={layerHeight:t.slicePitch,nozzle:t.sliceNozzle,motion:ui.state().motion};
+  host.innerHTML=note('変更前と補正後の色を検査中…')+button('sliceCancel','検査を中止');
+  try{
+   const approved=await checkColorFixes(ui.shape(),mesh,list,opts,active);
+   if(!active())return;
+   if(!approved.length){renderReport();ui.note('ほかの色への影響か残る欠けがあるため、変更を見送りました。「色分け」で位置と範囲を確認してください。',true);return;}
+   if(ui.change(s=>applyColorFixes(s,approved)))again=true;
+  }catch(e){if(active()){renderReport();ui.note(e.message,true);}}
  }
  function show(proof){
   const host=ui.el('[data-section-controls]');
@@ -89,6 +106,7 @@ export function sectionViewer(t,ui){
    ui.el('.og-view').append(stage);
    const c=stage.querySelector('canvas');c.width=model.width;c.height=model.height;
    draw();renderReport();
+   if(again){again=false;scan();}
   }catch(e){host.textContent=e.message;ui.note(e.message,true);}
  }
  function option(k,v){
@@ -102,6 +120,7 @@ export function sectionViewer(t,ui){
  }
  function action(k){
   if(k==='sliceScan')scan();
+  else if(k==='sliceFix')fix();
   else if(k==='sliceCancel'){job++;ui.el('[data-section-scan]').textContent='検査を中止しました。';}
   else if(k==='slicePrev'||k==='sliceNext')jump(layer+(k==='slicePrev'?-1:1));
   else if(k.startsWith('slicePart-')){

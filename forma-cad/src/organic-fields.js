@@ -8,4 +8,7 @@ const range=(name,label,v,min,max,step,unit)=>'<label class="og-slider"><span>'+
 const select=(k,label,value,items)=>'<label>'+label+'<select data-opt="'+k+'">'+items.map(([key,n])=>'<option value="'+safe(key)+'" '+(String(value)===String(key)?'selected':'')+'>'+safe(n)+'</option>').join('')+'</select></label>';
 const block=(title,html)=>'<section><b>'+title+'</b>'+html+'</section>';
 const xy=(name,values)=>group(values.map((v,i)=>textField(name+i,'XYZ'[i],Math.round(v*1000)/1000)).join(''));
+export function expander(t,id,label,content,initial=false){
+ return '<details class="og-expander" data-og-open="'+id+'"'+((t.openBlocks?.[id]??initial)?' open':'')+'><summary>'+safe(label)+'</summary>'+content+'</details>';
+}
 export {safe,button,group,note,textField,toggle,range,select,block,xy};

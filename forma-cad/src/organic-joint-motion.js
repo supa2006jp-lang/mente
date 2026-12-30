@@ -1,4 +1,4 @@
-import {Box3,Matrix4,Vector3} from 'three';
+import {Box3,Matrix4,Vector3,Line3} from 'three';
 import {sculptTree} from './sculpt-surface.js';
 import {printPlacementMatrix} from './print-layout.js';
 import {block,button,group,note,range,select,safe} from './organic-fields.js';
@@ -74,6 +74,83 @@ export function touchingSections(data,mats){
  }
  return [...collisions];
 }
+function sides(plan,index){
+ const moving=new Set([plan[index].order]);
+ for(let n=0;n<plan.length;n++){
+  const size=moving.size;
+  for(const j of plan)if(moving.has(j.parent??j.index))moving.add(j.order);
+  if(moving.size===size)break;
+ }
+ return moving;
+}
+// A moving child and everything carried by it are one rigid group. Contacts
+// within that group, or within the fixed half, cannot limit this joint.
+export function contactPoints(data,mats,index=null,first=false){
+ const info=data.analysis.organic,moving=index==null?null:sides(info.articulations,index);
+ const rows=data.outputs.map((o,i)=>{
+  const tree=treeFor(o),key=info.partNames.find(a=>a.id===o.id).section;
+  const group=key.charCodeAt(0)-65;
+  return {mat:mats[i],tree,key,moves:moving?.has(group),bounds:tree.getBoundingBox(new Box3()).applyMatrix4(mats[i])};
+ });
+ const hits=[],seg=new Line3(),pos=new Vector3();
+ for(let i=0;i<rows.length;i++)for(let k=0;k<i;k++){
+  const a=rows[i],b=rows[k];
+  if(a.key===b.key||moving&&a.moves===b.moves||!a.bounds.intersectsBox(b.bounds))continue;
+  const rel=a.mat.clone().invert().multiply(b.mat);
+  let count=0;
+  a.tree.bvhcast(b.tree,rel,{intersectsTriangles(t,u){
+   if(!t.intersectsTriangle(u,seg,true))return false;
+   seg.getCenter(pos);
+   if(seg.start.lengthSq()+seg.end.lengthSq()<1e-16){
+    // Coplanar faces have no unique intersection segment.
+    t.closestPointToPoint(u.a,pos);
+    for(const p of [t.a,t.b,t.c])if(u.containsPoint(p)){pos.copy(p);break;}
+   }
+   const label=(info.sectionTitles?.[a.key]||a.key)+' × '+(info.sectionTitles?.[b.key]||b.key);
+   const point=pos.applyMatrix4(a.mat).toArray();
+   hits.push({label,point});
+   count++;
+   return first||count>=12;
+  }});
+  if(first&&hits.length)return hits;
+ }
+ return hits;
+}
+export async function scanMotion(data,angles,index,{active=()=>true,progress=()=>{},yieldUI=()=>new Promise(r=>setTimeout(r,1))}={}){
+ const plan=data?.analysis?.organic?.articulations;
+ if(!plan?.[index]||!Number.isInteger(index)||angles?.length!==plan.length||angles.some(a=>!Number.isFinite(a)||Math.abs(a)>90))
+  throw Error('確認する関節と姿勢を選んでください。');
+ const values=[...angles],test=(angle,first=true)=>{
+  values[index]=angle;
+  return contactPoints(data,jointTransforms(data,values),index,first);
+ };
+ const both=[];let last=performance.now();
+ if(!active())return null;
+ const zero=test(0,false);
+ if(zero.length)return [-1,1].map(sign=>({sign,limit:0,at:0,hits:zero}));
+ for(const sign of [-1,1]){
+  let row={sign,limit:sign*90,at:null,hits:[]};
+  for(let angle=1;angle<=90;angle++){
+   if(!active())return null;
+   if(performance.now()-last>20){
+    progress(sign*angle);await yieldUI();last=performance.now();if(!active())return null;
+   }
+   if(test(sign*angle).length){
+    // Decimal bracket: retain last clear angle as well as first crossing.
+    let lo=(angle-1)*10,hi=angle*10;
+    while(hi-lo>1){
+     const mid=(lo+hi)>>1;
+     if(test(sign*mid/10).length)hi=mid;else lo=mid;
+    }
+    const at=sign*hi/10;
+    row={sign,at,limit:sign*lo/10,hits:test(at,false)};
+    break;
+   }
+  }
+  both.push(row);
+ }
+ return active()?both:null;
+}
 const rig=plan=>JSON.stringify(plan.map(p=>[p.name,p.axis,p.facing,p.parent??p.index]));
 export function bendViews(s,plan){
  const key=rig(plan),all=s.bendViews;
@@ -89,7 +166,43 @@ export function keepAngles(s,plan,angles,name){
  (s.bendViews??=[]).push({name:value,key:rig(plan),angles:[...angles]});
 }
 export function motionTools(t,ui){
- let data=null,angles=null,index=0;
+ let data=null,angles=null,index=0,job=0,limits=null,frame=0;
+ function stop(forget=true){
+  job++;if(frame)cancelAnimationFrame(frame);frame=0;
+  if(forget)limits=null;
+ }
+ function mark(hits){
+  const host=ui.el('[data-bend-status]');if(!host)return;
+  const names=[...new Set(hits.map(h=>h.label))];
+  host.textContent=hits.length?'赤 ・ 接触候補　'+names.join('、'):'この姿勢の表面に交差は見つかりませんでした。';
+  host.dataset.error=String(!!hits.length);
+  ui.view.contact(hits.map(h=>h.point));
+ }
+ function results(){
+  const host=ui.el('[data-bend-range]');if(!host)return;
+  host.innerHTML=limits?note('接触しない範囲の目安　'+limits[0].limit+'° 〜 '+limits[1].limit+'°')+
+   limits.map((a,i)=>a.at==null?note(a.limit+'° まで接触なし'):group(button('bend-limit-'+i,a.at+'° で接触 ・ '+safe(a.hits[0]?.label||'位置を確認'))+button('bend-clear-'+i,'直前 '+a.limit+'°'))).join('')+
+   note('ほかの関節は現在の姿勢で固定。0°から両方向を1°ずつ調べ、最初の接触付近を0.1°刻みで確認しています。'):'';
+ }
+ function setAngle(value){
+  angles[index]=value;
+  const input=ui.el('[data-opt=bendAngle]');input.value=value;
+  ui.el('[data-out=bendAngle]').textContent=value+'°';apply();
+ }
+ async function scan(){
+  stop();const id=job,area=ui.el('[data-bend-range]'),proof=data;
+  if(!area||!angles)return;
+  const active=()=>id===job&&data===proof&&ui.el('[data-bend-range]')===area&&['figure','assembly'].includes(t.panel);
+  area.innerHTML=note('可動域を測定中…')+button('bend-stop','測定を中止');
+  try{
+   const found=await scanMotion(data,angles,index,{active,progress:a=>{if(active())area.querySelector('p').textContent=a+'° を確認中…';}});
+   if(!active()||!found)return;
+   limits=found;results();
+   const hit=found[1].hits.length?found[1]:found[0];
+   setAngle(hit.at??0);mark(hit.hits);
+  }catch(e){if(active()){area.textContent='';ui.note(e.message,true);}}
+ }
+
  function apply(center=false){
   if(!data)return;
   const matrices=angles?jointTransforms(data,angles):data.outputs.map(identity);
@@ -100,7 +213,7 @@ export function motionTools(t,ui){
   const area=ui.el('[data-motion]');
   if(!area||!proof?.analysis?.organic?.articulations?.length)return;
   const plan=proof.analysis.organic.articulations;
-  if(data!==proof){data=proof;angles=null;index=Math.min(t.ballIndex||0,plan.length-1);}
+  if(data!==proof){stop();data=proof;angles=null;index=Math.min(t.ballIndex||0,plan.length-1);}
   const idx=plan[index];
   const examples=ui.shape().figureGuide==='stance';
   const s=ui.shape(),saved=Array.isArray(s.bendViews)?s.bendViews.slice(0,16):[];
@@ -114,22 +227,31 @@ export function motionTools(t,ui){
     (proof.analysis.organic.packing?button('bend-bed','印刷配置',!angles):''))+
     (examples?group(button('bend-stand','立つ')+button('bend-sit','座る')+button('bend-walk','歩く')):'')+
     (angles?select('bendSelect','動かす関節',index,plan.map((q,k)=>[k,q.name]))+
-     range('bendAngle',safe(idx.name),angles[index],-90,90,1,'°')+
-     group(button('bend-test','この姿勢の接触を確認'))+'<p data-bend-status aria-live="polite"></p>':'')+
+     range('bendAngle',safe(idx.name),angles[index],-90,90,.1,'°')+
+     group(button('bend-test','この姿勢の接触を確認')+button('bend-scan','可動域を自動測定'))+'<p data-bend-status aria-live="polite"></p><div data-bend-range aria-live="polite"></div>':'')+
     store+note('動きの確認用です。表示用の角度は作成時の形や印刷配置に影響しません。'));
-  if(reframe&&angles)apply(true);
+  if(limits)results();if(reframe&&angles)apply(true);
  }
  function option(k,v){
   if(k==='bendName')t.bendName=v;
-  else if(k==='bendSelect'){index=+v;show(data);}
+  else if(k==='bendSelect'){stop();index=+v;show(data);apply();}
   else if(k==='bendAngle'){
-   angles[index]=+v;ui.el('[data-out=bendAngle]').textContent=v+'°';apply();
+   stop(false);results();setAngle(+v);
+   frame=requestAnimationFrame(()=>{frame=0;if(angles&&ui.el('[data-bend-status]'))mark(contactPoints(data,jointTransforms(data,angles),index));});
   }else return false;
   return true;
  }
  function action(k){
   if(!data||!k.startsWith('bend-'))return false;
   const mode=k.slice(5);
+  if(mode==='scan'){scan();return true;}
+  if(mode==='stop'){stop();results();return true;}
+  if(mode.startsWith('limit-')||mode.startsWith('clear-')){
+   const entry=limits?.[Number(mode.split('-')[1])];
+   if(entry){stop(false);setAngle(mode.startsWith('clear-')?entry.limit:entry.at);mark(contactPoints(data,jointTransforms(data,angles),index));}
+   return true;
+  }
+  stop();results();
   if(mode==='save'||mode.startsWith('recall-')||mode.startsWith('remove-')){
    const plan=data.analysis.organic.articulations;
    const at=+mode.split('-')[1],picked=ui.shape().bendViews?.[at];
@@ -142,14 +264,12 @@ export function motionTools(t,ui){
    }else if(Number.isInteger(at)&&at>=0&&at<ui.shape().bendViews?.length)ui.metadata(s=>{s.bendViews.splice(at,1);});
    show(data);
   }else if(mode==='test'){
-   const hits=touchingSections(data,jointTransforms(data,angles)),host=ui.el('[data-bend-status]');
-   host.textContent=hits.length?'接触候補　'+hits.join('、'):'この姿勢の表面に交差は見つかりませんでした。';
-   host.dataset.error=String(!!hits.length);
+   mark(contactPoints(data,jointTransforms(data,angles)));
   }else{
    angles=mode==='bed'?null:sampleAngles(data.analysis.organic.articulations,mode);
    apply(true);show(data);
   }
   return true;
  }
- return {action,option,show,reset(){data=null;angles=null;}};
+ return {action,option,show,reset(){stop();data=null;angles=null;}};
 }

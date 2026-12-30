@@ -2,6 +2,7 @@ import * as R from 'replicad';
 import {validCadShape} from './cad-shape-check.js';
 import {supportNonDestructiveBoolean as clip} from './print-support-boolean.js';
 import {fuseSolid} from './solid-fuse.js';
+import {trialLayout} from './organic-ball-trial.js';
 import {articulationPlan,axisOf} from './organic-articulation-plan.js';
 
 function validate(shape,what){
@@ -81,6 +82,37 @@ function split(body,q,hold){
  const cup=hold(clip('cut',full,hold(cavity(q))));
  validate(ball,'球と根元');validate(cup,'球受け');
  return [ball,cup];
+}
+// The trial uses the production revolutions, stem, slits and window.
+// Raised tabs are part of each flat foot, so numbering survives export.
+function foot(x,y,side,number){
+ const h=side/2,pitch=Math.min(2.4,(side-1)/5),w=pitch*.53;
+ let line=R.draw([x-h,y-h]);
+ for(let i=0;i<number;i++){
+  const a=x+pitch*(i-(number-1)/2)-w/2;
+  line=line.lineTo([a,y-h]).lineTo([a,y-h-1.6]).lineTo([a+w,y-h-1.6]).lineTo([a+w,y-h]);
+ }
+ return line.lineTo([x+h,y-h]).lineTo([x+h,y+h]).lineTo([x-h,y+h]).close().sketchOnPlane('XY').extrude(2.2);
+}
+export function jointTrials(s,emit){
+ const {side,ball,steps,q}=trialLayout(s.ballTrial),pin=s.id+'-pin';
+ const temps=[],hold=a=>(temps.push(a),a);
+ try{
+  const common={idx:2,a:0,b:1,facing:'y+'};
+  const stud=hold(male({...q,...common,sign:1,center:[...ball,q.base+2.18]}));
+  const sample=hold(fuseSolid(hold(foot(...ball,side,0)),stud));validate(sample,'試験用の球');emit(pin,sample);
+  const rows=[];
+  for(const {number,q,at,adjust} of steps){
+   const cfg={...q,...common,sign:-1,center:[...at,q.outer+1.72]};
+   const shell=hold(fuseSolid(hold(foot(...at,side,number)),rim(cfg,hold)));
+   const cup=hold(clip('cut',shell,hold(cavity(cfg))));
+   validate(cup,'試験用の受け '+number);
+   const id=s.id+'-cup-'+number;
+   emit(id,cup);
+   rows.push({id,pin,number,adjust,mouth:q.mouth,seat:q.seat,label:number+' 番',diameter:q.diameter,at});
+  }
+  return {rows,trial:true,ball,side};
+ }finally{for(const obj of new Set(temps.reverse()))obj.delete();}
 }
 export function splitArticulations(pieces,s,keep,progress){
  const plan=articulationPlan(s),sectionTitles={A:'本体'},directions={};

@@ -5,7 +5,7 @@ import {block,button,group,note,safe} from './organic-fields.js';
 
 const tracks=s=>[s.points||[],s.blobs||[],...(s.branches||[]).map(b=>b.points)];
 const link=q=>q?[q.kind,q.i]:null;
-function identity(s){
+export function identity(s){
  return JSON.stringify([!!s.symmetric,s.plane||null,tracks(s).map(a=>a.length),
   (s.branches||[]).map(b=>[link(b.anchor),link(b.endAnchor),b.mirror??null]),s.targets||[]]);
 }
