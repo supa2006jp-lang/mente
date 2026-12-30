@@ -73,7 +73,7 @@ export function figurePanel(s,t){
   (t.ballKind==='neck'?button('ballNeck','首の位置を自動で設定'):'')+
   note('オレンジが球、青緑が受けです。中心はクリックした場所の厚みの中央に置きます。'))+
   options(s,t)+
-  (rows.length?packControls(s)+group(button('ballClear','可動関節をすべて外す')):'');
+  (rows.length?group(button('trialPlate','関節をまとめて試し刷り'))+packControls(s)+group(button('ballClear','可動関節をすべて外す')):'');
 }
 export function figureTools(t,ui){
  function change(fn){
@@ -98,6 +98,10 @@ export function figureTools(t,ui){
  }
  function action(k){
   const spec=ui.shape(),j=selected(spec,t);
+  if(k==='trialPlate'){
+   ui.openSheet(spec.articulations.map(j=>({spec:j,label:jointName(j)})),{material:t.trialMaterial,nozzle:t.sliceNozzle});
+   return true;
+  }
   if(k==='trialSave'){ui.prove('trial');return true;}
   if(k==='trialUse'||k==='trialRecall'){
    const batch=recallTrial(j,t);

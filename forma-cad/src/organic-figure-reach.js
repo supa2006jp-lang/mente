@@ -24,17 +24,17 @@ export function figureParts(data,rest,specs){
    joint:{spec,parent:key(q.parent??q.index)}};
  });
 }
-export function moveFigure(view,data,rest,specs,angles,index){
+export function moveFigure(view,data,rest,specs,angles,index,options={}){
  const layer=document.createElement('div'),parts=figureParts(data,rest,specs);
  layer.className='od-inspect';layer.dataset.handCheck='';
  view.canvas.parentElement.append(layer);
  const pose=Object.fromEntries(angles.map((n,i)=>['ball'+(i+1),[n,0,0]]));
  let moving;
- const close=()=>{moving?.dispose();moving=null;layer.remove();};
+ const close=()=>{if(moving){moving.dispose();moving=null;options.onClose?.();}layer.remove();};
  try{
-  moving=bendKit(layer,data,close,{parts,resume:{angles:pose,axis:0,joint:'ball'+(index+1)}});
+  moving=bendKit(layer,data,close,{...options,parts,resume:{angles:pose,axis:0,joint:'ball'+(index+1)}});
   const back=layer.querySelector('[data-leave]');back.textContent='元の姿勢に戻る';
-  back.title='この画面で動かした角度は確認用です。元の関節の角度は残ります。';
+  back.title='角度を残すときは「ポーズ保存」で名前を付けます。元の関節の角度は残ります。';
   return close;
  }catch(e){close();throw e;}
 }

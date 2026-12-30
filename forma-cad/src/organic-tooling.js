@@ -108,7 +108,7 @@ function reprintKit(bodies,s,emit){
 }
 export function makeOrganic(bodies,s,emit,progress,preview=false){
  if(s.mode==='kitPrint')return reprintKit(bodies,s,emit);
- if(s.mode==='fit')return s.keyTrial?keyTrials(s,emit):s.ballTrial?jointTrials(s,emit):fits(s,emit);
+ if(s.mode==='fit')return s.keyTrial?keyTrials(s,emit):s.ballTrial?jointTrials(s,emit,progress):fits(s,emit);
  if(s.mode==='sizes')return copies(bodies,s,emit);
  if(!['merge','shape'].includes(s.mode))throw Error('有機造形の操作を選んでください。');
  const mesh=organicSurface(preview?s:kitCore(s),id=>cadMesh(requireBody(bodies,id),{tolerance:.04,angularTolerance:.14}),progress);

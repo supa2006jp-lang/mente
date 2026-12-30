@@ -2,6 +2,8 @@ import * as R from 'replicad';
 import {validCadShape} from './cad-shape-check.js';
 import {supportNonDestructiveBoolean as clip} from './print-support-boolean.js';
 import {fuseSolid} from './solid-fuse.js';
+import {trialPlate,tagHeight} from './organic-trial-plate.js';
+import {designMark} from './organic-kit-mark.js';
 import {trialLayout} from './organic-ball-trial.js';
 import {articulationPlan,axisOf} from './organic-articulation-plan.js';
 
@@ -96,7 +98,51 @@ function foot(x,y,side,number){
  }
  return line.lineTo([x+h,y-h]).lineTo([x+h,y+h]).lineTo([x-h,y+h]).close().sketchOnPlane('XY').extrude(2.2);
 }
-export function jointTrials(s,emit){
+// A leading 0 is intentional. It distinguishes 06 from 09, and the
+// number is present on both halves after lifting them off the sheet.
+function couponBase([x,y],side,mark,keep){
+ const h=side/2;
+ let part=keep(R.makeBox([x-h,y-h-tagHeight,0],[x+h,y+h,2.2]));
+ const tool=(loop,extra=0)=>{
+  const z=1.68-extra;
+  const face=R.makePolygon(loop.map(([u,v])=>[x+u,y-h-tagHeight/2+v,z]));
+  const dir=new R.Vector([0,0,.8+2*extra]);
+  try{return keep(R.basicFaceExtrusion(face,dir));}
+  finally{face.delete();dir.delete();}
+ };
+ for(const [outside,...holes] of designMark(mark).loops){
+  let digit=tool(outside);
+  for(const hole of holes)digit=keep(clip('cut',digit,tool(hole,.1)));
+  const cut=keep(clip('cut',part,digit));
+  if(R.measureVolume(part)-R.measureVolume(cut)<.25)throw Error(mark+'番を刻印できません。');
+  part=cut;
+ }
+ return part;
+}
+
+function batchTrials(s,emit,progress){
+ const {width,height,entries}=trialPlate(s.ballTrial.batch),rows=[],partNames=[];
+ for(const {number,mark,label,ball,at,q,ballWidth,cupWidth} of entries){
+  progress?.({stage:'試験片を刻印中　'+mark+' '+label,current:number,total:entries.length});
+  const temps=[],keep=o=>(temps.push(o),o);
+  try{
+   const spec={...q,idx:2,a:0,b:1,facing:'y+'};
+   const pin=s.id+'-ball-'+mark,id=s.id+'-seat-'+mark;
+   const stud=keep(male({...spec,sign:1,center:[...ball,q.base+2.18]}));
+   const ballSample=keep(fuseSolid(couponBase(ball,ballWidth,mark,keep),stud));
+   validate(ballSample,mark+'番の球');emit(pin,ballSample);
+   const cfg={...spec,sign:-1,center:[...at,q.outer+1.72]};
+   const shell=keep(fuseSolid(couponBase(at,cupWidth,mark,keep),rim(cfg,keep)));
+   const cup=keep(clip('cut',shell,keep(cavity(cfg))));
+   validate(cup,mark+'番の受け');emit(id,cup);
+   partNames.push({id:pin,name:mark+' '+label+' 球'},{id,name:mark+' '+label+' 受け'});
+   rows.push({id,pin,number,mark,label,mouth:q.mouth,seat:q.seat,diameter:q.diameter,ball,at});
+  }finally{for(const o of new Set(temps.reverse()))o.delete();}
+ }
+ return {trial:true,batch:true,width,height,partNames,rows};
+}
+export function jointTrials(s,emit,progress){
+ if(s.ballTrial.batch!=null)return batchTrials(s,emit,progress);
  const {side,ball,steps,q}=trialLayout(s.ballTrial),pin=s.id+'-pin';
  const temps=[],hold=a=>(temps.push(a),a);
  try{

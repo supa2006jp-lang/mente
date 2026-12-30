@@ -3,8 +3,9 @@ import {dimensions,axisOf} from './organic-articulation-plan.js';
 
 // Work from assembly coordinates. Accessories inherit the rigid transform
 // of the member carrying the key, not the transform of the print plate.
-export function bentParts(parts,angles){
- const matrices=new Map([['main',new Matrix4()]]),byKey=new Map(parts.map(p=>[p.key,p]));
+export function bentParts(parts,angles,lower=0){
+ if(!Number.isFinite(lower)||lower<0||lower>10000)throw Error('腰を下げる量を確認してください。');
+ const matrices=new Map([['main',new Matrix4().makeTranslation(0,0,-lower)]]),byKey=new Map(parts.map(p=>[p.key,p]));
  function pose(id,level=0){
   if(matrices.has(id))return matrices.get(id);
   const part=byKey.get(id);

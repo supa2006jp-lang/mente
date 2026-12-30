@@ -1,0 +1,125 @@
+// A dab lives in model space. Multi-view dragging and feature replay share
+// this implementation. Do not save a camera, screen coordinates or mesh ids.
+const styles={pull:'grab',press:'deflate',puff:'inflate',smooth:'smooth',sharpen:'smooth'};
+export function checkClay(s){
+ if(!s.clay||styles[s.clay.action]!==s.brush||typeof s.clay.keep!=='boolean'||s.path.length!==1||s.flow!=null)
+  throw Error('輪郭の操作を選び直してください。');
+}
+export function clayBrush(action){return styles[action];}
+
+export function skinVolume({vertices:v,triangles:t}){
+ let sum=0;
+ // Translate to a nearby origin to avoid cancellation on offset designs.
+ const [x,y,z]=v;
+ for(let i=0;i<t.length;i+=3){
+  const a=t[i]*3,b=t[i+1]*3,c=t[i+2]*3;
+  const bx=v[b]-x,by=v[b+1]-y,bz=v[b+2]-z,cx=v[c]-x,cy=v[c+1]-y,cz=v[c+2]-z;
+  sum+=(v[a]-x)*(by*cz-bz*cy)+(v[a+1]-y)*(bz*cx-bx*cz)+(v[a+2]-z)*(bx*cy-by*cx);
+ }
+ return sum/6;
+}
+const fall=t=>t>=1?0:t<=0?1:1-t*t*(3-2*t);
+const length=(v,i,j)=>Math.hypot(v[i]-v[j],v[i+1]-v[j+1],v[i+2]-v[j+2]);
+
+// Walk over the connected skin. A fold, a nearby ear or a second part
+// across a narrow gap must not receive a dab through empty space.
+function distances(v,neighbors,point,r){
+ const d=new Float64Array(neighbors.length).fill(Infinity),q=[],queued=new Uint8Array(d.length);
+ let seed=-1,min=r;
+ for(let i=0;i<v.length;i+=3){
+  const a=Math.hypot(v[i]-point[0],v[i+1]-point[1],v[i+2]-point[2]);
+  if(a<min){min=a;seed=i/3;}
+ }
+ if(seed<0)return d;
+ for(const id of [seed,...neighbors[seed]]){
+  const j=id*3;
+  d[id]=Math.hypot(v[j]-point[0],v[j+1]-point[1],v[j+2]-point[2]);
+  q.push(id);queued[id]=1;
+ }
+ for(let j=0;j<q.length;j++){
+  const a=q[j];queued[a]=0;
+  for(const b of neighbors[a]){
+   const dist=d[a]+length(v,3*a,3*b);
+   if(dist>=r*1.85||dist>=d[b]-1e-8)continue;
+   d[b]=dist;
+   if(!queued[b]){queued[b]=1;q.push(b);}
+  }
+ }
+ return d;
+}
+
+// Compensate in an annulus around the gesture. Signed volume is a cubic
+// along this displacement field. Re-solve after each safety backoff rather
+// than interpolating a full-size correction (which leaks volume).
+function preserve(mesh,raw,direction,r,floor){
+ const {vertices:v,triangles:t}=mesh,target=skinVolume(mesh);
+ const tolerance=Math.max(1e-9,Math.abs(target)*1e-9);
+ return scale=>{
+  const a=[...v];
+  function residual(h){
+   for(let i=0;i<v.length;i++){
+    a[i]=v[i]+(raw[i]-v[i])*scale+direction[i]*h;
+    if(i%3===2&&floor!=null)a[i]=Math.max(Math.min(floor,v[i]),a[i]);
+   }
+   return skinVolume({vertices:a,triangles:t})-target;
+  }
+  let h=0,f=residual(0);
+  for(let n=0;n<7;n++){
+   if(Math.abs(f)<=tolerance)return a;
+   const eps=r*.00001,derivative=(residual(h+eps)-f)/eps;
+   if(Math.abs(derivative)<1e-12)return null;
+   h-=f/derivative;
+   if(!(Math.abs(h)<r*.28))return null;
+   f=residual(h);
+  }
+  return Math.abs(f)<=tolerance?a:null;
+ };
+}
+
+export function clayChange(mesh,copies,guards,guardWeight,floor,{normals,neighbors}){
+ const {vertices:v,triangles}=mesh,stroke=copies[0],{radius:r,strength,clay:{action,keep}}=stroke;
+ const sources=copies.map(c=>distances(v,neighbors,c.path[0],r));
+ const raw=[...v],direction=new Float64Array(v.length);
+ let moved=0;
+ for(let a=0;a<neighbors.length;a++){
+  const i=3*a,dist=Math.min(sources[0][a],sources[1]?.[a]??Infinity)/r;
+  if(dist>=(keep?1.85:1)||floor!=null&&v[i+2]<=floor+1e-5)continue;
+  const free=1-guardWeight(guards,v[i],v[i+1],v[i+2]);
+  if(free<1e-7)continue;
+  if(keep){
+   const band=fall(Math.abs(dist-1.03)/.82)*free;
+   for(let j=i;j<i+3;j++)direction[j]=normals[j]*band;
+  }
+  if(dist>=1)continue;
+  const w=fall(dist)*strength*free;
+  if(action==='pull'){
+   const left=fall(sources[0][a]/r),right=sources[1]?fall(sources[1][a]/r):0;
+   for(let k=0;k<3;k++)raw[i+k]+=w*(copies[0].delta[k]*left+(copies[1]?.delta[k]||0)*right)/(left+right||1);
+  }else{
+   let delta=(action==='press'?-1:1)*r*.32;
+   if(action==='smooth'||action==='sharpen'){
+    // Project an inverse-edge weighted Laplacian onto the normal. Tangent
+    // motion would smear a sharp rim and bunch up irregular triangles.
+    let sum=0,weights=0,shortest=r;
+    for(const b of neighbors[a]){
+     const j=b*3,edge=Math.max(1e-7,length(v,i,j));
+     for(let c=0;c<3;c++)sum+=(v[j+c]-v[i+c])*normals[i+c]/edge;
+     weights+=1/edge;shortest=Math.min(shortest,edge);
+    }
+    const amount=action==='smooth'?.88:-.55;
+    delta=Math.min(shortest*.45,Math.max(-shortest*.45,amount*sum/(weights||1)));
+   }
+   for(let j=i;j<i+3;j++)raw[j]+=normals[j]*delta*w;
+  }
+  if(floor!=null)raw[i+2]=Math.max(raw[i+2],floor);
+  if(lengthChange(v,raw,i)>1e-10)moved++;
+ }
+ if(!keep||!moved)return {vertices:raw,triangles,moved};
+ const solve=preserve(mesh,raw,direction,r,floor);
+ for(let factor=1;factor>=1/64;factor*=.5){
+  const vertices=solve(factor);
+  if(vertices)return {vertices,triangles,moved,factor,resolve:scale=>solve(scale*factor)};
+ }
+ return {vertices:v,triangles,moved:0};
+}
+function lengthChange(a,b,i){return Math.hypot(b[i]-a[i],b[i+1]-a[i+1],b[i+2]-a[i+2]);}

@@ -28,6 +28,21 @@ export async function flexUI(t){
  for(const name of (quad?['shirt','pack','face']:['shirt','face','pack','hat','prop']))await q('[data-kit-part][value='+name+']').check();
  await q('[data-kit-moving]').selectOption(quad?'full':'all');
  if(quad)assert.ok(await q('[data-kit-part][value=tail]').isDisabled());
+ if(process.argv.includes('--pet-sheet')){
+  await q('[data-joint-tune] summary').click();
+  await q('[data-tune-action=plate]').click();
+  const host=q('.og-trial-sheet');
+  await host.waitFor();assert.equal(await host.locator('input').count(),14);
+  await host.locator('[data-all-samples]').click();assert.equal(await host.locator('input:checked').count(),14);
+  await capture('sheet-all');
+  await host.locator('[data-unique]').click();
+  assert.ok(await host.locator('input:checked').count()>=5);
+  const csv=await fetchFile(host.locator('[data-sheet=csv]'),'joint-list.csv');
+  assert.match(csv.toString('utf8'),/膝/);
+  await host.locator('[data-close-sheet]').click();await host.waitFor({state:'hidden'});
+  await q('[data-joint-tune] summary').click();
+  console.log('PASS animal kit number key, 14 joints');
+ }
  if(process.argv.includes('--tune')){
   await q('[data-joint-tune] summary').click();
   const target=q('[data-tune-part]'),dim=k=>q('[data-tune-dim='+k+']'),op=k=>q('[data-tune-action='+k+']'),apply=async k=>{await op(k).click();await op('use').click();};
@@ -86,7 +101,9 @@ export async function flexUI(t){
   await q('[data-mark-list] summary').click();
  }
  await q('[data-test-limbs]').click();
- await q('[data-pet-joint]').waitFor();assert.equal(await q('[data-pet-joint] option').count(),quad?14:4);
+ await q('[data-pet-joint]').waitFor();
+ if(process.argv.includes('--plant'))return (await import('./organic-planted-browser.mjs')).plantUI(t);
+ assert.equal(await q('[data-pet-joint] option').count(),quad?14:4);
  if(process.argv.includes('--handles')){
   const target=q('[data-reach=frontAnkleL]');
   assert.equal(await q('[data-reach]').count(),4);
@@ -130,7 +147,7 @@ export async function flexUI(t){
   await capture('trim-after');
  }
  await q('.od-joint-test [data-leave]').click();
- await q('[data-kit-balance] summary').click();
+ await q('[data-kit-balance]>summary').click();
  await q('[data-stability] svg').waitFor();await capture(quad?'quad-balance':'dress-balance',q('[data-kit-balance]'));
  const initial=await q('[data-stability]').textContent();console.log('balance',initial);
  await q('[data-fit-feet]').click();

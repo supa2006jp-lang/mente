@@ -23,7 +23,7 @@ export function fabrication(t,ui){
   restore();motion.reset();slices.reset();pack.reset();proof=null;proofKey='';t.slicePlate=0;
  }
  // A saved viewing angle changes no solid. Reuse the proved geometry.
- const key=spec=>JSON.stringify({...spec,bendViews:undefined});
+ const key=spec=>JSON.stringify({...spec,bendViews:undefined,jointPoses:undefined,partWeights:undefined});
  function prior(spec){return proof&&proofKey===key(spec)?proof:null;}
  function receive(spec,data,task,stored=false){
   // A previously saved proof may be inspected, never substituted for a

@@ -1,16 +1,18 @@
+import {masses,surfaceArea} from './organic-part-mass.js';
 import {Vector3} from 'three';
 import {massProperties} from './organic-analysis.js';
 import {balanceReport} from './balance.js';
 
 // Reusing the solid mass and transforming its centroid is exact for
 // joint rotations. Only transform bottom samples again for floor contact.
-export function poseScale(parts){
+export function poseScale(parts,readWeights=()=>null){
  const bodies=parts.map(p=>{
   const m=massProperties(p);
-  return {id:p.id,volume:m.volume,origin:new Vector3(...m.center),center:[],vertices:[]};
+  return {id:p.id,name:p.name,area:surfaceArea(p),volume:m.volume,origin:new Vector3(...m.center),center:[],vertices:[]};
  });
  const v=new Vector3();
- return matrices=>{
+ let prior,custom;
+ const measure=matrices=>{
   let floor=Infinity;
   for(const [i,b] of bodies.entries()){
    const {vertices:a}=parts[i],m=matrices[i],e=m.elements;
@@ -29,9 +31,12 @@ export function poseScale(parts){
     v.fromArray(a,j).applyMatrix4(m);b.vertices.push(v.x,v.y,v.z);
    }
   }
-  const r=balanceReport(bodies);
-  return {...r,floor,names:parts.filter(p=>r.contacts.includes(p.id)).map(p=>p.name)};
+  const settings=readWeights();
+  if(prior!==settings){prior=settings;custom=settings?masses(bodies,settings):null;}
+  const r=balanceReport(bodies,custom||undefined);
+  return {...r,custom:!!custom,measured:custom?.measured,floor,names:parts.filter(p=>r.contacts.includes(p.id)).map(p=>p.name)};
  };
+ measure.bodies=bodies;return measure;
 }
 // Direction is relative to the model, independent of the camera.
 export function leanVector(r){
@@ -64,6 +69,7 @@ export function poseIndicator(layer,parts,calc=poseScale(parts)){
    '<circle cx="'+x+'" cy="'+y+'" r="4.5" fill="#ce431f" stroke="#fff" stroke-width="1.3"/>'+
    '<text x="68" y="138" text-anchor="middle" font-size="11" fill="#134653">正面</text></svg><div><b>現在の姿勢</b><span></span><small></small></div>';
   node.querySelector('span').textContent='接地　'+r.names.join('、');
-  node.querySelector('small').textContent='赤い点は重心、矢印は倒れやすい向き。全パーツを同じ密度で計算した目安です。';
+  node.querySelector('small').textContent='赤い点は重心、矢印は倒れやすい向き。'+(r.custom?'合計 '+r.total.toFixed(2)+' g ・ 実測 '+r.measured+' 部品':'全パーツを同じ密度で計算した目安です。');
+  return r;
  };
 }

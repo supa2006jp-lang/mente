@@ -134,6 +134,8 @@ function fields(mode,s,bodies,editing,sel,expanded){
  }
  if(mode==='fit'&&s.ballTrial){
   const j=s.ballTrial;
+  if(Array.isArray(j.batch))return section('関節の一括試し刷り',hint('台の番号が同じ球と受けが1組です。受け口径の調整量を変えて更新できます。')+
+   j.batch.slice(0,16).map((row,i)=>field(String(i+1).padStart(2,'0')+' '+esc(row?.label)+' ・ 受け口の調整（mm）','ballTrial.batch.'+i+'.spec.adjust',row?.spec?.adjust??0)).join(''));
   return section('球体関節の試験片',hint('球は共通。受けの手前の突起の数が番号です。受け口は直径で0.05 mm刻みです。')+
    field('受け口の直径調整（mm）','ballTrial.adjust',j.adjust??0)+
    hint('径を変えると比較する組み合わせが変わります。印刷後は元の人形で、同じ番号と直径を選びます。'));
@@ -156,6 +158,7 @@ function fields(mode,s,bodies,editing,sel,expanded){
 }
 
 function results(mode,s,data,lookup){
+ if(mode==='fit'&&s.ballTrial?.batch)return table(['番号','部位','球径','受け口 Ø','内径 Ø'],data.info.rows.map(r=>[r.mark,esc(r.label),fmt(r.diameter),fmt(r.mouth),fmt(r.seat)]));
  if(mode==='fit'&&s.ballTrial)return table(['番号','受け口 Ø','内径 Ø'],data.info.rows.map(r=>[r.number,fmt(r.mouth),fmt(r.seat)]));
  if(mode==='fit')return table(['片側すきま','ピン','穴'],data.info.rows.map(r=>[fmt(r.gap),fmt(s.diameter),fmt(r.hole)]));
  if(mode==='sizes')return table(['倍率','幅 X','奥行 Y','高さ Z'],data.info.rows.map(r=>[esc(r.label),...r.size.map(fmt)]));
@@ -290,9 +293,25 @@ export function createOrganicTool(api){
    },
    thumbnail:view.thumbnail,dimensions:()=>previewSize(last.outputs)
   });
+  async function openSheet(items,profile){
+   try{
+    const {trialSheet}=await import('./organic-trial-sheet.js');
+    if(!d.open||unavailable()||el('.og-trial-sheet'))return;
+    trialSheet(d,items,profile,(input,op,signal,onProgress)=>api.kernel.run(input,op,{foreground:true,signal,onProgress,timeout:240000}));
+   }catch(e){message(e.message,true);}
+  }
   let kitCache=null;
+  // A three-axis view and weighing notes do not change the model. Keep
+  // the current mesh and proved joints, but include the metadata in undo
+  // and in the next saved feature.
+  function poseMetadata(change){
+   const prev=snapshot(),s=specs.shape;
+   const valid=kitCache?.key===JSON.stringify({...s,id,type:'organic'});
+   change(s);remember(prev);
+   if(valid)kitCache.key=JSON.stringify({...s,id,type:'organic'});
+  }
   const designer=designDock(d,{
-   id,
+   id,poseMetadata,openSheet,
    async assemble(s,signal,onProgress,{transient=false}={}){
     const spec=structuredClone({...s,id,type:'organic'}),key=JSON.stringify(spec);
     if(kitCache?.key===key)return kitCache.data;
@@ -878,7 +897,7 @@ export function createOrganicTool(api){
     trace.append(line);
    }
   };
-  const printTools=fabrication(tool,{...pieceApi,view,el,start:startBrush,prove:k=>run(true,false,k),
+  const printTools=fabrication(tool,{...pieceApi,view,el,poseMetadata,openSheet,start:startBrush,prove:k=>run(true,false,k),
    metadata(change){
     const prev=snapshot();change(specs.shape);remember(prev);sync();
    }
@@ -1228,7 +1247,7 @@ export function createOrganicTool(api){
   });
   function unavailable(){return busy||staged.open()||lesson.grip.dragging()||handles.dragging()||piecePicker.dragging()||paint.dragging()||pads.dragging();}
   function keys(event){
-   if(!d.open||tutorial||mode!=='shape'||event.isComposing||copies.opened())return;
+   if(!d.open||tutorial||mode!=='shape'||event.isComposing||copies.opened()||el('dialog[open]'))return;
    const k=event.key.toLowerCase();
    if(staged.key(event,k))return;
    if(lesson.closing()){
@@ -1237,7 +1256,11 @@ export function createOrganicTool(api){
    }
    const returnFromPose=el('.od-joint-test [data-leave]');
    if(returnFromPose){
-    if(k==='escape'){event.preventDefault();event.stopImmediatePropagation();returnFromPose.click();}
+    if(k==='escape'){
+     event.preventDefault();event.stopImmediatePropagation();
+     const back=el('.od-joint-test [data-pose-tools]:not([hidden]) [data-hide-tools]');
+     (back||returnFromPose).click();
+    }
     return;
    }
    if(k==='escape'&&lesson.grip.dragging()){event.preventDefault();event.stopImmediatePropagation();lesson.grip.cancel();return;}

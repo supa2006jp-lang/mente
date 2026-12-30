@@ -20,7 +20,8 @@ function clip(poly,dist){
 }
 // Clip the actual skin. A tiny patch in the middle of a large flat triangle
 // must be visible even if none of its vertices fall inside the patch.
-export function tintGeometry(src,frame,depth){
+export function tintGeometry(src,frame,depth,track=false){
+ const links=track?[]:null;
  const {right,up,normal,origin,loop}=frame;
  const {position:v,normal:n}=src.attributes;
  const parts=polygons(loop).map(p=>({box:bounds(p),edges:p.map((b,i)=>q=>turn(p.at(i-1),b,q))}));
@@ -35,6 +36,9 @@ export function tintGeometry(src,frame,depth){
   let tri=[points[indices?indices[i]:i],points[indices?indices[i+1]:i+1],points[indices?indices[i+2]:i+2]];
   const b=bounds(tri);
   if(apart(b,box))continue;
+  // Clip the barycentric coordinates too. They allow a painted patch
+  // (even a tiny one with no shared vertices) to follow the live skin.
+  if(track)tri=tri.map((p,k)=>[...p,+(k===0),+(k===1),+(k===2)]);
   if(Number.isFinite(depth))tri=clip(tri,q=>q[2]+depth);
   if(tri.length<3)continue;
   for(const part of parts){
@@ -45,6 +49,7 @@ export function tintGeometry(src,frame,depth){
     if(poly.length<3)break;
    }
    for(let j=1;j+1<poly.length;j++)for(const q of [poly[0],poly[j],poly[j+1]]){
+    if(track)links.push(i,q[9],q[10],q[11]);
     positions.push(q[3],q[4],q[5]);normals.push(q[6],q[7],q[8]);
    }
   }
@@ -53,5 +58,20 @@ export function tintGeometry(src,frame,depth){
  const geo=new BufferGeometry();
  geo.setAttribute('position',new Float32BufferAttribute(positions,3));
  geo.setAttribute('normal',new Float32BufferAttribute(normals,3));
+ if(track)geo.userData.anchors=new Float32Array(links);
  return geo;
+}
+
+export function followTint(src,geo){
+ const links=geo.userData.anchors;
+ if(!links)return;
+ const ids=src.index?.array;
+ for(const name of ['position','normal']){
+  const field=geo.attributes[name],out=field.array,v=src.attributes[name].array;
+  for(let j=0,k=0;j<links.length;j+=4){
+   const i=links[j],a=3*(ids?ids[i]:i),b=3*(ids?ids[i+1]:i+1),c=3*(ids?ids[i+2]:i+2);
+   for(let q=0;q<3;q++)out[k++]=links[j+1]*v[a+q]+links[j+2]*v[b+q]+links[j+3]*v[c+q];
+  }
+  field.needsUpdate=true;
+ }
 }

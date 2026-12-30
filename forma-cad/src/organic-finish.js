@@ -82,7 +82,7 @@ function refine(base,stroke,guards){
 
 // Prevent local folds as well as remote collisions. Clamp before storing a
 // change, never silently substitute an open or self-intersecting shell.
-function safe(mesh,next){
+function safe(mesh,next,resolve){
  const v=mesh.vertices,t=mesh.triangles;
  function normal(p,i){
   const a=t[i]*3,b=t[i+1]*3,c=t[i+2]*3;
@@ -90,7 +90,8 @@ function safe(mesh,next){
   return [y*h-z*w,z*u-x*h,x*w-y*u];
  }
  for(let scale=1;scale>=1/128;scale*=.5){
-  const vertices=scale===1?next:v.map((n,i)=>n+(next[i]-n)*scale);
+  const vertices=scale===1?next:resolve?resolve(scale):v.map((n,i)=>n+(next[i]-n)*scale);
+  if(!vertices)continue;
   let valid=true;
   for(let i=0;i<t.length;i+=3){
    const a=normal(v,i),b=normal(vertices,i);
@@ -148,9 +149,10 @@ function finishStrokes(base,s,mechanical,progress,info){
   }
   const changed=paintPair(mesh,stroke,s,guards,undefined,s.floorZ);
   if(!changed.moved){stats.unchanged++;continue;}
-  const result=safe(mesh,changed.vertices);
+  const result=safe(mesh,changed.vertices,changed.resolve);
+  if(stroke.clay)stats.clayScale=result.scale*(changed.factor||1);
   motion=advect(s,mesh,result.mesh,stroke,motion);
-  mesh=result.mesh;stats.scale=Math.min(stats.scale,result.scale);
+  mesh=result.mesh;stats.scale=Math.min(stats.scale,result.scale*(changed.factor||1));
  }
  last={options,keys,base,mesh,stats,motion};
  return {vertices:[...mesh.vertices],triangles:[...mesh.triangles],pitch:base.pitch,finish:{...stats},...(motion?{inkMotion:motion}:{})};

@@ -1,3 +1,4 @@
+import {clayChange,checkClay} from './organic-clay.js';
 import {traceChange} from './organic-contour-line.js';
 import {checkFlow,flowChange} from './organic-flow.js';
 import {checkPatch,changePatch} from './organic-patch.js';
@@ -46,6 +47,7 @@ export function readGestures(strokes=[]){
      !limit(s.radius,.2,1000)||!limit(s.strength,.01,1)||!Array.isArray(s.path)||!s.path.length||s.path.length>192||
      s.path.some(p=>!row(p,6)||!limit(Math.hypot(p[3],p[4],p[5]),.85,1.15)))
    throw Error('表面操作の範囲・強さ・軌跡を確認してください。');
+  if(s.clay!=null)checkClay(s);
   if(s.brush==='trace'&&(!Array.isArray(s.offsets)||s.offsets.length!==s.path.length||s.offsets.some(x=>!limit(x,-.56,.56))))throw Error('輪郭線を描き直してください。');
   if(s.dragInks!=null&&(!Array.isArray(s.dragInks)||s.dragInks.length>12||s.dragInks.some(n=>!Number.isSafeInteger(n)||n<1)))throw Error('表面に追従させる色を選び直してください。');
   if((total+=s.path.length)>6144)throw Error('表面の線が多いため、一度作成してから続きを描いてください。');
@@ -179,6 +181,7 @@ export function paintSurface(mesh,stroke,guards=[],data=surfaceData(mesh),floor=
 // Each side is evaluated from the same source. Blend coincident samples
 // once (including the normal component of a pull at the mirror plane).
 export function paintPair(mesh,stroke,s,guards=[],data=surfaceData(mesh),floor=null){
+ if(stroke.clay)return clayChange(mesh,surfaceCopies(s,stroke),guards,guardWeight,floor,data);
  const [a,b]=surfaceCopies(s,stroke).map(copy=>paintSurface(mesh,copy,guards,data,floor));
  if(!b)return a;
  const v=mesh.vertices,vertices=[...v];

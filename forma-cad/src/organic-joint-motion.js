@@ -238,19 +238,19 @@ export function motionTools(t,ui){
     (examples?group(button('bend-stand','立つ')+button('bend-sit','座る')+button('bend-walk','歩く')):'')+
     (angles?select('bendSelect','動かす関節',index,plan.map((q,k)=>[k,q.name]))+
      range('bendAngle',safe(idx.name),angles[index],-90,90,.1,'°')+
-     (measurable&&plan.some(q=>['shoulder','elbow','hip','knee','wrist','ankle'].includes(q.kind))?
+     (measurable?
       group(button('bend-hands','手足をつかんで動かす'))+
-      note('別画面で手足の先を動かし、重心図で倒れやすい向きを確認します。閉じると今の姿勢に戻ります。'):'')+
+      note('手足の先や3軸を動かせます。足裏固定・重さ・ポーズ保存・固定用STLもこちらです。'):'')+
      (measurable?'<details class="og-live-balance"><summary>重心図　<span data-current-summary></span></summary><div data-current-balance></div></details>':'')+
      group(button('bend-test','この姿勢の接触を確認')+button('bend-scan','可動域を自動測定'))+'<p data-bend-status aria-live="polite"></p><div data-bend-range aria-live="polite"></div>':'')+
     store+note('動きの確認用です。表示用の角度は作成時の形や印刷配置に影響しません。'))+
    '<aside class="og-hand-help"><b>手足を動かして確認中</b>'+
    note('緑の点をドラッグすると、ひじや膝も曲がります。点にフォーカスすると矢印キーでも動かせます。')+
    note('「重心図」の赤い点が緑の範囲に入るよう、手足の位置を調整します。確認が終わったら「元の姿勢に戻る」か Esc で閉じます。')+
-   note('この画面の角度は印刷用の形に影響しません。')+'</aside>';
+   note('「ポーズ保存」で3軸の角度を記録できます。固定用STLは別に保存します。')+'</aside>';
   if(angles&&measurable){
    const touch=data.outputs.map(p=>({...p,name:data.analysis.organic.partNames?.find(v=>v.id===p.id)?.name||'本体'}));
-   calc??=poseScale(touch);indicate=poseIndicator(area,touch,calc);
+   calc??=poseScale(touch,()=>ui.shape().partWeights);indicate=poseIndicator(area,touch,calc);
    if(!reframe)indicate(jointTransforms(data,angles));
   }
   if(limits)results();if(reframe&&angles)apply(true);
@@ -269,7 +269,9 @@ export function motionTools(t,ui){
   const mode=k.slice(5);
   if(mode==='hands'&&angles){
    stop();results();closeReach?.();
-   closeReach=moveFigure(ui.view,data,jointTransforms(data,[]),ui.shape().articulations,angles,index);
+   closeReach=moveFigure(ui.view,data,jointTransforms(data,[]),ui.shape().articulations,angles,index,{
+    spec:ui.shape(),metadata:ui.poseMetadata,onClose:()=>{if(angles&&data)indicate?.(jointTransforms(data,angles));}
+   });
    return true;
   }
   if(mode==='scan'){scan();return true;}

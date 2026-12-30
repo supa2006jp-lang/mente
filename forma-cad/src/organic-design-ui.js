@@ -55,7 +55,7 @@ export function designDock(d,ui){
  const style=document.createElement('style');style.textContent=designStyle;d.append(style);
  const root=document.createElement('div');root.className='og-design';root.hidden=true;
  ui.el('.og-beginner').before(root);
- root.innerHTML='<button type="button" data-design="open" aria-expanded="false" aria-controls="od-panel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" aria-hidden="true"><path d="m4 16 11-11 4 4L8 20H4zM12 8l4 4M5 2v7M1.5 5.5h7M19 14v7M15.5 17.5h7"/></svg>作品アレンジ<span></span></button>'+
+ root.innerHTML='<div class="od-topline"><button type="button" data-design="open" aria-expanded="false" aria-controls="od-panel"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round" aria-hidden="true"><path d="m4 16 11-11 4 4L8 20H4zM12 8l4 4M5 2v7M1.5 5.5h7M19 14v7M15.5 17.5h7"/></svg>作品アレンジ<span></span></button><button type="button" data-design="clay" title="輪郭をつかんで4つの角度から編集">輪郭・4画面</button></div>'+
   '<div id="od-panel" hidden><div class="od-dual"><span>正面と右面を並べて編集</span><button type="button" aria-pressed="false" data-design="dual">2画面</button></div><div class="od-tabs"></div><div class="od-fields"></div><p role="status" class="od-alert" hidden></p></div>';
  const el=sel=>root.querySelector(sel);
  const opener=el('[data-design=open]'),panel=el('#od-panel'),bar=el('.od-tabs'),body=el('.od-fields'),alert=el('.od-alert');
@@ -70,6 +70,7 @@ export function designDock(d,ui){
   const {s,mode,busy,mesh,step,ready,info}=ui.read();
   root.hidden=mode!=='shape'||!!(step.easy&&step.page===1&&!s.proofPiece);
   root.inert=busy;
+  const clay=el('[data-design=clay]');clay.hidden=!!s.proofPiece;clay.disabled=!ready||!mesh?.vertices;
   if(root.hidden){reopen=null;prior='';invalidate();pair.toggle(false);return;}
   if(s.proofPiece&&!priorS?.proofPiece){open=true;key='proof';}
   priorS=s;
@@ -239,6 +240,15 @@ export function designDock(d,ui){
      const current=()=>stamp===serial&&d.open&&target.isConnected&&s===ui.read().s;
      b.disabled=true;
      try{await compareTail(ui,target,request,current);}finally{if(current())b.disabled=false;}
+     return;
+    }
+    case 'clay':{
+     const {editClay}=await import('./organic-clay-editor.js');
+     if(d.open&&ui.read().ready&&!ui.unavailable()&&!ui.host.querySelector('.od-clay')){
+      ui.host.querySelector('.od-inspect [data-leave]')?.click();pair.toggle(false);
+      invalidate();job=new AbortController();
+      editClay(ui,job.signal);
+     }
      return;
     }
     case 'detail':{

@@ -12,11 +12,17 @@ function tree(p){
 }
 // Rigidly moving pairs retain their relative position. Cache their
 // contacts and share the same BVHs for clothing and other parts.
-const rigidPairs=new WeakMap();
+const rigidPairs=new WeakMap(),lastPairs=new WeakMap();
 function overlap(p,q,a,b,same){
  let fixed=rigidPairs.get(p);
  if(same&&fixed?.has(q))return fixed.get(q);
- const hit=tree(p).intersectsGeometry(tree(q).geometry,a.clone().invert().multiply(b));
+ const relative=a.clone().invert().multiply(b);
+ let cache=lastPairs.get(p);
+ const last=cache?.get(q);
+ if(last&&relative.elements.every((x,i)=>Math.abs(x-last.position[i])<1e-10))return last.hit;
+ const hit=tree(p).intersectsGeometry(tree(q).geometry,relative);
+ if(!cache){cache=new WeakMap();lastPairs.set(p,cache);}
+ cache.set(q,{position:relative.elements,hit});
  if(same){
   if(!fixed){fixed=new WeakMap();rigidPairs.set(p,fixed);}
   fixed.set(q,hit);
@@ -25,7 +31,7 @@ function overlap(p,q,a,b,same){
 }
 const group=p=>p.joint?p.key:p.owner||'main';
 const garment=p=>p.pin&&wearIds.includes(p.key);
-export function kitContacts(parts,matrices,onlyClothing=false){
+export function kitContacts(parts,matrices,onlyClothing=false,onHit){
  const wear=[],other=[],boxes=parts.map((p,i)=>new Box3().copy(p.box).applyMatrix4(matrices[i]));
  for(let i=0;i<parts.length;i++)for(let j=i+1;j<parts.length;j++){
   const p=parts[i],q=parts[j];
@@ -34,6 +40,7 @@ export function kitContacts(parts,matrices,onlyClothing=false){
   const panel=!same&&(garment(p)?p:garment(q)?q:null);
   if(onlyClothing&&!panel)continue;
   if(!overlap(p,q,a,b,same))continue;
+  onHit?.(i,j);
   if(panel){
    const mover=panel===p?q:p;
    wear.push({panel:panel.key,mover:mover.key,label:panel.name+' × '+mover.name});

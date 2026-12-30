@@ -50,6 +50,49 @@ export async function sculptUI({page,assert,q,key,ready,preset,save,show,load,pa
   await shot('ankle-trial');await close();
   console.log('PASS 5 cup sizes, saved fit, 6 real solids, sample project reopens');
  }
+ if(part==='sheet'||part==='planted'){
+  await start('doll');await panel('figure');await tap('ballAuto');await ready();
+  const grab=async(b,file)=>{
+   const download=page.waitForEvent('download',{timeout:125000});
+   await b.click();const item=await download;await item.saveAs('tmp/'+file);return fs.readFile(await item.path());
+  };
+  if(part==='sheet'){
+   await open('trial');await opt('trialNozzle').selectOption('0.6');await tap('trialPlate');
+   const host=q('.og-trial-sheet'),el=s=>host.locator(s);
+   await host.waitFor();assert.equal(await el('input:checked').count(),8);
+   await el('[data-none-samples]').click();assert.ok(await el('[data-sheet=stl]').isDisabled());
+   await el('[data-all-samples]').click();assert.equal(await el('input:checked').count(),14);
+   await shot('sheet-all');await el('[data-unique]').click();
+   const csv=(await grab(el('[data-sheet=csv]'),'trial.csv')).toString('utf8');
+   assert.ok(csv.includes('膝')&&csv.includes('08'));
+   const json=JSON.parse((await grab(el('[data-sheet=model]'),'trial.forma.json')).toString());
+   const f=json.features.at(-1);assert.equal(f.outputs.length,16);assert.ok(f.outputs.every(p=>p.shapeMetrics.solids===1));
+   const stl=await grab(el('[data-sheet=stl]'),'trial.stl');assert.ok(stl.length>200000);
+   await shot('sheet');await host.screenshot({path:'tmp/trial-view.png'});await page.keyboard.press('Escape');await host.waitFor({state:'hidden'});
+   await close();await load(json.features);await edit(f);await shot('sheet-loaded');
+   assert.equal(await key('ballTrial.batch.0.spec.adjust').inputValue(),'0');await close();
+   console.log('PASS 8 different pairs, numbers on both samples, STL + CSV + editable project');
+  }else{
+   await opt('packOn').check();await ready();await tap('proofShape');
+   await q('[data-extra=bend-start]').waitFor({timeout:300000});await tap('bend-start');
+   await tap('bend-hands');const layer=q('[data-hand-check]'),el=s=>layer.locator(s);
+   await el('[data-hold-feet]').click();await el('[data-lower]').fill('8');
+   assert.match(await el('[data-current-summary]').innerText(),/余裕小|接地範囲内/);
+   await el('[data-pet-joint]').selectOption('ball2');await el('[data-bend-axis]').selectOption('2');await el('[data-bend-value]').fill('18');
+   await el('[data-tools=store]').click();await el('[data-pose-name]').fill('中腰');await el('[data-store-pose]').click();
+   await el('[data-hide-tools]').click();await el('[data-stability-now]').click();await shot('planted');
+   await layer.screenshot({path:'tmp/doll-view.png'});
+   const stl=await grab(el('[data-statue]'),'doll-fixed.stl');assert.ok(stl.length>200000);
+   await el('[data-leave]').click();const f=await confirm();assert.equal(f.spec.jointPoses[0].lower,8);
+   await fs.writeFile('tmp/doll-fixed.forma.json',JSON.stringify({format:'forma-cad',version:1,units:'mm',features:[f]}));
+   await load([f]);
+   await edit(f);await panel('figure');await tap('proofShape');await q('[data-extra=bend-start]').waitFor({timeout:300000});
+   await tap('bend-start');await tap('bend-hands');await el('[data-tools=store]').click();
+   await el('[data-recall-pose]').click();assert.equal(await el('[data-height]').textContent(),'8 mm');assert.equal(await el('[data-bend-value]').inputValue(),'18');
+   console.log('PASS figure crouch, 3-axis restore after re-edit, fixed mesh');
+  }
+  return;
+ }
  if(part==='hands'){
   await start('doll');await panel('figure');await tap('ballAuto');await ready();
   await opt('packOn').check();await ready();await tap('proofShape');

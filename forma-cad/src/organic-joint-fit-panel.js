@@ -15,6 +15,7 @@ export const tuningFields='<details class="od-fits" data-joint-tune><summary>関
  '<h4>印刷した結果から直す</h4>'+
  '<div class="od-tune-grid">'+select('A1 mini ・ 材料','joint-material',{PETG:'PETG',PLA:'PLA',ABS:'ABS',ASA:'ASA',TPU:'TPU',その他:'その他'})+
  select('ノズル径','joint-nozzle',{'.6':'0.6 mm','.4':'0.4 mm','.2':'0.2 mm','.8':'0.8 mm'})+'</div>'+
+ '<div class="od-choices">'+button('plate','関節をまとめて試し刷り')+'</div>'+
  '<div class="od-choices" data-tune-issues>'+Object.entries(symptoms).map(([id,v])=>button(id,v)).join('')+'</div>'+
  '<div data-proposal-joint hidden><p></p>'+button('use','提案を反映')+'</div>'+
  '<div class="od-choices">'+button('save','この寸法を記憶')+button('recall','前回の寸法を使う')+'</div>'+
@@ -115,6 +116,9 @@ export function tunePanel(body,ui,prefs){
    const key=select.value;
    if(op==='reset'){delete saved[key];change();return;}
    if(invalid)throw Error('入力した寸法を確認するか、この関節を標準に戻してください。');
+   if(op==='plate'){
+    ui.openSheet(rows.map(p=>({spec:current(p.key),label:p.label})),profile());return;
+   }
    if(op==='pair'&&pair()){
     const other=pair().key;
     dimensions({...row(other).spec,...saved[key]});

@@ -72,7 +72,7 @@ async function linkStartup(page,outdir){
 // Workers are standalone module entries. Only split the page graph, so a
 // lazy command can share the live app's Three.js classes and session state.
 const workers=['kernel','sketch-analysis','model-rebuild','sculpt','print-inspection',
- 'rib-gcode','rib-candidate-pack','coil-motion','viewport-analysis','document','export-io'];
+ 'rib-gcode','rib-candidate-pack','coil-motion','organic-pose','viewport-analysis','document','export-io'];
 // A menu/CSS update still gets a new release URL, but does not change
 // these identities. Hash the actual compiled worker (including every static
 // dependency) and the native binaries used by the CAD kernel. Hash before
