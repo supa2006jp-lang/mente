@@ -2233,7 +2233,10 @@
         if (!source.partMail?.quote) return null;
         const {original,parts,pending} = pendingQuote(source,pages);
         if (!pending.length) return {warning:'すべての品目に回答があります。催促メールは作成しません。'};
-        if (pending.length === parts.length) return null;
+        // A previously sent partial reminder may omit items that have since been reset.
+        // Only quote the source text unchanged if it still represents the full request.
+        if (pending.length === parts.length && !source.partMail.requestCardIds &&
+            quotedParts(source.partMail).length === parts.length) return null;
         // Regenerate the item section instead of quoting the old subject, notes or answered lines.
         const quantity = quotedQuantities(this,original,parts);
         const lines = pending.map(p => ({...p,quantity:quantity(p)}));
@@ -2261,14 +2264,51 @@
             if (!groups.has(key)) groups.set(key,[]);
             groups.get(key).push(page);
         }
-        return [...groups.values()].flatMap(group => {
+        const requests = [...groups.values()].flatMap(group => {
             const answered = group.filter(p => p.quoteAnswers?.length);
             const waiting = group.find(p => p.mailStatus === 'waiting');
             const owners = answered.length ? answered : [group.find(p => p.quoteCancellations?.length) ||
                 group.find(p => !p.reminderFor) || group[0]];
             return owners.map(page => ({page,waiting}));
         });
+        // Older undo operations could restore a second identical copy after import.
+        // Keep both drafts and group only identical answers from the same source.
+        const distinct = new Map();
+        for (const row of requests) {
+            const p = row.page;
+            const key = p.quoteAnswers?.length || p.quoteCancellations?.length
+                ? JSON.stringify([p.quoteSourceId || p.pageId,p.partMail,p.quoteAnswers,p.quoteCancellations]) : p.pageId;
+            const prior = distinct.get(key);
+            if (!prior) distinct.set(key,row);
+            else if (!prior.waiting && row.waiting) prior.waiting = row.waiting;
+        }
+        return [...distinct.values()];
     }
+
+    // The four-digit number is searchable but can be shared by several orders.
+    // Follow the reply ID, including earlier cancellations and legacy reminder replies.
+    P.outlookQuoteOrderIndex = function (pages) {
+        const byReply = new Map(), result = new Map();
+        for (const order of store.activeData.partOrders || []) {
+            if (!order.quoteReplyId) continue;
+            if (!byReply.has(order.quoteReplyId)) byReply.set(order.quoteReplyId,[]);
+            byReply.get(order.quoteReplyId).push(orderReference(order));
+        }
+        if (!byReply.size) return result;
+        const byId = new Map(pages.map(p => [p.pageId,p]));
+        for (const page of pages) {
+            if (!page.partMail?.quote || page.partMail.departmentId !== store.data.currentDepartmentId) continue;
+            const root = byId.get(page.reminderFor);
+            const id = root && this.outlookQuoteReminderMatches(page,root) ? root.pageId : page.pageId;
+            for (const answer of [...(page.quoteAnswers || []),...(page.quoteCancellations || [])]) {
+                const numbers = byReply.get(answer.id);
+                if (!numbers) continue;
+                if (!result.has(id)) result.set(id,new Set());
+                for (const number of numbers) result.get(id).add(number);
+            }
+        }
+        return result;
+    };
 
     function quoteStatusRows(app, worker, departmentId) {
         const orders = quoteOrders();
@@ -2331,7 +2371,7 @@
         filters.setAttribute('aria-label','見積状況で絞り込む');
         const tools = element(dialog,'div',null,'po-quote-tools');
         const search = element(tools,'input');
-        Object.assign(search,{type:'search',placeholder:'仕入先・部品名・型番・見積番号',autocomplete:'off'});
+        Object.assign(search,{type:'search',placeholder:'仕入先・部品名・型番・見積番号・発注番号',autocomplete:'off'});
         search.setAttribute('aria-label','見積を検索');
         const only = element(tools,'label');
         const due = element(only,'input');
@@ -2345,7 +2385,7 @@
         const notice = element(dialog,'output',null,'po-quote-result');
         const list = element(dialog,'div',null,'po-quote-list');
         const stale = () => { close(); this.showToast('下書きが変わりました。見積状況を開き直してください。','warning'); };
-        const open = (page,reply,trigger) => {
+        const open = (page,reply,trigger,reference) => {
             if (!current()) return stale();
             const pages = this.getOutlookAssistDraftPages(worker), index = pages.findIndex(p => p.pageId === page.pageId);
             const active = pages[index];
@@ -2353,8 +2393,27 @@
                 JSON.stringify(active.partMail) !== JSON.stringify(page.partMail) ||
                 JSON.stringify(active.quoteAnswers) !== JSON.stringify(page.quoteAnswers) ||
                 JSON.stringify(active.quoteCancellations) !== JSON.stringify(page.quoteCancellations)) return stale();
-            quoteReturn.set(session,{worker,departmentId,pageId:page.pageId,filter,query:search.value,
-                due:due.checked,late:late.checked,top:dialog.scrollTop,reply,offset:trigger.getBoundingClientRect().top - dialog.getBoundingClientRect().top});
+            const position = {worker,departmentId,pageId:page.pageId,filter,query:search.value,
+                due:due.checked,late:late.checked,top:dialog.scrollTop,reply,offset:trigger.getBoundingClientRect().top - dialog.getBoundingClientRect().top};
+            if (reference) {
+                const order = (store.activeData.partOrders || []).find(o => o.id === reference.id && o.quoteReplyId === reference.answerId);
+                const part = order && orderActionTarget()(order);
+                const linked = [...(active.quoteAnswers || []),...(active.quoteCancellations || [])]
+                    .some(a => a.id === reference.answerId && a.stockCardId === reference.stockCardId);
+                if (!part || !linked || part.stockCardId !== reference.stockCardId)
+                    return this.showToast('この見積の注文を特定できません。部品管理で注文履歴を確認してください。','warning');
+                const source = this.getCurrentOutlookAssistDraft().pageId;
+                const back = () => {
+                    this.closeModal();
+                    if (!current() || source !== this.getCurrentOutlookAssistDraft().pageId) return;
+                    quoteReturn.set(session,{...position,pageId:source,focusPageId:page.pageId,orderId:reference.id});
+                    this.openOutlookQuoteStatus();
+                };
+                close();
+                this.openLowStockParts(part,'',{query:String(order.id),orderId:order.id,history:true,quoteBack:back});
+                return;
+            }
+            quoteReturn.set(session,position);
             close();
             this.jumpOutlookAssistDraftPage(index);
             if (reply && this.getCurrentOutlookAssistDraft().pageId === page.pageId) this.openOutlookQuoteAnswers();
@@ -2390,6 +2449,15 @@
                 if (count > 1 || order) element(side,'b',order ? '発注済み ' + orderNumber(order) :
                     hasQuoteResponse(answer) ? labels.answered : answer ? labels.draft : state === 'unsent' ? labels.unsent : labels.none);
                 if (answer?.validUntil) quoteExpiry(element(side,'span'),answer.validUntil);
+                const related = order ? [order,...cancelled] : cancelled;
+                for (const purchase of related) {
+                    const reference = {id:purchase.id,answerId:purchase.quoteReplyId,stockCardId:part.stockCardId};
+                    const label = related.length > 1 ? (purchase.cancelledOn && !purchase.received ? '取消履歴 ' : '注文履歴 ') +
+                        orderNumber(purchase) : '注文履歴を開く';
+                    const link = button(side,label,event => open(page,false,event.currentTarget,reference),'secondary-btn po-quote-history');
+                    link.dataset.order = purchase.id;
+                    link.setAttribute('aria-label',label + '　' + partLabel(part) + '　' + orderReference(purchase));
+                }
             }
             const actions = element(article,'div',null,'po-quote-links');
             button(actions,'下書きを開く',event => open(page,false,event.currentTarget));
@@ -2432,8 +2500,10 @@
         render();
         dialog.showModal();
         if (resume) {
-            const article = [...list.children].find(el => el.dataset.page === resume.pageId);
-            const trigger = article?.querySelector(resume.reply ? '.po-quote-links .primary-btn' : '.po-quote-links .secondary-btn');
+            const article = [...list.children].find(el => el.dataset.page === (resume.focusPageId || resume.pageId));
+            const trigger = resume.orderId && article
+                ? [...article.querySelectorAll('.po-quote-history')].find(el => el.dataset.order === String(resume.orderId))
+                : article?.querySelector(resume.reply ? '.po-quote-links .primary-btn' : '.po-quote-links .secondary-btn');
             dialog.scrollTop = resume.top;
             if (trigger) {
                 trigger.focus({preventScroll:true});
@@ -2729,10 +2799,17 @@
                 const confirmed = removalKey();
                 if (removed.length && !confirm('次の' + removed.length + '品目を未回答に戻しますか？\n' +
                     removed.map(row => '・' + partLabel(row.saved)).join('\n') +
-                    '\n\n単価・回答納期・見積番号・有効期限を取り消します。発注・在庫・送信状況は変更しません。')) return;
+                    '\n\n単価・回答納期・見積番号・有効期限を取り消します。発注と在庫は変更しません。')) return;
                 const answered = () => rows.every(row => row.box.disabled ||
                     hasQuoteResponse(answers.find(a => a.stockCardId === row.saved.stockCardId)));
-                const waitingPage = () => quoteThread(page,this.getOutlookAssistDraftPages(worker)).find(p => p.mailStatus === 'waiting');
+                const thread = () => quoteThread(page,this.getOutlookAssistDraftPages(worker));
+                const waitingPage = () => thread().find(p => p.mailStatus === 'waiting');
+                const completedPage = () => !waitingPage() && thread().filter(p => p.mailStatus === 'complete')
+                    .sort((a,b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0];
+                const completed = removed.length && completedPage();
+                const expectedComplete = completed && snapshot(completed);
+                const reopen = completed && confirm('完了した依頼を「返信待ち」に戻しますか？\n' +
+                    '返信期限は未設定になります。キャンセルすると、完了のまま回答の取り消しだけを保存します。');
                 const waiting = answered() && waitingPage();
                 const expectedWaiting = waiting && snapshot(waiting);
                 const finish = waiting && confirm('全' + rows.length + '品目の回答がそろいました。\n' +
@@ -2741,7 +2818,8 @@
                 clearTimeout(this._outlookAssistSaveTimer);
                 await store.runAtomicSaveBatch(() => {
                     read();
-                    if (confirmed !== removalKey() || (finish && (!answered() || snapshot(waitingPage() || {}) !== expectedWaiting))) throw Error(changed);
+                    if (confirmed !== removalKey() || (finish && (!answered() || snapshot(waitingPage() || {}) !== expectedWaiting)) ||
+                        (reopen && snapshot(completedPage() || {}) !== expectedComplete)) throw Error(changed);
                     const updatedAt = new Date().toISOString();
                     const quoteCancellations = [...(page.quoteCancellations || [])];
                     for (const {id,saved} of removed) {
@@ -2751,10 +2829,11 @@
                     this.setCurrentOutlookAssistDraft({...this.getCurrentOutlookAssistDraft(),quoteAnswers:answers,quoteCancellations,updatedAt});
                     // A reminder can own the waiting deadline while the original owns the answer.
                     // Commit both changes together. Do not complete unrelated requests for the same parts.
-                    if (finish) {
-                        const tracked = waitingPage();
-                        if (!tracked || tracked.pageId !== waiting.pageId) throw Error(changed);
-                        Object.assign(tracked,{mailStatus:'complete',replyDue:'',updatedAt});
+                    if (finish || reopen) {
+                        const owner = finish ? waiting : completed;
+                        const tracked = thread().find(p => p.pageId === owner.pageId);
+                        if (!tracked || tracked.mailStatus !== owner.mailStatus) throw Error(changed);
+                        Object.assign(tracked,{mailStatus:finish ? 'complete' : 'waiting',replyDue:'',updatedAt});
                     }
                 });
                 dialog.close();
@@ -2762,7 +2841,8 @@
                 const updated = this.getCurrentOutlookAssistDraft();
                 if (updated.pageId !== page.pageId) return;
                 this.renderOutlookAssist();
-                if (!target && removed.length) return this.showToast('回答を保存し、' + removed.length + '品目を未回答に戻しました。','success');
+                if (!target && removed.length) return this.showToast(removed.length + '品目を未回答に戻しました。' +
+                    (reopen ? '依頼を返信待ちに戻しました。' : ''),'success');
                 if (!target) return this.showToast(finish ? '見積回答を保存し、返信待ちを完了にしました。' :
                     '見積回答を保存しました。発注・在庫は変わりません。','success');
                 const answer = answers.find(a => a.id === target.id);
@@ -4704,8 +4784,15 @@
         }
     };
 
+    const quoteHistoryReturn = new WeakMap();
     P.openLowStockParts = function (focusPart, filter = '', state = {}) {
+        // Preserve the return route only while this same order list is being refreshed.
         const departmentId = store.data.currentDepartmentId;
+        const previous = document.getElementById('modal-container')?.dataset.modalType === 'low-stock-parts' &&
+            quoteHistoryReturn.get(document.getElementById('po-query'));
+        const fromQuote = state.quoteBack ? {back:state.quoteBack,orderId:state.orderId,departmentId} :
+            previous?.departmentId === departmentId ? previous : null;
+        const exactOrderId = state.orderId ?? fromQuote?.orderId;
         const low = store.getLowStockParts();
         const today = MaintenanceStore.toLocalDateString();
         const summary = this.getPartOrderSummary(low, today);
@@ -4733,9 +4820,10 @@
         this.openModal('low-stock-parts', '発注リスト');
         const host = document.getElementById('modal-content');
         const download = document.getElementById('modal-save-btn');
-        element(host, 'p', focusPart && store.getOpenPartOrders(focusPart.name, focusPart.model).length
+        const help = element(host, 'p', focusPart && store.getOpenPartOrders(focusPart.name, focusPart.model).length
             ? '注文番号や予定日を確認し、届いた注文の「入荷処理」を選びます。'
             : '仕入先に注文したら「発注を記録」を選びます。仕入先への自動送信はありません。在庫は入荷時に増えます。', 'po-task-help');
+        const normalHelp = help.textContent;
         const totals = element(host, 'div', null, 'po-totals');
         if (filter) {
             element(totals, 'strong', choices[filter] + ' ' + summary[filter].length + '件');
@@ -4760,6 +4848,10 @@
         const query = element(element(toolbar, 'label', '発注者・注文番号・部品名など'), 'input');
         query.placeholder = 'システム発注番号・仕入先・担当者・型番・棚番でも検索';
         query.id = 'po-query'; query.type = 'search'; query.value = state.query || '';
+        if (fromQuote) {
+            quoteHistoryReturn.set(query,fromQuote);
+            button(totals,'見積状況に戻る',fromQuote.back,'secondary-btn po-quote-back');
+        }
         const unassigned = element(element(toolbar, 'label', '発注者未指定'), 'input');
         unassigned.id = 'po-unassigned'; unassigned.type = 'checkbox'; unassigned.checked = !!state.unassigned;
         pick.onchange = () => {
@@ -4806,17 +4898,22 @@
         const render = () => {
             content.replaceChildren();
             const terms = MaintenanceStore.normalizePartText(query.value).split(/\s+/).filter(Boolean);
-            const exact = state.orderId != null && query.value === String(state.orderId);
+            const exact = exactOrderId != null && query.value === String(exactOrderId);
             const searching = terms.length || unassigned.checked;
             const matches = order => {
                 if (unassigned.checked && order.orderedBy) return false;
-                if (exact) return order.id === state.orderId;
+                if (exact) return order.id === exactOrderId;
                 const text = searchOrders.get(order);
                 return terms.every(term => text.includes(term)
                     || MaintenanceStore.partCompanyKey(order.supplier).includes(MaintenanceStore.partCompanyKey(term)));
             };
             const orders = searching ? scope.filter(matches) : scope;
             const closed = searching ? historyOrders.filter(matches) : historyOrders;
+            if (fromQuote) {
+                const linked = exact && orders.length + closed.length === 1 && (orders[0] || closed[0]);
+                help.textContent = linked ? '見積から開いた注文　' + partLabel(linked) + '　' + orderReference(linked) +
+                    '　' + MaintenanceStore.partOrderStatus(linked).label : normalHelp;
+            }
             const actionable = orders.filter(o => targets.has(o));
             const waiting = actionable.map(o => targets.get(o));
             const selected = !exact && (!filter || filter === 'needed' || filter === 'reorder' || filter === 'low') && !unassigned.checked

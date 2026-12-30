@@ -5241,3 +5241,17 @@ dialog.outlook-address-review button { white-space:normal; font-size:.9rem; }
 #outlook-quote-answers fieldset button[hidden],
 #outlook-quote-answers .po-quote-targets label[hidden],
 #outlook-quote-answers .po-quote-clear-note[hidden] { display:none; }
+
+/* Linked orders can share the same purchasing-system number. Keep long IDs legible. */
+#outlook-quote-status .po-quote-line-status .po-quote-history,
+#modal-container[data-modal-type=low-stock-parts] .po-quote-back {
+    color:#154b7c; border:1px solid #77a1c9; background:#edf6ff;
+    min-height:2.45rem; padding:.4rem .75rem; font-weight:750;
+    max-width:100%; white-space:normal; overflow-wrap:anywhere;
+}
+#outlook-quote-status .po-quote-history:hover,
+#modal-container[data-modal-type=low-stock-parts] .po-quote-back:hover { background:#d7eaff; }
+#outlook-quote-status .po-quote-line-status { max-width:100%; min-width:0; grid-template-columns:minmax(0,1fr); }
+@media (max-width:540px) {
+    #outlook-quote-status .po-quote-line-status .po-quote-history { width:100%; }
+}
