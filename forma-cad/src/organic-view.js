@@ -1,7 +1,7 @@
 import {guardWeight,readGuards} from './organic-brush.js';
 import {printReview,jointFrame} from './organic-analysis.js';
 import {tintGeometry} from './organic-region-view.js';
-import {colorRegions,inks} from './organic-regions.js';
+import {finishedRegions,inks} from './organic-regions.js';
 import * as T from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 
@@ -51,7 +51,7 @@ export function organicView(host){
   if(box.isEmpty())box.set(new T.Vector3(-32,-24,0),new T.Vector3(32,24,16));
   const mid=box.getCenter(new T.Vector3());
   range=Math.max(.1,box.getSize(new T.Vector3()).length())*(host.clientHeight<330?1.5:orient==='portrait'?1.1:1.24);
-  const dir=orient==='top'?[0,-.00001,1]:orient==='front'?[0,-1,0]:orient==='side'?[1,0,0]:orient==='portrait'?[.45,-1.55,.4]:direction;
+  const dir=orient==='top'?[0,-.00001,1]:orient==='front'?[0,-1,0]:orient==='back'?[0,1,0]:orient==='side'?[1,0,0]:orient==='portrait'?[.45,-1.55,.4]:direction;
   controls.target.copy(mid);
   camera.position.copy(mid).addScaledVector(new T.Vector3(...dir).normalize(),range*3);
   camera.zoom=1;camera.near=range/1000;camera.far=range*30;
@@ -99,9 +99,33 @@ export function organicView(host){
   }
   cylinder(x,y,z,rx,ry,thickness,0x688492);
   for(const [a,b] of pins)cylinder(a,b,floor,pinR,pinR,pinH,0xcb953d);
+  if(plan.writing){
+   const w=plan.writing,points=loop=>loop.map(p=>new T.Vector2(...p));
+   const contours=w.shapes.map(({loop,holes})=>{
+    const shape=new T.Shape(points(loop));
+    shape.holes=holes.map(h=>new T.Path(points(h)));return shape;
+   });
+   const o=add(platform,new T.ShapeGeometry(contours),0x1b394b);
+   o.position.set(w.x+offset[0],w.y+offset[1],z+thickness+offset[2]+.015);
+  }
  }
- function show(outputs,reset=false,orient=null,plan=null){
-  pedestal(plan);
+ function fittings(plan){
+  if(plan?.loop){
+   const {x,y,z,r,outer,thick}=plan.loop;
+   const shape=new T.Shape();shape.absarc(0,0,outer,0,Math.PI*2,false);
+   const inner=new T.Path();inner.absarc(0,0,r,0,Math.PI*2,true);shape.holes.push(inner);
+   const ring=new T.ExtrudeGeometry(shape,{depth:thick,curveSegments:36,bevelEnabled:false});
+   add(platform,ring.translate(0,0,-thick/2).rotateX(Math.PI/2),0xd1923d).position.set(x,y,z);
+  }
+  if(plan?.magnet){
+   const {x,y,z,r,reach}=plan.magnet;
+   const bore=new T.CylinderGeometry(r,r,reach,64);
+   add(platform,bore,0x355667,.62).position.set(x,y+reach/2,z);
+   add(platform,new T.RingGeometry(r*.9,r,64).rotateX(Math.PI/2),0xe09528).position.set(x,y+reach+.01,z);
+  }
+ }
+ function show(outputs,reset=false,orient=null,plan=null,additions=null){
+  pedestal(plan);fittings(additions);
   clear(solids);clear(overlay);
   for(const [i,o] of outputs.entries()){
    const geometry=o.geometry?.clone()||new T.BufferGeometry();
@@ -190,7 +214,7 @@ export function organicView(host){
  function painted(s,motion,replace=false){
   if(replace)clear(overlay);
   const mesh=solids.children[0];if(!mesh)return;
-  const regions=s.monochrome?[]:colorRegions(s,true,motion);
+  const regions=s.monochrome?[]:finishedRegions(s,true,motion);
   if(!regions.length)return tint([]);
   tint([]);
   mesh.material.color.set((s.inks??inks)[0]);

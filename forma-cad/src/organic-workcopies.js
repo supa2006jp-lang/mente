@@ -1,3 +1,7 @@
+import {composeFigure} from './organic-mix.js';
+import {canDress,canRemodel} from './organic-wardrobe.js';
+import {bird,hasEars} from './organic-animals.js';
+
 // Store editable parameters, never kernel output, scene objects or meshes.
 // Limit recovery to this document's source IDs and this feature.
 export function workKey(editing,before){
@@ -112,6 +116,21 @@ export function workCopies(d,key,valid,ui){
   if(!clear&&touched&&unsaved)save();
   stopped=true;db.close();if(box.open)box.close();
  }
+ function mixOptions(){
+  const {s,ready}=read();
+  if(!canDress(s)||!canRemodel(s)||!ready)return '';
+  const choices=[['face','顔',t=>bird(s)===bird(t)],['body','体',()=>true],['ears','耳',t=>hasEars(s)&&hasEars(t)]];
+  const select=choices.map(([k,title,allowed])=>{
+   const opts=slots.map((a,i)=>canDress(a?.copy.s)&&allowed(a.copy.s)?
+     '<option value="'+i+'">案 '+letter(i)+'</option>':'').join('');
+   return opts?'<label>'+title+'<select data-mix="'+k+'"><option value="">今のまま</option>'+opts+'</select></label>':'';
+  }).join('');
+  return select?'<div class="od-mix"><strong>案のいいとこ取り</strong><p>使いたい部分だけ選びます。全体の寸法設定と配色は今の作品を引き継ぎます。</p><div>'+
+    select+'</div>'+cmd('mix','選んだ部分を組み合わせる',true)+'</div>':'';
+ }
+ box.addEventListener('change',e=>{
+  if(e.target.dataset.mix)box.querySelector('[data-copy=mix]').disabled=![...box.querySelectorAll('[data-mix]')].some(q=>q.value!=='');
+ });
  function render(){
   const ready=read().ready;
   box.innerHTML='<div class="og-copy-title"><strong>造形案を比較</strong>'+cmd('return','閉じる')+'</div>'+
@@ -121,7 +140,7 @@ export function workCopies(d,key,valid,ui){
      cmd('use-'+i,'この案に戻す')+'<div>'+cmd('save-'+i,'上書き',!ready)+cmd('drop-'+i,'削除')+'</div>':
      '<span>空き</span>'+cmd('save-'+i,'今の形を保存',!ready))+'</section>').join('')+'</div>'+
     (confirm?'<p role="alert">案 '+letter(+confirm.at(-1))+' を'+(confirm.startsWith('drop')?'削除':'上書き')+'しますか？</p>'+cmd('no','やめる')+cmd('yes','実行'):
-     '<p>作成・更新または破棄すると、仮保存した案も消えます。</p>');
+     mixOptions()+'<p>作成・更新または破棄すると、仮保存した案も消えます。</p>');
   box.querySelectorAll('section').forEach((e,i)=>{if(slots[i])e.querySelector('img').src=slots[i].image;});
  }
  function resume(record){
@@ -150,6 +169,13 @@ export function workCopies(d,key,valid,ui){
     saved=null;sync();return;
    }
    if(!box.open)return;
+   if(k==='mix'){
+    const sources={};
+    for(const q of box.querySelectorAll('[data-mix]'))if(q.value!=='')sources[q.dataset.mix]=slots[+q.value].copy.s;
+    box.close();
+    ui.operation(s=>composeFigure(s,sources),true);
+    return;
+   }
    const yes=k==='yes';
    if(yes)k=confirm;
    confirm='';

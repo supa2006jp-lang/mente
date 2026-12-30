@@ -11,7 +11,7 @@ export function checkLayer(layer){
   ['hidden','mirror','follow'].some(k=>layer[k]!=null&&typeof layer[k]!=='boolean'))throw Error('表面のレイヤー名と表示設定を確認してください。');
  if(layer.pins!=null){
   if(!Array.isArray(layer.pins)||layer.pins.length!==(layer.path?.length??1)||
-    layer.pins.some(p=>p!==null&&(!p||typeof p.key!=='string'||!/^(line|body|blob[0-9]{1,2}|arm[0-7]m?)$/.test(p.key)||
+    layer.pins.some(p=>p!==null&&(!p||typeof p.key!=='string'||!/^(line|body|blob[0-9]{1,2}|arm[0-7]m?|tail-style)$/.test(p.key)||
      !Number.isFinite(p.u)||p.u<0||p.u>1||!valid(p.o)||!valid(p.r,true)||p.axis&&(!valid(p.axis)||Math.abs(Math.hypot(...p.axis)-1)>.005))))
    throw Error('表面の追従位置を確認してください。');
  }

@@ -1,4 +1,5 @@
 import {organicProfile} from './organic-profile.js';
+import {hangingEars} from './organic-wardrobe.js';
 import {earAxes} from './organic-animals.js';
 import {changeTarget,targetRanges} from './organic-target-controls.js';
 import {faceState,changeFace} from './organic-face.js';
@@ -68,7 +69,7 @@ export function partAnchor(s,id,which='both'){
  if(!r.length)return;
  const at=(pivot,edge,span,key=r[0][0])=>({pivot:pivot.slice(0,3),edge:edge.slice(0,3),span,control:r.find(v=>v[0]===key)});
  if(id==='ears'){
-  const index=i?3:4,p=b[index],n=earAxes(s,index)[2],k=s.animal==='dog'?-1:1;
+  const index=i?3:4,p=b[index],n=earAxes(s,index)[2],k=hangingEars(s)?-1:1;
   const tip=p.slice(0,3).map((x,j)=>x+n[j]*p[5]*.43*k);
   return at(which==='both'?center(b[3],b[4]):p,tip,which==='both'?Math.abs(p[0])*2+p[3]+p[5]*.4:p[5]);
  }

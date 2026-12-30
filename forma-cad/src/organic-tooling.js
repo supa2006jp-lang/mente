@@ -1,3 +1,5 @@
+import {productPlan,cutBox} from './organic-products.js';
+import {hardware,samplePiece,orientedProof} from './organic-product-cad.js';
 import {pedestalPlan} from './organic-pedestal.js';
 import {mountBase} from './organic-pedestal-cad.js';
 import {jointTrials} from './organic-articulation.js';
@@ -6,7 +8,7 @@ import {gapPreview,cutGaps} from './organic-gap-cut.js';
 import {articulationPlan} from './organic-articulation-plan.js';
 import {arrangePrint,packingOptions} from './organic-packing.js';
 import {splitRegions} from './organic-split.js';
-import {colorRegions} from './organic-regions.js';
+import {finishedRegions} from './organic-regions.js';
 import {detectMachining} from './organic-recognize.js';
 import {preserveMachining} from './organic-preserve.js';
 import {splitKeyed} from './organic-surface-tools.js';
@@ -81,7 +83,7 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
  if(!['merge','shape'].includes(s.mode))throw Error('有機造形の操作を選んでください。');
  const mesh=organicSurface(s,id=>cadMesh(requireBody(bodies,id),{tolerance:.04,angularTolerance:.14}),progress);
  const gaps=gapPlan(s);
- const colorCells=s.monochrome?[]:colorRegions(s,preview,mesh.inkMotion);
+ const colorCells=s.monochrome?[]:finishedRegions(s,preview,mesh.inkMotion);
  const info={...(mesh.relief?{relief:mesh.relief}:{}),...(preview&&mesh.inkMotion?{inkMotion:mesh.inkMotion}:{}),pitch:mesh.pitch,faces:mesh.triangles.length/3,...(mesh.direct?{direct:true}:{}),...(mesh.finish?{finish:mesh.finish}:{})};
  if(s.joint){
   const plan=jointPlan(s,mesh),failure=plan.find(p=>p.error);
@@ -97,12 +99,32 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
  }
  if(s.printPack)packingOptions(s);
  if(s.pedestal)info.pedestal=pedestalPlan(s,mesh);
+ if(s.fittings)info.fittings=productPlan(s,mesh);
+ if(s.proofPiece){
+  info.proof=cutBox(s,mesh,info.pedestal);
+  if(s.proofPiece==='feet'){
+   const a=info.pedestal;
+   info.proof.bottom=a.mode==='fused'?a.z:a.floor;
+   info.proof.lo[2]=Math.min(a.z-1,info.proof.lo[2]);
+   if(s.fullProofBase){
+    info.proof.lo[0]=Math.min(a.x-a.rx-1,info.proof.lo[0]);info.proof.hi[0]=Math.max(a.x+a.rx+1,info.proof.hi[0]);
+    info.proof.lo[1]=Math.min(a.y-a.ry-1,info.proof.lo[1]);info.proof.hi[1]=Math.max(a.y+a.ry+1,info.proof.hi[1]);
+   }else{
+    delete a.writing;
+    if(a.mode==='removable'){
+     const [dx,dy,dz]=a.offset;
+     info.proof.base={kind:'feet',lo:[info.proof.lo[0]+dx,info.proof.lo[1]+dy,a.z+dz-1],
+      hi:[info.proof.hi[0]+dx,info.proof.hi[1]+dy,a.floor+a.pinH+dz+1]};
+    }
+   }
+  }
+ }
  if(preview)return {...info,mesh:gapPreview(mesh,gaps)};
  progress?.({stage:'接続と面の向きを検査してソリッドに変換しています'});
  const source=s.targets?.length===1&&requireBody(bodies,s.targets[0]);
  const original=mesh.direct&&!mesh.relief&&!s.surface?.some(layer=>!layer.hidden);
  const base=original?source.clone():solidFromSurface(mesh);
- let protectedBody,separated,mounted;
+ let protectedBody,separated,mounted,decorated,proof;
  try{
   if(source&&!original&&s.guards?.length){
    progress?.({stage:'保護した元の加工面を復元しています'});
@@ -113,25 +135,42 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
    progress?.({stage:'指定幅ですき間を作り、根元の接続を検査しています'});
    separated=cutGaps(protectedBody||base,gaps);
   }
-  const originalBody=separated||protectedBody||base;
+  let originalBody=separated||protectedBody||base;
+  if(info.fittings){
+   progress?.({stage:'リングと磁石穴を加工しています'});
+   decorated=hardware(originalBody,info.fittings);originalBody=decorated;
+  }
   if(info.pedestal){
    progress?.({stage:'台座と足裏の接続を作っています'});
    mounted=mountBase(originalBody,info.pedestal);
   }
-  const body=mounted?.body||originalBody;
+  let body=mounted?.body||originalBody;
+  if(info.proof){
+   proof=samplePiece(body,info.proof);body=proof;
+  }
   function produce(send){
-   if(s.articulations?.length||s.joint&&(s.printPack||s.joint.more?.length||colorCells.length))Object.assign(info,splitFigure(body,s,colorCells,send,progress));
+   if(info.proof){
+    const take=(id,part,...args)=>{
+     const oriented=orientedProof(part,info.proof);
+     try{send(id,oriented,...args);}finally{oriented.delete();}
+    };
+    if(colorCells.length)Object.assign(info,splitRegions(body,s,colorCells,take,progress,true));
+    else take(s.id,body);
+   }else if(s.articulations?.length||s.joint&&(s.printPack||s.joint.more?.length||colorCells.length))Object.assign(info,splitFigure(body,s,colorCells,send,progress));
    else if(s.joint)Object.assign(info,splitKeyed(body,s,send,progress));
    else if(colorCells.length)Object.assign(info,splitRegions(body,s,colorCells,send,progress));
    else send(s.id,body);
    if(mounted?.base){
     const id=s.id+'-stand';
-    send(id,mounted.base);
+    if(info.proof?.base){
+     const crop=samplePiece(mounted.base,info.proof.base);
+     try{send(id,crop);}finally{crop.delete();}
+    }else send(id,mounted.base);
     (info.partNames??=[{id:s.id,name:'本体'}]).push({id,name:'着脱式台座'});
    }
   }
   if(s.printPack)arrangePrint(s,info,emit,produce);else produce(emit);
- }finally{mounted?.base?.delete();mounted?.body?.delete();separated?.delete();protectedBody?.delete();base.delete();}
+ }finally{proof?.delete();decorated?.delete();mounted?.base?.delete();mounted?.body?.delete();separated?.delete();protectedBody?.delete();base.delete();}
  return info;
 }
 export function previewOrganic(bodies,s,progress,features=[]){

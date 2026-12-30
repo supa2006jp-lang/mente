@@ -1,3 +1,4 @@
+import {shapeOutfit,accents} from './organic-wardrobe.js';
 import {applySideLengths} from './organic-side-edit.js';
 import {expressions} from './organic-expressions.js';
 import {checkMasks} from './organic-mask.js';
@@ -162,8 +163,9 @@ export function organicProfile(spec){
  const floor=spec.floorZ==null?null:numberIn(spec.floorZ,-10000,10000,'底面の高さ')+lower;
  const sourceBlend=spec.autoBlend&&path.length?Math.min(12,path[0][3]*.45):blend;
  const info={path,ellipsoids,blend,quality,targets,profile,tracks,floor,flatFeet:spec.flatFeet===true,sourceBlend,outlines,cuts:[],guards,blobFrames:mirroredBlobFrames(spec,ellipsoids)};
- if(spec.animal==='cat'&&spec.figureGuide==='cub')info.taperEars=true;
+ shapeOutfit(spec,info);
  info.motifs=motifFields(spec,info);
+ accents(spec,info);
  for(const [i,item] of (spec.cuts||[]).entries()){
   const c=followed(info,item);
   if(c.hidden||c.detached)continue;

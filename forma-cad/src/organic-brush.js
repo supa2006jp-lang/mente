@@ -1,10 +1,11 @@
+import {traceChange} from './organic-contour-line.js';
 import {checkFlow,flowChange} from './organic-flow.js';
 import {checkPatch,changePatch} from './organic-patch.js';
 import {checkLayer,surfaceCopies} from './organic-follow.js';
 import {patterns,relief,regionalChange} from './organic-relief.js';
 // One gesture is one reversible feature entry. Samples store world positions
 // and hit normals, never transient triangle indices or camera coordinates.
-export const brushNames={grab:'伸ばす',inflate:'膨らませる',deflate:'へこませる',smooth:'滑らかにする',
+export const brushNames={trace:'輪郭を描き直す',grab:'伸ばす',inflate:'膨らませる',deflate:'へこませる',smooth:'滑らかにする',
  pinch:'つまむ',crease:'折り目',plane:'平らに削る',carve:'鋭く彫る',
  ridge:'盛り線',groove:'溝',refine:'部分を細かく',cut:'楕円で削る',guard:'保護',bridge:'両端をつなぐ',fur:'毛並み',feather:'羽',scales:'うろこ',scale:'部分サイズ',rebuild:'面を作り直す',mask:'保護を塗る',patch:'囲んで変形',region:'色別ボディ'};
 export const detailBrushes=['pinch','crease','plane','carve'];
@@ -41,10 +42,11 @@ export function readGestures(strokes=[]){
  let total=0;
  for(const s of strokes){
   checkLayer(s);
-  if(!s||!['grab','inflate','deflate','smooth','ridge','groove','refine','scale','rebuild','patch',...detailBrushes,...patterns].includes(s.brush)||
+  if(!s||!['grab','inflate','deflate','smooth','ridge','groove','refine','scale','rebuild','patch','trace',...detailBrushes,...patterns].includes(s.brush)||
      !limit(s.radius,.2,1000)||!limit(s.strength,.01,1)||!Array.isArray(s.path)||!s.path.length||s.path.length>192||
      s.path.some(p=>!row(p,6)||!limit(Math.hypot(p[3],p[4],p[5]),.85,1.15)))
    throw Error('表面操作の範囲・強さ・軌跡を確認してください。');
+  if(s.brush==='trace'&&(!Array.isArray(s.offsets)||s.offsets.length!==s.path.length||s.offsets.some(x=>!limit(x,-.56,.56))))throw Error('輪郭線を描き直してください。');
   if(s.dragInks!=null&&(!Array.isArray(s.dragInks)||s.dragInks.length>12||s.dragInks.some(n=>!Number.isSafeInteger(n)||n<1)))throw Error('表面に追従させる色を選び直してください。');
   if((total+=s.path.length)>6144)throw Error('表面の線が多いため、一度作成してから続きを描いてください。');
   if(s.flow!=null)checkFlow(s);
@@ -82,6 +84,7 @@ export function surfaceData(mesh){
 // Use distance to a continuous polyline rather than summing dabs. The line
 // has the same depth whether it was drawn with 10 or 150 pointer events.
 export function paintSurface(mesh,stroke,guards=[],data=surfaceData(mesh),floor=null){
+ if(stroke.brush==='trace')return traceChange(mesh,stroke,guards,guardWeight,floor);
  if(stroke.flow)return flowChange(mesh,stroke,guards,guardWeight,floor,data);
  if(stroke.brush==='patch')return changePatch(mesh,stroke,guards,guardWeight,floor,data);
  if(stroke.brush==='scale')return regionalChange(mesh,stroke,guards,guardWeight,floor);

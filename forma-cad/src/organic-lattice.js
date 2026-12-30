@@ -12,13 +12,14 @@ export function unionBounds(boxes){
  return [0,1].map(j=>[0,1,2].map(i=>(j?Math.max:Math.min)(...boxes.map(b=>b[j][i]))));
 }
 const spanBounds=(p,pr)=>measures(pr?.local?[p[0],p[1],p[2],p[3]*1.19]:p);
+const headBounds=p=>[...p.slice(0,3),p[3]*1.35,p[4]*1.34,p[5]*1.32];
 export function fieldBounds(info,sources=[]){
  const {path,tracks=[],ellipsoids,blobFrames,blend}=info;
  const boxes=path.map(p=>spanBounds(p,info.profile));
  for(const m of info.motifs||[])boxes.push(m.bounds);
  if(info.outlines)boxes.push(info.outlines.bounds);
  for(const track of tracks)for(const p of track.path)boxes.push(spanBounds(p,track.profile));
- for(const [i,p] of ellipsoids.entries())boxes.push(measures(blobFrames?.[i]?[...p.slice(0,3),Math.max(...p.slice(3))]:p));
+ for(const [i,p] of ellipsoids.entries())boxes.push(measures(i===1&&info.faceContour?headBounds(p):blobFrames?.[i]?[...p.slice(0,3),Math.max(...p.slice(3))]:p));
  const raw=unionBounds(boxes.concat(sources.map(s=>s.bounds)));
  const span=Math.max(...raw[1].map((n,j)=>n-raw[0][j]));
  if(info.floor!=null&&info.floor>=raw[1][2])throw Error('底面が形の上端以上です。Zを下げてください。');
@@ -59,9 +60,19 @@ export function sample(info,bounds,sources,h,phase=0){
   const axes=info.blobFrames?.[index];
   const dot=(v,x,y,z)=>v[0]*x+v[1]*y+v[2]*z;
   const [cx,cy,cz,dx,dy,dz]=blob,a=dx/2,b=dy/2,c=dz/2;
-  paint(measures(axes?[cx,cy,cz,Math.max(dx,dy,dz)]:blob),(x,y,z)=>{
+  const face=index===1&&info.faceContour;
+  paint(measures(face?headBounds(blob):axes?[cx,cy,cz,Math.max(dx,dy,dz)]:blob),(x,y,z)=>{
    x-=cx;y-=cy;z-=cz;
    if(axes)[x,y,z]=axes.map(v=>dot(v,x,y,z));
+   if(face){
+    const [cheek,brow,chin]=face,t=z/c;
+    const base=Math.max(0,Math.min(1,(-t-.18)/.7));
+    const forehead=Math.max(0,Math.min(1,(t-.06)/.73));
+    const sides=Math.max(0,1-((t+.27)/.59)**2);
+    x/=1+.24*cheek*sides*sides+.12*chin*base+.09*brow*forehead;
+    y/=1+.22*brow*forehead+.12*chin*base;
+    z/=1+.24*chin*base+.14*brow*forehead;
+   }
    const w=z/c,taper=info.taperEars&&(index===3||index===4)?Math.max(.24,1-.65*w):1;
    const u=x/(a*taper),v=y/(b*taper);
    return (Math.sqrt(u*u+v*v+w*w)-1)*Math.min(a,b,c);
@@ -98,35 +109,53 @@ export function sample(info,bounds,sources,h,phase=0){
  return {values,size,origin,h,floor,flatFeet:info.flatFeet};
 }
 
-// One vertex per crossed cell. Join the four incident cells around every
-// sign-changing edge in a consistent orientation, using the shorter diagonal.
-export function contour({values:v,size:[nx,ny,nz],origin,h,floor,flatFeet}){
+// Two isolated diagonally opposite corners have two disjoint surface fans.
+// A single vertex would join their tips and create a non-manifold pinch.
+// Use one vertex for each fan, and select it by the local crossing edge.
+const diagonal=new Int8Array(256).fill(-1);
+for(let i=0;i<4;i++){
+ const mask=(1<<i)|(1<<(7-i));diagonal[mask]=diagonal[mask^255]=i;
+}
+export function contour({values:v,size:[nx,ny,nz],origin,h,floor,flatFeet,separateFans}){
  const strides=[1,nx,nx*ny],corners=Array.from({length:8},(_,i)=>(i&1)+((i>>1)&1)*nx+(i>>2)*nx*ny);
  const ids=new Int32Array(v.length).fill(-1),vertices=[],triangles=[];
+ const fans=separateFans?new Map():null;
+ function vertex(cell,start,axis){
+  const v0=ids[cell],corner=fans?.get(cell);
+  return corner==null||corner===start||corner===(start|(1<<axis))?v0:v0+1;
+ }
  const sq=(i,j)=>{i*=3;j*=3;return (vertices[i]-vertices[j])**2+(vertices[i+1]-vertices[j+1])**2+(vertices[i+2]-vertices[j+2])**2;};
  for(let z=0;z<nz-1;z++)for(let y=0;y<ny-1;y++)for(let x=0;x<nx-1;x++){
   const idx=z*nx*ny+y*nx+x;
   let mask=0;
   for(let i=0;i<8;i++)if(v[idx+corners[i]]<0)mask|=1<<i;
   if(!mask||mask===255)continue;
-  const q=[0,0,0];let count=0;
+  const first=separateFans?diagonal[mask]:-1;
+  const q=[0,0,0],other=first>=0?[0,0,0]:null;let count=0;
   for(let a=0;a<8;a++)for(let j=0;j<3;j++){
    if(a&(1<<j))continue;
    const b=a|(1<<j);
    if(((mask>>a)&1)===((mask>>b)&1))continue;
    const d=v[idx+corners[a]];
-   q[0]+=a&1;q[1]+=(a>>1)&1;q[2]+=a>>2;
-   q[j]+=d/(d-v[idx+corners[b]]);count++;
+   const p=other&&a!==first&&b!==first?other:q;
+   p[0]+=a&1;p[1]+=(a>>1)&1;p[2]+=a>>2;
+   p[j]+=d/(d-v[idx+corners[b]]);count++;
   }
-  const id=ids[idx]=vertices.length/3;
-  for(let j=0;j<3;j++)vertices.push(origin[j]+h*([x,y,z][j]+Math.max(.012,Math.min(.988,q[j]/count))));
-  // For grounded feet sample just above the plane. Align the first ring of
-  // cells too, so even small soles get a planar polygon on a coarse grid.
-  if(floor!=null&&(vertices.at(-1)<floor+1e-5||flatFeet&&origin[2]+z*h<floor))vertices[vertices.length-1]=floor;
+  ids[idx]=vertices.length/3;
+  if(other)fans.set(idx,first);
+  for(let n=0;n<(other?2:1);n++){
+   const pt=n?other:q;
+   for(let j=0;j<3;j++)vertices.push(origin[j]+h*([x,y,z][j]+Math.max(.012,Math.min(.988,pt[j]/(other?3:count)))));
+   // Keep the first ring of cells planar on grounded feet.
+   if(floor!=null&&(vertices.at(-1)<floor+1e-5||flatFeet&&origin[2]+z*h<floor))vertices[vertices.length-1]=floor;
+  }
   for(let j=0;j<3;j++){
    if((v[idx]<0)===(v[idx+strides[j]]<0))continue;
    const f=strides[(j+1)%3],g=strides[(j+2)%3];
+   const u=1<<((j+1)%3),w=1<<((j+2)%3);
+   const id=other?vertex(idx,0,j):ids[idx];
    let a=ids[idx-f],b=ids[idx-f-g],c=ids[idx-g];
+   if(fans?.size){a=vertex(idx-f,u,j);b=vertex(idx-f-g,u|w,j);c=vertex(idx-g,w,j);}
    if(!(a>=0&&b>=0&&c>=0))throw Error('形状が計算範囲からはみ出しました。なじませ幅を小さくしてください。');
    if(v[idx]>=0)[a,c]=[c,a];
    if(sq(id,b)<sq(a,c))triangles.push(id,a,b,id,b,c);
@@ -151,4 +180,31 @@ export function draftMesh(info){
  const draft={...reduce(info),tracks:info.tracks?.map(reduce)};
  const data=contour(sample(draft,bounds,[],(span+extra*2)/34));
  return data.triangles.length?data:null;
+}
+
+// A dual grid cannot give a checkerboard face one vertex per cell without
+// sharing the same edge four times. Only on a retry, disambiguate the nearest
+// sample at a sub-cell crossing. A one-sign pass never flips a sample back.
+// The caller still checks winding, intersections and the number of shells.
+export function resolveSaddles(grid,inside){
+ grid.separateFans=true;
+ const {values:v,size:[nx,ny,nz],h}=grid,strides=[1,nx,nx*ny];
+ const positive=inside?1:-1;
+ for(let pass=0;pass<3;pass++){
+  let edits=0;
+  for(let z=0;z<nz-1;z++)for(let y=0;y<ny-1;y++)for(let x=0;x<nx-1;x++){
+   const i=(z*ny+y)*nx+x;
+   if(Math.abs(v[i])>h*1.2)continue;
+   for(let j=0;j<3;j++){
+    const a=i+strides[j],b=i+strides[(j+1)%3],c=a+b-i;
+    if((v[i]<0)===(v[a]<0)||(v[i]<0)===(v[b]<0)||(v[i]<0)!==(v[c]<0))continue;
+    const front=v[i]*positive>=0,l=front?i:a,r=front?c:b;
+    const m=Math.abs(v[l])<=Math.abs(v[r])?l:r;
+    if(Math.abs(v[m])>h*.52)continue;
+    v[m]=-positive*h*.065;edits++;
+   }
+  }
+  if(!edits)break;
+ }
+ return grid;
 }

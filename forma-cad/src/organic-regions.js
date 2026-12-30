@@ -54,6 +54,22 @@ export function colorRegions(s,preview=false,motion=null){
  }
  return out;
 }
+// Generate accent colours only for the assembled view and CAD output.
+// These regions are anchored to the accessories, never added to user layers.
+export function finishedRegions(s,preview=false,motion=null){
+ const user=colorRegions(s,preview,motion);
+ if(!s.outfit?.accent||s.monochrome)return user;
+ const trim=organicProfile(s).trim;
+ if(!trim?.length)return user;
+ const ids=new Set((s.regions||[]).map(r=>r.id));
+ const layers=trim.map(r=>{
+  let id=({帽子:9701,リボン:9702})[r.name]||9703;
+  while(ids.has(id))id+=3;
+  ids.add(id);
+  return {...r,id};
+ });
+ return [...user,...colorRegions({inks:s.inks,regions:layers},preview)];
+}
 export function paintId(regions,x,y,z){
  for(let i=regions.length-1;i>=0;i--)if(regions[i].tools.some(r=>r.contains(x,y,z)))return regions[i].ink;
  return 0;

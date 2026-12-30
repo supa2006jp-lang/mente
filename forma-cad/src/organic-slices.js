@@ -1,7 +1,7 @@
 // Horizontal area at the middle of each deposited layer. Use half-open edges
 // in Z and again in Y, so shared vertices, cap triangles and holes count once.
 import {ShapeUtils,Vector2} from 'three';
-import {colorRegions,inks} from './organic-regions.js';
+import {finishedRegions,inks} from './organic-regions.js';
 
 const bounds=()=>({min:[Infinity,Infinity,Infinity],max:[-Infinity,-Infinity,-Infinity]});
 function include(box,p){
@@ -104,7 +104,7 @@ export function sectionModel(s,mesh,{layerHeight=.2,nozzle=.4,proof,motion,plate
   add(out,{color,name:row?.name||region?.name||'本体',ink:!!rid,region:rid,mirror:!!origin?.mirror,
    expected:out.shapeMetrics?.solids,section:row?.section||'A',id:out.id});
  }
- if(!proof&&!s.monochrome)for(const reg of colorRegions(s,true,motion)){
+ if(!proof&&!s.monochrome)for(const reg of finishedRegions(s,true,motion)){
   for(const [i,tool] of reg.tools.entries()){
    const name=reg.name+(reg.tools.length===1?'':i?' ②':' ①');
    add(volumeTool(tool,reg.depth,reg.through,box),{color:reg.color,name,region:reg.id,ink:true,z:tool.origin[2],section:'A'},true);

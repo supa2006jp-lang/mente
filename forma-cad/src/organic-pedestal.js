@@ -1,3 +1,4 @@
+import {planName} from './organic-products.js';
 import {massProperties} from './organic-analysis.js';
 
 const round=x=>Math.round(x*100)/100;
@@ -92,11 +93,13 @@ export function pedestalPlan(s,mesh){
  // of perpendicular clearance, including at the diagonal of an ellipse.
  const factor=cover+Math.max(margin,removable?pinR+clearance+1:0)/Math.min(rx,ry);
  rx=Math.ceil(rx*factor*10)/10;ry=Math.ceil(ry*factor*10)/10;
+ const name=planName(s.pedestal.label,shape,x,y,rx,ry,sole,thickness);
+ rx=name.rx;ry=name.ry;
  const safe=(1-Math.hypot((m.center[0]-x)/rx,(m.center[1]-y)/ry))*Math.min(rx,ry);
  const overlap=removable?0:Math.min(thickness*.55,rise*.15,m.hull.length>6?.45:1.6);
  const offset=removable&&separate?[right+rx+7-x,0,thickness]:[0,0,0];
  const z=floor+overlap-thickness;
- return {x,y,z,floor,offset,shape,mode,rx,ry,pins,pinR,pinH,clearance,thickness,
+ return {x,y,z,floor,offset,shape,mode,rx,ry,pins,pinR,pinH,clearance,thickness,...(name.writing?{writing:name.writing}:{}),
   safe:Math.max(0,Math.floor(safe*10)/10),cg:m.center,assembledHeight:round(top-z),overlap};
 }
 export function setMount(s,key,raw){

@@ -1,3 +1,4 @@
+import {hangingEars} from './organic-wardrobe.js';
 import {organicProfile} from './organic-profile.js';
 import {baseAt,hitPart} from './organic-parts.js';
 import {earAxes,hasEars,bird} from './organic-animals.js';
@@ -102,7 +103,7 @@ function changeEars(s,prop,value,which){
  }
  const orig=organicProfile(s);
  const paint=(s.regions||[]).filter(patch).map(r=>[r,followed(orig,r)]);
- const sign=s.animal==='dog'?-1:1,changed=new Map();
+ const sign=hangingEars(s)?-1:1,changed=new Map();
  for(const [i,name] of [[3,'right'],[4,'left']]){
   if(which!=='both'&&which!==name)continue;
   const b=s.blobs[i],old=earAxes(s,i),prior=e[name]?.[prop]??e[prop]??(prop==='angle'?0:100);

@@ -1,3 +1,4 @@
+import {engraving} from './organic-product-cad.js';
 import * as R from 'replicad';
 import {cadSubshapes} from './cad-topology.js';
 import {validCadShape} from './cad-shape-check.js';
@@ -17,6 +18,10 @@ function disc(a){
 export function mountBase(original,a){
  let base=disc(a),body;
  try{
+  if(a.writing){
+   const marked=engraving(base,a);
+   base.delete();base=marked;
+  }
   if(a.mode==='fused'){
    body=supportNonDestructiveBoolean('fuse',original,base);
    assertSolid(body);base.delete();base=null;
