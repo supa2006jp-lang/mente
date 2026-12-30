@@ -3,6 +3,10 @@ import {quickPose} from './organic-quick-pose.js';
 import {changeTarget,hitTarget,targetNames,targetRanges} from './organic-target-controls.js';
 import {preflight} from './organic-preflight.js';
 import {applyColorFixes} from './organic-color-repair.js';
+import {mountPanel,setMount} from './organic-pedestal.js';
+import {liveCoach} from './organic-live-coach.js';
+import {directPart,partPanel} from './organic-direct-part.js';
+import {hasPair,restorePart} from './organic-part-tools.js';
 import {changeFace} from './organic-face.js';
 
 // Navigation and checkpoints belong to this open dialog only. Neither is
@@ -14,7 +18,8 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
  let easy=initial,page=editing||!initial?2:1,pending='',before=null,serial=0;
  let marker={id:0,sample:editing?'':initial?'cub':'tail',fresh:!editing};
  let lastOutputs=null,dims=null,lastHTML='',contact='',normalState='';
- let part='',typed=null,slideFrame=0,dragging=false,testId=0,check={};
+ const grip=directPart(ui),coach=liveCoach(panel,ui);
+ let which='both',part='',typed=null,slideFrame=0,dragging=false,testId=0,check={};
  const reminder=document.createElement('div');
  reminder.className='og-reminder';reminder.hidden=true;
  reminder.innerHTML='<span></span><button type="button" data-beginner="clear-size"></button>';
@@ -30,9 +35,9 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   reminder.firstElementChild.textContent=text;
  }
  const active=()=>easy&&read().mode==='shape';
- const mark=()=>({...marker,typed,part});
+ const mark=()=>({...marker,typed,part,which});
  function setPart(id){
-  part=id;sync();el('.og-edit').scrollTop=0;
+  part=id;which='both';sync();el('.og-edit').scrollTop=0;
  }
  function abortTest(){testId++;check={};}
  function recover(record){
@@ -40,6 +45,7 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   page=[1,2,3].includes(stop.page)?stop.page:2;easy=stop.easy!==false;
   const data=record.copy.lesson||{};
   part=typeof data.part==='string'?data.part:'';
+  which=data.which||'both';
   typed=record.size&&[0,1,2].includes(record.size.axis)?record.size:null;
   pending='';before=null;marker={id:++serial,sample:data.sample||'',fresh:false};
   tool.panel='base';tool.source=read().s.targets?.[0]||tool.source;
@@ -74,6 +80,7 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   marker={id:++serial,sample:easy?marker.sample:'',fresh:false};pending='';if(!easy)before=null;
  }
  function restore(saved){
+  which=saved?.which||'both';
   part=saved?.part||'';typed=saved?.typed||null;
   marker=saved||{id:++serial,sample:'',fresh:false};pending='';if(!easy)before=null;
   if(marker.sample==='source')tool.source=read().s.targets?.[0]||tool.source;
@@ -98,14 +105,15 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
    undo.textContent=on?'↶ ひとつ戻す':'↶';redo.textContent=on?'↷ やり直す':'↷';
   }
   undo.setAttribute('aria-label',on?'ひとつ戻す':'元に戻す');
-  if(!on)return;
+  if(!on){grip.sync('');coach.close();return;}
   if(page===2&&!before)before=ui.snapshot();
   if(lastOutputs!==outputs){
    lastOutputs=outputs;dims=null;contact='';abortTest();
   }
   if(page===3&&outputs&&!dims){dims=previewSize(outputs);if(s.flatFeet)contact=ui.contacts();}
   panel.inert=busy;steps.inert=busy||closing();switcher.disabled=busy||closing();
-  el('.og-instruction').textContent=!tool.brush&&page===2?'クリックで部位を選択 ・ ドラッグで回転':brushTip(tool.brush);
+  el('.og-instruction').textContent=!tool.brush&&page===2?
+   part?'選んだ部分や丸いつまみをドラッグ ・ 余白で回転':'クリックで部位を選択 ・ ドラッグで回転':brushTip(tool.brush);
   const canAdvance=ready&&!pending&&!busy;
   next.textContent=page===1?'調整へ →':'仕上げへ →';
   next.disabled=!canAdvance;back.disabled=busy;
@@ -118,8 +126,11 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   let html;
   try{
   if(part&&page===2&&!targetRanges(s,part).length)part='';
+  if(!part||!hasPair(s,part))which='both';
+  grip.sync(page===2&&!tool.brush?part:'',which);
+  const tools=page===2&&!tool.brush&&part?partPanel(s,part,which,grip.focused(),grip.auto(),!!targetRanges(before.s,part,which).length):'';
   html=page===1?samplePanel(picked,!!tool.source,ui.sourceName(),pending,editing,ui.sources()):
-   page===2?tunePanel(s,tool,marker.id!==before.lesson.id,part):finishPanel(s,dims,editing,contact,check,typed);
+   page===2?tunePanel(s,tool,marker.id!==before.lesson.id,part,which,tools):finishPanel(s,dims,editing,contact,check,typed,mountPanel(s,read().info?.pedestal));
   }catch{
    html='<p class="og-alert">調整項目を読み込めません。前の操作に戻すか、形を選び直してください。</p>';
   }
@@ -132,7 +143,12 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   }
   for(const b of all('[data-preview-required]'))b.disabled=!ready||busy;
   el('[data-extra=compare]').disabled=!hasUndo||!ready||busy;
-  sizing();
+  sizing();guide();
+ }
+ function guide(){
+  const {s,ready,busy,outputs}=read();
+  if(active())coach.sync({s,part,which,brush:tool.brush,page,pending,typed,check,marker:marker.id,sample:marker.sample,busy,ready,
+   get size(){return dims||(outputs&&previewSize(outputs));}});
  }
  function jump(n){
   if(n===page||n<1||n>3||n>page+1||n>page&&(pending||!read().ready))return;
@@ -180,6 +196,7 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   if(k==='stay')return exitPrompt(false);
   if(k==='switch')return toggle(!easy);
   if(!active())return;
+  if(k.startsWith('coach-'))return coach.click(k.slice(6));
   if(k==='next'||k==='back'||k.startsWith('step-'))return jump(k==='next'?page+1:k==='back'?page-1:+k.slice(5));
   if(k==='more'||k==='photo'||k==='figure'||k==='print'||k==='slices')return toggle(false,k==='more'?'base':k);
   if(k==='cancel'){pending='';sync();return;}
@@ -200,6 +217,12 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   if(k==='abort-test'){abortTest();sync();return;}
   if(!read().ready)return;
   if(k==='test')return diagnose();
+  if(part&&page===2){
+   if(k.startsWith('side-')){which=k.slice(5);sync();return;}
+   if(k==='part-focus'){grip.focus();sync();return;}
+   if(k==='reset-part'&&before)return ui.operation(s=>restorePart(s,read().outputs[0],part,which,before.s));
+   if(k==='match-part'&&which!=='both')return ui.operation(s=>restorePart(s,read().outputs[0],part,which==='left'?'right':'left',s,true));
+  }
   if(k==='fix-color')return ui.operation(s=>applyColorFixes(s,check.report?.fixes));
   if(k==='fix-detail')return ui.extra('fixDetails');
   if(k==='fix-fine')return ui.extra('refine');
@@ -249,7 +272,7 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   return applied;
  }
  function adjust(s,k,value){
-  if(part)changeTarget(s,read().outputs?.[0],part,k,value);
+  if(part)changeTarget(s,read().outputs?.[0],part,k,value,which);
   else adjustSimple(s,k,value);
  }
  function stopSlide(refresh){
@@ -274,12 +297,20 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
  panel.addEventListener('pointercancel',()=>stopSlide(true));
  panel.addEventListener('pointerup',()=>{if(dragging)setTimeout(()=>stopSlide(true),0);});
  function change(input){
+  if(input.dataset.stand){
+   const next=input.type==='checkbox'?input.checked:input.value;
+   const offset=el('.og-edit').scrollTop;
+   if(!ui.operation(s=>setMount(s,input.dataset.stand,next),true)){lastHTML='';sync();}
+   el('.og-edit').scrollTop=offset;
+   return true;
+  }
   if(input.hasAttribute('data-beginner-source')){
    tool.source=input.value;pending='';sync();return true;
   }
   if(input.hasAttribute('data-beginner-part')){setPart(input.value);return true;}
   if(input.dataset.beginnerSetting){
    const on=input.checked;
+   if(input.dataset.beginnerSetting==='zoom'){grip.setAuto(on);sync();return true;}
    if(input.dataset.beginnerSetting==='lock'){
     const field=el('[data-beginner-size]');
     if(!on)ui.operation(s=>{delete s.sizeLock;});
@@ -308,7 +339,7 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   if(!input)return read().mode==='shape'&&!!typed;
   if(edited){
    typed=input.valueAsNumber!==Number(input.defaultValue)?{axis:Number(input.dataset.beginnerSize),raw:input.value}:null;
-   updateReminder(read().s,'shape',read().busy);ui.dirty();
+   updateReminder(read().s,'shape',read().busy);ui.dirty();guide();
   }
   const pending=!!typed;
   el('#organic-apply').disabled=pending||!read().ready||read().busy;
@@ -317,6 +348,6 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   el('[data-size-tip]').textContent=pending?'「反映」または Enter で寸法を確定します。':read().s.sizeLock?'形を変えても指定寸法を保ちます。':'比率を保って全体を調整します。寸法は目安です。';
   return pending;
  }
- const dispose=()=>{stopSlide(false);abortTest();};
- return {active,mark,restore,changed,sync,click,change,sizing,confirmExit,closing,slide,stop,dispose,recover,step:()=>({easy,page}),size:()=>typed};
+ const dispose=()=>{grip.dispose();coach.close();stopSlide(false);abortTest();};
+ return {grip,active,mark,restore,changed,sync,click,change,sizing,confirmExit,closing,slide,stop,dispose,recover,step:()=>({easy,page}),size:()=>typed};
 }

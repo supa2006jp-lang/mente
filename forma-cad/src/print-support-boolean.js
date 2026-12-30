@@ -4,7 +4,7 @@ import * as R from 'replicad';
 // The ribs, skins and previews may share topology. Keep their geometry intact.
 export function supportNonDestructiveBoolean(kind,source,tool,{simplify=false}={}){
  const oc=R.getOC();
- const builder=kind==='cut'?new oc.BRepAlgoAPI_Cut():new oc.BRepAlgoAPI_Common();
+ const builder=kind==='fuse'?new oc.BRepAlgoAPI_Fuse():kind==='cut'?new oc.BRepAlgoAPI_Cut():new oc.BRepAlgoAPI_Common();
  const argumentsList=new oc.NCollection_List_TopoDS_Shape(),toolsList=new oc.NCollection_List_TopoDS_Shape();
  let result;
  try{

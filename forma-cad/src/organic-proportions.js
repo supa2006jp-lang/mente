@@ -132,6 +132,9 @@ function adjustRows(s,rig,key,k,onlyPositions=false){
 }
 export function proportion(s,key,value){
  usable(s);
+ if(s.limbRatios?.[key]){
+  delete s.limbRatios[key];if(!Object.keys(s.limbRatios).length)delete s.limbRatios;
+ }
  if(s.quickPose&&['legs','arms','shoulder','trunk'].includes(key)){
   const {name}=s.quickPose;
   quickPose(s,'stand');proportion(s,key,value);quickPose(s,name);return;
@@ -178,5 +181,5 @@ export function proportionsPanel(s,t){
    note('中心位置は形に合わせて移動します。角ピンは常に同じ寸法です。')+group(button('bodyResize','倍率を適用')));
 }
 export function resetProportions(s){
- for(const k of Object.keys(names))if(ratio(s,k)!==100)proportion(s,k,100);
+ for(const k of Object.keys(names))if(s.limbRatios?.[k]||ratio(s,k)!==100)proportion(s,k,100);
 }

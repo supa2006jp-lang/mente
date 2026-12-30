@@ -79,8 +79,9 @@ function bend(path,from,angles){
 function liftPaw(s,path,wing,wave){
  const root=path[0],base=s.blobs[0],head=s.blobs[1];
  const span=path.slice(1).reduce((n,p,i)=>n+Math.hypot(...sub(p,path[i])),0);
- const rim=Math.max(head[3]*.53,base[3]*.55,root[0]+span*.56);
- const end=rim+span*(wave?.25:.45),height=span*(wing?.70:.95);
+ const space=wave&&!wing?path.at(-1)[3]*.43:0;
+ const rim=Math.max(head[3]*.53+space,base[3]*.55,root[0]+span*.56);
+ const end=rim+span*(wave&&!wing?.5:wave?.25:.45),height=span*(wing?.70:wave?1.13:.95);
  for(let i=1;i<path.length;i++){
   const t=i/(path.length-1);
   const x=t<=.5?root[0]+(rim-root[0])*t*2:rim+(end-rim)*(t*2-1);

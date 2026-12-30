@@ -2,6 +2,8 @@ import {courses,courseBrush,readProgress,writeProgress,checkpoint} from './organ
 import {practiceEngine,practiceScene} from './organic-tutorial-scene.js';
 import {tutorialFrame,courseList,lessonPanel,summaryPanel,diagnosticRows} from './organic-tutorial-panels.js';
 import {demonstrate} from './organic-tutorial-demo.js';
+import {workshopSession} from './organic-workshop.js';
+import {exerciseStyle} from './organic-exercise-style.js';
 import {tutorialStyle} from './organic-tutorial-style.js';
 
 function storage(){
@@ -12,7 +14,7 @@ const partName=k=>({head:'頭',eyes:'目',belly:'おなか',mouth:'口',nose:'�
 
 export function openTutorial({kernel,profile,transfer,editing,finish}){
  const d=document.createElement('dialog');d.className='og-tutorial';d.setAttribute('aria-labelledby','ot-name');
- d.innerHTML='<style>'+tutorialStyle+'</style>'+tutorialFrame;
+ d.innerHTML='<style>'+tutorialStyle+exerciseStyle+'</style>'+tutorialFrame;
  const el=q=>d.querySelector(q),all=q=>[...d.querySelectorAll(q)],button=id=>el('[data-tutor="'+id+'"]');
  const home=el('.ot-home'),work=el('.ot-practice'),side=el('.ot-lesson'),footer=el('footer');
  const next=button('next'),back=button('back'),loading=el('.ot-loading'),confirm=el('.ot-confirm');
@@ -33,7 +35,7 @@ export function openTutorial({kernel,profile,transfer,editing,finish}){
  }
  function cleanup(){
   if(closed)return;
-  closed=true;resetRequest();scene?.dispose();scene=null;engine.reset();d.remove();finish();
+  closed=true;extra.finish();resetRequest();scene?.dispose();scene=null;engine.reset();d.remove();finish();
  }
  function close(){
   if(d.open)d.close();cleanup();
@@ -41,7 +43,8 @@ export function openTutorial({kernel,profile,transfer,editing,finish}){
  function menu(){
   resetRequest();scene?.dispose();scene=null;course=null;model=null;prior=null;engine.reset();phase='menu';d.dataset.phase=phase;
   work.hidden=true;d.removeAttribute('data-playing');d.removeAttribute('data-lesson');
-  button('menu').hidden=true;side.replaceChildren();home.innerHTML=courseList(progress,stored);
+  button('menu').hidden=true;side.replaceChildren();home.innerHTML=extra.menu(courseList(progress,stored));
+  for(const b of all('.ot-views button'))b.disabled=false;
   home.hidden=false;home.scrollTop=0;setFocus();
  }
  function ask(title,text,yes,fn){
@@ -221,13 +224,13 @@ export function openTutorial({kernel,profile,transfer,editing,finish}){
    answer(k,value,guided);
   }catch(e){note(e.message);}
  }
- function usePractice(){
-  if(!transfer||!model||phase!=='end')return;
+ function usePractice(data=model,sample=course?.id){
+  if(!transfer||!data||!['end','workshop'].includes(phase))return;
   ask('編集画面に引き継ぎますか？',
    '練習した形で今のプレビューと自動保存の下書きを置き換えます。編集画面の「ひとつ戻す」で直前の形に戻せます。'+
    (editing?'「更新」するまで元の履歴には反映されません。':'「作成」を押すまでデザインには追加されません。'),
    'この形で編集',()=>{
-    if(transfer(structuredClone(model.s),course.id))close();
+    if(transfer(structuredClone(data.s),sample))close();
     else el('.ot-storage').textContent='先に元の編集画面で、進行中の操作を終了してください。';
    });
  }
@@ -238,6 +241,7 @@ export function openTutorial({kernel,profile,transfer,editing,finish}){
   if(k==='close'||k==='return')return close();
   if(k==='menu')return menu();
   if(blocked())return;
+  if(extra.active())return extra.command(k);
   const [op,key]=k.split('-');
   if(['start','restart','review'].includes(op)){
    const c=courses.find(r=>r.id===key);if(!c)return;
@@ -284,11 +288,15 @@ export function openTutorial({kernel,profile,transfer,editing,finish}){
   if(k===id)return answer(k);
   note(({sample:'長い耳がついた真ん中の「うさぎ」を選びます。',smile:'今は「笑顔」を押してみましょう。',wave:'片手を上げる「手を振る」を押します。',inflate:'左から2番目の「膨らませる」を押します。',smooth:'右端の「滑らかにする」を押します。'})[id]||current().task);
  }
+ const extra=workshopSession({d,el,engine,home,work,side,button,store:storage(),canUse:!!transfer,blocked,
+  ask,menu,play:()=>{phase='workshop';d.dataset.phase=phase;},use:usePractice,load:showLoad,focus:setFocus});
  d.addEventListener('click',e=>{
   const b=e.target.closest('button');
+  if(b?.dataset.ws&&!b.disabled)return extra.command(b.dataset.ws);
   if(b&&!b.disabled)handle(b.dataset.tutor||b.dataset.brush||'');
  });
  d.addEventListener('change',e=>{
+  if(extra.active())return extra.events(e);
   if(blocked()||phase!=='question')return;
   const k=e.target.dataset.tutorField;
   if(k==='part'){
@@ -298,11 +306,13 @@ export function openTutorial({kernel,profile,transfer,editing,finish}){
   else if((k==='lock'||k==='mono')&&e.target.checked)answer(k);
  });
  d.addEventListener('input',e=>{
+  if(extra.active())return extra.events(e);
   if(blocked()||phase!=='question'||e.target.dataset.tutorField!=='angle')return;
   el('output').textContent=e.target.value+'°';scene.setAngle(e.target.valueAsNumber);
  });
  d.addEventListener('keydown',e=>{
   if(e.isComposing)return;
+  if(extra.active())return extra.events(e);
   const k=e.key.toLowerCase();
   if(k==='enter'&&e.target.dataset.tutorField==='height'){
    e.preventDefault();e.stopPropagation();if(!blocked())handle('height');

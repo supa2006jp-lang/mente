@@ -15,6 +15,9 @@ export function organicView(host){
  camera.up.set(0,0,1);
  const controls=new OrbitControls(camera,canvas);
  controls.zoomToCursor=true;
+ const platform=new T.Group();scene.add(platform);
+ const stroke=new T.Group();
+ scene.add(stroke);
  const solids=new T.Group(),ghost=new T.Group(),overlay=new T.Group();
  scene.add(solids,overlay,ghost,new T.HemisphereLight(0xffffff,0xb0bcc9,1.8));
  for(const [pos,power] of [[[4,-5,9],2.25],[[-5,2,1],1.1]]){
@@ -35,7 +38,7 @@ export function organicView(host){
  controls.addEventListener('change',draw);
  let range=90,direction=[.78,-1.45,1.3],first=true;
  function resize(){
-  const w=Math.max(host.clientWidth,1),h=Math.max(host.clientHeight,1),r=range/2;
+  const w=Math.max(host.clientWidth,1),h=Math.max(host.clientHeight,1),r=range/2*(h<340&&platform.children.length?1.18:1);
   renderer.setSize(w,h,false);
   camera.top=r*Math.max(1,h/w);camera.bottom=-camera.top;
   camera.right=r*Math.max(1,w/h);camera.left=-camera.right;
@@ -44,6 +47,7 @@ export function organicView(host){
  const observer=new ResizeObserver(resize);observer.observe(host);
  function frame(orient=null){
   const box=new T.Box3().setFromObject(solids);
+  if(platform.children.length)box.expandByObject(platform);
   if(box.isEmpty())box.set(new T.Vector3(-32,-24,0),new T.Vector3(32,24,16));
   const mid=box.getCenter(new T.Vector3());
   range=Math.max(.1,box.getSize(new T.Vector3()).length())*(host.clientHeight<330?1.5:orient==='portrait'?1.1:1.24);
@@ -52,6 +56,26 @@ export function organicView(host){
   camera.position.copy(mid).addScaledVector(new T.Vector3(...dir).normalize(),range*3);
   camera.zoom=1;camera.near=range/1000;camera.far=range*30;
   controls.update();resize();first=false;
+ }
+ function saveCamera(){
+  return {position:camera.position.clone(),target:controls.target.clone(),zoom:camera.zoom,range,
+   near:camera.near,far:camera.far};
+ }
+ function restoreCamera(v){
+  if(!v)return;
+  camera.position.copy(v.position);controls.target.copy(v.target);
+  camera.zoom=v.zoom;camera.near=v.near;camera.far=v.far;range=v.range;
+  controls.update();resize();
+ }
+ function focusPoint(center,span,face=false){
+  if(!Number.isFinite(span)||span<=0)return;
+  const to=new T.Vector3(...center);
+  const direction=camera.position.clone().sub(controls.target).normalize();
+  if(face&&direction.y>-.35)direction.set(0,-1,0);
+  camera.position.copy(to).addScaledVector(direction,range*3);
+  controls.target.copy(to);
+  camera.zoom=Math.min(18,Math.max(1,range/(span*1.58)));
+  controls.update();resize();
  }
  function clear(group){
   for(const item of group.children){item.geometry.dispose();item.material.dispose();}
@@ -66,7 +90,18 @@ export function organicView(host){
   dot.material.depthTest=false;dot.renderOrder=5;dot.material.transparent=true;
   dot.position.fromArray(point);
  }
- function show(outputs,reset=false,orient=null){
+ function pedestal(plan){
+  clear(platform);if(!plan)return;
+  const {x,y,rx,ry,pins,pinR,pinH,offset,z,floor,thickness}=plan;
+  function cylinder(x,y,z,rx,ry,h,color){
+   const o=add(platform,new T.CylinderGeometry(1,1,h,80).rotateX(Math.PI/2),color);
+   o.position.set(x+offset[0],y+offset[1],z+h/2+offset[2]);o.scale.set(rx,ry,1);
+  }
+  cylinder(x,y,z,rx,ry,thickness,0x688492);
+  for(const [a,b] of pins)cylinder(a,b,floor,pinR,pinR,pinH,0xcb953d);
+ }
+ function show(outputs,reset=false,orient=null,plan=null){
+  pedestal(plan);
   clear(solids);clear(overlay);
   for(const [i,o] of outputs.entries()){
    const geometry=o.geometry?.clone()||new T.BufferGeometry();
@@ -110,6 +145,17 @@ export function organicView(host){
    g.setIndex(Array.from(mesh.triangles));g.computeVertexNormals();
    const o=add(ghost,g,0x955bae,.28);
    o.material.depthWrite=false;o.material.depthTest=false;o.material.side=T.FrontSide;o.renderOrder=2;
+  }
+  draw();
+ }
+ function strokeSurface(vertices,selected){
+  clear(stroke);
+  if(vertices&&selected.length){
+   const g=new T.BufferGeometry();
+   g.setAttribute('position',new T.Float32BufferAttribute(vertices,3));g.setIndex(selected);
+   const material=new T.MeshBasicMaterial({color:0xff982e,transparent:true,opacity:.46,depthWrite:false,
+    polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2,side:T.DoubleSide});
+   const detail=new T.Mesh(g,material);detail.renderOrder=5;stroke.add(detail);
   }
   draw();
  }
@@ -240,7 +286,7 @@ export function organicView(host){
  function thumbnail(){
   const target=document.createElement('canvas'),size=Math.min(canvas.width,canvas.height);
   target.width=target.height=448;
-  const box=new T.Box3().setFromObject(solids),mid=box.getCenter(new T.Vector3());
+  const box=new T.Box3().setFromObject(solids).expandByObject(platform),mid=box.getCenter(new T.Vector3());
   const angle=camera.position.clone().sub(controls.target).normalize(),snap=camera.clone();
   const extent=Math.max(.1,box.getSize(new T.Vector3()).length()),r=extent*.54;
   snap.position.copy(mid).addScaledVector(angle,extent*3);snap.lookAt(mid);snap.zoom=1;snap.far=extent*20;
@@ -253,9 +299,9 @@ export function organicView(host){
   }finally{ghost.visible=showGhost;draw();}
  }
  function dispose(){
-  clear(ghost);
+  clear(platform);clear(stroke);clear(ghost);
   observer.disconnect();controls.dispose();clear(solids);clear(overlay);
   renderer.dispose();renderer.forceContextLoss();canvas.remove();
  }
- return {show,thumbnail,posed,contact,frame,orientation,indicate,boundary,previous,hit,captureSurface,live,tint,painted,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;},after:fn=>{afterDraw=fn;}};
+ return {show,strokeSurface,saveCamera,restoreCamera,focusPoint,thumbnail,posed,contact,frame,orientation,indicate,boundary,previous,hit,captureSurface,live,tint,painted,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;},after:fn=>{afterDraw=fn;}};
 }

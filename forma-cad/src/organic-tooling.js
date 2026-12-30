@@ -1,3 +1,5 @@
+import {pedestalPlan} from './organic-pedestal.js';
+import {mountBase} from './organic-pedestal-cad.js';
 import {jointTrials} from './organic-articulation.js';
 import {gapPlan} from './organic-clearance.js';
 import {gapPreview,cutGaps} from './organic-gap-cut.js';
@@ -94,12 +96,13 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
   catch(e){if(!preview)throw e;info.jointError=e.message;}
  }
  if(s.printPack)packingOptions(s);
+ if(s.pedestal)info.pedestal=pedestalPlan(s,mesh);
  if(preview)return {...info,mesh:gapPreview(mesh,gaps)};
  progress?.({stage:'接続と面の向きを検査してソリッドに変換しています'});
  const source=s.targets?.length===1&&requireBody(bodies,s.targets[0]);
  const original=mesh.direct&&!mesh.relief&&!s.surface?.some(layer=>!layer.hidden);
  const base=original?source.clone():solidFromSurface(mesh);
- let protectedBody,separated;
+ let protectedBody,separated,mounted;
  try{
   if(source&&!original&&s.guards?.length){
    progress?.({stage:'保護した元の加工面を復元しています'});
@@ -110,15 +113,25 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
    progress?.({stage:'指定幅ですき間を作り、根元の接続を検査しています'});
    separated=cutGaps(protectedBody||base,gaps);
   }
-  const body=separated||protectedBody||base;
+  const originalBody=separated||protectedBody||base;
+  if(info.pedestal){
+   progress?.({stage:'台座と足裏の接続を作っています'});
+   mounted=mountBase(originalBody,info.pedestal);
+  }
+  const body=mounted?.body||originalBody;
   function produce(send){
    if(s.articulations?.length||s.joint&&(s.printPack||s.joint.more?.length||colorCells.length))Object.assign(info,splitFigure(body,s,colorCells,send,progress));
    else if(s.joint)Object.assign(info,splitKeyed(body,s,send,progress));
    else if(colorCells.length)Object.assign(info,splitRegions(body,s,colorCells,send,progress));
    else send(s.id,body);
+   if(mounted?.base){
+    const id=s.id+'-stand';
+    send(id,mounted.base);
+    (info.partNames??=[{id:s.id,name:'本体'}]).push({id,name:'着脱式台座'});
+   }
   }
   if(s.printPack)arrangePrint(s,info,emit,produce);else produce(emit);
- }finally{separated?.delete();protectedBody?.delete();base.delete();}
+ }finally{mounted?.base?.delete();mounted?.body?.delete();separated?.delete();protectedBody?.delete();base.delete();}
  return info;
 }
 export function previewOrganic(bodies,s,progress,features=[]){

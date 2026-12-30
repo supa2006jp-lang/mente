@@ -34,7 +34,8 @@ async function save(){const event=page.waitForEvent('download',{timeout:60000});
  const d=page.locator('#organic-dialog'),q=s=>d.locator(s),key=k=>q('[data-key="'+k+'"]');
  page.setDefaultTimeout(30000);
  const ready=async()=>{await page.waitForFunction(()=>{const el=document.getElementById('organic-apply');return el&&(!el.disabled||document.querySelector('.og-status')?.dataset.error==='true')},null,{timeout:70000});assert.equal(await q('.og-status').getAttribute('data-error'),'false',await q('.og-status').innerText());};
- const practice=process.argv.includes('--tutorial'),atelier=process.argv.includes('--atelier'),beginner=practice||atelier||process.argv.includes('--beginner');
+ const workshop=process.argv.includes('--workshop'),challenges=process.argv.includes('--challenges');
+ const practice=process.argv.includes('--tutorial'),atelier=process.argv.includes('--atelier'),beginner=workshop||challenges||practice||atelier||process.argv.includes('--beginner');
  // Other suites cover the existing workspace with a saved full-mode preference.
  if(!beginner)await page.evaluate(()=>localStorage.setItem('forma.organic.beginner.v1','full'));
  const show=async()=>{await page.locator('#organic-tool').dispatchEvent('click');await d.waitFor();};
@@ -42,7 +43,13 @@ async function save(){const event=page.waitForEvent('download',{timeout:60000});
  const preset=k=>q('[data-preset="'+k+'"]').click();
  const commit=async()=>{await ready();await q('#organic-apply').click();await d.waitFor({state:'hidden',timeout:115000});};
  try{
-  if(practice){
+  if(challenges){
+   await (await import('./organic-challenges-browser.mjs')).challengesUI({page,assert,q,ready,save,show,commit});
+   assert.deepEqual(errors,[]);
+  }else if(workshop){
+   await (await import('./organic-workshop-browser.mjs')).workshopUI({page,assert,q,ready,save,show,commit,load});
+   assert.deepEqual(errors,[]);
+  }else if(practice){
    await (await import('./organic-tutorial-browser.mjs')).tutorialUI({page,assert,q,ready,save,show,commit,load});
    assert.deepEqual(errors,[]);
   }else if(atelier){

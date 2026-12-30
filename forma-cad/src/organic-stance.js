@@ -55,6 +55,12 @@ export function footChoices(s,t){
 }
 export function standUp(original,t,center){
  let s=structuredClone(original);bindRoots(s);
+ // The levelling buttons explicitly offer to return to equal leg lengths.
+ // Remove only the leg modifiers, preserving asymmetric arms and the pose.
+ if(s.limbRatios?.legs){
+  delete s.limbRatios.legs;
+  if(!Object.keys(s.limbRatios).length)delete s.limbRatios;
+ }
  const {feet,trim,z,suggested}=footChoices(s,t);
  if(!feet.length||!feet[0].twin&&feet.length<2)throw Error('両足を選んでください。枝には根元・膝・足先の3点が必要です。');
  if(!Number.isFinite(z)||Math.abs(z)>10000||!Number.isFinite(trim)||trim<.1||trim>5||feet.some(f=>trim>f.r*.6))
@@ -111,6 +117,7 @@ export function standUp(original,t,center){
  }
 }
 export function contactStatus(s,t,mesh){
+ if(s.limbRatios?.legs)return '左右の脚の長さが違います。両足を接地するには、脚の長さをそろえてください。';
  if(!s.flatFeet||s.floorZ==null||!mesh?.vertices)return '';
  const {feet}=footChoices(s,t);
  if(!feet.length||!feet[0].twin&&feet.length!==2)return '';
@@ -133,8 +140,8 @@ export function stancePanel(s,t){
  const setup=valid?group(textField('footFloor','床の高さ Z（mm）',z)+textField('footTrim','ならす量（mm）',trim)+textField('footSpan','開き（%）',t.footSpan??100))+
   select('footPole','膝の曲がる方向',t.footPole||'auto',[['auto','元の向き'],...['X','-X','Y','-Y'].map(a=>[a,a+' 方向'])])+
   toggle('footCenter','重心の下へ両足を寄せる',t.footCenter!==false)+
-  group(button('footSuggest','床の高さを自動設定')+button('stand','両足を接地'))+
-  note('脚の長さを保って関節を曲げ、床より下を平らにします。開きは届く範囲まで。適用後、青い接地範囲に赤い点が入るか確認してください。'):
+  group(button('footSuggest','床の高さを自動設定')+button('stand',s.limbRatios?.legs?'脚の長さをそろえて接地':'両足を接地'))+
+  note((s.limbRatios?.legs?'左右別の脚の長さを解除してから、':'')+'脚の長さを保って関節を曲げ、床より下を平らにします。開きは届く範囲まで。適用後、青い接地範囲に赤い点が入るか確認してください。'):
   note('根元・膝・足先の3点以上がある枝を2本、または左右対称の枝を用意します。独立したふくらみも選べます。「基本」のこぐまで試せます。');
  return block('両足をそろえる',(list.length?select('footA','足 1',feet[0].key,items(list)):'')+
   (other.length?select('footB','足 2',feet[1].key,items(other)):'')+setup);

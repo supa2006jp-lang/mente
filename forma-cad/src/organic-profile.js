@@ -1,3 +1,4 @@
+import {applySideLengths} from './organic-side-edit.js';
 import {expressions} from './organic-expressions.js';
 import {checkMasks} from './organic-mask.js';
 import {motifFields} from './organic-motif.js';
@@ -157,7 +158,8 @@ export function organicProfile(spec){
   tracks.push(track);
   if((branch.mirror??spec.symmetric)&&pts.some(p=>!onAxis(spec,p)))tracks.push({...mirrorSweep(spec,track),key:track.key+'m'});
  }
- const floor=spec.floorZ==null?null:numberIn(spec.floorZ,-10000,10000,'底面の高さ');
+ const lower=applySideLengths(spec,tracks,ellipsoids);
+ const floor=spec.floorZ==null?null:numberIn(spec.floorZ,-10000,10000,'底面の高さ')+lower;
  const sourceBlend=spec.autoBlend&&path.length?Math.min(12,path[0][3]*.45):blend;
  const info={path,ellipsoids,blend,quality,targets,profile,tracks,floor,flatFeet:spec.flatFeet===true,sourceBlend,outlines,cuts:[],guards,blobFrames:mirroredBlobFrames(spec,ellipsoids)};
  if(spec.animal==='cat'&&spec.figureGuide==='cub')info.taperEars=true;

@@ -29,6 +29,10 @@ export function practiceEngine(kernel,profile){
  async function model(c,cursor,values,signal){
   const preview=s=>load(s,signal);
   const s=await practiceModel(c,cursor,values,preview);
+  return inspect(s,signal);
+ }
+ async function inspect(s,signal){
+  const preview=p=>load(p,signal);
   const fit=await fitPreview(s,await preview(s),preview,()=>!signal.aborted);
   signal.throwIfAborted();
   if(fit.error>.05)throw Error('指定した高さを確認できません。もう一度試してください。');
@@ -44,7 +48,7 @@ export function practiceEngine(kernel,profile){
  }
  const diagnose=(m,signal,update)=>preflight(m.s,m.mesh,m.info,
   {checkNozzle:profile?.nozzleDiameter??.6,checkLayer:profile?.layerHeight??.24},()=>!signal.aborted,update);
- return {model,solid,diagnose,reset:()=>cache.clear()};
+ return {model,inspect,solid,diagnose,reset:()=>cache.clear()};
 }
 
 export function practiceScene(host,api){
@@ -130,7 +134,7 @@ export function practiceScene(host,api){
   markers();
  }
  function fit(orientation){
-  if(!data)return;
+  if(!data?.mesh)return;
   view.frame(orientation);
   // Fit the visible silhouette, including the extra room taken by wings,
   // instead of leaving most of a short phone viewport empty.
@@ -140,15 +144,18 @@ export function practiceScene(host,api){
    p.fromArray(v,i).project(camera);
    radius=Math.max(radius,Math.abs(p.x),Math.abs(p.y));
   }
-  if(radius>0&&Number.isFinite(radius)){
+  if(!data.info?.pedestal&&radius>0&&Number.isFinite(radius)){
    camera.zoom=Math.min(3,.8/radius);
    camera.updateProjectionMatrix();view.controls.dispatchEvent({type:'change'});
   }
  }
  function show(next,orientation){
   cancelAnimationFrame(raf);data=next;
-  view.show([data.mesh]);if(orientation)fit(orientation);
+  targets=next?.marks||[];
+  if(!data?.mesh){view.show([]);return;}
+  view.show([data.mesh,...data.extra||[]],false,null,data.info?.pedestal);if(orientation)fit(orientation);
   if(!data.s.monochrome)view.painted(data.s,data.info?.inkMotion);
+  if(data.balance)view.review(data.mesh,'balance',{});
  }
  function dispose(){
   events.abort();cancelAnimationFrame(raf);paint.dispose();view.dispose();

@@ -47,7 +47,8 @@ export async function preflight(s,mesh,info={},tool={},active=()=>true,progress=
   (detached?(loose.join('、')||'表面加工')+' の位置を選び直してください。':''):'プレビューの本体はひと続きです。');
  const contact=contactStatus(s,tool,mesh),unstable=walls.margin==null||walls.margin<nozzle||contact.includes('確認できない');
  const stand=s.branches?.length>=2&&['stance','cub'].includes(s.figureGuide)&&!s.articulations?.length;
- add('接地・重心',unstable,unstable?(walls.margin==null?'底が丸く、接地面が小さすぎます。':walls.margin<0?'重心が接地範囲の外です。':'足元が不安定です。')+
+ if(info.pedestal)add('接地・重心',info.pedestal.safe<nozzle,'台座に取り付けた状態で、本体の重心から縁まで約 '+info.pedestal.safe+' mm 以上（均一な材質と仮定）。');
+ else add('接地・重心',unstable,unstable?(walls.margin==null?'底が丸く、接地面が小さすぎます。':walls.margin<0?'重心が接地範囲の外です。':'足元が不安定です。')+
   (stand?'両足をそろえるか、足の開きを広げます。':'平らな面を下に向けます。'):
   '重心から接地範囲の端まで約 '+round(walls.margin)+' mm。',unstable&&stand?'stand':null);
  if(!active())return null;

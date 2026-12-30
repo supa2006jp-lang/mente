@@ -38,11 +38,12 @@ function distanceSource(mesh){
 let sampled;
 function baseKey(s){
  return JSON.stringify([s.points,s.equations,s.blobs,s.branches,s.section,s.pointSections,s.roundness,
-  s.blend,s.autoBlend,s.detail,s.plane,s.symmetric,s.floorZ,s.flatFeet,s.outlines,s.cuts,s.guards,s.motifs,s.ears,s.animal,s.figureGuide]);
+  s.blend,s.autoBlend,s.detail,s.plane,s.symmetric,s.floorZ,s.flatFeet,s.outlines,s.cuts,s.guards,s.motifs,s.ears,s.animal,s.figureGuide,s.limbRatios,s.proportions]);
 }
 export function organicSurface(spec,bodyMesh,progress){
  const info=organicProfile(spec),sources=[];
  const key=!info.targets.length?baseKey(spec):null;
+ if(spec.limbRatios?.legs&&info.floor!=null)spec={...spec,floorZ:info.floor};
  if(key&&sampled?.key===key&&spec.surface?.length){
   const {vertices,triangles,pitch}=sampled;
   return finishOrganic({vertices:[...vertices],triangles:[...triangles],pitch},spec,info.guards,progress,info);

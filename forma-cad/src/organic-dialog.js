@@ -37,6 +37,9 @@ import {patchStroke,patchWire} from './organic-patch.js';
 import {paintPair,readGestures,readGuards} from './organic-brush.js';
 import {organicStyle} from './organic-style.js';
 import {beginnerStart,rememberBeginner,beginnerSwitch,beginnerSteps,beginnerFooter} from './organic-beginner.js';
+import {brushReview} from './organic-brush-preview.js';
+import {mountPanel} from './organic-pedestal.js';
+import {workshopStyle} from './organic-workshop-style.js';
 import {beginnerStyle} from './organic-beginner-style.js';
 import {beginnerSession} from './organic-beginner-session.js';
 import {tutorButtonStyle,tutorEntry} from './organic-tutorial-entry.js';
@@ -204,7 +207,7 @@ export function createOrganicTool(api){
   else if(startEasy)specs.shape=organicPreset('cub');
   const id=editing?.id||crypto.randomUUID();
   const d=document.createElement('dialog');d.id='organic-dialog';d.setAttribute('aria-label','有機造形');
-  d.innerHTML='<style>'+organicStyle+beginnerStyle+tutorButtonStyle+'</style><div class="og-title"><strong>有機造形</strong>'+
+  d.innerHTML='<style>'+organicStyle+beginnerStyle+tutorButtonStyle+workshopStyle+'</style><div class="og-title"><strong>有機造形</strong>'+
    '<small>'+(editing?'履歴を編集 ・ ':'')+'単位 mm</small>'+tutorEntry+beginnerSwitch+'<button type="button" data-extra="compare" aria-pressed="false">変更前と比較</button>'+btn('×','aria-label="閉じる" data-action="close"')+'</div>'+
    beginnerSteps+'<div class="og-tabs" role="group" aria-label="操作">'+
    Object.entries(tabs).filter(([k])=>!editing||k===mode).map(([k,n])=>btn(n,'data-tab="'+k+'"')).join('')+'</div>'+
@@ -309,7 +312,7 @@ export function createOrganicTool(api){
     for(const b of all('[data-panel]'))b.setAttribute('aria-pressed',String(b.dataset.panel===tool.panel));
     el('.og-basic').hidden=!basic;box.hidden=basic;
     el('.og-shaping').innerHTML=basic?proportionsPanel(s,tool)+gapPanel(s,tool):'';
-    box.innerHTML=basic?'':panelHTML(s,sel,tool,bodies.filter(b=>!b.imported))+
+    box.innerHTML=basic?'':(tool.panel==='print'?mountPanel(s,last?.info?.pedestal):'')+panelHTML(s,sel,tool,bodies.filter(b=>!b.imported))+
      (tool.route==='existing'&&tool.panel==='surface'?gapPanel(s,tool):'');
     if(tool.panel==='parts'&&tool.picked){
      const list=el('.og-pieces'),row=el('[data-opt="pieceItem-'+tool.picked+'"]')?.closest('label');
@@ -653,7 +656,7 @@ export function createOrganicTool(api){
    sync();schedule(180);draft();
   }
 
-  function state(){return {s:mode==='shape'?specs.shape:null,sel,draw:drawing,easy:lesson.active(),guides:!lesson.active()&&guides&&!tool.brush,busy,tool,grow:tool.grow,ready,motion:last?.info?.inkMotion,base:activeMesh()};}
+  function state(){return {s:mode==='shape'?specs.shape:null,sel,draw:drawing,easy:lesson.active(),guides:!lesson.active()&&guides&&!tool.brush,busy:busy||staged.open(),tool,grow:tool.grow,ready,motion:last?.info?.inkMotion,base:activeMesh()};}
   function snapshot(){return {s:structuredClone(specs.shape),sel:sel&&{...sel},lesson:lesson.mark()};}
   function remember(prev,key=''){
    lesson.changed();copies.changed();
@@ -743,14 +746,14 @@ export function createOrganicTool(api){
     }
    }
    if(shape&&tool.snap&&!drawing&&!tool.grow&&guides)tip.textContent+=' ・ 吸着 '+tool.snap+' mm';
-   panel();handles.sync();lesson.sync();copies.sync();
+   panel();handles.sync();lesson.sync();copies.sync();staged.sync(mode,tool.brush);
   }
   const startAngle=()=>lesson.active()&&['cub','stance'].includes(specs.shape.figureGuide)?'portrait':null;
   function previewShape(s){
    const mesh=draftMesh(organicProfile(s));
    if(!mesh)return;
    const refs=s.targets.map(k=>api.meshes.get(k)?.geometry).filter(Boolean).map(geometry=>({geometry}));
-   view.show([mesh,...refs],reset,startAngle());reset=false;
+   view.show([mesh,...refs],reset,startAngle());if(!s.pedestal)reset=false;
    if(s.regions?.length&&!s.monochrome)view.painted(s);
    legend.textContent=refs.length?'操作中 ・ 結合は操作後に計算':'操作中のプレビュー';
   }
@@ -779,10 +782,12 @@ export function createOrganicTool(api){
    }else{sel=h;if(!multiple)tool.group=[];}
    guides=true;sync();
   }
-  const paint=paintInput(view,{state,guide:path=>characters.guide(path),pick:pickSurface,note:message,commit:stroke=>operation(s=>{
+  const commitStroke=stroke=>operation(s=>{
    commitPaint(s,stroke);if(stroke.brush!=='mask')tool.layer='surface'+(s.surface.length-1);
-  })});
-  const photos=bindPhotoComparison(d,view,tool,state);view.after(()=>photos.refresh());
+  });
+  const staged=brushReview(d,view,{commit:commitStroke,note:message,unavailable});
+  const paint=paintInput(view,{state,guide:path=>characters.guide(path),pick:pickSurface,note:message,commit:commitStroke,review:staged.review});
+  const photos=bindPhotoComparison(d,view,tool,state);view.after(()=>{photos.refresh();lesson.grip.align();});
   bindPhotos(d,tool,()=>{panel(true);photos.refresh(true);},message);
   const pads=bindOutlinePads(d,tool,message);
   const handles=editCanvas(view,{
@@ -919,6 +924,7 @@ export function createOrganicTool(api){
    finally{openingTutorial=false;}
   }
   function requestClose(){
+   if(staged.open()){staged.finish(false);return;}
    if(!busy&&lesson.confirmExit())return;
    close();
   }
@@ -942,7 +948,8 @@ export function createOrganicTool(api){
   function display(data){
    const s=specs[mode];
    const outputs=mode==='audit'?s.targets.map(id=>({id,geometry:api.meshes.get(id)?.geometry})).filter(o=>o.geometry):data.outputs;
-   view.show(outputs,reset,startAngle());reset=false;last=data;
+   view.show(outputs,reset,startAngle(),data.info?.pedestal);reset=false;last=data;
+   if(mode==='shape'&&!lesson.active()&&tool.panel==='print'&&s.pedestal)panel(true);
    report.innerHTML=results(mode,s,data,lookup);showRow(row);
    legend.textContent=data.info?.direct?'元の部品の表面 ・ '+data.info.faces+' 三角面':data.info?.pitch?'格子間隔 約 '+fmt(data.info.pitch)+' mm  ・  '+data.info.faces+' 三角面':
     mode==='probe'?'支持面と棒の接触位置':mode==='audit'?'選択中の '+s.targets.length+' 部品':outputs.length+' 個のソリッド';
@@ -1131,7 +1138,7 @@ export function createOrganicTool(api){
    const button=event.target.closest('button');if(!button)return;
    const {action,tab,frame,show,preset,add,remove,clear,direct:cmd}=button.dataset,s=specs[mode];
    if(action==='close')return requestClose();
-   if(unavailable())return;
+   if(unavailable()&&!(frame&&staged.open()))return;
    if(button.dataset.tutor==='open')return practice();
    if(button.dataset.copy)return copies.click(button.dataset.copy);
    if(button.dataset.beginner==='discard'){copies.finish(true);return close();}
@@ -1172,14 +1179,16 @@ export function createOrganicTool(api){
     s.points=[];if(s.pointSections)for(const name of Object.keys(s.pointSections))if(name.startsWith('points.'))delete s.pointSections[name];sel=firstHandle(s);
    });
   });
-  function unavailable(){return busy||handles.dragging()||piecePicker.dragging()||paint.dragging()||pads.dragging();}
+  function unavailable(){return busy||staged.open()||lesson.grip.dragging()||handles.dragging()||piecePicker.dragging()||paint.dragging()||pads.dragging();}
   function keys(event){
    if(!d.open||tutorial||mode!=='shape'||event.isComposing||copies.opened())return;
    const k=event.key.toLowerCase();
+   if(staged.key(event,k))return;
    if(lesson.closing()){
     if(k==='escape'){event.preventDefault();event.stopImmediatePropagation();lesson.click('stay');}
     return;
    }
+   if(k==='escape'&&lesson.grip.dragging()){event.preventDefault();event.stopImmediatePropagation();lesson.grip.cancel();return;}
    if(k==='escape'&&piecePicker.dragging()){event.preventDefault();event.stopImmediatePropagation();piecePicker.cancel();return;}
    if(k==='escape'&&(tool.brush||pads.dragging())){
     event.stopImmediatePropagation();event.preventDefault();

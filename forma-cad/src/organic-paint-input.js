@@ -107,7 +107,7 @@ export function paintInput(view,api){
  function finish(e,abort=false){
   if(!drag||e&&e.pointerId!==drag.id)return;
   if(e){consume(e);if(!abort)update(pos(e));}
-  const {stroke,base,picker,id,lasso,pixels,guards}=drag;
+  const {stroke,base,picker,id,lasso,pixels,guards,floor}=drag;
   drag=null;cancelAnimationFrame(frame);frame=0;
   picker?.dispose();controls.enabled=true;
   if(canvas.hasPointerCapture(id))canvas.releasePointerCapture(id);
@@ -127,7 +127,11 @@ export function paintInput(view,api){
    view.live(base.vertices);api.note('表面を押したまま、動かしたい方向にドラッグしてください。');return;
   }
   // Keep the visible dab until the worker returns its verified mesh.
-  if(!['refine','rebuild'].includes(stroke.brush))view.live(paintPair(base,stroke,api.state().s,guards,undefined,api.state().s.floorZ).vertices);
+  if(!['refine','rebuild'].includes(stroke.brush)){
+   const vertices=paintPair(base,stroke,api.state().s,guards,undefined,floor).vertices;
+   if(api.review?.({base,stroke,vertices,preview:live}))return;
+   view.live(vertices);
+  }
   if(!api.commit(stroke))live(base,stroke,base.vertices);
  }
  on('pointerdown',e=>{
@@ -162,13 +166,13 @@ export function paintInput(view,api){
   try{if(brush!=='mask'&&brush!=='flowGuide')readGestures([stroke]);}catch(err){api.note(err.message,true);return;}
   const profile=s.maskStack?.length?organicProfile(s):null,mask=brushMask(s,profile);
   drag={id:e.pointerId,base,stroke,profile,mode:t.pullMode,start:p,pixels:[p],picker:view.captureSurface(),
-    normals:surfaceData(base),guards:[...readGuards(s.guards),...stroke.protectFace?faceGuards(s,profile,state.motion):[],...mask?[mask]:[]],floor:s.floorZ};
+    normals:surfaceData(base),guards:[...readGuards(s.guards),...stroke.protectFace?faceGuards(s,profile,state.motion):[],...mask?[mask]:[]],floor:s.limbRatios?.legs?(profile||organicProfile(s)).floor:s.floorZ};
   controls.enabled=false;canvas.setPointerCapture(e.pointerId);
   ring(p,t);proposal();
  });
  on('pointermove',e=>{
-  const {s,tool:t}=api.state();
-  if(!s||!t.brush)return;
+  const {s,tool:t,busy}=api.state();
+  if(!s||!t.brush||busy)return;
   if(drag&&drag.id!==e.pointerId)return;
   const p=pos(e);ring(p,t);
   if(drag){consume(e);update(p);}

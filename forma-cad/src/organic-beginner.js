@@ -142,13 +142,13 @@ function posesPanel(s){
   Object.entries(poseNames).map(([id,name])=>button('pose-'+id,bird(s)?name.replace('両手','両翼').replace('手を','翼を'):name,'aria-pressed="'+(pose===id)+'" data-preview-required')).join('')+'</div></div>';
 }
 const toggle=(id,name,on,attr='')=>'<label class="og-setting"><input data-beginner-setting="'+id+'" type="checkbox" '+(on?'checked ':'')+attr+'>'+name+'</label>';
-export function tunePanel(s,t,changed,part=''){
- const controls=part?targetRanges(s,part):simpleControls(s);
+export function tunePanel(s,t,changed,part='',which='both',partTools=''){
+ const controls=part?targetRanges(s,part,which):simpleControls(s);
  const face=faceState(s).eyes.length;
  const brush=t.brush;
  return '<h2>形を調整しましょう</h2>'+
-  (controls.length||part?'<p>'+(brush?'ブラシを終了すると、立体を押して部位を選べます。':'立体の変えたい部分をクリック。つまみを離すと細部まで計算します。')+'</p>':'')+
-  chooseTarget(s,part)+controls.map(range).join('')+
+  (controls.length||part?'<p>'+(brush?'ブラシを終了すると、立体を押して部位を選べます。':'立体の変えたい部分をクリックして、その部分か丸いつまみをドラッグします。')+'</p>':'')+
+  chooseTarget(s,part)+partTools+controls.map(range).join('')+
   (face?'<div class="og-adjust"><b>表情</b><div class="og-choices">'+
    [['smile','笑顔'],['sleep','眠り顔'],['angry','怒り顔'],['neutral','ふつう']].map(([id,name])=>button('face-'+id,name,'data-preview-required')).join('')+'</div></div>':'')+
   posesPanel(s)+'<div class="og-adjust"><b>ブラシで自由に変える</b>'+
@@ -160,7 +160,7 @@ export function tunePanel(s,t,changed,part=''){
   button('reset','調整前の形に戻す','class="og-wide" '+(changed?'':'disabled'));
 }
 function displayMm(v){return +(v.toFixed(1));}
-export function finishPanel(s,dims,editing,contact='',check={},typed=null){
+export function finishPanel(s,dims,editing,contact='',check={},typed=null,standPanel=''){
  const painted=s.regions?.some(r=>!r.hidden),colors=painted&&!s.monochrome,figure=s.figureGuide==='stance',cub=s.figureGuide==='cub';
  const labels=['幅','奥行き','高さ'];
  const longest=dims?.indexOf(Math.max(...dims));
@@ -174,10 +174,10 @@ export function finishPanel(s,dims,editing,contact='',check={},typed=null){
  toggle('lock','仕上がりの'+labels[axis]+'を固定'+(lock?'　'+lock.mm+' mm':''),!!lock)+
  '<p><span data-size-tip>比率を保って全体を調整します。寸法は目安です。</span>'+button('cancel-size','入力を取り消す','hidden')+(s.articulations?.length?'球と受け口の径はそのままです。':'')+'</p>':'')+
  (dims?.some(n=>n>180)?'<p class="og-alert">この向きでは 180 mm を超えます。A1 mini で印刷する場合は大きさや向きを確認してください。</p>':'')+
- ((cub||figure)&&s.branches?.length>=2&&!s.articulations?.length?button('stand','両足の高さをそろえる','class="og-wide" data-preview-required'):'')+
+ ((cub||figure)&&s.branches?.length>=2&&!s.articulations?.length?button('stand',s.limbRatios?.legs?'脚の長さをそろえて接地':'両足の高さをそろえる','class="og-wide" data-preview-required'):'')+
  (painted?toggle('mono','単色印刷用に'+(hasExpression(s)?'表情':'色の境目')+'を凹凸にする',!!s.monochrome,'data-preview-required'):'')+
  (s.monochrome?'<p>色の境界で分割しません。チェックを外すと色分けが戻ります。</p>':'')+
- (contact?'<p role="status">'+contact+'</p>':'')+
+ (contact?'<p role="status">'+contact+'</p>':'')+standPanel+
  '<div class="og-diagnostic"><b>印刷前の確認</b>'+diagnosticPanel(check.report,check.status)+'</div>'+
  '<p class="og-note">'+(s.targets?.length?(s.keep?'元の部品も残します。':'対象の部品は新しい形に置き換わります。'):'')+
  (colors?'色ごとに立体を分けます。多色印刷には「色付き3MF」で出力します。':figure&&!s.articulations?.length?'今は関節のない一体の人形です。':'')+

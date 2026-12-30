@@ -11,7 +11,7 @@ const oval=(id,name,ink,center,width,height,depth,mirror=false,frame=front)=>({
 // The ears pivot at their bases. An angle of zero is the unrotated
 // ellipsoid. Adjust its local X/Z frame instead of shearing the head.
 export function earAxes(s,i){
- const deg=s.ears?.angle??0;
+ const deg=s.ears?.[i===4?'left':'right']?.angle??s.ears?.angle??0;
  if(!Number.isFinite(deg)||Math.abs(deg)>90)throw Error('耳の傾きは ±90° 以内にしてください。');
  const a=deg*(i===3?1:-1)*Math.PI/180,c=Math.cos(a),t=Math.sin(a);
  return [[c,0,-t],[0,1,0],[t,0,c]];
