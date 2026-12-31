@@ -1,4 +1,5 @@
 import {bundleApplication,versionedPage} from './bundle-application.mjs';
+import {pruneReleases} from './release-files.mjs';
 const {files,preload}=await bundleApplication();
 import fs from 'node:fs/promises';
 import {createHash} from 'node:crypto';
@@ -20,3 +21,6 @@ console.log('Versioned application assets: '+version);
 
 const previous=JSON.parse(await fs.readFile('dist/release.json','utf8').catch(error=>{if(error.code==='ENOENT')return '{}';throw error;}));
 await fs.writeFile('dist/release.json',JSON.stringify({...previous,version}));
+
+const {removed,releases}=await pruneReleases({version,files});
+console.log('Kept lazy chunks of '+releases+' releases, removed '+removed.length+' old files');
