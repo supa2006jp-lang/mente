@@ -5219,6 +5219,40 @@ dialog.outlook-address-review button { white-space:normal; font-size:.9rem; }
   font-weight:850; white-space:nowrap; color:inherit;
 }
 #outlook-quote-status .po-quote-links { justify-content:flex-end; padding-top:.35rem; }
+#outlook-reminder-quantities h3 { margin:0 0 .45rem; color:#143c62; font-size:1.12rem; }
+#outlook-reminder-quantities p { margin:.4rem 0 1rem; line-height:1.6; font-size:.92rem; }
+#outlook-reminder-quantities fieldset {
+    display:flex; flex-wrap:wrap; gap:.55rem; margin:.85rem 0 0; padding:.75rem;
+    border:1px solid #9bb4cf; border-radius:.6rem; min-width:0; background:#eef5fc;
+}
+#outlook-reminder-quantities legend { font-weight:800; color:#15395e; max-width:100%; padding-inline:.35rem; }
+#outlook-reminder-quantities fieldset label {
+    display:flex; align-items:center; flex:1 1 11rem; gap:.55rem; min-width:0;
+    padding:.65rem .6rem; border:1px solid #97abc1; border-radius:.5rem; background:white; cursor:pointer;
+}
+#outlook-reminder-quantities input { accent-color:#1755a1; width:1.12rem; height:1.12rem; margin:0; flex:none; }
+#outlook-reminder-quantities label:has(:checked) { background:#dbeaff; border-color:#205493; color:#0b386f; }
+#outlook-reminder-quantities label:focus-within { outline:2px solid #1755a1; outline-offset:2px; }
+#outlook-reminder-quantities footer { align-items:center; position:sticky; bottom:-1.1rem; padding:.75rem 0; background:white; }
+#outlook-reminder-quantities footer span { margin-right:auto; font-weight:700; font-size:.87rem; }
+#outlook-reminder-quantities button:disabled { color:#435675; background:#e1e7ef; cursor:not-allowed; }
+@media (max-width:400px) {
+    #outlook-reminder-quantities footer span { flex-basis:100%; }
+    #outlook-reminder-quantities footer button { min-width:0; flex:1 1 auto; }
+}
+#outlook-quote-status .po-reminder-scope {
+    display:flex; flex-wrap:wrap; align-items:center; gap:.35rem; max-width:100%; min-width:0;
+    color:#204669; font-size:.85rem; font-weight:750;
+}
+#outlook-quote-status .po-reminder-scope select {
+    min-height:2.5rem; max-width:100%; min-width:0; padding:.36rem .24rem; font:inherit;
+    color:#173e65; background:#fff; border:1px solid #729cd1; border-radius:.45rem;
+}
+#outlook-quote-status .po-reminder-scope select:focus-visible { outline:3px solid #1d72ce; outline-offset:2px; }
+@media (max-width:540px) {
+    #outlook-quote-status .po-reminder-scope { order:-1; width:100%; }
+    #outlook-quote-status .po-reminder-scope select { flex:1 1 12rem; }
+}
 @media(max-width:540px) {
   #outlook-quote-status .po-quote-filters { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.36rem; }
   #outlook-quote-status button { font-size:.83rem; padding:.35rem; min-height:2.75rem; }

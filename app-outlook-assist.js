@@ -472,7 +472,27 @@
             .replace(/(?:添付|別添|別紙|写真)(?:の?(?:ファイル|資料|書類|図面|見積書|写真))?[をは、]?(?:拝受|受領|確認|拝見)(?:し|いたし|致し)ました/gu,'')
             .replace(/写真[をもは、]?(?:ありがとう|有難う|お願い(?:いた)?します)/gu,'')
             .replace(incomingAttachment,'');
-        return [...new Set(outgoing.match(/添付|別紙|別添|写真/gu) || [])];
+        // A later delivery applies only to its own clause. Do not silence
+        // another enclosure in this message or include a filename in prompts.
+        const words = new Set();
+        const clauses = outgoing.normalize('NFKC')
+            .replace(/(後日|後ほど|明日|別途|来週|別メールで)[、,]|[、,](?=(?:明日|別途|後日|後ほど|来週|別メールで))/gu,'$1')
+            .split(/[。！？!?、,;\r\n]|(?:ます|ました|です)が|ただし|一方で/u);
+        for (const clause of clauses) {
+            if (/(?:別送|別(?:の)?メール(?:で|にて|に分け|を)|後日|後ほど|改めて|明日|来週|次回|別途)(?!の)/u.test(clause) &&
+                /(?:添付|送付|送信|送ります|送りし|送りいたし|お送りします|別送|お届け)/u.test(clause) &&
+                !/(?:本|この)メールに(?:て|添付)|今回添付/u.test(clause)) continue;
+            for (const word of clause.match(/添付|別紙|別添|写真/gu) || []) words.add(word);
+            const sending = /(?:お?送り|送付|送信|添え)(?:し|いたし|致し)?(?:ます|ました|いたします)/u.test(clause);
+            const filename = /[.](?:pdf|xlsx?|xlsm|docx?|pptx?|csv|zip|png|jpe?g)(?![a-z0-9])/iu.test(clause);
+            if (filename && /(?:ファイル名|添付名)[:=]?/u.test(clause)) words.add('ファイル名');
+            if (!sending) continue;
+            if (filename) words.add('ファイル');
+            if (/(?:PDF|Excel|エクセル|Word|ワード|CSV|ZIP)(?:ファイル|形式|版|データ)?(?:[)】」]|にて|で|を|も|と|にし)/iu.test(clause))
+                words.add('資料の送付');
+            if (/(?:メール|本状)?に?添え(?:て|ま|しま)/u.test(clause)) words.add('同封資料');
+        }
+        return [...words];
     }
     function extraInsertFields(draft, includeValues = true) {
         const extra = {};
@@ -488,6 +508,8 @@
     function bccInMailText(groups, subject, body) {
         const key = value => String(value || '').normalize('NFKC').toLowerCase();
         const addresses = groups.bcc.filter(looksLikeOutlookEmail).map(key);
+        const links = [privateMailLink(subject) && '件名',privateMailLink(body) && '本文'].filter(Boolean);
+        if (links.length) return links.join('・') + 'にBCCを含むメールリンクがあります。ほかの受信者にアドレスが見えるため、リンクからBCCを削除してください。';
         const pasted = value => {
             const text = key(value);
             if (!text.includes('@')) return false;
@@ -534,6 +556,27 @@
         const locations = [containsAddress(subject) && '件名', containsAddress(body) && '本文'].filter(Boolean);
         return locations.length ? locations.join('・') + 'にBCCと同じメールアドレスが含まれています。ほかの受信者にも見えます。' : '';
     }
+    // A mailto header may contain an encoded mailbox, even with no BCC field
+    // on the draft. Split the headers before decoding to keep ?subject=... intact.
+    function privateMailLink(value) {
+        const text = String(value || '').normalize('NFKC');
+        if (!/mailto:/i.test(text)) return false;
+        for (const match of text.matchAll(/mailto:([^\s<>"「」『』、。]*)/giu)) {
+            const query = match[1].indexOf('?');
+            if (query < 0) continue;
+            for (const field of match[1].slice(query + 1).split(/&(?:amp;|#0*38;|#x0*26;)?/iu)) {
+                const cut = field.indexOf('=');
+                if (cut < 1) continue;
+                let name = field.slice(0,cut), address = field.slice(cut+1);
+                try { name = decodeURIComponent(name); } catch { continue; }
+                if (name.trim().toLowerCase() !== 'bcc') continue;
+                try { address = decodeURIComponent(address); } catch { /* Keep malformed values private too. */ }
+                if (address.trim()) return true;
+            }
+        }
+        return false;
+    }
+
     const bccHeading = /(?:^|[\s>,;、|])(?:bcc|非表示の宛先)(?:[ \t]*:|(?=\s|$))|[【\[(][ \t]*(?:bcc|非表示の宛先)[ \t]*:?[ \t]*[】\])][ \t]*:?/iu;
     // An old suggestion with an address has no provenance: it may have come from a BCC copy.
     // Only retain address suggestions we saw used in a visible field without a BCC overlap.
@@ -3164,16 +3207,16 @@
             return related.some(p => mailState(p) === 'complete') && !related.some(p => mailState(p) === 'waiting')
                 ? 'この依頼はすでに完了しています。催促メールが必要か確認してください。' : '';
         },
-        async makeOutlookReminder(byField = false) {
+        async makeOutlookReminder(byField = false, selected = null) {
             if (this._outlookReminderBusy || this._outlookAssistTemplateSession || !this.saveOutlookAssistDraftFromForm()) return;
             const state = this.getOutlookAssistState(), worker = state.selectedWorker;
             const waiting = this.getCurrentOutlookAssistDraft();
             if (!byField && mailState(waiting) !== 'waiting') return;
             const pages = this.getOutlookAssistDraftPages(worker);
-            if (byField && !this.outlookQuoteFieldReminder(waiting,pages))
+            const back = byField && this.outlookQuoteReturn(waiting);
+            if (byField && !this.outlookQuoteFieldReminder(waiting,pages,!!back?.filteredRequest))
                 return this.showToast('確認が必要な単価・納期がありません。最新の見積状況を確認してください。','info');
             const expectedStatus = mailState(waiting);
-            const back = byField && this.outlookQuoteReturn(waiting);
             const rememberSource = target => {
                 if (back) Object.assign(back,{pageId:target.pageId,focusPageId:back.focusPageId || waiting.pageId});
             };
@@ -3181,11 +3224,16 @@
             const original = pages.find(p => p.pageId === root);
             const source = this.outlookReminderSourceChanged(waiting,original) ? original : waiting;
             if (!source.body.trim() && !source.subject.trim()) return this.showToast('元の件名または本文を入力してください。','warning');
-            const quote = this.outlookQuoteReminder(source,pages,byField);
+            // A filtered draft has its own identity. A request for the whole
+            // quotation must never open an earlier subset (or the reverse).
+            const subset = byField && Array.isArray(selected) ? selected.slice() : null;
+            const sameScope = ids => subset ? Array.isArray(ids) && ids.length === subset.length &&
+                subset.every(id => ids.includes(id)) : ids == null;
+            let quote = this.outlookQuoteReminder(source,pages,byField,subset);
             if (quote?.warning) return this.showToast(quote.warning,'info');
             // An older draft can own the only stored reply. Never overwrite it to regenerate a reminder.
             const reminderIndex = items => items.findIndex(p => p.reminderFor === root && mailState(p) === 'unsent' &&
-                !!p.partMail?.requestFields === byField &&
+                !!p.partMail?.requestFields === byField && sameScope(p.partMail?.requestSubset) &&
                 !(quoteRecords(p) && this.outlookReminderIssue(p,items)));
             const existing = reminderIndex(pages);
             const old = pages[existing];
@@ -3203,11 +3251,33 @@
                 this.jumpOutlookAssistDraftPage(existing);
                 return this.showToast('作成済みの催促メールを開きました。','info');
             }
-            const expectedQuote = JSON.stringify(quote);
+            let decisions = null;
             const expectedInquiry = JSON.stringify(inquiry);
             const expectedReminder = JSON.stringify(old);
             if (old && issue && !confirm(issue + '\n\n未送信の催促メールを最新の依頼内容で作り直しますか？' +
                 '\n手入力した変更は置き換わります。')) return;
+            if (quote?.conflicts) {
+                const snapshot = items => JSON.stringify(items.filter(p => threadId(p) === root));
+                const before = snapshot(pages);
+                this._outlookReminderBusy = true;
+                try { decisions = await this.chooseReminderQuantities(quote.conflicts); }
+                finally { this._outlookReminderBusy = false; }
+                if (state !== this.getOutlookAssistState() || worker !== state.selectedWorker ||
+                    this.currentView !== 'outlookAssist' || this._outlookAssistTemplateSession ||
+                    this.getCurrentOutlookAssistDraft().pageId !== waiting.pageId) return;
+                if (!decisions) {
+                    if (back) this.openOutlookQuoteStatus();
+                    return;
+                }
+                const latest = this.getOutlookAssistDraftPages(worker);
+                const active = latest.find(p => p.pageId === source.pageId);
+                if (!active || before !== snapshot(latest) || JSON.stringify(this.outlookQuoteReminder(active,latest,byField,subset)) !== JSON.stringify(quote))
+                    return this.showToast('見積が変わりました。催促する品目と数量を確認し直してください。','warning');
+                quote = this.outlookQuoteReminder(active,latest,byField,subset,decisions);
+                if (!quote?.ref || quote.warning)
+                    return this.showToast(quote?.warning || '催促する数量を確認し直してください。','warning');
+            }
+            const expectedQuote = JSON.stringify(quote);
             const letter = inquiry?.ref ? {...basis,subject:inquiry.subject,body:inquiry.body,softBreaks:[],partMail:inquiry.ref} : source;
             const bccRisk = disclosureOnReuse(this, letter);
             if (bccRisk) return this.showToast(bccRisk + ' 元の文面から削除して再度お試しください。','warning');
@@ -3259,7 +3329,7 @@
                     const pending = current[reminderIndex(current)];
                     const parent = current.find(p => p.pageId === root);
                     if (parent?.mailRevision !== original?.mailRevision || parent?.sentDateText !== original?.sentDateText ||
-                        JSON.stringify(this.outlookQuoteReminder(source === waiting ? active : parent,current,byField)) !== expectedQuote ||
+                        JSON.stringify(this.outlookQuoteReminder(source === waiting ? active : parent,current,byField,subset,decisions)) !== expectedQuote ||
                         JSON.stringify(pending) !== expectedReminder || (pending && quoteRecords(pending)) ||
                         JSON.stringify(refresh(usePending ? pending : source === waiting ? active : parent)) !== expectedInquiry)
                         throw Error('回答状況が変わりました。');
@@ -4698,7 +4768,11 @@
                 if (exposure.textContent !== notice) exposure.textContent = notice;
             }
             if (preview) {
-                const previewText = plan.blocked[0]?.message || this.buildOutlookAssistCopyText(values);
+                const previewText = plan.blocked[0]?.message || this.buildOutlookAssistCopyText({
+                ...values,
+                subject:privateMailLink(values.subject) ? '件名のBCC情報を確認' : values.subject,
+                body:privateMailLink(this.outlookResolvedBody(draft)) ? '本文のBCC情報を確認' : values.body
+            });
                 preview.textContent = previewText;
                 if (warningText) {
                     const nodes = [];

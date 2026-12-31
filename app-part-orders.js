@@ -1774,6 +1774,29 @@
         return /^(?:以外|除[くきい外]|避け|不可|不可能|難し|無理|不能|だめ|ダメ|ng\b|ではな|ではありません|じゃな|でな[くけ]|しない|希望しません|取り消[しす]|取消|キャンセル|受け取れ|都合が悪)/iu.test(suffix);
     }
 
+    // Read only delivery terms adjacent to the last date. Never copy a
+    // sentence from the original (it can contain internal notes or an address).
+    function deliveryCondition(suffix) {
+        let tail = suffix.trimStart().replace(/^[（(]\s*/u,'');
+        const words = [];
+        for (let n = 0; n < 5; n++) {
+            const match = /^(午前中?|午後|正午|(?:[01]?\d|2[0-3])(?:時(?:[0-5]?\d分|半)?|:[0-5]\d)|まで|以前|必着|指定|着指定|平日のみ|土日(?:祝日?)?(?:を)?除く)/u.exec(tail);
+            if (!match || (!words.length && match[0] === '指定')) break;
+            words.push(match[0]);
+            tail = tail.slice(match[0].length).trimStart().replace(/^\)\s*/u,'');
+        }
+        return words.join('');
+    }
+
+    function checkDeliveryWeekday(day, suffix, warnings) {
+        const tag = /^\s*\(\s*([月火水木金土日])(?:曜日?)?\s*\)/u.exec(suffix);
+        if (!tag) return suffix;
+        const weekday = '日月火水木金土'[new Date(day + 'T00:00:00Z').getUTCDay()];
+        if (weekday !== tag[1])
+            warnings.add('希望納期の曜日が一致しません。' + displayDate(day) + ' は' + weekday + '曜日です。日付と曜日を確認してください。');
+        return suffix.slice(tag[0].length);
+    }
+
     function requestedDelivery(app, draft) {
         const body = app.outlookCurrentBody(draft).normalize('NFKC');
         const warnings = new Set(), choices = new Map();
@@ -1783,10 +1806,11 @@
         const empty = {day:'',through:''};
         let ambiguous = false;
         for (const segment of body.split(/希望納期(?:日)?(?:は|を)?[\s:]*/u).slice(1)) {
-            const text = deliveryPhrase(segment)
+            const annotated = deliveryPhrase(segment)
                 .replace(/(\d)[ \t]*([./年月-])[ \t]*(?=\d)/gu,'$1$2')
-                .replace(/(\d)\s+日/gu,'$1日')
-                .replace(/\([月火水木金土日](?:曜日?)?\)/gu,'');
+                .replace(/(\d)\s+日/gu,'$1日');
+            // Separate adjacent day and hour digits, e.g. 4/1（水）14時まで.
+            const text = annotated.replace(/\(\s*[月火水木金土日](?:曜日?)?\s*\)/gu,' ');
             if (!text) continue;
             const start = date.exec(text);
             if (!start && /^(?:\(?第\s*[\d一二三四五]+\s*(?:希望|候補)|候補)/u.test(text)) {
@@ -1813,6 +1837,7 @@
                 }
                 rest = rest.slice(end[0].length).trimStart().replace(/^まで\s*/u,'');
             }
+            const condition = deliveryCondition(rest);
             // An excluded date must never feed a reminder, late comparison or order.
             if (excludedDelivery(rest)) {
                 warnings.add('希望納期に除外日が指定されています。納品可能な日付を確認してください。');
@@ -1860,7 +1885,12 @@
                 if (through && !end[1]) choices.set(text,{...empty,months:[day.slice(5),through.slice(5)]});
                 continue;
             }
-            const period = {day,through:through === day ? '' : through};
+            const after = checkDeliveryWeekday(day,annotated.slice(start[0].length),warnings);
+            if (end) {
+                const second = after.trimStart().slice(range[0].length);
+                checkDeliveryWeekday(through,second.slice(end[0].length),warnings);
+            }
+            const period = {day,through:through === day ? '' : through,...(condition ? {condition} : {})};
             choices.set(deliveryLabel(period),period);
         }
         let result = choices.values().next().value || empty;
@@ -1874,9 +1904,10 @@
         if (past) warnings.add(past);
         return {...result,warnings:[...warnings]};
     }
-    function deliveryLabel({day,through,months}) {
+    function deliveryLabel({day,through,months,condition}) {
         if (months) return months.map(m => m.replace('-','/')).join('～');
-        return displayDate(day) + (through && through !== day ? '～' + displayDate(through) : '');
+        return displayDate(day) + (through && through !== day ? '～' + displayDate(through) : '') +
+            (condition ? (/^(?:まで|以前|必着)/u.test(condition) ? '' : ' ') + condition : '');
     }
     function deliveryInputs(parent, label, initial) {
         const dates = element(parent,'div',null,'po-delivery-window');
@@ -1968,6 +1999,30 @@
         };
     }
 
+    // Match each question to its own part and quantity. Comparing a flat
+    // list of questions cannot catch two questions under the same part.
+    function reviewRequestFields(lines,ref) {
+        const expected = quotedParts(ref);
+        if (!expected.length || ref.requestFields.length !== expected.length) return false;
+        let active, index = 0;
+        const key = value => value.normalize('NFKC').replace(/\s+/gu,'');
+        for (const line of lines) {
+            if (line.startsWith('・')) {
+                active = {name:line.slice(1),quantity:false};
+            } else if (/^数量[\s:\d]/u.test(line)) {
+                if (!active || active.quantity) return false;
+                active.quantity = true;
+            } else if (/^確認項目(?:[\s:]|$)/u.test(line)) {
+                const part = expected[index], field = ref.requestFields[index];
+                if (!active?.quantity || !part || key(active.name) !== key(partLabel(part)) ||
+                    line.replace(/^確認項目[\s:]+/u,'') !== fieldRequestLabel(field)) return false;
+                index++;
+                active = null;
+            }
+        }
+        return index === expected.length;
+    }
+
     // Only compare generated detail fields. Free-form notes and other numbers are not purchase data.
     function editedDetailWarnings(app, draft, ref, progress = false) {
         if (!ref.quote && !ref.orders.length) return [];
@@ -2036,10 +2091,8 @@
             compare('入荷予定日', dates, 'day');
             compare('発注日', placed, 'placed');
         }
-        if (Array.isArray(ref.requestFields)) {
-            const shown = lines.filter(line => /^確認項目[\s:]/u.test(line)).map(line => line.replace(/^確認項目[\s:]+/u,''));
-            if (shown.length !== ref.requestFields.length || shown.some((value,i) => value !== fieldRequestLabel(ref.requestFields[i])))
-                issues.add('本文の確認項目が作成時と異なります。品目ごとの単価・納期を確認してください。');
+        if (Array.isArray(ref.requestFields) && !reviewRequestFields(lines,ref)) {
+            issues.add('本文の確認項目と部品の組み合わせが作成時と異なります。各品目の数量の下に、確認する単価・納期を記入してください。');
         }
         compare(ref.quote ? '見積数量' : '未入荷数', quantities, 'qty');
         compare('部品名・型番', parts, 'part');
@@ -2200,8 +2253,9 @@
         if (this.isOutlookQuote(draft)) {
             const period = requestedDelivery(this,draft);
             if (period.warnings.length) {
-                warnings.push(pastQuoteWarning(period.through || period.day) ?
-                    '希望納期が過去の日付です。' : '希望納期を特定できません。日付や期間を確認してください。');
+                const weekday = period.warnings.find(text => text.startsWith('希望納期の曜日'));
+                warnings.push(weekday || (pastQuoteWarning(period.through || period.day) ?
+                    '希望納期が過去の日付です。' : '希望納期を特定できません。日付や期間を確認してください。'));
             }
         }
         const ref = draft.partMail;
@@ -2382,9 +2436,10 @@
     }
     // Compare only lines of this request. Identical document numbers issued by
     // different suppliers (or on another request) need not share an expiry.
+    const quotationKey = value => (value || '').normalize('NFKC').trim().toLowerCase();
     function quoteValidityNotes(lines, replyDue) {
         const byNumber = new Map();
-        const key = answer => (answer?.quotationNumber || '').normalize('NFKC').trim().toLowerCase();
+        const key = answer => quotationKey(answer?.quotationNumber);
         for (const {answer} of lines) {
             const number = key(answer);
             if (!number || !answer.validUntil) continue;
@@ -2525,7 +2580,7 @@
     // Per-line follow-ups live on the same thread as the quote. Do not send
     // another request for an ordered item, or use replies from a different owner.
     const fieldRequestLabel = key => key === 'price' ? '単価のみ' : key === 'date' ? '納期のみ' : '単価・納期';
-    function pendingQuote(page, pages, byField = false) {
+    function pendingQuote(page, pages, byField = false, subset = null) {
         const group = quoteThread(page,pages);
         const original = group.find(p => !p.reminderFor) || group.find(p => p.quoteAnswers?.length) || page;
         const parts = quotedParts(original.partMail);
@@ -2536,38 +2591,113 @@
             const replies = new Map((owners[0]?.quoteAnswers || []).map(a => [a.stockCardId,a]));
             const orders = quoteOrders();
             const fields = new Map();
+            const selected = subset == null ? null : new Set(Array.isArray(subset) ? subset : []);
+            if (selected && (!selected.size || selected.size !== subset.length ||
+                [...selected].some(id => !parts.some(p => p.stockCardId === id))))
+                return {warning:'催促の対象を特定できません。見積状況で品目を選び直してください。'};
             for (const part of parts) {
+                if (selected && !selected.has(part.stockCardId)) continue;
                 const answer = replies.get(part.stockCardId);
                 if (answer && orders.has(answer.id)) continue;
                 if (!hasQuoteResponse(answer)) fields.set(part.stockCardId,'both');
                 else if (answer.unitPrice == null) fields.set(part.stockCardId,'price');
                 else if (!answer.dueDate) fields.set(part.stockCardId,'date');
             }
-            return {original,parts,fields,pending:parts.filter(p => fields.has(p.stockCardId))};
+            if (selected && selected.size !== fields.size) {
+                return {warning:fields.size ? '選択した品目の回答状況が変わりました。見積状況で対象を選び直してください。' :
+                    '選択した品目の不足項目はすべて解消しました。この催促メールは不要です。'};
+            }
+            return {original,parts,fields,replies,pending:parts.filter(p => fields.has(p.stockCardId))};
         }
         const completed = answeredQuoteCards(group)(page);
         const pending = parts.filter(p => !completed?.has(p.stockCardId));
-        return {original,parts,pending};
+        const replies = new Map(group.flatMap(p => (p.quoteAnswers || []).map(a => [a.stockCardId,a])));
+        return {original,parts,pending,replies};
     }
 
-    P.outlookQuoteFieldReminder = function (page,pages) {
+    P.outlookQuoteFieldReminder = function (page,pages,includeUnanswered = false) {
         if (!page.partMail?.quote || page.partMail.departmentId !== store.data.currentDepartmentId ||
             (page.reminderFor && page.mailStatus === 'unsent')) return null;
         const {fields} = pendingQuote(page,pages,true);
-        if (!fields || ![...fields.values()].some(key => key !== 'both')) return null;
+        if (!fields?.size || (!includeUnanswered && ![...fields.values()].some(key => key !== 'both'))) return null;
         return {hasBlank:[...fields.values()].includes('both')};
     };
 
-    // Match visible quantities by stock identity. A corrected request can have the same
-    // set of pending items and still make an unsent reminder unsafe to reuse.
-    function reminderQuantitiesDiffer(app, original, parts, pending, draft) {
+    // Bind a decision to both quantities of this stock card. Recompute
+    // on reuse or copy, including when the user chose the request quantity.
+    function reminderQuantities(app, original, parts, pending, replies, decisions) {
+        const read = quotedQuantities(app,original,parts);
+        const conflicts = [];
+        const lines = pending.map(part => {
+            const stockCardId = part.stockCardId, requested = read(part);
+            const answered = replies?.get(stockCardId)?.quantity;
+            if (requested && Number.isSafeInteger(answered) && answered > 0 && requested !== answered) {
+                conflicts.push({stockCardId, requested, answered, label:partLabel(part), unit:part.unit});
+            }
+            return {...part,quantity:requested};
+        });
+        if (decisions == null) return conflicts.length ? {conflicts} : {lines};
+        const stale = {warning:'依頼数または回答数が変わりました。催促する数量を確認し直してください。'};
+        if (!Array.isArray(decisions) || decisions.length !== conflicts.length) return stale;
+        for (const {stockCardId,requested,answered} of conflicts) {
+            const choice = decisions.find(c => c?.stockCardId === stockCardId);
+            if (!choice || choice.requested !== requested || choice.answered !== answered ||
+                !['requested','answered'].includes(choice.use)) return stale;
+            if (choice.use === 'answered') lines.find(p => p.stockCardId === stockCardId).quantity = answered;
+        }
+        return {lines};
+    }
+
+    P.chooseReminderQuantities = function (conflicts) {
+        return new Promise(resolve => {
+            const dialog = element(document.body,'dialog',null,'outlook-address-review');
+            dialog.id = 'outlook-reminder-quantities';
+            dialog.setAttribute('aria-labelledby','outlook-quantity-heading');
+            element(dialog,'h3','催促する数量を確認').id = 'outlook-quantity-heading';
+            element(dialog,'p','依頼数と回答数が異なります。催促文に使う数量を選んでください。元の依頼・回答は変わりません。');
+            const choices = conflicts.map(({stockCardId,requested,answered,label,unit},i) => {
+                const box = element(dialog,'fieldset');
+                element(box,'legend',label);
+                for (const [key,name,n] of [['requested','依頼数',requested],['answered','回答数',answered]]) {
+                    const option = element(box,'label');
+                    Object.assign(element(option,'input'),{type:'radio',name:'quantity-'+i,value:key});
+                    option.append(name + '　' + amount(n,unit));
+                }
+                return {box,stockCardId,requested,answered};
+            });
+            const footer = element(dialog,'footer');
+            const remaining = element(footer,'span');
+            remaining.setAttribute('role','status');
+            let result = null;
+            button(footer,'戻る',() => dialog.close());
+            const save = button(footer,'この数量で下書きを作成',() => {
+                const selected = choices.map(({box,stockCardId,requested,answered}) =>
+                    ({stockCardId,requested,answered,use:box.querySelector('input:checked')?.value}));
+                if (selected.some(row => !row.use)) return;
+                result = selected;
+                dialog.close();
+            },'primary-btn');
+            dialog.onchange = () => {
+                const count = choices.filter(row => !row.box.querySelector('input:checked')).length;
+                remaining.textContent = count ? '未選択 ' + count + ' 品目' : 'すべて選択済み';
+                save.disabled = !!count;
+            };
+            dialog.onclose = () => { dialog.remove(); resolve(result); };
+            dialog.onchange();
+            dialog.showModal();
+        });
+    };
+
+    function reminderQuantitiesDiffer(app, original, parts, pending, draft, replies) {
         if (original.pageId === draft.pageId) return false;
         const included = quotedParts(draft.partMail);
-        const requested = quotedQuantities(app,original,parts);
+        const {lines} = reminderQuantities(app,original,parts,pending,replies,draft.partMail.requestQuantities);
+        if (!lines) return true;
         const copied = quotedQuantities(app,draft,included);
-        return pending.some(part => {
+        return lines.some(part => {
             const line = included.find(p => p.stockCardId === part.stockCardId);
-            return !line || line.unit !== part.unit || requested(part) !== copied(line);
+            return !line || line.unit !== part.unit || part.quantity !== copied(line) ||
+                (draft.partMail.requestQuantities && line.quantity !== part.quantity);
         });
     }
 
@@ -2583,7 +2713,7 @@
     P.outlookQuoteReminderIssue = function (draft, pages) {
         if (!draft.reminderFor || !draft.partMail?.quote || draft.mailStatus !== 'unsent') return '';
         const requested = draft.partMail.requestFields;
-        const {original,parts,pending,fields,warning} = pendingQuote(draft,pages || this.getOutlookAssistDraftPages(),!!requested);
+        const {original,parts,pending,fields,replies,warning} = pendingQuote(draft,pages || this.getOutlookAssistDraftPages(),!!requested,draft.partMail.requestSubset);
         if (warning) return warning;
         if (requested) {
             if (!pending.length) return '不足項目はすべて解消しました。この催促メールは不要です。';
@@ -2596,27 +2726,31 @@
         const included = quotedParts(draft.partMail);
         if (included.length !== pending.length || pending.some(part => !included.some(p => p.stockCardId === part.stockCardId)))
             return '回答状況が変わっています。返信待ちの下書きから「催促メールを作成」で未回答の品目に更新してください。';
-        if (reminderQuantitiesDiffer(this,original,parts,pending,draft))
+        if (reminderQuantitiesDiffer(this,original,parts,pending,draft,replies)) {
+            if (requested || draft.partMail.requestQuantities)
+                return '催促する数量を再確認してください。見積状況から依頼数・回答数を確認して下書きを作り直してください。';
             return '元の依頼と催促メールの数量が一致しません。返信待ちの下書きから「催促メールを作成」で未回答の品目を更新してください。';
+        }
         if (reminderDeliveryDiffers(this,original,draft))
             return '元の依頼と催促メールの希望納期が一致しません。返信待ちの下書きから「催促メールを作成」で更新してください。';
         return '';
     };
 
-    P.outlookQuoteReminder = function (source, pages, byField = false) {
+    P.outlookQuoteReminder = function (source, pages, byField = false, subset = null, decisions = null) {
         if (!source.partMail?.quote) return null;
-        const {original,parts,pending,fields,warning} = pendingQuote(source,pages,byField);
+        const {original,parts,pending,fields,replies,warning} = pendingQuote(source,pages,byField,subset);
         if (warning) return {warning};
         if (byField && !pending.length) return {warning:'すべての品目で単価と納期がそろっています。催促メールは作成しません。'};
         if (!pending.length) return {warning:'すべての品目に回答があります。催促メールは作成しません。'};
         // A previously sent partial reminder may omit items that have since been reset.
         // Only quote the source text unchanged if it still represents the full request.
-        const full = !byField && pending.length === parts.length && !source.partMail.requestCardIds &&
+        const plan = reminderQuantities(this,original,parts,pending,replies,decisions);
+        if (!plan.lines) return plan;
+        const {lines} = plan;
+        const full = !byField && !decisions && pending.length === parts.length && !source.partMail.requestCardIds &&
             quotedParts(source.partMail).length === parts.length &&
-            !reminderQuantitiesDiffer(this,original,parts,pending,source) &&
+            !reminderQuantitiesDiffer(this,original,parts,pending,source,replies) &&
             !reminderDeliveryDiffers(this,original,source);
-        const quantity = quotedQuantities(this,original,parts);
-        const lines = pending.map(p => ({...p,quantity:quantity(p)}));
         if (full) {
             if (!lines.some((p,i) => p.quantity != null && p.quantity !== parts[i].quantity)) return null;
             // Keep the complete letter, including handwritten notes, and update the reference as well.
@@ -2632,6 +2766,8 @@
             quote:{...lines[0],dueDate},quotes:lines};
         const subject = '【再確認】【見積依頼】 ' + partLabel(lines[0]) + (lines.length > 1 ? ' ほか' + (lines.length-1) + '件' : '');
         if (byField) ref.requestFields = lines.map(p => fields.get(p.stockCardId));
+        if (byField && subset) ref.requestSubset = lines.map(p => p.stockCardId);
+        if (decisions) ref.requestQuantities = decisions;
         const text = [byField ? '次の項目についてご回答をお願いいたします。' : '未回答の品目',
             ...lines.flatMap(p => ['・' + partLabel(p),'　数量　' + amount(p.quantity,p.unit),
                 ...(byField ? ['　確認項目　' + fieldRequestLabel(fields.get(p.stockCardId))] : [])]),
@@ -2767,7 +2903,7 @@
         });
     };
 
-    function deliveryGap({day,through,months}, answered) {
+    function deliveryGap({day,through,months,condition}, answered) {
         if ((!day && !months) || !answered || !MaintenanceStore.validOrderDay(answered)) return null;
         if (months) {
             const md = answered.slice(5);
@@ -2775,6 +2911,7 @@
         }
         // Compare with the nearer boundary, including both days in the requested window.
         const last = through || day;
+        if (!through && /まで|以前/u.test(condition || '') && answered <= day) return 0;
         if (answered >= day && answered <= last) return 0;
         return (Date.parse(answered) - Date.parse(answered < day ? day : last)) / 86400000;
     }
@@ -2782,7 +2919,7 @@
         box.hidden = gap == null;
         box.textContent = '';
         if (box.hidden) return;
-        const label = gap > 0 ? gap + '日遅れ' : gap < 0 ? -gap + '日早い' : requested.through || requested.months ? '希望期間内' : '希望どおり';
+        const label = gap > 0 ? gap + '日遅れ' : gap < 0 ? -gap + '日早い' : requested.through || requested.months ? '希望期間内' : /まで|以前/u.test(requested.condition || '') ? '期限内' : '希望どおり';
         box.dataset.late = String(gap > 0);
         box.append('希望納期 ' + deliveryLabel(requested) + '　');
         element(box,'strong',label);
@@ -2839,7 +2976,8 @@
         for (const matches of terms) {
             // The requested window is shared by the whole quote. One line's reply or
             // expiry on the same day must not exclude the other requested parts.
-            if (matches('',row.delivery)) continue;
+            if (matches('',row.delivery) ||
+                (row.waiting?.replyDue && matches('',{day:row.waiting.replyDue}))) continue;
             if (row.items.some(item => matches(item.search))) local.push(matches);
             else if (!matches(row.search)) return null;
         }
@@ -2940,7 +3078,7 @@
         const notice = element(dialog,'output',null,'po-quote-result');
         const list = element(dialog,'div',null,'po-quote-list');
         const stale = () => { close(); this.showToast('下書きが変わりました。見積状況を開き直してください。','warning'); };
-        const open = (page,reply,trigger,reference,owner,stockCardId) => {
+        const open = (page,reply,trigger,reference,owner,stockCardId,subset) => {
             if (!current() || !dialog.open || !trigger.isConnected) return stale();
             const pages = this.getOutlookAssistDraftPages(worker), index = pages.findIndex(p => p.pageId === page.pageId);
             const active = pages[index];
@@ -2955,6 +3093,7 @@
                     active.replyDue !== page.replyDue || active.reminderFor !== page.reminderFor) return stale();
             }
             const position = {worker,departmentId,pageId:page.pageId,filter,query:search.value,unset,lateDelivery:deliveryLate.checked,
+                filteredRequest:trigger.classList.contains('po-quote-field-reminder') && !!trigger.parentElement.querySelector('[name=reminderScope]'),
                 ...(owner ? {focusPageId:owner.pageId,waitingId:page.pageId} : {}),
                 ...(stockCardId ? {stockCardId,fromLine:trigger.classList.contains('po-quote-open-line'),fromField:trigger.classList.contains('po-quote-waiting-field')} : {}),
                 due:due.checked,late:late.checked,top:dialog.scrollTop,reply,offset:trigger.getBoundingClientRect().top - dialog.getBoundingClientRect().top};
@@ -2981,7 +3120,7 @@
             this.jumpOutlookAssistDraftPage(index);
             if (this.getCurrentOutlookAssistDraft().pageId !== page.pageId) return;
             if (reply) this.openOutlookQuoteAnswers();
-            else if (trigger.classList.contains('po-quote-field-reminder')) this.makeOutlookReminder(true);
+            else if (trigger.classList.contains('po-quote-field-reminder')) this.makeOutlookReminder(true,subset);
         };
         const card = ({page,title,subject,items,state,answered,placed,count,waiting,delivery,ordering,closed,matches}) => {
             const article = element(list,'article');
@@ -3074,10 +3213,24 @@
             }
             const actions = element(article,'div',null,'po-quote-links');
             button(actions,'下書きを開く',event => open(page,false,event.currentTarget));
-            if (items.some(item => !item.order && missingQuoteField(item.answer))) {
-                const followUp = button(actions,'不足項目だけ催促',event => open(page,false,event.currentTarget),
-                    'secondary-btn po-quote-field-reminder');
-                followUp.title = 'この見積の未発注品について、未回答の単価・納期だけを尋ねる下書きを作ります。';
+            const pending = items.filter(item => !item.order && (item.answer?.unitPrice == null || !item.answer.dueDate));
+            const targets = matches ? pending.filter(item => matches.has(item)) : pending;
+            if (targets.length && (pending.some(item => missingQuoteField(item.answer)) ||
+                (waiting && targets.length < pending.length))) {
+                let scope;
+                if (targets.length < pending.length) {
+                    const label = element(actions,'label','催促する品目','po-reminder-scope');
+                    scope = element(label,'select');
+                    scope.name = 'reminderScope';
+                    scope.setAttribute('aria-label','催促する品目　' + (title || page.partMail.company));
+                    scope.add(new Option('絞り込んだ品目だけ（' + targets.length + '品目）','filtered'));
+                    scope.add(new Option('依頼全体（' + pending.length + '品目）','all'));
+                }
+                const followUp = button(actions,'不足項目だけ催促',event => {
+                    const ids = scope?.value === 'filtered' ? targets.map(item => item.part.stockCardId) : null;
+                    open(page,false,event.currentTarget,null,null,null,ids);
+                },'secondary-btn po-quote-field-reminder');
+                followUp.title = '選んだ未発注品のうち、未回答の単価・納期だけを尋ねる下書きを作ります。';
             }
             const target = matches && ([...matches].find(item => !item.order) || [...matches][0]);
             button(actions,placed === count || target?.order ? '回答を確認' : '見積回答・発注',
@@ -3205,7 +3358,7 @@
                 if (!check.checked || check.disabled || (!value && !until.value)) continue;
                 const id = row.number.value.trim(), day = row.until.value;
                 const conflict = row.until.validity.badInput ? '期限を入力中' :
-                    value && id && value !== id ? '見積番号が異なります' :
+                    value && id && quotationKey(value) !== quotationKey(id) ? '見積番号が異なります' :
                     until.value && day && until.value !== day ? '有効期限が異なります' : '';
                 const cells = [];
                 for (const [field,content] of [[row.number,value],[row.until,until.value]]) {
@@ -3517,13 +3670,28 @@
                 const waitingPage = () => thread().find(p => p.mailStatus === 'waiting');
                 const completedPage = () => !waitingPage() && thread().filter(p => p.mailStatus === 'complete')
                     .sort((a,b) => Date.parse(b.mailStatusAt || b.updatedAt) - Date.parse(a.mailStatusAt || a.updatedAt))[0];
-                // A retained quotation number or expiry alone is no longer a response.
-                const lostResponse = () => rows.some(row => !row.box.disabled && hasQuoteResponse(row.old) &&
-                    !hasQuoteResponse(answers.find(a => a.stockCardId === row.saved.stockCardId)));
+                // Reopening is a choice only for a fresh loss of information.
+                // Preserve the user's earlier decision on unchanged partial replies.
+                const lostResponse = () => {
+                    const missing = [];
+                    for (const row of rows) {
+                        if (row.box.disabled || !hasQuoteResponse(row.old)) continue;
+                        const next = answers.find(a => a.stockCardId === row.saved.stockCardId);
+                        if (!hasQuoteResponse(next)) missing.push([row.id,'both']);
+                        else if (row.old.unitPrice != null && next.unitPrice == null) missing.push([row.id,'price']);
+                        else if (row.old.dueDate && !next.dueDate) missing.push([row.id,'date']);
+                    }
+                    return missing.length ? JSON.stringify(missing) : '';
+                };
                 const wasReduced = lostResponse();
                 const completed = (removed.length || wasReduced) && completedPage();
                 const expectedComplete = completed && snapshot(completed);
-                const reopen = completed && confirm((wasReduced && !removed.length
+                const losses = wasReduced ? JSON.parse(wasReduced) : [];
+                const missingCount = key => losses.filter(([,kind]) => kind === key).length;
+                const lost = [missingCount('price') && '単価 ' + missingCount('price') + '品目',
+                    missingCount('date') && '回答納期 ' + missingCount('date') + '品目'].filter(Boolean);
+                const reopen = completed && confirm((lost.length ? '回答済みの欄が空欄になりました（' + lost.join('、') + '）。\n' : '') +
+                    (missingCount('both') && !removed.length
                     ? '単価と回答納期が両方とも空欄になった品目があります。見積番号・有効期限だけでは回答済みになりません。\n' : '') +
                     '完了した依頼を「返信待ち」に戻しますか？\n' +
                     '返信期限は未設定になります。キャンセルすると、完了のまま回答の訂正だけを保存します。');
