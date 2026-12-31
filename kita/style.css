@@ -319,6 +319,11 @@ body {
   .hourly-item { line-height: 1.2; }
 }
 
+/* 画面に収まりきらない場合も、傘の案内は下端に見せ続ける */
+@media (min-width: 600px) {
+  .rain-info-card { position: sticky; bottom: calc(0.3rem + env(safe-area-inset-bottom)); z-index: 5; }
+}
+
 /* アドレスバーなどが出て、かなり低くなった横画面 */
 @media (orientation: landscape) and (max-height: 640px) and (min-width: 900px) {
   :root { --gap: 0.45rem; }
