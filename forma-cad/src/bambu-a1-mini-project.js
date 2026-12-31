@@ -7,7 +7,7 @@ export {bambuOuterLineWidth,bambuLayerHeights,bambuModelPlacement,bambuPreviewPa
 // Factory A1 mini 0.4 mm, 0.16 mm Optimal and Generic PLA, as saved by Studio
 // 02.04.00.70. Its per-filament options have one entry per logical colour;
 // machine arrays (nozzles, axes, build area) keep their original lengths.
-export function bambuA1MiniProject(swatches,printProfile){
+export function bambuA1MiniProject(swatches,printProfile,figureSupports){
  const count=swatches.length;
  if(count>32)throw Error('Bambu Studioの面の色分けは32色までです。色数を減らすか「3MF（色付き）」で保存してください。');
  const profile=printProfile?readPrintProfile(printProfile):null,variant=profile?profiles.variants[profile.material+'-'+profile.nozzleDiameter]:null;
@@ -43,6 +43,11 @@ export function bambuA1MiniProject(swatches,printProfile){
   // project's overrides separately so Studio can update the stock presets
   // without replacing the user's chosen layer height, walls or PETG bed.
   const overrides={layer_height:String(profile.layerHeight),wall_loops:String(Math.max(2,Math.ceil(profile.minWall/profile.nozzleDiameter)))};
+  // Explicit project overrides retain the installed stock process ID.
+  if(typeof figureSupports==='boolean'){
+   overrides.enable_support=figureSupports?'1':'0';
+   if(figureSupports)Object.assign(overrides,{support_type:'normal(auto)',support_style:'snug',brim_type:'outer_only',brim_width:'3'});
+  }
   const process=Object.keys(overrides).filter(k=>project[k]!==overrides[k]);
   Object.assign(project,overrides);
   const filament=['textured_plate_temp','textured_plate_temp_initial_layer']

@@ -45,7 +45,10 @@ async function save(){const event=page.waitForEvent('download',{timeout:60000});
  const preset=k=>q('[data-preset="'+k+'"]').click();
  const commit=async()=>{await ready();await q('#organic-apply').click();await d.waitFor({state:'hidden',timeout:process.argv.includes('--pet-flex')?315000:115000});};
  try{
-  if(process.argv.includes('--clay')){
+  if(process.argv.includes('--reshape')){
+   await (await import('./organic-reshape-browser.mjs')).reshapeUI({page,assert,q,ready,save,show,commit,load});
+   assert.deepEqual(errors,[]);
+  }else if(process.argv.includes('--clay')){
    await (await import('./organic-clay-browser.mjs')).clayUI({page,assert,q,ready,save,show,commit,load,preset});
    assert.deepEqual(errors,[]);
   }else if(pet){

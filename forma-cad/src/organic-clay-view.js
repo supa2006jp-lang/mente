@@ -101,7 +101,7 @@ export function clayView(host){
   };
   return {camera,box,marker:box.lastElementChild,index:i,center:vector(),direction:vector(),zoom:1};
  });
- let mesh,span=1,focus=-1,pointer=-1,az=.67,el=.38,frame=0,disposed=false;
+ let watch,location,span=1,mesh,focus=-1,pointer=-1,az=.67,el=.38,frame=0,disposed=false;
  function orient(){
   panes[3].direction.set(Math.sin(az)*Math.cos(el),-Math.cos(az)*Math.cos(el),Math.sin(el));
  }
@@ -139,7 +139,11 @@ export function clayView(host){
    Object.assign(p.box.style,{left:x+'px',top:y+'px',width:width+'px',height:height+'px'});
    update(p);
   }
-  draw();
+  changed();draw();
+ }
+ function changed(){
+  if(location)cursor(location.point,location.r);
+  watch?.();
  }
  const observer=new ResizeObserver(resize);observer.observe(host);
  function fit(){
@@ -183,22 +187,24 @@ export function clayView(host){
   return {p,x:x-p.left,y:y-p.top};
  }
  function cursor(point,r){
+  location=point?{point:point.clone(),r}:null;
   for(const p of panes){
    const m=p.marker;m.hidden=!point;
    if(!point)continue;
-   const q=point.clone().project(p.camera);
+   const q=point.clone().project(p.camera);m.hidden=Math.abs(q.x)>1||Math.abs(q.y)>1;
    m.style.left=(1+q.x)*p.width/2+'px';m.style.top=(1-q.y)*p.height/2+'px';
-   m.style.width=m.style.height=r*2/p.mm+'px';
+   m.style.width=m.style.height=Math.max(0,(r||0)*2/p.mm-4)+'px';
+   m.dataset.ring=String(!!r);
   }
  }
- function orbit(dx,dy){az-=dx*.012;el=clamp(el+dy*.012,-1.54,1.54);orient();update(panes[3]);draw();}
- function pan(p,dx,dy){p.center.sub(onScreen(p.camera,dx,dy,p.mm));update(p);draw();}
+ function orbit(dx,dy){az-=dx*.012;el=clamp(el+dy*.012,-1.54,1.54);orient();update(panes[3]);changed();draw();}
+ function pan(p,dx,dy){p.center.sub(onScreen(p.camera,dx,dy,p.mm));update(p);changed();draw();}
  function zoom(p,x,y,k){
   const before=p.mm;
   p.zoom=clamp(p.zoom*k,.33,18);update(p);
-  p.center.add(onScreen(p.camera,x-p.width/2,y-p.height/2,before-p.mm));update(p);draw();
+  p.center.add(onScreen(p.camera,x-p.width/2,y-p.height/2,before-p.mm));update(p);changed();draw();
  }
- return {canvas,fit,show,live,pan,locate,zoom,orbit,cursor,lock:id=>{pointer=id;},dispose(){
+ return {canvas,fit,show,live,pan,locate,zoom,orbit,cursor,watch:fn=>{watch=fn;},lock:id=>{pointer=id;},dispose(){
   disposed=true;cancelAnimationFrame(frame);observer.disconnect();clearInk();
   skin.material.dispose();geo.dispose();renderer.dispose();renderer.forceContextLoss();canvas.remove();
  }};

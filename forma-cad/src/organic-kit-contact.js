@@ -1,15 +1,30 @@
-import {Box3} from 'three';
-import {sculptTree} from './sculpt-surface.js';
+import {Box3,BufferGeometry,Float32BufferAttribute} from 'three';
+import {MeshBVH} from 'three-mesh-bvh';
 import {wearIds,bentParts,requestPose} from './organic-kit-kinematics.js';
 
 const trees=new WeakMap();
 function tree(p){
  if(!trees.has(p)){
-  const b=sculptTree({vertices:Array.from(p.vertices),triangles:Array.from(p.triangles)});
-  b.geometry.boundsTree=b;trees.set(p,b);
+  const g=new BufferGeometry();
+  g.setAttribute('position',new Float32BufferAttribute(p.vertices,3));
+  g.setIndex(Array.from(p.triangles));
+  trees.set(p,new MeshBVH(g,{targetLeafSize:4}));
  }
  return trees.get(p);
 }
+// Joint sockets have many nearby triangles, particularly around the
+// ball. Reject a pair only when all three vertices are strictly on one
+// side of the opposite plane. Retain coplanar and degenerate candidates
+// for the library's full test. Epsilon scales with the plane normal.
+function side({a,b,c},t){
+ const x=b.x-a.x,y=b.y-a.y,z=b.z-a.z,u=c.x-a.x,v=c.y-a.y,w=c.z-a.z;
+ const X=y*w-z*v,Y=z*u-x*w,Z=x*v-y*u;
+ const d=-X*a.x-Y*a.y-Z*a.z,e=1e-10*(Math.abs(X)+Math.abs(Y)+Math.abs(Z)+.0000001);
+ const A=X*t.a.x+Y*t.a.y+Z*t.a.z+d,B=X*t.b.x+Y*t.b.y+Z*t.b.z+d,C=X*t.c.x+Y*t.c.y+Z*t.c.z+d;
+ return A>e&&B>e&&C>e||A< -e&&B< -e&&C< -e;
+}
+const callbacks={intersectsTriangles:(a,b)=>!side(a,b)&&!side(b,a)&&a.intersectsTriangle(b)};
+
 // Rigidly moving pairs retain their relative position. Cache their
 // contacts and share the same BVHs for clothing and other parts.
 const rigidPairs=new WeakMap(),lastPairs=new WeakMap();
@@ -20,7 +35,7 @@ function overlap(p,q,a,b,same){
  let cache=lastPairs.get(p);
  const last=cache?.get(q);
  if(last&&relative.elements.every((x,i)=>Math.abs(x-last.position[i])<1e-10))return last.hit;
- const hit=tree(p).intersectsGeometry(tree(q).geometry,relative);
+ const hit=tree(p).bvhcast(tree(q),relative,callbacks);
  if(!cache){cache=new WeakMap();lastPairs.set(p,cache);}
  cache.set(q,{position:relative.elements,hit});
  if(same){

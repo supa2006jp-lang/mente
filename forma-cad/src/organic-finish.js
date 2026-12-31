@@ -150,7 +150,8 @@ function finishStrokes(base,s,mechanical,progress,info){
   const changed=paintPair(mesh,stroke,s,guards,undefined,s.floorZ);
   if(!changed.moved){stats.unchanged++;continue;}
   const result=safe(mesh,changed.vertices,changed.resolve);
-  if(stroke.clay)stats.clayScale=result.scale*(changed.factor||1);
+  if(stroke.clay||stroke.brush==='trace')stats.clayScale=result.scale*(changed.factor||1);
+  if(changed.measured)stats.measuredMm=changed.measured(result.mesh.vertices);
   motion=advect(s,mesh,result.mesh,stroke,motion);
   mesh=result.mesh;stats.scale=Math.min(stats.scale,result.scale*(changed.factor||1));
  }

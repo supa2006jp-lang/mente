@@ -311,7 +311,7 @@ export function createOrganicTool(api){
    if(valid)kitCache.key=JSON.stringify({...s,id,type:'organic'});
   }
   const designer=designDock(d,{
-   id,poseMetadata,openSheet,
+   id,poseMetadata,openSheet,printProfile:profile,
    async assemble(s,signal,onProgress,{transient=false}={}){
     const spec=structuredClone({...s,id,type:'organic'}),key=JSON.stringify(spec);
     if(kitCache?.key===key)return kitCache.data;
@@ -897,7 +897,7 @@ export function createOrganicTool(api){
     trace.append(line);
    }
   };
-  const printTools=fabrication(tool,{...pieceApi,view,el,poseMetadata,openSheet,start:startBrush,prove:k=>run(true,false,k),
+  const printTools=fabrication(tool,{...pieceApi,view,el,poseMetadata,openSheet,printProfile:profile,start:startBrush,prove:k=>run(true,false,k),
    metadata(change){
     const prev=snapshot();change(specs.shape);remember(prev);sync();
    }

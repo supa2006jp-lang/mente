@@ -277,7 +277,32 @@ export const designStyle=String.raw`
 #organic-dialog .od-detail .od-side-controls select,#organic-dialog .od-detail .od-more input{width:100%;min-width:0;display:block;border:1px solid #8bb3bb;background:white;border-radius:7px;color:#134d56;padding:8px;margin:7px 0;box-sizing:border-box;font-size:14px}
 #organic-dialog .od-detail .od-side-controls [data-comb-write]{background:#076967;color:white}
 #organic-dialog .od-detail .od-side-controls [data-edit-pick]{width:100%}
-#organic-dialog .od-joint-test section{overflow:hidden;touch-action:none}
+#organic-dialog .og-body:has(.od-joint-test){grid-template-columns:minmax(0,1fr)!important;grid-template-rows:minmax(0,1fr)!important}
+#organic-dialog .og-body:has(.od-joint-test) .og-edit{display:none}
+#organic-dialog .od-joint-test section{overflow:hidden;container-type:inline-size}
+#organic-dialog .od-joint-test .om-scene{position:absolute;inset:0;overflow:hidden;touch-action:none}
+#organic-dialog .od-joint-test section:has([data-pose-tools]:not([hidden])) .om-scene{right:332px}
+#organic-dialog .od-joint-test section:has([data-current-balance]:not([hidden])) .om-scene{left:183px}
+#organic-dialog .od-joint-test [data-pose-tools] [data-hide-tools]{position:sticky;top:-8px;z-index:3;background:#f6fcfc}
+#organic-dialog .od-joint-test [data-pose-tools] button{max-width:100%;white-space:normal}
+#organic-dialog .od-joint-test [data-pose-tools] [data-load-rows] button{text-align:left}
+@container (max-width:900px){
+ #organic-dialog .od-joint-test section:has([data-current-balance]:not([hidden])) .om-scene{left:0}
+ #organic-dialog .od-joint-test section [data-current-balance]:not([hidden]){width:min(16%,95px)}
+ #organic-dialog .od-joint-test [data-current-balance] div{display:none}
+}
+@container (max-width:740px){
+ #organic-dialog .od-joint-test section:has([data-pose-tools]:not([hidden])) .om-scene{right:min(48%,300px)}
+ #organic-dialog .od-joint-test section [data-pose-tools]{width:calc(min(48%,300px) - 9px);padding:8px}
+ #organic-dialog .od-joint-test section [data-load-rows] button{grid-template-columns:minmax(0,1fr) auto auto}
+ #organic-dialog .od-joint-test section [data-pins]{grid-template-columns:1fr}
+}
+@container (max-width:540px){
+ #organic-dialog .od-joint-test section:has([data-pose-tools]:not([hidden])) .om-scene{right:0;bottom:51%}
+ #organic-dialog .od-joint-test section [data-pose-tools]{left:4px;top:auto;right:4px;bottom:3px;max-height:50%;width:auto}
+ #organic-dialog .od-joint-test section:has([data-pose-tools]:not([hidden])) [data-current-balance]:not([hidden]){bottom:51%}
+}
+
 #organic-dialog .od-joint-test [data-hands][aria-pressed=true]{background:#0b7168;color:white}
 #organic-dialog .od-joint-test button[data-reach]{position:absolute;transform:translate(-50%,-50%);border:3px solid white;border-radius:50%;background:#068276e0;width:22px;height:22px;min-width:0;min-height:0;box-shadow:0 0 0 1px #0b564f,0 2px 6px #1239;padding:0;cursor:grab;touch-action:none}
 #organic-dialog .od-joint-test button[data-reach]::after{content:'';position:absolute;inset:-6px}
@@ -324,7 +349,30 @@ export const designStyle=String.raw`
 #organic-dialog .od-clay [data-pane] i{position:absolute;transform:translate(-50%,-50%);border:2px solid #e47a00;box-shadow:0 0 0 1px #fff;border-radius:100%;background:#ffa40018}
 #organic-dialog .od-clay [data-pane] i:before{content:"";position:absolute;top:50%;left:50%;width:5px;height:5px;transform:translate(-50%,-50%);background:#dd6b00;border-radius:100%;border:1px solid white}
 #organic-dialog .od-clay .oc-palette{display:grid;grid-template-columns:repeat(2,1fr);gap:5px}
-#organic-dialog .od-clay .oc-palette button:first-child{grid-column:1/-1}
+#organic-dialog .od-detail.od-clay header label.oc-link{display:flex!important;flex-flow:row nowrap!important;color:#fff!important;white-space:nowrap;align-items:center;gap:5px;font-size:12px;cursor:pointer;margin:0 14px 0 auto}
+#organic-dialog .od-detail.od-clay header .oc-link input{flex:none;width:16px;min-width:0;margin:0;height:16px;accent-color:#097268}
+#organic-dialog .od-clay .oc-palette button{font-size:12px;min-height:33px;white-space:nowrap;padding:7px 3px}
+#organic-dialog .od-clay [data-cross=true] [data-pane] i::before,#organic-dialog .od-clay [data-cross=true] [data-pane] i::after{content:"";position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);background:#004b66;width:23px;height:2px;border:0;border-radius:1px;box-shadow:0 0 0 1.3px white,0 0 4px #00282b99}
+#organic-dialog .od-clay [data-cross=true] [data-pane] i:after{width:2px;height:23px;box-shadow:0 -1px white,0 1px white,1.2px 0 white,-1.2px 0 white}
+#organic-dialog .od-clay [data-pane] i[data-ring=false]{border-color:transparent;box-shadow:none}
+#organic-dialog .od-clay [data-clay-line] polyline{stroke:#b94111;fill:none;stroke-width:2.7;stroke-linecap:round;stroke-linejoin:round;filter:drop-shadow(0 0 1.6px white)}
+#organic-dialog .od-clay [data-window=true] polyline{stroke:#006c89;stroke-dasharray:6 3;stroke-width:2;fill:#0bace41a}
+#organic-dialog .od-clay .oc-gizmo{position:absolute;z-index:2;pointer-events:none}
+#organic-dialog .od-clay .oc-gizmo:before,#organic-dialog .od-clay .oc-gizmo:after{position:absolute;content:"";background:#107d79;border:1px solid white}
+#organic-dialog .od-clay .oc-gizmo:before{width:2px;height:abs(var(--turn-y));top:min(0px,var(--turn-y));left:-2px}
+#organic-dialog .od-clay .oc-gizmo:after{width:abs(var(--size-x));height:2px;left:min(0px,var(--size-x));top:-2px}
+#organic-dialog .od-clay .oc-gizmo button{width:max-content!important;min-width:58px!important;max-width:none!important;position:absolute;z-index:1;top:0;left:0;transform:translate(-50%,-50%);margin:0;white-space:nowrap;background:#076f69;color:white;box-shadow:0 1px 5px #12364266;border:2px solid white;border-radius:13px;cursor:move;touch-action:none;padding:6px 7px;font-size:12px}
+#organic-dialog .od-clay .oc-gizmo [data-grip=turn]{top:var(--turn-y);background:#915100;cursor:grab}
+#organic-dialog .od-clay .oc-gizmo [data-grip=resize]{left:var(--size-x);background:#394f98;cursor:ew-resize}
+#organic-dialog .od-clay .oc-gizmo button:hover{outline:2px solid #043d52}
+#organic-dialog .od-clay [data-measure]{font-size:13px;background:#f0f7f6;border:1px solid #abcfcb;border-radius:8px;padding:9px}
+#organic-dialog .od-clay [data-measure] label{grid-template-columns:32px minmax(0,1fr) auto;gap:6px;margin-block:8px}
+#organic-dialog .od-clay [data-measure] :is(select,input){padding:6px 5px;background:#fff;font-size:13px;color:#163e50;min-width:0;max-width:100%;border:1px solid #96bdb9;border-radius:5px}
+#organic-dialog .od-clay [data-measure] [data-length-set]{color:#fff;background:#096964}
+#organic-dialog .od-clay [data-measure] select{grid-column:2/4}
+#organic-dialog .od-clay .od-side-controls p{margin:7px 0;font-size:13px}
+#organic-dialog .od-clay .od-side-controls label{margin-block:8px}
+
 #organic-dialog .od-clay .od-side-controls button[aria-pressed=true]{background:#096964;color:#fff}
 #organic-dialog .od-clay .od-side-controls label.oc-check{display:flex;flex-direction:row;align-items:center;margin-block:10px;gap:8px}
 #organic-dialog .od-clay .od-side-controls label.oc-check input{width:18px;min-width:0;height:18px;margin:0}
@@ -339,6 +387,39 @@ export const designStyle=String.raw`
  #organic-dialog .od-clay .od-side-controls{padding:8px}
  #organic-dialog .od-clay footer{bottom:-8px}
 }
+#organic-dialog .od-joint-test [data-pose-tools] .om-option{display:flex;flex-direction:row;align-items:center;gap:6px;justify-content:flex-start;min-width:0;overflow-wrap:anywhere;margin:3px 0;line-height:1.45;font-size:12px}
+#organic-dialog .od-joint-test [data-pose-tools] .om-option:has(input[type=checkbox]){padding:4px;border-radius:5px;cursor:pointer}
+#organic-dialog .od-joint-test [data-pose-tools] .om-option:has(input:checked){background:#e2f6f1;color:#08534e}
+#organic-dialog .od-joint-test [data-pose-tools] .om-option:hover{background:#f2f9fb}
+#organic-dialog .od-joint-test [data-pose-tools] button[data-retain][aria-pressed=true]{background:#0a706b;color:white;border-color:#0a706b}
+#organic-dialog .od-joint-test [data-pose-tools] [data-keep-rows]{grid-template-columns:repeat(auto-fit,minmax(min(121px,100%),1fr))}
+#organic-dialog .od-joint-test [data-pose-tools] .om-option input[type=checkbox]{flex:none;width:16px;height:16px;accent-color:#076d66;padding:0;margin:0}
+#organic-dialog .od-joint-test [data-pose-tools] details{margin:8px 0;border:1px solid #c6dddd;border-radius:7px;padding:7px}
+#organic-dialog .od-joint-test [data-pose-tools] summary{cursor:pointer;font-weight:650;color:#164d51}
+#organic-dialog .od-joint-test [data-pose-tools] .om-options{display:flex;flex-wrap:wrap;gap:4px;align-items:center;margin-block:7px}
+#organic-dialog .od-joint-test [data-pose-tools] .om-save{position:sticky;bottom:-12px;padding:7px 0;background:#fff}
+#organic-dialog .od-joint-test [data-pose-tools] [data-output="3mf"]{color:white;background:#096964;border-color:#096964;flex:1}
+#organic-dialog .od-joint-test [data-keep-rows]{display:grid;gap:2px}
+#organic-dialog .od-joint-test [data-swatches]{display:flex;gap:5px}
+#organic-dialog .od-joint-test [data-swatches] label{flex:1;display:block;font-size:11px}
+#organic-dialog .od-joint-test [data-swatches] input[type=color]{height:30px;padding:1px}
+#organic-dialog .od-joint-test [data-ink-rows] select{width:86px;margin-left:auto;flex:none}
+#organic-dialog .od-joint-test [data-pose-page=movie] [hidden]{display:none!important}
+#organic-dialog .od-joint-test [data-pose-page=movie] [data-which],#organic-dialog .od-joint-test [data-track-list] span{flex:1;min-width:0;overflow-wrap:anywhere}
+#organic-dialog .od-joint-test [data-play],#organic-dialog .od-joint-test [data-check-travel],#organic-dialog .od-joint-test [data-load-set]{background:#096b65;color:#fff}
+#organic-dialog .od-joint-test [data-track]{height:9px;background:#269077;position:relative;margin:6px 0;overflow:hidden;border-radius:4px;cursor:pointer}
+#organic-dialog .od-joint-test [data-track] i{position:absolute;top:0;bottom:0;min-width:2px;background:#ce433b}
+#organic-dialog .od-joint-test [data-track] [data-state=near]{background:#efae24}
+#organic-dialog .od-joint-test [data-track] [data-state=fall]{background:#8154cc}
+#organic-dialog .od-joint-test [data-time]{accent-color:#126b69;padding:0;margin:5px 0;cursor:ew-resize}
+#organic-dialog .od-joint-test [data-instant][data-warn=true]{color:#a93727}
+#organic-dialog .od-joint-test [data-load-rows]{max-height:clamp(90px,19vh,210px);overflow:auto;border-block:1px solid #d6e5e5;padding:3px 0}
+#organic-dialog .od-joint-test [data-load-rows] button{display:grid;grid-template-columns:minmax(0,1fr) 52px 88px;align-items:center;text-align:left;gap:3px;width:100%;font-size:12px;padding:3px 5px;margin:2px 0}
+#organic-dialog .od-joint-test [data-load-rows] button[aria-pressed=true]{background:#d2f2ec;color:#094641;font-weight:bold}
+#organic-dialog .od-joint-test [data-load-rows] :is(small,b){font-size:11px;text-align:right;margin:0}
+#organic-dialog .od-joint-test .om-meter{padding:7px 0;font-size:12px}
+#organic-dialog .od-joint-test .om-meter .om-options label{flex:1;min-width:0}
+#organic-dialog .od-joint-test [data-pins]{display:grid;grid-template-columns:1fr 1fr;gap:0 5px}
 #organic-dialog .od-joint-test .og-pose-actions{flex-wrap:wrap}
 #organic-dialog .od-joint-test .og-pose-actions button[aria-pressed=true],#organic-dialog .od-joint-test .og-pose-actions button[aria-expanded=true]{color:white;border-color:#095f55;background:#096b65}
 #organic-dialog .od-joint-test .og-pose-actions label{display:inline-flex;flex-direction:row;align-items:center;align-self:center;gap:5px;font-size:12px;white-space:nowrap;margin:0}

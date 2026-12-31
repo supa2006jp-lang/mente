@@ -138,7 +138,7 @@ export async function kitImages(target,ui,request,current,records,revise,resume)
     const path=await checkBendPath(adjusted,pose.angles,active,tell);
     if(active()&&path)revise(next.kit,{...pose,path});
    };
-   try{viewer=bendKit(layer,data,close,{trim,spec:s,metadata:ui.poseMetadata,resume:resume?.angles?resume:null});resume=null;}catch(e){close();throw e;}
+   try{viewer=bendKit(layer,data,close,{trim,spec:s,printProfile:ui.printProfile,metadata:ui.poseMetadata,resume:resume?.angles?resume:null});resume=null;}catch(e){close();throw e;}
   });
  }
  if(s.kit.parts.includes('face')){

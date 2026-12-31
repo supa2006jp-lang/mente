@@ -1,3 +1,4 @@
+import {pinKeys} from './organic-pose-pins.js';
 import {requestPose} from './organic-kit-kinematics.js';
 import {weightControls} from './organic-part-mass.js';
 
@@ -15,7 +16,8 @@ export function poseEntry(name,parts,pose){
  if(!Number.isFinite(lower)||lower<0||lower>10000)throw Error('腰の高さを確認してください。');
  const axis=Number(pose.axis??0);
  if(![0,1,2].includes(axis))throw Error('ポーズを保存した関節の向きを確認してください。');
- return {name:label,signature:jointSignature(parts),angles,lower,lock:!!pose.lock,joint:pose.joint,axis};
+ const pinned=pinKeys(parts,pose.pinned);
+ return {name:label,...(pinned.length?{pinned}:{}),signature:jointSignature(parts),angles,lower,lock:!!pose.lock,joint:pose.joint,axis};
 }
 export function restorePose(entry,parts,feet){
  if(!entry||entry.signature!==jointSignature(parts))throw Error('関節の種類・向き・位置が異なります。');
@@ -27,7 +29,7 @@ export function restorePose(entry,parts,feet){
  return p;
 }
 
-export function poseTools(layer,parts,{spec,metadata,feet,read,apply,preview,bodies}){
+export function poseTools(layer,parts,{spec,metadata,feet,read,apply,preview,bodies,pages={}}){
  const el=s=>layer.querySelector(s),box=el('[data-pose-tools]'),text=el('[data-tools-note]');
  const name=el('[data-pose-name]'),list=el('[data-poses]'),take=el('[data-recall-pose]'),drop=el('[data-delete-pose]');
  const source=()=>Array.isArray(spec.jointPoses)?spec.jointPoses.slice(0,16):[];
@@ -36,7 +38,7 @@ export function poseTools(layer,parts,{spec,metadata,feet,read,apply,preview,bod
   take.disabled=!p||p.signature!==jointSignature(parts);drop.disabled=!p;list.disabled=!p;
   const message=el('[data-pose-summary]');
   message.textContent=!p?'名前を付けて保存すると、ここから呼び出せます。':take.disabled?'関節の種類・向き・位置が違うため、呼び出せません。':
-   Object.keys(p.angles||{}).length+'関節を調整'+(p.lock?' ・ 足裏固定':'')+(p.lower?' ・ 腰 −'+Number(p.lower).toFixed(2)+' mm':'');
+   Object.keys(p.angles||{}).length+'関節を調整'+(p.lock?' ・ 足裏固定':'')+(p.pinned?.length?' ・ 部位固定 '+p.pinned.length+'か所':'')+(p.lower?' ・ 腰 −'+Number(p.lower).toFixed(2)+' mm':'');
  }
  function populate(i){
   list.replaceChildren();
@@ -46,11 +48,13 @@ export function poseTools(layer,parts,{spec,metadata,feet,read,apply,preview,bod
  function safe(fn){return ()=>{text.textContent='';try{fn();}catch(e){text.textContent=e.message;}};}
  function open(key){
   const visible=key&&box.hidden||key&&key!==box.dataset.page;
+  pages[box.dataset.page]?.close?.();
   box.hidden=!visible;box.dataset.page=visible?key:'';
   for(const b of layer.querySelectorAll('[data-tools]'))b.setAttribute('aria-expanded',String(visible&&key===b.dataset.tools));
   for(const page of box.querySelectorAll('[data-pose-page]'))page.hidden=!visible||page.dataset.posePage!==key;
   text.textContent='';preview(spec.partWeights);
   if(!visible)return;
+  box.scrollTop=0;pages[key]?.open?.();
   if(key==='store'){populate();name.focus();}
   if(key==='mass'){
    el('[data-current-balance]').hidden=false;
@@ -80,11 +84,12 @@ export function poseTools(layer,parts,{spec,metadata,feet,read,apply,preview,bod
   metadata(s=>{s.jointPoses=items;});populate();text.textContent='一覧から削除しました。';
  });
  box.onkeydown=e=>e.stopPropagation();box.onclick=e=>e.stopPropagation();
- return {close:()=>open('')};
+ return {open,close:()=>open('')};
 }
 export const toolDrawer='<aside data-pose-tools hidden><button type="button" data-hide-tools>閉じる</button>'+
  '<div data-pose-page="store"><strong>ポーズ保存</strong><label>名前<input type="text" data-pose-name maxlength="32" placeholder="例　しっぽを立てた姿勢"></label>'+
  '<button type="button" data-store-pose>この姿勢を保存</button><hr><label>保存したポーズ<select data-poses></select></label>'+
  '<small data-pose-summary></small><button type="button" data-recall-pose>呼び出す</button> <button type="button" data-delete-pose>削除</button>'+
- '<p>全関節の曲げ・横振り・ひねり、腰の高さと足裏固定を記録します。呼び出しは姿勢の切り替えです。</p></div>'+
- '<div data-pose-page="mass" hidden></div><p data-tools-note role="status"></p></aside>';
+ '<p>全関節の曲げ・横振り・ひねり、腰の高さ・足裏固定・部位固定を記録します。呼び出しは姿勢の切り替えです。</p></div>'+
+ '<div data-pose-page="pins" hidden></div><div data-pose-page="load" hidden></div><div data-pose-page="movie" hidden></div>'+
+ '<div data-pose-page="print" hidden></div><div data-pose-page="mass" hidden></div><p data-tools-note role="status"></p></aside>';

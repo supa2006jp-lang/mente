@@ -1,9 +1,15 @@
+import {measureChange,checkMeasure} from './organic-clay-dimension.js';
 // A dab lives in model space. Multi-view dragging and feature replay share
 // this implementation. Do not save a camera, screen coordinates or mesh ids.
-const styles={pull:'grab',press:'deflate',puff:'inflate',smooth:'smooth',sharpen:'smooth'};
+const styles={pull:'grab',press:'deflate',puff:'inflate',smooth:'smooth',sharpen:'smooth',measure:'smooth',move:'grab',turn:'smooth',resize:'smooth'};
 export function checkClay(s){
  if(!s.clay||styles[s.clay.action]!==s.brush||typeof s.clay.keep!=='boolean'||s.path.length!==1||s.flow!=null)
   throw Error('輪郭の操作を選び直してください。');
+ const q=s.clay;
+ if(q.action==='measure')checkMeasure(s);
+ if(q.action==='turn'&&(!Array.isArray(q.normal)||q.normal.length!==3||!q.normal.every(Number.isFinite)||Math.abs(Math.hypot(...q.normal)-1)>1e-5||!Number.isFinite(q.angle)||Math.abs(q.angle)>Math.PI/2+1e-6))
+  throw Error('回転つまみの軸と角度を確認してください。');
+ if(q.action==='resize'&&(!Number.isFinite(q.ratio)||q.ratio<.3||q.ratio>1.7))throw Error('拡縮は30〜170%で指定してください。');
 }
 export function clayBrush(action){return styles[action];}
 
@@ -76,8 +82,19 @@ function preserve(mesh,raw,direction,r,floor){
  };
 }
 
+function transform(stroke,v,i){
+ const o=stroke.path[0],q=stroke.clay;
+ if(q.action==='move')return stroke.delta;
+ const x=v[i]-o[0],y=v[i+1]-o[1],z=v[i+2]-o[2];
+ if(q.action==='resize')return [x*(q.ratio-1),y*(q.ratio-1),z*(q.ratio-1)];
+ const [a,b,c]=q.normal,t=Math.cos(q.angle)-1,s=Math.sin(q.angle),dot=x*a+y*b+z*c;
+ return [(x-a*dot)*t+(b*z-c*y)*s,(y-b*dot)*t+(c*x-a*z)*s,(z-c*dot)*t+(a*y-b*x)*s];
+}
 export function clayChange(mesh,copies,guards,guardWeight,floor,{normals,neighbors}){
  const {vertices:v,triangles}=mesh,stroke=copies[0],{radius:r,strength,clay:{action,keep}}=stroke;
+ if(action==='measure')return measureChange(mesh,stroke,guards,guardWeight,floor);
+ const handle=['move','turn','resize'].includes(action);
+ const handleWeight=u=>fall((u-.32)/.68);
  const sources=copies.map(c=>distances(v,neighbors,c.path[0],r));
  const raw=[...v],direction=new Float64Array(v.length);
  let moved=0;
@@ -92,7 +109,12 @@ export function clayChange(mesh,copies,guards,guardWeight,floor,{normals,neighbo
   }
   if(dist>=1)continue;
   const w=fall(dist)*strength*free;
-  if(action==='pull'){
+  if(handle){
+   const left=handleWeight(sources[0][a]/r),right=sources[1]?handleWeight(sources[1][a]/r):0;
+   const x=transform(stroke,v,i),y=right?transform(copies[1],v,i):[0,0,0];
+   const mix=handleWeight(dist)*strength*free/(left+right||1);
+   for(let k=0;k<3;k++)raw[i+k]+=(left*x[k]+right*y[k])*mix;
+  }else if(action==='pull'){
    const left=fall(sources[0][a]/r),right=sources[1]?fall(sources[1][a]/r):0;
    for(let k=0;k<3;k++)raw[i+k]+=w*(copies[0].delta[k]*left+(copies[1]?.delta[k]||0)*right)/(left+right||1);
   }else{

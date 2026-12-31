@@ -1,3 +1,4 @@
+import {partSwatches} from './organic-figure-groups.js';
 import {poster} from './organic-poster.js';
 import {guardWeight,readGuards} from './organic-brush.js';
 import {printReview,jointFrame} from './organic-analysis.js';
@@ -6,7 +7,7 @@ import {finishedRegions,inks} from './organic-regions.js';
 import * as T from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
 
-const colors=[0x398987,0xe3a05a,0x5483b3,0x9a82bb,0xc5785a,0x64985c];
+const colors=partSwatches.map(c=>parseInt(c.slice(1),16));
 export function organicView(host,{inspect=false}={}){
  const edges=new T.Group();
  const renderer=new T.WebGLRenderer({antialias:true,alpha:true});
@@ -344,6 +345,10 @@ export function organicView(host,{inspect=false}={}){
   }
   draw();
  }
+ function shade(palette){
+  for(const [i,mesh]of solids.children.entries())if(palette[i])mesh.material.color.set(palette[i]);
+  draw();
+ }
  function posed(transforms,reframe){
   clear(overlay);
   for(const [i,mesh] of solids.children.entries()){
@@ -376,5 +381,5 @@ export function organicView(host,{inspect=false}={}){
  function picture(...args){
   try{return poster(renderer,scene,...args);}finally{draw();}
  }
- return {picture,show,moveParts,strokeSurface,saveCamera,restoreCamera,focusPoint,thumbnail,posed,contact,frame,orientation,indicate,boundary,previous,hit,captureSurface,live,tint,painted,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;},after:fn=>{afterDraw=fn;}};
+ return {picture,show,shade,moveParts,strokeSurface,saveCamera,restoreCamera,focusPoint,thumbnail,posed,contact,frame,orientation,indicate,boundary,previous,hit,captureSurface,live,tint,painted,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;},after:fn=>{afterDraw=fn;}};
 }

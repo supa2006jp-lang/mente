@@ -1,4 +1,5 @@
 import {bentParts,requestPose} from './organic-kit-kinematics.js';
+import {pinPose} from './organic-pose-pins.js';
 import {kitContacts} from './organic-kit-contact.js';
 
 // Collect pair identities, not labels (left and right can have identical
@@ -17,7 +18,8 @@ export function* sweepPose(parts,from,to,feet,probe=p=>contacts(parts,p)){
  function at(t){
   const angles={},lower=(from.lower||0)*(1-t)+(to.lower||0)*t;
   for(const k of keys)angles[k]=(a[k]||zeros).map((v,i)=>v+((b[k]||zeros)[i]-v)*t);
-  return from.lock&&to.lock?feet.solve(angles,lower):{angles,lower,lock:false};
+  const p=from.lock&&to.lock?feet.solve(angles,lower):{angles,lower,lock:false};
+  return from.pinned?.length?pinPose(parts,from,p):p;
  }
  const distance=(p,q)=>Math.max(Math.abs((p.lower||0)-(q.lower||0)),...keys.flatMap(k=>(p.angles[k]||zeros).map((v,i)=>Math.abs((q.angles[k]||zeros)[i]-v))));
  const length=distance(from,to);

@@ -240,7 +240,7 @@ export function motionTools(t,ui){
      range('bendAngle',safe(idx.name),angles[index],-90,90,.1,'°')+
      (measurable?
       group(button('bend-hands','手足をつかんで動かす'))+
-      note('手足の先や3軸を動かせます。足裏固定・重さ・ポーズ保存・固定用STLもこちらです。'):'')+
+      note('手足の先や3軸を動かせます。部位の固定・左右反転・ポーズ保存・連続再生・関節の負荷・部分可動と色付き出力もこちらです。'):'')+
      (measurable?'<details class="og-live-balance"><summary>重心図　<span data-current-summary></span></summary><div data-current-balance></div></details>':'')+
      group(button('bend-test','この姿勢の接触を確認')+button('bend-scan','可動域を自動測定'))+'<p data-bend-status aria-live="polite"></p><div data-bend-range aria-live="polite"></div>':'')+
     store+note('動きの確認用です。表示用の角度は作成時の形や印刷配置に影響しません。'))+
@@ -270,7 +270,7 @@ export function motionTools(t,ui){
   if(mode==='hands'&&angles){
    stop();results();closeReach?.();
    closeReach=moveFigure(ui.view,data,jointTransforms(data,[]),ui.shape().articulations,angles,index,{
-    spec:ui.shape(),metadata:ui.poseMetadata,onClose:()=>{if(angles&&data)indicate?.(jointTransforms(data,angles));}
+    spec:ui.shape(),printProfile:ui.printProfile,metadata:ui.poseMetadata,onClose:()=>{if(angles&&data)indicate?.(jointTransforms(data,angles));}
    });
    return true;
   }

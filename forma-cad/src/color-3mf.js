@@ -54,7 +54,7 @@ function* bambuTriangles(buffer,triangles,{defaultIndex,faces}){
  if(used)yield buffer.subarray(0,used);
 }
 
-function colorModel(parts,{assemblyName,bambuA1Mini=false,placement,printProfile,candidateMetadata,filamentOrder}={}){
+function colorModel(parts,{assemblyName,bambuA1Mini=false,placement,printProfile,candidateMetadata,filamentOrder,figureSupports}={}){
  const materials=[],palette=new Map(),build=[],groups=new Map(),usedColors=new Set();
  const ordered=bambuA1Mini&&filamentOrder?.length>0,paletteColors=ordered?filamentOrder.map(c=>c.toLowerCase()):[];
  paletteColors.forEach((c,i)=>{if(!palette.has(c))palette.set(c,i);});
@@ -152,7 +152,7 @@ function colorModel(parts,{assemblyName,bambuA1Mini=false,placement,printProfile
  const plate='<plate>'+meta('plater_id',1)+build.map((item,index)=>'<model_instance>'+meta('object_id',item.id)+meta('instance_id',0)+meta('identify_id',index+1)+'</model_instance>').join('')+'</plate>';
  const config={};if(printProfile)config['Metadata/forma_print_profile.json']=JSON.stringify(readPrintProfile(printProfile));
  if(bambuA1Mini||groups.size)config['Metadata/model_settings.config']='<?xml version="1.0" encoding="UTF-8"?><config>'+objectsConfig+plate+'</config>';
- if(bambuA1Mini)config['Metadata/project_settings.config']=JSON.stringify(bambuA1MiniProject(swatches,printProfile));
+ if(bambuA1Mini)config['Metadata/project_settings.config']=JSON.stringify(bambuA1MiniProject(swatches,printProfile,figureSupports));
  return {model,config,materials,colorCount:ordered?usedColors.size:palette.size};
 }
 

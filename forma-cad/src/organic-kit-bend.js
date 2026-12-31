@@ -4,7 +4,11 @@ export {bentParts} from './organic-kit-kinematics.js';
 import {assemblyParts} from './organic-kit-motion.js';
 import {organicView} from './organic-view.js';
 
-import {statueFile} from './organic-statue-save.js';
+import {loadPanel} from './organic-pose-load.js';
+import {mirroredPose,pinPose,pinChain,pinKeys,pinPanel} from './organic-pose-pins.js';
+import {posePlayer} from './organic-pose-player.js';
+import {figurePanel} from './organic-figure-panel.js';
+import {statueFile,printFigure} from './organic-statue-save.js';
 import {footLock} from './organic-planted.js';
 import {poseService} from './organic-pose-service.js';
 import {poseTools,toolDrawer} from './organic-pose-library.js';
@@ -16,16 +20,20 @@ export function bendHits(parts,matrices){
  const {wear,other}=kitContacts(parts,matrices);
  return [...other,...wear.map(h=>h.label)];
 }
-export function bendKit(layer,data,close,{trim,resume,parts:provided,spec=data.spec||{},metadata=change=>change(spec)}={}){
+export function bendKit(layer,data,close,{trim,resume,parts:provided,spec=data.spec||{},printProfile,metadata=change=>change(spec)}={}){
  const parts=provided||assemblyParts(data),rows=parts.filter(p=>p.joint),angles=Object.create(null);
  layer.classList.add('od-movie','od-joint-test');
  layer.innerHTML='<div><select aria-label="動かす関節" data-pet-joint></select>'+
   '<button type="button" data-hands aria-pressed="true" title="緑の点や手足の先をドラッグします。オフで視点だけを回せます。">手足をつかむ</button>'+
-  '<button type="button" data-rest>すべて0°</button><button type="button" data-leave>編集へ戻る</button></div>'+
-  '<section><div data-current-balance hidden></div>'+toolDrawer+'</section><div class="od-playback">'+
+  '<button type="button" data-rest title="角度と腰の高さを戻し、部位ごとの固定を解除します">すべて0°</button><button type="button" data-reframe>全体表示</button><button type="button" data-leave>編集へ戻る</button></div>'+
+  '<section><div class="om-scene"></div><div data-current-balance hidden></div>'+toolDrawer+'</section><div class="od-playback">'+
   '<div class="og-pose-actions"><button type="button" data-hold-feet aria-pressed="false" title="脚を基準姿勢に戻し、腰を上下して膝を曲げます">足裏固定</button>'+
+  '<button type="button" data-tools="pins" aria-expanded="false">部位を固定</button>'+
+  '<button type="button" data-mirror-pose title="左右の関節と固定位置を入れ替えます。形と配色はそのままです。">左右反転</button>'+
   '<label><input type="checkbox" data-auto-stop>接触前に停止</label><button type="button" data-tools="store" aria-expanded="false">ポーズ保存</button>'+
-  '<button type="button" data-tools="mass" aria-expanded="false">重さ</button><button type="button" data-statue title="この姿勢で関節の隙間を埋め、1つの単色STLにします。元の部品は残ります。">固定用STL</button></div>'+
+  '<button type="button" data-tools="movie" aria-expanded="false">連続再生</button>'+
+  '<button type="button" data-tools="load" aria-expanded="false">関節の負荷</button>'+
+  '<button type="button" data-tools="mass" aria-expanded="false">重さ</button><button type="button" data-statue title="この姿勢で関節の隙間を埋め、1つの単色STLにします。元の部品は残ります。">固定用STL</button><button type="button" data-tools="print" aria-expanded="false">部分可動・色付き3MF</button></div>'+
   '<div data-stance-row hidden>腰を下げる<input type="range" data-lower min="0" step="0.1" value="0" aria-label="腰を下げる量（mm）"><output data-height></output></div>'+
   '<button type="button" data-stability-now aria-expanded="false"><strong>重心図</strong><span data-current-summary></span></button><div><select aria-label="動かす向き" data-bend-axis>'+
   '<option value="0">曲げる</option><option value="1">横に振る</option><option value="2">ひねる</option></select>'+
@@ -33,8 +41,8 @@ export function bendKit(layer,data,close,{trim,resume,parts:provided,spec=data.s
   '<span role="status" data-impact></span><button type="button" data-path-hit hidden>途中で当たる姿勢を見る</button><div data-trim-row hidden><button type="button" data-trim-garment>衣装だけを自動で削る</button><small>この姿勢に合わせて削り、途中の角度も確認します。本体と軸穴は保護します。</small></div></div>';
  const el=sel=>layer.querySelector(sel),joint=el('[data-pet-joint]'),axis=el('[data-bend-axis]'),value=el('[data-bend-value]');
  if(provided)value.step='0.1';
- const note=el('[data-impact]'),viewer=organicView(el('section'),{inspect:true});
- let frame,waiting=false,disposed=false,reach,indicator;
+ const note=el('[data-impact]'),viewer=organicView(el('.om-scene'),{inspect:true});
+ let frame,waiting=false,disposed=false,reach,indicator,pages,playing=false;
  el('[data-stability-now]').onclick=e=>{
   const map=el('[data-current-balance]');map.hidden=!map.hidden;
   e.currentTarget.setAttribute('aria-expanded',String(!map.hidden));
@@ -67,19 +75,29 @@ export function bendKit(layer,data,close,{trim,resume,parts:provided,spec=data.s
  }
  const feet=footLock(parts),hold=el('[data-hold-feet]'),height=el('[data-lower]'),auto=el('[data-auto-stop]');
  let lower=resume?.lower||0,lock=!!(feet&&resume?.lock),localWeight=spec.partWeights,matrices,planted;
- const isLocked=k=>lock&&feet.keys.has(k);
+ let pinned=pinKeys(parts,resume?.pinned),controlled=new Set();
+ function constraints(){
+  controlled=new Set(pinned.flatMap(k=>pinChain(parts,k).map(p=>p.key)));
+  pages?.pins.update();
+  const b=el('[data-tools=pins]');
+  b.textContent='部位を固定'+(pinned.length?' ('+pinned.length+')':'');
+ }
+ const isLocked=k=>playing||lock&&feet.keys.has(k)||controlled.has(k);
+ const hipVisible=()=>!!feet&&(lock||pinned.length>0);
  if(feet)height.max=feet.max;
  else{hold.disabled=true;hold.title='全ての脚に股・膝・足首が必要です。四足では全身14関節を使い、台座を外して足裏の高さをそろえてください。';}
- const read=()=>({angles:structuredClone(angles),lower,lock,axis:axis.value,joint:joint.value});
+ const read=()=>({angles:structuredClone(angles),lower,lock,pinned:pinned.slice(),axis:axis.value,joint:joint.value});
  const refresh=()=>{
+  constraints();
   const current=active()[+axis.value],digits=Number(current.toFixed(2));
   value.value=current;el('[data-deg]').textContent=digits+'°';value.disabled=waiting||isLocked(joint.value);
-  value.title=value.disabled&&lock?'足裏固定中は腰の高さで脚を動かします。':'';
-  el('[data-stance-row]').hidden=!lock;hold.setAttribute('aria-pressed',String(lock));
+  value.title=controlled.has(joint.value)?'この部位は固定中です。「部位を固定」で解除できます。':value.disabled&&lock?'足裏固定中は腰の高さで脚を動かします。':'';
+  el('[data-stance-row]').hidden=!hipVisible();hold.setAttribute('aria-pressed',String(lock));
   height.value=lower;el('[data-height]').textContent=Number(lower.toFixed(3))+' mm';
  };
  function accept(pose,dragging=false,hit){
   for(const p of rows)angles[p.key]=pose.angles[p.key]?.slice()||[0,0,0];
+  pinned=pinKeys(parts,pose.pinned);
   lower=pose.lower||0;lock=!!pose.lock;refresh();display(dragging);
   if(hit){
    note.dataset.blocked='true';note.textContent='接触直前で停止　'+hit+' ・ 0.1°以内まで確認';
@@ -87,7 +105,7 @@ export function bendKit(layer,data,close,{trim,resume,parts:provided,spec=data.s
  }
  function checking(on){
   layer.dataset.checking=String(on);
-  for(const b of layer.querySelectorAll('[data-store-pose],[data-statue],[data-trim-garment]'))b.disabled=on||waiting;
+  for(const b of layer.querySelectorAll('[data-store-pose],[data-statue],[data-output],[data-trim-garment]'))b.disabled=on||waiting;
  }
  const service=poseService(parts,feet,
   n=>note.textContent='途中の接触を確認中　'+n+'%',
@@ -95,14 +113,25 @@ export function bendKit(layer,data,close,{trim,resume,parts:provided,spec=data.s
   err=>{checking(false);refresh();note.textContent=err;});
  function cancelScan(){service.cancel();checking(false);}
  function request(pose,dragging=false,immediate=false){
-  if(waiting||disposed)return;
+  if(waiting||disposed||playing)return;
+  try{if(pinned.length)pose=pinPose(parts,read(),pose);}
+  catch(e){cancelScan();refresh();note.dataset.blocked='true';note.textContent=e.message;return;}
   if(!auto.checked||immediate){cancelScan();accept(pose,dragging);return;}
   checking(true);
   note.textContent='途中の接触を確認中…';
   service.run(read(),pose);
  }
  const change=(a,dragging,cancelled)=>request({angles:a,lower,lock},dragging,cancelled);
- const crouch=n=>request(feet.solve(angles,n));
+ const crouch=n=>request(lock?feet.solve(angles,n):{angles,lower:n,lock:false});
+ function applyPose(p){
+  cancelScan();if(rows.some(r=>r.key===p.joint))joint.value=p.joint;
+  axis.value=String(p.axis??0);accept(p);
+ }
+ el('[data-mirror-pose]').onclick=()=>{
+  if(waiting||playing)return;
+  try{applyPose(mirroredPose(parts,read(),feet));note.textContent='左右を反転しました。'+note.textContent;}
+  catch(e){note.dataset.blocked='true';note.textContent=e.message;}
+ };
  joint.onchange=axis.onchange=()=>{cancelScan();refresh();display();};
  layer.oninput=layer.onchange=e=>e.stopPropagation();
  hold.onclick=()=>{
@@ -110,7 +139,9 @@ export function bendKit(layer,data,close,{trim,resume,parts:provided,spec=data.s
   cancelScan();
   if(lock){lock=false;refresh();display();}
   else{
-   accept(feet.solve(angles,0));
+   const keep=pinned.filter(k=>!feet.keys.has(k));
+   try{accept(pinPose(parts,read(),{...feet.solve(angles,0),pinned:keep},keep));}
+   catch(e){note.dataset.blocked='true';note.textContent=e.message;return;}
    note.textContent=feet.count+'本の脚を基準姿勢に戻して足裏を固定しました。「腰」を下にドラッグしてください。';
   }
  };
@@ -122,15 +153,26 @@ export function bendKit(layer,data,close,{trim,resume,parts:provided,spec=data.s
  };
  el('[data-rest]').onclick=()=>{cancelScan();accept({angles:{},lower:0,lock});};
  el('[data-leave]').onclick=close;
- el('[data-statue]').onclick=async()=>{
+ el('[data-statue]').onclick=()=>save();
+ async function save(options){
   if(waiting||disposed||service.pending())return;
   waiting=true;note.dataset.blocked='false';
   const enabled=Array.from(layer.querySelectorAll('button:enabled:not([data-leave]),input:enabled,select:enabled'));
   for(const b of enabled)b.disabled=true;
   try{
+   if(options){
+    const report=el('[data-tools-note]');
+    report.textContent='形を確認しています…';
+    const out=await printFigure(parts,read(),stop.signal,s=>{if(!disposed)report.textContent=note.textContent=s;},options);
+    if(!disposed&&out){
+     const n=out.manifest.reduce((a,q)=>a+q.units.length,0);
+     report.textContent=note.textContent=n+'部品 ・ '+(out.palette.length||1)+'色 ・ '+out.manifest.length+'枚を保存しました。元の部品は残ります。';
+    }
+    return;
+   }
    const result=await statueFile(parts,read(),stop.signal,s=>{if(!disposed)note.textContent=s;});
    if(!disposed)note.textContent=result?'1つの閉じた固定用STLを保存しました。元の可動部品はそのままです。':'固定用STLの保存を取り消しました。';
-  }catch(e){if(!disposed){note.dataset.blocked='true';note.textContent=e.message;}}
+  }catch(e){if(!disposed){note.dataset.blocked='true';note.textContent=e.message;if(options)el('[data-tools-note]').textContent=e.message;}}
   finally{waiting=false;if(!disposed){for(const b of enabled)b.disabled=false;refresh();}}
  };
  carve.onclick=async e=>{
@@ -153,7 +195,7 @@ export function bendKit(layer,data,close,{trim,resume,parts:provided,spec=data.s
  value.oninput=()=>{
   if(isLocked(joint.value)||waiting)return;
   const next=active().slice();next[+axis.value]=value.valueAsNumber;
-  if(auto.checked)change({...angles,[joint.value]:next});
+  if(auto.checked||pinned.length)change({...angles,[joint.value]:next});
   else{angles[joint.value]=next;refresh();if(!frame)frame=requestAnimationFrame(()=>display());}
  };
  jump.onclick=()=>{
@@ -161,14 +203,43 @@ export function bendKit(layer,data,close,{trim,resume,parts:provided,spec=data.s
   cancelScan();accept({angles:resume.path.pose});
  };
  try{
-  viewer.show(parts,true,parts.some(p=>p.key==='frontAnkleL')?'quadruped':'portrait');
+  const facing=parts.some(p=>p.key==='frontAnkleL')?'quadruped':'portrait';
+  viewer.show(parts,true,facing);
+  el('[data-reframe]').onclick=()=>viewer.frame(facing);
   const calc=poseScale(parts,()=>localWeight);
-  indicator=poseIndicator(layer,parts,calc);
-  poseTools(layer,parts,{feet,spec,metadata,bodies:calc.bodies,read,apply:p=>{
-   cancelScan();if(rows.some(r=>r.key===p.joint))joint.value=p.joint;axis.value=String(p.axis);accept(p);
-  },preview:input=>{localWeight=input;if(matrices)indicator(matrices);}});
-  if(feet)planted=hipHandle(el('section'),viewer,feet,()=>({lower,lock,busy:waiting}),crouch);
-  reach=bindReach(layer,viewer,parts,angles,{joint,axis,refresh,display,planted,isLocked,change,busy:()=>waiting||disposed});
+  const balance=poseIndicator(layer,parts,calc),print=figurePanel(el('[data-pose-page=print]'),parts,printProfile,viewer,save);
+  indicator=m=>{const r=balance(m);pages.load.update(m,r);return r;};
+  pages={print,
+   load:loadPanel(el('[data-pose-page=load]'),parts,calc.bodies,spec,metadata,viewer,joint,print.close),
+   pins:pinPanel(el('[data-pose-page=pins]'),parts,read,keys=>{
+    cancelScan();pinned=pinKeys(parts,keys);lock=false;refresh();display();
+   })};
+  let muted=[];
+  pages.movie=posePlayer(el('[data-pose-page=movie]'),parts,feet,spec,service,{
+   read,apply:applyPose,close:()=>tools.close(),
+   lock(on){
+    if(on){
+     cancelScan();playing=true;
+     if(frame)cancelAnimationFrame(frame);frame=0;
+     muted=Array.from(layer.querySelectorAll(':is(button,input,select):enabled')).filter(b=>
+      !b.closest('[data-pose-tools]')&&!b.matches('[data-tools],[data-stability-now],[data-leave]'));
+     for(const b of muted)b.disabled=true;
+     reach?.set(matrices);controls.hidden=true;jump.hidden=true;
+     note.dataset.blocked='false';note.textContent='連続再生中は視点を動かせます。姿勢の編集は「この姿勢を使う」から。';
+    }else{
+     playing=false;for(const b of muted)b.disabled=false;muted=[];
+    }
+   },
+   frame(p){
+    matrices=bentParts(parts,p.angles,p.lower);viewer.posed(matrices,false);
+    value.value=p.angles[joint.value]?.[+axis.value]||0;el('[data-deg]').textContent=Number((p.angles[joint.value]?.[+axis.value]||0).toFixed(1))+'°';
+    height.value=p.lower;el('[data-height]').textContent=Number(p.lower.toFixed(2))+' mm';
+    return indicator(matrices);
+   }
+  });
+  const tools=poseTools(layer,parts,{pages,feet,spec,metadata,bodies:calc.bodies,read,apply:applyPose,preview:input=>{localWeight=input;if(matrices)indicator(matrices);}});
+  if(feet)planted=hipHandle(el('.om-scene'),viewer,feet,()=>({lower,lock:hipVisible()&&!playing,busy:waiting||playing}),crouch);
+  reach=bindReach(layer,viewer,parts,angles,{joint,axis,refresh,display,planted,isLocked,change,busy:()=>waiting||disposed||playing});
   refresh();display();
   if(resume?.path){
    const path=resume.path;
@@ -182,5 +253,5 @@ export function bendKit(layer,data,close,{trim,resume,parts:provided,spec=data.s
   }
  }
  catch(e){service.dispose();reach?.dispose();viewer.dispose();throw e;}
- return {dispose(){disposed=true;service.dispose();reach?.dispose();stop.abort();if(frame)cancelAnimationFrame(frame);viewer.dispose();}};
+ return {dispose(){disposed=true;pages?.movie?.dispose();service.dispose();reach?.dispose();stop.abort();if(frame)cancelAnimationFrame(frame);viewer.dispose();}};
 }

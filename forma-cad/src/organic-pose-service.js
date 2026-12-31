@@ -1,39 +1,60 @@
 import {assetUrl} from './asset-url.js';
-import {stopController} from './organic-pose-sweep.js';
+import {sweepPose} from './organic-pose-sweep.js';
+import {inspectTravel} from './organic-pose-travel.js';
 
-export const packParts=parts=>parts.map(({name,key,vertices,triangles,joint,owner,base,pin,inlay,normal,origin,fit,main})=>
- ({name,key,vertices,triangles,joint,owner,base,pin,inlay,normal,origin,fit,main}));
+export const packParts=parts=>parts.map(({id,name,key,vertices,triangles,joint,owner,base,pin,inlay,normal,origin,fit,main,materialColor})=>
+ ({id,name,key,vertices,triangles,joint,owner,base,pin,inlay,normal,origin,fit,main,materialColor}));
 
 // Serialize the neutral mesh once. Keep it in the worker between drags,
 // including the per-part BVHs and the last stationary contact results.
 export function poseService(parts,feet,progress,apply,error){
- let worker,token=0,inFlight=false,offline=false,latest;
- const local=stopController(parts,feet,progress,v=>{inFlight=false;apply(v);});
+ let worker,token=0,inFlight=false,offline=false,latest,frame=0;
+ function deliver(id,data){
+  if(id!==token||!inFlight)return;
+  if(data.progress!=null){latest.progress(data.progress);return;}
+  inFlight=false;
+  if(data.error)latest.error(data.error);
+  else latest.apply(data.result);
+ }
+ function local(id,request){
+  const work=request.kind==='travel'?inspectTravel(parts,request.poses,feet,request.weights):sweepPose(parts,request.from,request.to,feet);
+  function advance(){
+   frame=0;const start=performance.now();
+   try{
+    while(id===token&&inFlight){
+     const row=work.next();
+     if(row.done){deliver(id,{result:row.value});return;}
+     if(performance.now()-start>15){
+      deliver(id,{progress:Math.round(row.value.progress*100)});
+      frame=requestAnimationFrame(advance);return;
+     }
+    }
+   }catch(e){deliver(id,{error:e.message});}
+  }
+  advance();
+ }
  const setup=()=>{
   worker=new Worker(assetUrl('organic-pose-worker.js'),{type:'module'});
   worker.onerror=e=>{
    e.preventDefault();worker.terminate();worker=null;offline=true;
-   if(inFlight)run(...latest);
+   if(inFlight)local(token,latest.request);
   };
-  worker.onmessage=({data})=>{
-   if(data.id!==token)return;
-   if(data.progress!=null){progress(data.progress);return;}
-   inFlight=false;
-   if(data.error)error(data.error);
-   else apply(data.result);
-  };
+  worker.onmessage=({data})=>deliver(data.id,data);
   worker.postMessage({id:token,kind:'start',parts:packParts(parts)});
  };
- function run(from,to){
-  latest=[from,to];
+ function send(request,callbacks){
+  cancel();
+  latest={request,...callbacks};
   if(!worker&&!offline)try{setup();}catch{offline=true;worker?.terminate();worker=null;}
-  inFlight=true;
-  if(worker)worker.postMessage({id:++token,kind:'stop',from,to});
-  else local.run(from,to);
+  inFlight=true;const id=++token;
+  if(worker)worker.postMessage({...request,id});
+  else local(id,request);
  }
  function cancel(){
-  if(inFlight)worker?.postMessage({kind:'cancel',id:++token});
-  inFlight=false;local.cancel();
+  if(inFlight){token++;worker?.postMessage({kind:'cancel',id:token});}
+  inFlight=false;if(frame)cancelAnimationFrame(frame);frame=0;
  }
- return {run,pending:()=>inFlight,cancel,dispose(){cancel();worker?.terminate();worker=null;}};
+ const run=(from,to)=>send({kind:'stop',from,to},{progress,apply,error});
+ const travel=(poses,weights,callbacks)=>send({kind:'travel',poses,weights},callbacks);
+ return {run,travel,pending:()=>inFlight,cancel,dispose(){cancel();worker?.terminate();worker=null;}};
 }
