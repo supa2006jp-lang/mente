@@ -25,7 +25,7 @@ export function wallPreview(view,api){
   const refresh=clear();
   try{
    const {faces,min}=printReview(mesh,'wall',{wall});
-   shown={mesh,wall};
+   shown={mesh,wall,faces:new Set(faces)};
    if(faces.length){
     const g=new BufferGeometry(),v=mesh.vertices,t=mesh.triangles;
     g.setAttribute('position',new Float32BufferAttribute(v,3));
@@ -43,7 +43,7 @@ export function wallPreview(view,api){
  }
  function sync(vertices){
   const {tool:t,s,base,ready,busy}=api.state();
-  if(!s||!base||!ready||busy||!t.warnThin||(!t.brush&&!api.editing())||
+  if(!s||!base||!ready||busy||!t.warnThin||(!t.brush&&!api.editing()&&!api.adjusting?.())||
    ['bridge','mask','guard','repin','jointPick','gapPick','faceSeed','region'].includes(t.brush))return off();
   const mesh=vertices&&vertices!==base.vertices&&vertices.length===base.vertices.length?
     {triangles:base.triangles,vertices}:base;
@@ -53,5 +53,5 @@ export function wallPreview(view,api){
   // Coalesce mouse moves and always run a final check on the worker mesh.
   if(!timer)timer=setTimeout(show,live?Math.max(0,140-(performance.now()-last)):15);
  }
- return {off,sync,dispose(){off();material.dispose();group.removeFromParent();badge.remove();}};
+ return {off,sync,thin:i=>shown?.faces.has(3*i),dispose(){off();material.dispose();group.removeFromParent();badge.remove();}};
 }

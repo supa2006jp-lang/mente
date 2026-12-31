@@ -22,10 +22,15 @@ export const clayStyle=`
 #organic-dialog .og-paint[data-mode] circle[data-mirror-cursor]{stroke:#7742bc;stroke-width:2;stroke-dasharray:5 3;fill:#894cd51c}
 #organic-dialog .og-mold h2{font-size:18px;margin:3px 0 8px;color:#173b4d}
 #organic-dialog .og-mold p{font-size:13px;line-height:1.65;color:#456474;margin:5px 0 10px}
-#organic-dialog .og-mold-options{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:5px;margin:10px 0 13px}
+#organic-dialog .og-mold-options{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:4px;margin:9px 0 12px}
 #organic-dialog .og-mold-options button{grid-column:span 2;display:grid;align-items:center;justify-items:center;gap:3px;border-radius:9px;padding:8px 1px;min-height:38px;font-size:13px}
-#organic-dialog .og-mold-options button:nth-child(n+4){grid-column:span 3}
-#organic-dialog .og-mold-options svg{width:43px;height:39px}
+#organic-dialog .og-mold-options button:nth-child(n+9){grid-column:span 4}
+#organic-dialog .og-mold-options button{overflow-wrap:anywhere;font-size:12px;line-height:1.35}
+#organic-dialog .og-ink-choice{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 9px 5px 0}
+#organic-dialog .og-ink-choice input[type=color]{width:44px;height:30px;border:1px solid #adc9d1;background:#fff;border-radius:6px;padding:1px;cursor:pointer}
+#organic-dialog .og-ink-choice .og-mold-check{margin:0}
+#organic-dialog .og-mold-options button:hover{border-color:#17847a;background:#eef9f7}
+#organic-dialog .og-mold-options svg{width:33px;max-width:88%;height:31px}
 #organic-dialog .og-mold-options button[aria-pressed=true],#organic-dialog .og-puff{background:#e0f4ef;border-color:#0b8073;color:#086b62;font-weight:680}
 #organic-dialog .og-mold-values{display:grid;gap:7px;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));margin:10px 0}
 #organic-dialog .og-mold-field,#organic-dialog .og-mold-axis,#organic-dialog .og-mold-shift{display:grid;gap:4px;font-weight:600;color:#254b57;font-size:13px;min-width:0}

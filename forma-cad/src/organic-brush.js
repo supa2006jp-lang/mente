@@ -8,7 +8,7 @@ import {checkLayer,surfaceCopies} from './organic-follow.js';
 import {patterns,relief,regionalChange} from './organic-relief.js';
 // One gesture is one reversible feature entry. Samples store world positions
 // and hit normals, never transient triangle indices or camera coordinates.
-export const brushNames={clayAdd:'粘土を足す',clayRemove:'粘土をくり抜く',clayTube:'線で付け足す',clayPuff:'輪郭を膨らませる',form:'粘土の加工',restore:'部分を戻す',bend:'曲げる',trace:'輪郭を描き直す',grab:'伸ばす',inflate:'膨らませる',deflate:'へこませる',smooth:'滑らかにする',
+export const brushNames={reinforce:'薄い所を補強',clayAdd:'粘土を足す',clayRemove:'粘土をくり抜く',clayTube:'線で付け足す',clayPuff:'輪郭を膨らませる',form:'粘土の加工',restore:'部分を戻す',bend:'曲げる',trace:'輪郭を描き直す',grab:'伸ばす',inflate:'膨らませる',deflate:'へこませる',smooth:'滑らかにする',
  pinch:'つまむ',crease:'折り目',plane:'平らに削る',carve:'鋭く彫る',
  ridge:'盛り線',groove:'溝',refine:'部分を細かく',cut:'楕円で削る',guard:'保護',bridge:'両端をつなぐ',fur:'毛並み',feather:'羽',scales:'うろこ',scale:'部分サイズ',rebuild:'面を作り直す',mask:'保護を塗る',patch:'囲んで変形',region:'色別ボディ'};
 export const detailBrushes=['pinch','crease','plane','carve'];
@@ -50,10 +50,11 @@ export function readGestures(strokes=[]){
    if((total+=s.path.length)>6144)throw Error('線が多すぎます。いったん作成してから続けてください。');
    continue;
   }
-  if(!s||!['restore','bend','grab','inflate','deflate','smooth','ridge','groove','refine','scale','rebuild','patch','trace',...detailBrushes,...patterns].includes(s.brush)||
+  if(!s||!['restore','bend','grab','inflate','deflate','smooth','ridge','groove','reinforce','refine','scale','rebuild','patch','trace',...detailBrushes,...patterns].includes(s.brush)||
      !limit(s.radius,.2,1000)||!limit(s.strength,.01,1)||!Array.isArray(s.path)||!s.path.length||s.path.length>192||
      s.path.some(p=>!row(p,6)||!limit(Math.hypot(p[3],p[4],p[5]),.85,1.15)))
    throw Error('表面操作の範囲・強さ・軌跡を確認してください。');
+  if(s.brush==='reinforce'&&(!limit(s.wallTarget,.1,30)||s.path.length!==1))throw Error('補強したい厚みは0.1〜30 mmで指定してください。');
   checkDepth(s);
   if(s.fold!=null&&(s.brush!=='crease'||s.clay||s.flow||s.path.length<2||!['crease','wrinkle','ridge'].includes(s.fold)))
    throw Error('折り目・しわの線を確認してください。');

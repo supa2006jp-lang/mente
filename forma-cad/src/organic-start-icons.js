@@ -3,7 +3,12 @@ const cube='<path d="M0 12 24 0 48 12 24 24Z" fill="#a1d1e0"/><path d="M0 12 24 
 const cylinder='<path d="M0 10v30a22 10 0 0 0 44 0V10" fill="url(#og-metal)"/><ellipse cx="22" cy="10" rx="22" ry="10" fill="#aadcd9"/>';
 const ball='<circle cx="24" cy="24" r="24" fill="url(#og-jade)"/>';
 const blank='<path d="M4 15V4H15M33 4H44V15M4 33V44H15M33 44H44V33" stroke="#638392" stroke-width="2" fill="none"/><path d="M15 24H33M24 15V33" stroke="#087a72" stroke-width="3"/>';
-const pictures={sphere:ball,box:cube,cylinder,empty:blank};
+const pictures={sphere:ball,box:cube,cylinder,empty:blank,
+ ellipsoid:'<g transform="translate(0 9) scale(1 .62)">'+ball+'</g>',
+ hemisphere:'<path d="M0 33a24 24 0 0 1 48 0c-4 11-44 11-48 0Z" fill="url(#og-jade)"/>',
+ capsule:'<rect x="9" y="0" width="30" height="50" rx="15" fill="url(#og-metal)" transform="rotate(29 24 25)"/>',
+ cone:'<path d="M24 0 0 39c1 14 47 14 48 0Z" fill="url(#og-ochre)"/>',
+ roundBox:'<rect x="1" y="4" width="46" height="42" rx="10" fill="url(#og-lilac)"/><rect x="3" y="6" width="41" height="10" rx="6" fill="#ffffff52"/>'};
 export const gradients=`<svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs>
  <radialGradient id="og-jade" cx=".3" cy=".19" r=".9"><stop stop-color="#a4e5d9"/><stop offset=".5" stop-color="#43afa3"/><stop offset="1" stop-color="#126465"/></radialGradient>
  <linearGradient id="og-metal"><stop stop-color="#4b9199"/><stop offset=".25" stop-color="#85c9c8"/><stop offset="1" stop-color="#28757e"/></linearGradient>

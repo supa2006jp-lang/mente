@@ -16,6 +16,7 @@ import {autoRepairStl} from './stl-auto-repair.js';
 import {repairPrintModel} from './print-model-repair.js';
 import init from '../node_modules/replicad-opencascadejs/dist/replicad_single.js';
 import {setOC,getOC} from 'replicad';
+import {needsDetailEngine,prepareDetailEngine} from './organic-high-detail.js';
 import {runOperation,runOperationSteps} from './kernel.js';
 import {PhaseTimings,withPhaseTimings,barrierTimingRequest} from './phase-timings.js';
 import {cancelledCadJob} from './cad-steps.js';
@@ -176,6 +177,7 @@ self.onmessage=({data})=>{
    }finally{steps.return();}
   }
   if(data.spec?.type==='replay'||data.spec?.type==='extrusionBatch')data.spec={...data.spec,measureSteps:true};
+  if(needsDetailEngine(data.spec)||data.spec?.type==='replay'&&data.features.some(f=>needsDetailEngine(f.spec)))await prepareDetailEngine();
   const compute=()=>data.type==='warmup'?{ready:true}:data.spec?.type==='stepImport'?null:runOperation(data.features,data.spec,progress);
   const reportTimings=barrierTimingRequest(data.features||[],data.spec);
   const phases=new PhaseTimings(undefined,stage=>progress({stage:stage+'中…'}));

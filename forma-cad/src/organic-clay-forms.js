@@ -3,7 +3,7 @@ import {polygon} from './organic-loop.js';
 import {mirrorRow,mirrorVector} from './organic-shapes.js';
 import {solidDistance} from './organic-start-shapes.js';
 
-export const formNames={sphere:'球',box:'立方体',cylinder:'円柱',line:'線で付け足す',pillow:'輪郭を膨らませる'};
+export const formNames={sphere:'球',box:'立方体',cylinder:'円柱',ellipsoid:'楕円体',hemisphere:'半球',capsule:'カプセル',cone:'円すい',roundBox:'角丸立方体',line:'線で付け足す',pillow:'輪郭を膨らませる'};
 export const formLabel=f=>['line','pillow'].includes(f.form)?formNames[f.form]:
  formNames[f.form]+(f.subtract?(f.through?'で貫通':'でくり抜き'):'を追加');
 const unit=a=>Array.isArray(a)&&a.length===3&&a.every(Number.isFinite)&&Math.abs(Math.hypot(...a)-1)<.005;
@@ -23,6 +23,11 @@ export function checkForm(f){
     ['subtract','through','mirror'].some(k=>f[k]!=null&&typeof f[k]!=='boolean')||
     (f.through&&(!f.subtract||!['box','cylinder'].includes(kind)))||((line||pillow)&&f.subtract))
   throw Error('追加する粘土の位置と寸法を確認してください。');
+ if(f.ink!=null&&(typeof f.ink!=='string'||!/^#[\da-f]{6}$/i.test(f.ink))||
+    kind==='ellipsoid'&&!length(f.radiusY,.1,1000)||
+    kind==='roundBox'&&f.corner!=null&&!length(f.corner,0,f.radius)||
+    f.widths&&(!line||!Array.isArray(f.widths)||f.widths.length!==f.path.length||f.widths.some(w=>!length(w,.2,2000))))
+  throw Error('色・太さ・角の丸みを確認してください。');
  if(!line&&(!unit(f.right)||Math.abs(dot(f.right,...f.path[0].slice(3)))>.005))
   throw Error('粘土を置く向きをもう一度指定してください。');
  if(pillow){
@@ -46,6 +51,9 @@ export function makeForm({point,normal,right,loop,points},options){
  const p=point.map((v,i)=>v+shift*n[i]);
  const path=(points||[p]).map(q=>[...q.slice(0,3),...n]);
  const stamp={brush:'form',form,radius,depth,blend,path,strength:1,mirror,subtract,through,follow:false};
+ if(options.ink&&!subtract)stamp.ink=options.ink;
+ if(form==='ellipsoid')stamp.radiusY=options.radiusY??radius*.7;
+ if(form==='roundBox')stamp.corner=options.corner??radius*.34;
  if(form!=='line')stamp.right=u;
  if(form==='pillow')stamp.loop=loop;
  checkForm(stamp);return stamp;
@@ -85,28 +93,59 @@ function tube(f){
  const spans=path.slice(1).map((p,i)=>{
   const a=path[i],d=vector(p).sub(vector(a)),len=d.length(),start=total;
   total+=len;
-  return {a,start,len,d:d.toArray(),inv:len?1/(len*len):0};
+  return {a,start,len,i,d:d.toArray(),inv:len?1/(len*len):0};
  });
- return {bounds:pad(bounds(path),Math.max(r,tip)),distance(x,y,z){
+ return {bounds:pad(bounds(path),Math.max(r,tip,...(f.widths||[]).map(w=>w/2))),distance(x,y,z){
   let best=Infinity;
-  for(const {a,d,inv,len,start} of spans){
+  for(const {a,d,inv,len,start,i} of spans){
    const u=x-a[0],v=y-a[1],w=z-a[2],k=Math.max(0,Math.min(1,dot(d,u,v,w)*inv));
-   const t=(start+k*len)/total,rad=r+(tip-r)*t*t*(3-2*t);
+   const t=(start+k*len)/total,rad=f.widths?(f.widths[i]*(1-k)+f.widths[i+1]*k)/2:r+(tip-r)*t*t*(3-2*t);
    best=Math.min(best,Math.sqrt((u-k*d[0])**2+(v-k*d[1])**2+(w-k*d[2])**2)-rad);
   }
   return best;
  }};
 }
 
+export function lineWidths(f){
+ if(f.widths)return f.widths.slice();
+ let length=0;
+ const d=f.path.map((p,i)=>i?(length+=vector(p).distanceTo(vector(f.path[i-1]))):0);
+ return d.map(x=>{const t=x/(length||1);return f.radius*2+(f.depth-f.radius*2)*t*t*(3-2*t);});
+}
+export const canPierce=k=>k==='cylinder'||k==='box';
+export const formDepth=f=>f.form==='hemisphere'?f.radius:['box','sphere','roundBox'].includes(f.form)?2*f.radius:f.depth;
+function shapedDistance(f,r,b,c){
+ if(f.form==='ellipsoid')return (x,y,z)=>(Math.hypot(x/r,y/b,z/c)-1)*Math.min(r,b,c);
+ if(f.form==='hemisphere')return (x,y,z)=>Math.max(-z,Math.hypot(x,y,z)-r);
+ if(f.form==='roundBox'){
+  const d=f.corner??r*.34,box=solidDistance('box',r-d,r-d,r-d);
+  return (x,y,z)=>box(x,y,z)-d;
+ }
+ if(f.form==='capsule'){
+  const end=Math.min(c,r),shaft=c-end;
+  return (x,y,z)=>(Math.hypot(x/r,y/r,Math.max(0,Math.abs(z)-shaft)/end)-1)*end;
+ }
+ if(f.form==='cone'){
+  // Exact distance to the base disc and generator of a finite cone.
+  const len2=r*r+4*c*c;
+  return (x,y,z)=>{
+   const h=z+c,a=Math.hypot(x,y),t=Math.max(0,Math.min(1,((r-a)*r+h*2*c)/len2));
+   const d=Math.min(Math.hypot(Math.max(a-r,0),h),Math.hypot(a-r*(1-t),h-2*c*t));
+   return h>=0&&a*2*c<=r*(2*c-h)?-d:d;
+  };
+ }
+ return solidDistance(f.form,r,r,c)||((x,y,z)=>Math.sqrt(x*x+y*y+z*z)-r);
+}
+
 export function formField(f){
  checkForm(f);
  const {form,radius:r}=f;
- const blend=Math.min(f.blend,r*.85,form==='sphere'||form==='box'?r:f.depth/2);
+ const blend=Math.min(f.blend,r*.85,formDepth(f)/2);
  if(form==='line')return {...tube(f),blend};
  const p=f.path[0],o=p.slice(0,3),[u,v,n]=formFrame(p.slice(3),f.right);
- const c=form==='sphere'||form==='box'?r:f.depth/2;
- const local=form==='pillow'?puff(f.loop,c):solidDistance(form,r,r,c)||((x,y,z)=>Math.sqrt(x*x+y*y+z*z)-r);
- const rim=f.loop&&form==='pillow'?f.loop:[[-r,-r],[-r,r],[r,r],[r,-r]];
+ const c=form==='hemisphere'?r:formDepth(f)/2,b=form==='ellipsoid'?f.radiusY:r;
+ const local=form==='pillow'?puff(f.loop,c):shapedDistance(f,r,b,c);
+ const rim=f.loop&&form==='pillow'?f.loop:[[-r,-b],[-r,b],[r,b],[r,-b]];
  const box=bounds(rim.flatMap(([x,y])=>[-c,c].map(z=>o.map((a,i)=>a+x*u[i]+y*v[i]+z*n[i]))));
  return {bounds:box,blend,remove:f.subtract,through:f.through,distance(x,y,z){
   x-=o[0];y-=o[1];z-=o[2];

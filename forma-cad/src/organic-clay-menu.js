@@ -90,12 +90,16 @@ export function moldEdit(t,input,ui){
  const k=input.dataset.mold;
  if(!k)return false;
  if(input.type==='checkbox')t[k]=input.checked;
+ else if(k==='formInk'){
+  t[k]=input.value;t.useInk=true;
+  input.closest('.og-ink-choice').querySelector('input[type=checkbox]').checked=true;
+ }
  else if(k==='moldAxis')t[k]=input.value;
  else if(!input.validity.valid||!Number.isFinite(input.valueAsNumber)){
   ui.note('「'+(input.getAttribute('aria-label')||'寸法')+'」は '+input.min+'〜'+input.max+' で指定してください。',true);return true;
  }else{
   t[k]=input.valueAsNumber;
-  if(k==='moldShift')input.closest('label').querySelector('output').textContent=t[k]+'%';
+  if(k==='moldShift'||k==='steady')input.closest('label').querySelector('output').textContent=t[k]+'%';
   ui.note('設定を変更しました。立体の上で位置を確認してください。');
  }
  ui.hide();

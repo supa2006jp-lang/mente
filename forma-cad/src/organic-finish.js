@@ -1,3 +1,6 @@
+import {reinforce} from './organic-reinforce.js';
+import {sourceColors,formColors} from './organic-pigments.js';
+import {transferPigments} from './organic-original.js';
 import {addClayForms} from './organic-remodel.js';
 import {embossExpression,faceGuards} from './organic-expression-print.js';
 import {advect} from './organic-ink-motion.js';
@@ -44,8 +47,8 @@ function region(mesh,stroke,guards){
 }
 
 function refine(base,stroke,guards,rest){
- const explicit=stroke.brush==='refine'||stroke.brush==='rebuild';
- const target=explicit?stroke.edge:patterns.includes(stroke.brush)?Math.min(stroke.spacing/3.2,stroke.radius/3):stroke.radius/(stroke.brush==='carve'?6:['ridge','groove','crease','pinch'].includes(stroke.brush)?4.5:3);
+ const explicit=stroke.brush==='refine'||stroke.brush==='rebuild'||stroke.brush==='reinforce';
+ const target=stroke.brush==='reinforce'?Math.max(.12,stroke.radius/4):explicit?stroke.edge:patterns.includes(stroke.brush)?Math.min(stroke.spacing/3.2,stroke.radius/3):stroke.radius/(stroke.brush==='carve'?6:['ridge','groove','crease','pinch'].includes(stroke.brush)?4.5:3);
  let mesh=base,limited=false;
  const maxTriangles=Math.min(cap,base.triangles.length/3+(explicit?3400:1300));
  for(let i=0;i<9;i++){
@@ -142,11 +145,14 @@ export function finishOrganic(base,s,mechanical,progress,info){
 }
 function finishStrokes(base,s,mechanical,progress,info){
  const strokes=readGestures(s.surface).filter(p=>!p.hidden).map(layer=>layer.pins&&info?followed(info,layer):layer);
- if(!strokes.length)return base;
+ if(!strokes.length){
+  const colors=sourceColors(s.meshSource,base);
+  return colors?{...base,colors}:base;
+ }
  const masks=(s.maskStack||[]).map(p=>p.pins&&info?followed(info,p):p);
  const masked={...s,maskStack:masks};
- const options=JSON.stringify([mechanical,s.detail,s.floorZ,s.flatFeet,s.plane,masks,strokes.some(p=>p.dragInks||p.protectFace)?[s.regions,s.blobs,s.branches,s.points,s.outlines,s.motifs,s.ears]:null]),keys=strokes.map(stroke=>JSON.stringify(stroke));
- const resume=last&&last.options===options&&last.keys.length<=keys.length&&last.keys.every((k,i)=>k===keys[i])&&
+ const options=JSON.stringify([mechanical,s.meshSource?.keepColors,s.meshSource?.colors,s.detail,s.floorZ,s.flatFeet,s.plane,masks,strokes.some(p=>p.dragInks||p.protectFace)?[s.regions,s.blobs,s.branches,s.points,s.outlines,s.motifs,s.ears]:null]),keys=strokes.map(stroke=>JSON.stringify(stroke));
+ const resume=!info?.retain&&last&&last.options===options&&last.keys.length<=keys.length&&last.keys.every((k,i)=>k===keys[i])&&
   // Consecutive forms use the same grid. Never accidentally resample a
   // cached prefix a second time when another impression joins the group.
   !(strokes[last.keys.length]?.brush==='form'&&strokes[last.keys.length-1]?.brush==='form')&&
@@ -156,6 +162,10 @@ function finishStrokes(base,s,mechanical,progress,info){
  // Rest coordinates live only in the worker cache and transient preview.
  // Interpolate them through edge splits to preserve tangential pulls too.
  let rest=resume?last.rest:base.vertices;
+ let colors=resume?last.colors:sourceColors(s.meshSource,base);
+ function refinePaint(from,to){
+  if(colors&&from!==to&&from.triangles!==to.triangles)colors=transferPigments({...from,colors},to);
+ }
  for(let i=resume?last.keys.length:0;i<strokes.length;i++){
   const stroke=projectGesture(mesh,strokes[i]);
   if(!stroke||stroke.detached){stats.unchanged++;stats.detached=(stats.detached||0)+1;continue;}
@@ -168,13 +178,15 @@ function finishStrokes(base,s,mechanical,progress,info){
      strokes[i+1].maskInverse===stroke.maskInverse&&!strokes[i+1].detached&&!strokes[i+1].reproject){
     run.push(strokes[++i]);
    }
-   const next=addClayForms(mesh,rest,s,run,guards,progress);
+   const next=addClayForms(mesh,rest,s,run,guards,progress,colors);
+   info?.retain?.forms(run,guards);
+   colors=formColors(mesh,colors,next.mesh,s,run,next.inks);
    mesh=next.mesh;rest=next.rest;
    stats.forms=(stats.forms||0)+run.length;stats.pitch=mesh.pitch;
    continue;
   }
   const rebuild=stroke.brush==='rebuild',only=stroke.brush==='refine',copies=surfaceCopies(s,stroke);
-  if(only||rebuild||stroke.detail){
+  if(only||rebuild||stroke.detail||stroke.brush==='reinforce'){
    const reference=mesh;
    if(rebuild){
     mesh=shorten(mesh,{...stroke,path:copies.flatMap(c=>c.path)},guards,s.floorZ,rest);
@@ -182,9 +194,12 @@ function finishStrokes(base,s,mechanical,progress,info){
    }
    const area=copies.length===1?stroke:{...stroke,copies,path:copies.flatMap(c=>c.path)};
    const detail=refine(mesh,area,guards,rest);rest=detail.rest;
+   refinePaint(reference,detail.mesh);
    mesh=detail.mesh;stats.refined+=detail.added;stats.limited||=detail.limited;
    if(rebuild){
+    const previous=mesh;
     mesh=regularize(mesh,area,guards,s.floorZ,reference);
+    info?.retain?.warp(previous,mesh);
     stats.rebuilt=(stats.rebuilt||0)+1;
     continue;
    }
@@ -192,6 +207,16 @@ function finishStrokes(base,s,mechanical,progress,info){
     if(!detail.added)stats.unchanged++;
     continue;
    }
+  }
+  if(stroke.brush==='reinforce'){
+   const raised=reinforce(mesh,stroke,s,guards);
+   const result=safe(mesh,raised.vertices);
+   const after=raised.measure(result.mesh.vertices);
+   stats.wall={before:raised.before,after,target:stroke.wallTarget,scale:result.scale};
+   info?.retain?.warp(mesh,result.mesh);
+   motion=advect(s,mesh,result.mesh,stroke,motion);
+   mesh=result.mesh;stats.scale=Math.min(stats.scale,result.scale);
+   continue;
   }
   const change=()=>paintPair(stroke.brush==='restore'?{...mesh,rest}:mesh,stroke,s,guards,undefined,s.floorZ);
   let changed=change();
@@ -201,6 +226,7 @@ function finishStrokes(base,s,mechanical,progress,info){
     if(!split)break;
     if(split.limited)stats.limited=true;
     if(!split.added)break;
+    refinePaint(mesh,split.mesh);
     mesh=split.mesh;rest=split.rest;
     stats.refined+=split.added;stats.stretched=(stats.stretched||0)+split.added;
     changed=change();
@@ -211,9 +237,10 @@ function finishStrokes(base,s,mechanical,progress,info){
   const result=safe(mesh,changed.vertices,changed.resolve);
   if(stroke.clay||stroke.fold||stroke.brush==='trace')stats.clayScale=result.scale*(changed.factor||1);
   if(changed.measured)stats.measuredMm=changed.measured(result.mesh.vertices);
+  info?.retain?.warp(mesh,result.mesh);
   motion=advect(s,mesh,result.mesh,stroke,motion);
   mesh=result.mesh;stats.scale=Math.min(stats.scale,result.scale*(changed.factor||1));
  }
- last={options,keys,base,mesh,stats,motion,rest};
- return {vertices:[...mesh.vertices],triangles:[...mesh.triangles],pitch:stats.pitch??base.pitch,...(s.type==='organicPreview'?{rest:[...rest]}:{}),finish:{...stats},...(motion?{inkMotion:motion}:{})};
+ if(!info?.retain)last={options,keys,base,mesh,stats,motion,rest,colors};
+ return {vertices:[...mesh.vertices],triangles:[...mesh.triangles],...(colors?{colors:colors.slice()}:{}),pitch:stats.pitch??base.pitch,...(s.type==='organicPreview'?{rest:[...rest]}:{}),finish:{...stats},...(motion?{inkMotion:motion}:{})};
 }

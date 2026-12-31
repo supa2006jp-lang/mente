@@ -1,4 +1,5 @@
 import {forming} from './organic-clay-palette.js';
+import {steadyLine} from './organic-clay-adjust.js';
 import {clayInput} from './organic-clay-input.js';
 import {mirrorRow} from './organic-shapes.js';
 import {advect,trackInks} from './organic-ink-motion.js';
@@ -68,6 +69,7 @@ export function paintInput(view,api){
   });
  }
  function lassoHit(pixels){
+  pixels=steadyLine(pixels,api.state().tool.steady,true);
   const min=[0,1].map(i=>Math.min(...pixels.map(p=>p[i]))),max=[0,1].map(i=>Math.max(...pixels.map(p=>p[i])));
   const mid=min.map((q,i)=>(q+max[i])/2);
   if(max.some((v,i)=>v-min[i]<4))throw Error('範囲を少し大きく囲んでください。');

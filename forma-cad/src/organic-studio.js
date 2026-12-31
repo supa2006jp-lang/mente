@@ -10,7 +10,7 @@ export function initialize(){
  return {patchTurn:0,patchScale:100,patchDelta:[0,0,0],patchAll:false,patchDepth:8,patchFade:3,
   partKeys:[],partTitle:'',pieceDelta:[0,0,0],pieceFactor:100,pieceTurn:0,piece:'eye',pieceSize:7,pieceInk:0,pieceRoll:0,pieceScale:100,customPiece:0,
   adaptive:true,warnThin:true,warnMm:1.2,positive:'sphere',negative:'cylinder',moldAxis:'normal',formSize:14,formHeight:16,
-  rootWidth:10,tipWidth:6,puffDepth:12,softJoin:2,pierce:false,moldShift:0,
+  rootWidth:10,tipWidth:6,puffDepth:12,softJoin:2,pierce:false,moldShift:0,formSpan:10,roundnessPct:34,useInk:false,formInk:'#ce7547',alignClay:true,steady:48,editAxis:0,fineRadius:6,fineEdge:.8,showLocalMesh:true,
   brushMirror:false,follow:true,ik:false,ikPole:'auto',layer:'',guardMargin:1.2,
   spacing:3,reliefDepth:.65,invert:false,localScale:120,scaleAxis:'all',scaleDepth:4,
   regionMode:'oval',regionInk:1,regionWidth:8,regionHeight:6,regionDepth:2,regionThrough:false,regionIndex:0,

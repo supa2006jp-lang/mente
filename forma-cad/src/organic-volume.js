@@ -10,7 +10,7 @@ export function distanceSource(mesh){
  geo.computeBoundingBox();
  const bounds=[geo.boundingBox.min.toArray(),geo.boundingBox.max.toArray()];
  const tree=new MeshBVH(geo),p=new Vector3(),cast=new Ray(new Vector3(),new Vector3(1,0,0)),hit={};
- return {bounds,dispose:()=>geo.dispose(),scan(x,y,z,step,count,values,offset,k,band){
+ return {tree,bounds,dispose:()=>geo.dispose(),scan(x,y,z,step,count,values,offset,k,band){
   const [lo,hi]=bounds;
   if(y<lo[1]-band||y>hi[1]+band||z<lo[2]-band||z>hi[2]+band)return;
   cast.origin.set(x,y+step*.00000027,z-step*.00000083);

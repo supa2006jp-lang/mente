@@ -1,8 +1,10 @@
+import {validInk} from './organic-original.js';
 import {indexedSculptMesh,subdivideSculptMesh} from './sculpt-mesh.js';
 import {inspectSculptSurface} from './sculpt-safety.js';
 
 export function checkMeshSource(source){
  const {vertices:v,triangles:t,kind,name}=source;
+ if(source.colors&&(!Array.isArray(source.colors)||source.colors.length!==t?.length/3||source.colors.some(c=>!validInk(c))))throw Error('面と色の対応が不正です。');
  if(!['STL','3MF','mesh'].includes(kind)||typeof name!=='string'||name.length>100||
   !Array.isArray(v)||!v.length||v.length>72000||v.length%3||v.some(n=>!Number.isFinite(n)||Math.abs(n)>50000)||
   !Array.isArray(t)||!t.length||t.length%3||t.length>24000||t.some(k=>!Number.isInteger(k)||k<0||k>=v.length/3))

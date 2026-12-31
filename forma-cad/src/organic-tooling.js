@@ -153,6 +153,7 @@ export function makeOrganic(bodies,s,emit,progress,preview=false){
   }
  }
  if(preview)return {...info,mesh:gapPreview(mesh,gaps)};
+ if(mesh.colors&&!colorCells.length&&!s.kit&&!s.printPack)info.paintedMesh=mesh;
  progress?.({stage:'接続と面の向きを検査してソリッドに変換しています'});
  const source=s.targets?.length===1&&requireBody(bodies,s.targets[0]);
  const original=mesh.direct&&!mesh.relief&&!s.surface?.some(layer=>!layer.hidden);

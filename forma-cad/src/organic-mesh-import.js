@@ -1,7 +1,17 @@
+import {trianglePaintColors} from './body-face-paint.js';
+import {preferenceControls,changePreference,paletteNote} from './organic-mesh-choices.js';
 import {assetUrl} from './asset-url.js';
 import {organicView} from './organic-view.js';
 
 export const meshStyle=`
+#organic-dialog .og-detail-choice{padding:10px;border-radius:10px;background:#edf6f7;color:#1c4657;margin:10px 0;font-size:13px;line-height:1.5}
+#organic-dialog .og-detail-choice label{display:block;font-weight:650;margin:0 0 4px}
+#organic-dialog .og-detail-choice label.og-keep-ink{display:flex;align-items:center;gap:7px;margin:7px 0;cursor:pointer}
+#organic-dialog .og-detail-choice .og-keep-ink input[type=checkbox]{display:inline-block;flex:none;margin:0;width:16px;height:16px;accent-color:#08786b}
+#organic-dialog .og-detail-choice small{display:block;margin:4px 0 8px;font-size:12px;color:#385c69}
+#organic-dialog .og-detail-choice select{display:block;width:100%;max-width:100%;padding:6px;margin-top:4px;border:1px solid #8fb8c4;border-radius:7px;background:white;color:#153747}
+#organic-dialog .og-swatches{display:flex;gap:5px;flex-wrap:wrap}
+#organic-dialog .og-swatches i{display:block;width:20px;height:20px;border-radius:6px;box-shadow:inset 0 0 0 1px #0003}
 #organic-dialog .og-file-modal{margin:auto;width:min(500px,95vw);max-height:92dvh;overflow:auto;border:none;border-radius:16px;background:white;box-shadow:0 18px 60px #1737473b;color:#173749;padding:20px}
 #organic-dialog .og-file-modal::backdrop{background:#0c273857}
 #organic-dialog .og-file-modal h2{font-size:18px;margin:0 0 8px}
@@ -23,11 +33,11 @@ export function fileImport(dialog,ui){
  const box=document.createElement('dialog');
  box.className='og-file-modal';box.setAttribute('aria-label','STL・3MFを開く');
  box.innerHTML='<h2>STL・3MF を開く</h2>'+
-  '<p>加工する部品を1つ選びます。形だけを取り込み、色と印刷設定は引き継ぎません。元のファイルは変わりません。</p>'+
+  '<p>加工する部品を1つ選びます。3MFの部品色・面の色を取り込めます。印刷設定は引き継ぎません。元のファイルは変わりません。</p>'+
   '<input type="file" data-mesh-file accept=".stl,.3mf" aria-label="STL・3MFファイル">'+
   (imported.length?'<label>または、デザイン内のメッシュ<select data-mesh-body><option value="">部品を選ぶ</option></select></label>':'')+
   '<label hidden>加工する部品<select data-mesh-parts></select></label>'+
-  '<div class="og-file-view" hidden></div><p data-mesh-result role="status"></p>'+
+  '<div class="og-file-view" hidden></div><p data-mesh-result role="status"></p><div data-mesh-settings></div>'+
   '<div class="og-file-actions"><button type="button" data-mesh-cancel>キャンセル</button>'+
   '<button type="button" data-mesh-use disabled>この形を使う →</button></div>';
  dialog.append(box);
@@ -35,11 +45,12 @@ export function fileImport(dialog,ui){
  const view=el('.og-file-view'),status=el('[data-mesh-result]'),use=el('[data-mesh-use]');
  for(const b of imported)body.add(new Option(b.name||b.id,b.id));
  let worker,mesh,preview,revision=0,initial,kind,choices;
+ const pref=el('[data-mesh-settings]');
  function note(text,error=false){
   status.textContent=text;status.dataset.error=String(error);
  }
  function reset(){
-  revision++;worker?.terminate();worker=null;mesh=null;use.disabled=true;
+  pref.replaceChildren();revision++;worker?.terminate();worker=null;mesh=null;use.disabled=true;
   preview?.dispose();preview=null;view.hidden=true;
   parts.replaceChildren();parts.parentElement.hidden=true;
  }
@@ -50,7 +61,7 @@ export function fileImport(dialog,ui){
   box.showModal();input.focus();
  }
  function loadPart(){
-  use.disabled=true;mesh=null;view.hidden=true;
+  use.disabled=true;mesh=null;view.hidden=true;pref.replaceChildren();
   note('面の向き・つながりと交差を調べています…');
   worker.postMessage({index:parts.selectedIndex,kind});
  }
@@ -68,12 +79,13 @@ export function fileImport(dialog,ui){
    loadPart();return;
   }
   mesh=data.mesh;
+  pref.innerHTML=preferenceControls({meshSource:mesh});
   try{
    view.hidden=false;preview??=organicView(view,{inspect:true});preview.show([mesh],true);
   }catch{view.hidden=true;}
   note(choices[parts.selectedIndex].dims.map(n=>+n.toFixed(2)).join(' × ')+' mm　'+
    (mesh.simplified?mesh.before+' 面から '+mesh.triangles.length/3+' 面に簡略化。':mesh.triangles.length/3+' 面。')+
-   (mesh.repaired?' 面の向きやつながりを補正しました。':'')+(view.hidden?'':' ドラッグで回転できます。'));
+   paletteNote(mesh)+(mesh.repaired?' 面の向きやつながりを補正しました。':'')+(view.hidden?'':' ドラッグで回転できます。'));
   use.disabled=false;
  }
  async function inspect(file,id){
@@ -100,7 +112,8 @@ export function fileImport(dialog,ui){
     const item=imported.find(b=>b.id===id),g=item&&ui.geometry(id),a=g?.attributes?.position;
     if(!a)throw Error('デザイン内の部品を選んでください。');
     if(a.count>900000||(g.index?.count??a.count)>900000)throw Error('30万面以下の部品を選んでください。');
-    payload={items:[{name:item.name,vertices:a.array,triangles:g.index?.array||Uint32Array.from({length:a.count},(_,i)=>i)}]};
+    const colors=trianglePaintColors(g,item.materialColor?.color||item.color||'#a3a197');
+    payload={items:[{name:item.name,...(colors?{colors}:{}),vertices:a.array,triangles:g.index?.array||Uint32Array.from({length:a.count},(_,i)=>i)}]};
    }
    note('つながっている面ごとに部品を分けています…');
    worker=new Worker(assetUrl('organic-mesh-worker.js'),{type:'module'});
@@ -114,6 +127,10 @@ export function fileImport(dialog,ui){
   if(e.target===input&&input.files.length){if(body)body.value='';inspect(input.files[0]);}
   else if(e.target===body){input.value='';inspect(null,body.value);}
   else if(e.target===parts)loadPart();
+  else if(mesh&&changePreference(mesh,e.target)){
+   pref.innerHTML=preferenceControls({meshSource:mesh});
+   preview?.show([{...mesh,colors:mesh.keepColors===false?null:mesh.colors}]);
+  }
  });
  for(const key of ['input','click','keydown'])box.addEventListener(key,e=>e.stopPropagation());
  function close(){reset();if(box.open)box.close();}

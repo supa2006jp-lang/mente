@@ -1,4 +1,4 @@
-import {formNames} from './organic-clay-forms.js';
+import {canPierce,formNames} from './organic-clay-forms.js';
 import {shapeIcon} from './organic-start-icons.js';
 
 export const forming=k=>['clayAdd','clayRemove','clayTube','clayPuff'].includes(k);
@@ -36,6 +36,10 @@ const pressed=(k,label,on)=>'<button type="button" data-mold-choice="'+k+'" aria
 const field=(key,name,num,min,max,unit='mm')=>'<label class="og-mold-field">'+name+'<span><input type="number" required aria-label="'+name+'" min="'+min+'" max="'+max+'" value="'+num+'" step="any" inputmode="decimal" data-mold="'+key+'">'+unit+'</span></label>';
 const check=(key,label,on)=>'<label class="og-mold-check"><input type="checkbox" data-mold="'+key+'" '+(on?'checked':'')+'>'+label+'</label>';
 
+export const shapeList=['sphere','box','cylinder','ellipsoid','hemisphere','capsule','cone','roundBox'];
+export const steadyControl=t=>'<label class="og-mold-shift og-steady"><span>手ぶれ補正 <output>'+t.steady+'%</output></span><input type="range" min="0" max="100" step="1" value="'+t.steady+'" data-mold="steady"><span><small>なし</small><small>なめらか</small></span></label>';
+export const colorControl=t=>'<div class="og-ink-choice">'+check('useInk','粘土の色を指定',t.useInk)+
+ '<input type="color" data-mold="formInk" value="'+t.formInk+'" aria-label="粘土の色"></div>';
 export function checks(t){
  return (['grab','bend'].includes(t.brush)?check('adaptive','伸びた面を自動で細かくする',t.adaptive):'')+
  '<div class="og-wall-control">'+check('warnThin','薄い部分を赤く表示',t.warnThin)+
@@ -44,19 +48,24 @@ export function checks(t){
 export const activeMold=t=>t.brush==='clayPuff'?'pillow':t.brush==='clayTube'?'line':t.brush==='clayRemove'?t.negative:t.positive;
 export function moldPanel(t,empty=false){
  const shape=activeMold(t),cut=t.brush==='clayRemove',line=shape==='line',puff=shape==='pillow';
- const hole=cut&&shape!=='sphere',through=hole&&t.pierce;
+ const hole=cut&&canPierce(shape),through=hole&&t.pierce;
  const title=puff?'輪郭を膨らませる':line?'線で付け足す':cut?'粘土をくり抜く':'粘土を足す';
  const details=empty?'ひと筆で輪郭を囲んでください。線が閉じると、手前と奥にふくらんだ立体になります。':
   puff?'今の立体に重ねてひと筆で囲みます。離すと線が閉じて、丸みのある形が付きます。':quickHints[t.brush];
  return '<section class="og-mold"><h2>'+title+'</h2><p>'+details+'</p>'+
-  (empty?'':'<div class="og-mold-options">'+['sphere','box','cylinder'].map(k=>pressed(k,shapeIcon(k)+formNames[k],shape===k)).join('')+
+  (empty?'':'<div class="og-mold-options">'+shapeList.map(k=>pressed(k,shapeIcon(k)+formNames[k],shape===k)).join('')+
     (cut?'':pressed('line','線で付け足す',line)+pressed('pillow','輪郭を膨らませる',puff))+'</div>')+
   '<div class="og-mold-values">'+
   (puff?field('puffDepth','ふくらみの厚さ',t.puffDepth,1,500):line?field('rootWidth','根元の太さ',t.rootWidth,.5,500)+field('tipWidth','先端の太さ',t.tipWidth,.5,500):
-   field('formSize',shape==='box'?'一辺の長さ':'直径',t.formSize,.5,500)+(shape==='cylinder'&&!through?field('formHeight','円柱の長さ',t.formHeight,.5,500):''))+
+   field('formSize',['box','roundBox'].includes(shape)?'一辺の長さ':shape==='ellipsoid'?'横幅':'直径',t.formSize,.5,500)+
+    (shape==='ellipsoid'?field('formSpan','縦幅',t.formSpan,.5,500):'')+
+    (['ellipsoid','cone','capsule','cylinder'].includes(shape)&&!through?field('formHeight',shape==='cylinder'?'円柱の長さ':shape==='ellipsoid'?'奥行き':'全長',t.formHeight,.5,500):'')+
+    (shape==='roundBox'?field('roundnessPct','角の丸み',t.roundnessPct,0,100,'%'):''))+
   (empty?'':field('softJoin',cut?'ふちの丸み':'なじませ幅',t.softJoin,0,100))+'</div>'+
   (hole?check('pierce','裏まで貫通させる',through):'')+
   (!puff&&!line?'<label class="og-mold-axis">向き<select data-mold="moldAxis"><option value="normal" '+(t.moldAxis==='normal'?'selected':'')+'>押した面に垂直</option><option value="view" '+(t.moldAxis==='view'?'selected':'')+'>画面に垂直</option></select></label>'+
     (through?'':'<label class="og-mold-shift"><span>中心の位置 <output>'+t.moldShift+'%</output></span><input type="range" min="-80" max="80" step="5" value="'+t.moldShift+'" data-mold="moldShift"><span><small>内側</small><small>外側</small></span></label>'):'')+
-  (empty?'':check('brushMirror','左右同時に加工する',t.brushMirror)+checks(t))+'</section>';
+  (line||puff?steadyControl(t):'')+
+  (empty||cut?'':colorControl(t))+
+  (empty?'':check('alignClay','中心線・高さ・部位に吸着',t.alignClay)+check('brushMirror','左右同時に加工する',t.brushMirror)+checks(t))+'</section>';
 }

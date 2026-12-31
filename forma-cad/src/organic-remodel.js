@@ -1,3 +1,6 @@
+import {paintSeams} from './organic-paint-seams.js';
+import {fitStamps} from './organic-fit-stamps.js';
+import {proxyImprints} from './organic-imprint.js';
 import {Box3,DoubleSide,Ray,Triangle,Vector3} from 'three';
 import {distanceSource,sampleOrganic} from './organic-volume.js';
 import {mirroredForm,pairedField} from './organic-clay-forms.js';
@@ -36,7 +39,7 @@ function checkBore(mesh,tool,guarded){
   '穴が裏まで抜けません。穴を広げるか、細かさを上げてください。');
 }
 
-export function addClayForms(base,rest,s,run,guards,progress){
+export function addClayForms(base,rest,s,run,guards,progress,colors){
  const source=distanceSource(base);
  try{
   const forms=run.map(f=>pairedField(s,f,source.bounds));
@@ -44,12 +47,16 @@ export function addClayForms(base,rest,s,run,guards,progress){
    rounded:!guards.length&&run.every(f=>f.blend>0&&['sphere','line','pillow'].includes(f.form)),
    mirrorPlane:run.some(f=>f.mirror)?planeOf(s):null,path:[],ellipsoids:[],tracks:[],blend:0,sourceBlend:0,
    floor:s.floorZ??null,flatFeet:s.flatFeet,quality:s.detail||'normal'};
-  const mesh=sampleOrganic(info,[source],{},progress);
+  let mesh=proxyImprints(base,run,guards,s)||sampleOrganic(info,[source],{},progress);
+  if(mesh.pitch&&!guards.length&&run.some(f=>['ellipsoid','capsule','roundBox','cone','hemisphere'].includes(f.form)||f.widths))
+   mesh=fitStamps(mesh,base,source.tree,forms,run,s);
   const last=run.at(-1);
   if(last.through){
    checkBore(mesh,last,guards.length);
    if(last.mirror)checkBore(mesh,mirroredForm(s,last),guards.length);
   }
-  return {mesh,rest:carryRest(mesh,base,rest)};
+  const painted=mesh.pitch&&paintSeams(mesh,colors?{...base,colors}:base,source.tree,forms,run,guards);
+  if(painted)mesh=painted.mesh;
+  return {mesh,rest:carryRest(mesh,base,rest),inks:painted?.inks};
  }finally{source.dispose();}
 }

@@ -1,4 +1,4 @@
-import {forming,quickHints,moldPanel,checks} from './organic-clay-palette.js';
+import {forming,quickHints,moldPanel,checks,steadyControl} from './organic-clay-palette.js';
 import {shapeIcon} from './organic-start-icons.js';
 import {ways} from './organic-start-menu.js';
 import {hasShape,seedLabels} from './organic-start-shapes.js';
@@ -14,6 +14,7 @@ const options=(way,seed)=>'<div class="og-basic-options" role="group" aria-label
 export function routeSteps(way){
  return [ways[way]?.[2]||'形を選ぶ','形を整える','確認して作成'];
 }
+import {preferenceControls} from './organic-mesh-choices.js';
 export function preparePanel(way,seed,s,tool,bodies,drawing){
  const exists=hasShape(s);
  if(way==='solid'){
@@ -21,7 +22,7 @@ export function preparePanel(way,seed,s,tool,bodies,drawing){
    const {kind,name,triangles,simplified,repaired}=s.meshSource;
    return '<h2>取り込んだ形を確認します</h2><p>'+safe(kind==='mesh'?'デザイン内のメッシュ':kind)+'　'+safe(name)+'</p>'+
     '<p>'+triangles.length/3+' 面'+(simplified?' ・ 簡略化済み':'')+(repaired?' ・ 補正済み':'')+'</p>'+
-    note('「形を整える」へ進むと、表面を伸ばしたり、粘土を足したりできます。')+
+    preferenceControls(s)+note('「形を整える」へ進むと、表面を伸ばしたり、粘土を足したりできます。')+
     button('file','別の部品を選ぶ','class="og-wide"')+'<p>元のデータは残り、編集した立体が新しく追加されます。</p>';
   }
   const id=s.targets[0];
@@ -50,7 +51,7 @@ export function preparePanel(way,seed,s,tool,bodies,drawing){
    (!exists?'<div class="og-base-measures">'+mm('pen','線の太さ',tool.penWidth||12,.5,200)+'</div>':
     end?'<div class="og-base-measures">'+mm('first','始点の太さ',line[0][3],.5,200)+mm('last','終点の太さ',end[3],.5,200)+'</div>'+
      button('widths','太さを反映','class="og-wide"'):'')+
-   button('puff','輪郭を囲んで膨らませる','class="og-wide og-puff"')+
+   steadyControl(tool)+button('puff','輪郭を囲んで膨らませる','class="og-wide og-puff"')+
    button('sketch',drawing?'描画を中止':exists?'新しい線で描き直す':'線を描く','class="og-wide" '+pressed(drawing))+
    note(drawing?(exists?'描き終わると今の形が替わります。Esc で元に戻ります。':'最初は大きな S 字がおすすめです。上面・正面・右面で描く向きを変えられます。'):
     exists?'形ができたら「形を整える」へ。太くする場所を細かく調整できます。':'短すぎる線は立体になりません。少し長めに描きます。');

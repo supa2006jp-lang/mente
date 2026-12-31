@@ -111,7 +111,7 @@ export function organicView(host,{inspect=false}={}){
   controls.update();resize();
  }
  function clear(group){
-  for(const item of group.children){item.geometry.dispose();item.material.dispose();}
+  for(const item of group.children){item.userData.indexed?.dispose();item.geometry.dispose();item.material.dispose();}
   group.clear();
  }
  function add(group,geo,color,opacity=1){
@@ -178,6 +178,21 @@ export function organicView(host,{inspect=false}={}){
     geometry.computeVertexNormals();
    }
    const mesh=add(solids,geometry,o.materialColor?.color||colors[i%colors.length]);
+   if(o.colors?.length&&o.colors.length===geometry.index?.count/3){
+    // Flat face pigment with smooth normals. Keep the shared-position
+    // geometry for live brush displacements and normal reconstruction.
+    const expanded=geometry.toNonIndexed();
+    const rgb=new Float32Array(expanded.attributes.position.count*3),cache=new Map();
+    for(const [j,c] of o.colors.entries()){
+     if(!cache.has(c))cache.set(c,new T.Color(c));
+     for(let i=0;i<3;i++)cache.get(c).toArray(rgb,9*j+i*3);
+    }
+    mesh.userData.indexed=geometry;
+    mesh.userData.originalRGB=new T.BufferAttribute(rgb,3);
+    mesh.geometry=expanded;
+    expanded.setAttribute('color',mesh.userData.originalRGB);
+    mesh.material.color.set(0xffffff);mesh.material.vertexColors=true;
+   }
    if(inspect){
     // A sparse imported box has only corner normals. Smooth shading here
     // would suggest a bevel or a dent that is not present in the file.
@@ -260,23 +275,36 @@ export function organicView(host,{inspect=false}={}){
   return {hit:p=>hit(p,picked),dispose(){picked.forEach(o=>o.geometry.dispose());}};
  }
  function live(vertices){
-  const geometry=solids.children[0]?.geometry,positions=geometry?.attributes.position;
+  const item=solids.children[0],shared=item?.userData.indexed,geometry=shared||item?.geometry;
+  const positions=geometry?.attributes.position;
   if(!positions||positions.array.length!==vertices.length)return;
   positions.array.set(vertices);positions.needsUpdate=true;
-  geometry.computeVertexNormals();geometry.computeBoundingSphere();draw();
+  geometry.computeVertexNormals();
+  if(shared){
+   const indices=shared.index.array;
+   for(const k of ['position','normal']){
+    const src=shared.attributes[k],dst=item.geometry.attributes[k];
+    for(let i=0;i<indices.length;i++)dst.copyAt(i,src,indices[i]);
+    dst.needsUpdate=true;
+   }
+  }
+  item.geometry.computeBoundingSphere();draw();
  }
  function tint(entries,paint=null){
   const mesh=solids.children[0];if(!mesh)return;
   const guards=readGuards(entries),geo=mesh.geometry,attr=geo.attributes.position;
   if(paint)guards.push(paint);
+  const ink=mesh.userData.originalRGB;
+  if(!guards.length&&ink&&geo.attributes.color===ink&&mesh.material.vertexColors)return;
   if(!guards.length&&!mesh.material.vertexColors&&mesh.material.color.equals(new T.Color(colors[0])))return;
   if(guards.length){
    const rgb=new Float32Array(attr.count*3),shade=new T.Color(),base=new T.Color(colors[0]),mask=new T.Color(0x8064cb);
-   for(let i=0;i<attr.count;i++)shade.copy(base).lerp(mask,guardWeight(guards,attr.getX(i),attr.getY(i),attr.getZ(i))).toArray(rgb,3*i);
+   for(let i=0;i<attr.count;i++)(ink?shade.fromBufferAttribute(ink,i):shade.copy(base)).lerp(mask,guardWeight(guards,attr.getX(i),attr.getY(i),attr.getZ(i))).toArray(rgb,3*i);
    geo.setAttribute('color',new T.BufferAttribute(rgb,3));
-  }else geo.deleteAttribute('color');
-  mesh.material.color.set(guards.length?0xffffff:colors[0]);
-  mesh.material.vertexColors=!!guards.length;mesh.material.needsUpdate=true;draw();
+  }else if(ink)geo.setAttribute('color',ink);
+  else geo.deleteAttribute('color');
+  mesh.material.color.set(ink||guards.length?0xffffff:colors[0]);
+  mesh.material.vertexColors=!!(guards.length||ink);mesh.material.needsUpdate=true;draw();
  }
  function painted(s,motion,replace=false){
   if(replace)clear(overlay);
@@ -316,7 +344,7 @@ export function organicView(host,{inspect=false}={}){
   const h=ray.intersectObjects(objects,false)[0];if(!h)return;
   const n=h.face.normal.clone().transformDirection(h.object.matrixWorld);
   if(n.dot(ray.ray.direction)>0)n.negate();
-  return {point:h.point.toArray(),normal:n.toArray(),index:objects.indexOf(h.object)};
+  return {point:h.point.toArray(),normal:n.toArray(),faceIndex:h.faceIndex,index:objects.indexOf(h.object)};
  }
  function wire(pts,color){
   const g=new T.BufferGeometry().setFromPoints(pts.map(v=>new T.Vector3(...v)));

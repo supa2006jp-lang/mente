@@ -1,9 +1,10 @@
+import {packOriginal,transferPigments,validInk} from './organic-original.js';
 import {Box3,Vector3} from 'three';
 import {MeshoptSimplifier} from 'three/addons/libs/meshopt_simplifier.module.js';
 import {analyzeStl,compactStl,readStl,splitStlParts} from './stl-import-mesh.js';
 import {inspectSculptSurface} from './sculpt-safety.js';
 
-function pieces({vertices:v,triangles:t}){
+function pieces({vertices:v,triangles:t,colors}){
  if(!v?.length||v.length%3||!t?.length||t.length%3||t.length>900000||v.length>2700000)
   throw Error('形状データを確認してください。読み込みは30万面までです。');
  const points=[],triangles=[],ids=[],unique=new Map();
@@ -18,7 +19,8 @@ function pieces({vertices:v,triangles:t}){
   if(face.some(n=>n==null))throw Error('部品の面を構成する点がありません。');
   triangles.push(face);
  }
- return {points,triangles};
+ if(colors&&(colors.length!==triangles.length||colors.some(c=>!validInk(c))))throw Error('3MF の色数と面数が一致しません。');
+ return {points,triangles,colors};
 }
 
 export function organicFileParts(payload){
@@ -33,7 +35,8 @@ export function organicFileParts(payload){
    if(parts.length>=500)throw Error('部品は500個までです。別々に保存してください。');
    const box=new Box3().setFromPoints(shape.points),dims=box.getSize(new Vector3()).toArray();
    const name=String(group.name||'部品').slice(0,80)+(split.length>1?' ('+(i+1)+')':'');
-   parts.push({shape,box,offset:group.offset,display:{name,dims,count:shape.triangles.length}});
+   parts.push({shape,box,offset:group.offset,display:{name,dims,count:shape.triangles.length,
+    ...(shape.colors?{palette:[...new Set(shape.colors)]}:{}),...(group.approx?{approx:true}:{})}});
   }
  }
  if(!parts.length)throw Error('編集できる形がありません。');
@@ -90,10 +93,25 @@ export async function prepareOrganicPart(part,kind,center=true,progress){
  if(!checked.solidFaces)throw Error(checked.message||'閉じた立体を選んでください。');
  if(checked.shells.length!==1)throw Error('複数の殻や内部の空洞があります。閉じた1個の外形を選んでください。');
  const faces=checked.shells[0].volume<0?checked.solidFaces.map(([a,b,c])=>[a,c,b]):checked.solidFaces;
- const out=await reduce(compactStl(shape.points,faces),span,part.offset,progress);
+ const full=compactStl(shape.points,faces);
+ const out=await reduce(full,span,part.offset,progress);
  const mesh={kind,name:display.name,before:shape.triangles.length,
   vertices:out.points.flatMap(q=>q.clone().sub(origin).toArray()),triangles:out.triangles.flat()};
  if(checked.repair)mesh.repaired=true;
+ if(display.approx)mesh.approx=true;
+ let colors=shape.colors;
+ if(colors&&checked.repair){
+  const key=f=>[...f].sort((a,b)=>a-b).join(',');
+  const ids=new Map(shape.triangles.map((f,i)=>[key(f),colors[i]]));
+  colors=faces.map(f=>ids.get(key(f))||colors[0]);
+ }
+ if(colors)mesh.palette=[...new Set(colors)];
+ if(out!==full){
+  progress?.('元の形と色を編集用データに保存しています…');
+  const vertices=full.points.flatMap(q=>q.clone().sub(origin).toArray()),triangles=full.triangles.flat();
+  mesh.master=packOriginal(vertices,triangles,colors);mesh.fidelity=true;
+  if(colors)mesh.colors=transferPigments({vertices,triangles,colors},mesh);
+ }else if(colors)mesh.colors=colors;
  if(out.triangles.length!==faces.length)mesh.simplified=true;
  if(!inspectSculptSurface(mesh).ok)throw Error('面の向きまたは重なりに問題があります。修復してから読み込んでください。');
  return mesh;

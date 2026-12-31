@@ -14,9 +14,10 @@ const layers=s=>[...s.pillow?[s.pillow]:[],...s.regions||[],...s.motifs||[],...s
 const xyz=(p,k)=>p?.map((v,i)=>i<3?v*k:v);
 const sizes=(obj,keys,k)=>{for(const key of keys.split(' '))if(Number.isFinite(obj?.[key]))obj[key]*=k;};
 function sizeLayer(r,k){
- sizes(r,'width height depth size radius fade spacing blend edge faceH faceShift',k);
+ sizes(r,'width height depth size radius radiusY corner wallTarget fade spacing blend edge faceH faceShift',k);
  if(r.flow)sizes(r,'reach',k);
  for(const key of ['delta','diameters'])if(r[key])r[key]=xyz(r[key],k);
+ if(r.widths)r.widths=r.widths.map(w=>w*k);
  if(r.loop)r.loop=r.loop.map(p=>xyz(p,k));
  if(r.flow)r.flow=r.flow.map(path=>path.map(p=>xyz(p,k)));
 }
@@ -37,7 +38,10 @@ export function resizeOrganic(s,factor,keep=true){
  usable(s);
  const k=numberIn(factor,.25,4,'倍率'),rig=identity(s);
  if(k===1)return;
- if(s.meshSource)s.meshSource.vertices=s.meshSource.vertices.map(v=>v*k);
+ if(s.meshSource){
+  s.meshSource.vertices=s.meshSource.vertices.map(v=>v*k);
+  if(s.meshSource.master)s.meshSource.master.scale=(s.meshSource.master.scale||1)*k;
+ }
  scaleNeutral(s.quickPose,k);scaleHome(s,k);
  for(const rows of curves(s))for(const p of rows)for(let j=0;j<p.length;j++)p[j]*=k;
  for(const b of s.branches||[])for(const a of [b.anchor,b.endAnchor])if(a?.offset)a.offset=xyz(a.offset,k);

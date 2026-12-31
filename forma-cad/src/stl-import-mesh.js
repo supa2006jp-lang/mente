@@ -195,7 +195,14 @@ function contains(shell, point, faces, points) {
  return Math.abs(angle) > 2 * Math.PI;
 }
 
-function intersection(faces, points, partBoundary = 0) {
+export function editedSurfaceCrosses(mesh){
+ const {vertices:v,triangles:t,changed}=mesh;
+ const points=Array.from({length:v.length/3},(_,i)=>new Vector3().fromArray(v,3*i));
+ const faces=Array.from({length:t.length/3},(_,i)=>[t[3*i],t[3*i+1],t[3*i+2]]);
+ return !!intersection(faces,points,0,changed);
+}
+
+function intersection(faces, points, partBoundary = 0, changed = null) {
  const geometry = new BufferGeometry();
  const coords = new Float64Array(points.length * 3);
  // The BVH stores bounds in Float32. Keep those bounds close to the origin.
@@ -223,6 +230,7 @@ function intersection(faces, points, partBoundary = 0) {
    const i = bvh.resolveTriangleIndex(first), j = bvh.resolveTriangleIndex(second);
    if (i >= j || (partBoundary && (i >= partBoundary || j < partBoundary)) ||
        faces[i].some(id => faces[j].includes(id))) return false;
+   if (changed && !faces[i].some(k=>changed[k]) && !faces[j].some(k=>changed[k])) return false;
    if (!boundsA.setFromPoints(a.points).intersectsBox(boundsB.setFromPoints(b.points)) ||
        !a.intersectsTriangle(b) || separatedAtEdge(a,b) || separatedAtEdge(b,a)) return false;
    bad = [faces[i], faces[j]];
@@ -371,7 +379,7 @@ export function compactStl(points, triangles) {
  }))};
 }
 
-export function splitStlParts({points, triangles}) {
+export function splitStlParts({points, triangles, colors}) {
  const links = groups(points.length), used = new Uint8Array(points.length), u = new Vector3(), v = new Vector3();
  const degenerate = new Uint8Array(triangles.length);
  for (const [i,[a,b,c]] of triangles.entries()) {
@@ -437,7 +445,9 @@ export function splitStlParts({points, triangles}) {
   const first = grouped.values().next().value;
   for (const face of orphan) first.push(face);
  }
- return [...grouped.values()].map(faces => compactStl(points,faces));
+ if (!colors) return [...grouped.values()].map(faces => compactStl(points,faces));
+ const lookup = new Map(triangles.map((face,i)=>[face,colors[i]]));
+ return [...grouped.values()].map(faces => ({...compactStl(points,faces),colors:faces.map(face=>lookup.get(face))}));
 }
 
 function triangulatePatch(edges,normal,points,junctions) {
