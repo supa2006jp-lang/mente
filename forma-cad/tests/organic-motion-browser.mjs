@@ -42,10 +42,15 @@ export async function motionUI({x,assert,page,capture,fetchFile}){
  assert.match(await x('[data-between]').innerText(),/50%/);
  await capture('motion');
  await x('[data-take-frame]').click();
- assert.ok(await value.isEnabled());
+ // The selected knee is still constrained by the original foot lock.
+ // A free joint should accept edits as soon as the player closes.
+ assert.ok(await select.isEnabled());
+ assert.equal(await x('[data-hold-feet]').getAttribute('aria-pressed'),'true');
+ await select.selectOption('kneeL');assert.ok(await value.isDisabled());
+ await select.selectOption('neck');assert.ok(await value.isEnabled());
  await recall();await open('print');
  await x('[data-retain=all]').click();assert.equal(await x('[data-keep-joint]:checked').count(),14);
- await x('[data-retain=neck]').click();assert.equal(await x('[data-keep-joint]:checked').count(),1);
+ await x('[data-retain=neck]').click();assert.equal(await x('[data-retain=neck]').getAttribute('aria-pressed'),'true');assert.equal(await x('[data-keep-joint]:checked').count(),1);
  await x('[data-ink-summary]').click();await x('[data-unit-color=main]').selectOption('2');
  await x('[data-default-colors]').click();
  assert.ok(await x('[data-ink-rows] select').first().evaluate(s=>s.offsetWidth<=s.parentElement.offsetWidth/2));
