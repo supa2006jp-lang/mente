@@ -70,12 +70,12 @@ function makeReader(){
   return b;
  }
  function article(key){
-  const {summary,first,steps,example,fix,links,notice,topics}=manuals[key];
+  const {summary,first,steps,example,fix,links,notice,noticeTitle,topics}=manuals[key];
   const intro=element('div',null,'manual-intro');
   intro.append(element('p',summary));
   if(notice){
    const note=element('div',null,'manual-notice');
-   note.append(element('strong','メネジ側の注意'),element('p',notice));
+   note.append(element('strong',noticeTitle||'操作のポイント'),element('p',notice));
    intro.append(note);
   }
   const figure=manualVisual(key);

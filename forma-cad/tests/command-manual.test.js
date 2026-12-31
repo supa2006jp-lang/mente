@@ -53,3 +53,11 @@ test('find tools using names, Japanese intent, numbers and spelling variations',
  assert.ok(searchManuals('自動プル').includes('thread'));
  assert.deepEqual(searchManuals('zz-NO-SUCH-PAGE-zz'),[]);
 });
+
+test('organic help names the print panel, keeps thread notices separate and is reachable by all new operations',()=>{
+ assert.equal(manuals.organic.noticeTitle,'印刷時の向きと色替え');
+ assert.match(manuals.organic.notice,/色替えを調べる/);
+ for(const key of ['thread','freeScrew','threadMate'])assert.equal(manuals[key].noticeTitle,'メネジ側の注意');
+ for(const word of ['奥行きを制限','変形量を色で確認','輪郭の制御点','２点間の長さ','折り目・しわ','可動域・曲げ方向','膝の向き','面に吸着','持ち物の重さ','色替えを調べる'])
+  assert.equal(searchManuals(word)[0],'organic',word);
+});
