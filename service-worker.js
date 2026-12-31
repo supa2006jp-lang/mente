@@ -1,5 +1,5 @@
 // The app shell is safe to cache. User records stay in IndexedDB/localStorage.
-const APP_BUILD = '20261231-maintenance208';
+const APP_BUILD = '20261231-maintenance209';
 const CACHE_NAME = 'maintenance-next-static-' + APP_BUILD;
 const CACHE_PREFIX = 'maintenance-next-static-';
 const SHELL_FILES = [
@@ -10,7 +10,7 @@ const SHELL_FILES = [
     './app-five-s-management.js?v=20261229-maintenance189',
     './app-unified-search.js?v=20261229-maintenance189',
     './app-photo-export.js?v=20261115-workspace6',
-    './workspace-improvements.css?v=20261231-maintenance208',
+    './workspace-improvements.css?v=20261231-maintenance209',
     './',
     './index.html',
     './assets/vendor/fontsource/inter/5.2.6/index.css',
@@ -57,7 +57,7 @@ const SHELL_FILES = [
     './app-ranking-guides.js?v=20261229-maintenance184',
     './app-tips.js?v=20261229-maintenance189',
     './app-skills.js?v=20261229-maintenance189',
-    './app-outlook-assist.js?v=20261231-maintenance208',
+    './app-outlook-assist.js?v=20261231-maintenance209',
     './app-worktime.js?v=20261229-maintenance187',
     './app-archives.js?v=20261213-maintenance95',
     './app-hard-delete.js?v=20261229-maintenance186',
@@ -66,7 +66,7 @@ const SHELL_FILES = [
     './app-recovery-diagnostics.js?v=20261214-maintenance104',
     './app-csv.js?v=20261229-maintenance184',
     './app-parts-catalog.js?v=20261230-maintenance190',
-    './app-part-orders.js?v=20261231-maintenance208',
+    './app-part-orders.js?v=20261231-maintenance209',
     './app-part-inventory.js?v=20261229-maintenance189',
     './app-import-input.js?v=20261205-maintenance61',
     './app-import-undo.js?v=20261213-maintenance89',

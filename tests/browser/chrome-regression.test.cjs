@@ -52383,7 +52383,7 @@ test('Outlook 202: reminder owns the reply deadline, the original keeps quote va
     await page.waitFor("document.querySelector('#outlook-quote-answers[open]')",'open from overdue');
     await run(()=>document.querySelector('#outlook-quote-answers footer button').click());
     await page.waitFor("document.querySelector('#outlook-quote-status[open]')",'return to overdue');
-    assert.deepEqual(await run(()=>[...document.querySelectorAll('#outlook-quote-status [type=checkbox]')].map(c=>c.checked)),[true,true]);
+    assert.deepEqual(await run(()=>[...document.querySelectorAll('#outlook-quote-status [type=checkbox]')].map(c=>c.checked)),[true,true,false]);
 });
 test('Outlook 202: an undated request is not overdue and clearing an empty filter restores the list',async t=>{
     const ctx=await quotePair201(t),{run}=ctx;
@@ -53600,7 +53600,7 @@ test('Outlook 205: old address and BCC exposure at progress change',async t=>{
  });
  assert.deepEqual(result.map(q=>q.slice(1)),[
    [false,['旧アドレス'],1,'unsent',true],[false,['BCC'],1,'unsent',true],
-   [false,['添付'],0,'sent',true],[false,['BCC'],1,'unsent',true]
+   [false,['添付'],1,'unsent',true],[false,['BCC'],1,'unsent',true]
  ]);
  assert.match(result[0][0][0][0],/旧アドレス/);
  assert.match(result[1][0][0][0],/BCC/);
@@ -55101,7 +55101,16 @@ test('Outlook 207: multiple expiry dates and identifiers stay with their actual 
      return v.querySelectorAll('article').length;
    });
  });
- assert.deepEqual(rows,[1,1,1,0]);
+ // Quote status now matches all search terms on the same item.
+ assert.deepEqual(rows,[1,1,0,0]);
+ const threadHits=await run(()=>{
+   document.querySelector('#outlook-quote-status header button').click();
+   app.openOutlookReplyList('all');
+   const d=document.querySelector('#outlook-draft-browser'),search=d.querySelector('[type=search]');
+   search.value='2099/06/21 2099年7月23日';search.oninput();
+   return d.querySelectorAll('.outlook-draft-page-list-row:not([hidden])').length;
+ });
+ assert.equal(threadHits,2);
 });
 
 test('Outlook 207: filtered order checks compare the selected installment and ignore unrelated plans',async t=>{
@@ -55698,4 +55707,549 @@ test('Outlook 208: a sent reminder ignores source CC-only changes but warns for 
    return [ok,d.mailStatus,d.body,writes,qs];
  });
  assert.deepEqual(last.slice(0,4),[false,'sent',first[1],[]]);assert.match(last[4][0],/送信時の古い宛先・文面/);
+});
+
+
+test('Outlook 209: protect wrapped and quoted BCC address blocks without naming the hidden recipients',async t=>{
+    const {run}=await openOutlookDraftFixture(t);
+    const result=await run(async()=>{
+        const asks=[],checks=[];
+        window.confirm=m=>{asks.push(m);return false};
+        for (const body of ['転送\nＢＣＣ：試験担当\n  <private@example.test>\n件名：確認',
+            '> Bcc:\n>\n> 試験担当\n> secret@example.test','【非表示の宛先】\n\n<private@example.test>',
+            'BCC: 試験担当\n\n{差し込み1}','BCC：なし\n窓口 contact@example.test',
+            'BCC:\n試験担当\nCC: visible@example.test','BCC:\n\n＞ 宛先：visible@example.test',
+            'BCCについての説明です。\n担当者 visible@example.test']) {
+            app.setCurrentOutlookAssistDraft({...app.getCurrentOutlookAssistDraft(),body,bcc:'',machineName:'secret@example.test'});
+            app.renderOutlookAssist();
+            const banner=document.querySelector('#outlook-bcc-exposure');
+            checks.push([!banner.hidden,!!app.outlookProgressWarnings(app.getCurrentOutlookAssistDraft(),'sent').find(q=>q.includes('BCC')),
+                await app.copyOutlookAssistField('body'),await app.copyOutlookAssistAll()]);
+        }
+        return [checks,asks,outlookClipboard];
+    });
+    assert.deepEqual(result[0],[...Array(4).fill([true,true,false,false]),...Array(4).fill([false,false,true,true])]);
+    assert.equal(result[1].length,8);
+    assert.ok(result[1].every(m=>m.includes('BCC')&&!m.includes('@')));
+    assert.doesNotMatch(result[2].join(''),/private@|secret@/);
+});
+
+test('Outlook 209: a folded private address also warns before a progress change or saving as a template',async t=>{
+    const {run}=await openOutlookDraftFixture(t);
+    const r=await run(async()=>{
+        const d=app.getCurrentOutlookAssistDraft();
+        app.setCurrentOutlookAssistDraft({...d,body:'BCC: 営業部\n   <private@example.test>'});app.renderOutlookAssist();
+        const q=[];window.confirm=m=>{q.push(m);return false};
+        document.querySelector('#outlook-mail-status').value='waiting';await app.changeOutlookMailProgress();
+        const reasons=app.outlookReviewReasons(app.getCurrentOutlookAssistDraft());
+        document.querySelector('#outlook-template-title').value='連絡';
+        await app.saveOutlookAssistTemplate();
+        return [app.getCurrentOutlookAssistDraft().mailStatus,q,reasons,app.getOutlookAssistState().templates.length,
+            outlookNotices.map(row=>row[0])];
+    });
+    assert.equal(r[0],'unsent');assert.equal(r[3],0);
+    assert.match(r[1][0],/BCC/);assert.match(r[2].flat().join(),/BCC/);
+    assert.match([...r[1].slice(1),...r[4]].join(),/BCC/);
+    assert.doesNotMatch([...r[1],...r[4]].join(),/@/);
+});
+
+test('Outlook 209: incoming photo requests and thanks do not mask a separate outgoing attachment',async t=>{
+    const {run}=await openOutlookDraftFixture(t);
+    const r=await run(async()=>{
+        const prompts=[],checks=[];
+        window.confirm=m=>{prompts.push(m);return false};
+        for(const body of ['写真を送ってください。','現地の写真を送っていただけますか。','写真ありがとうございます。',
+            '写真をお送りいただきありがとうございます。','写真の送付をお願いします。','写真を添付してください。',
+            '写真をご送付いただきありがとうございました。','{差し込み1}を送ってください。',
+            '写真を添付します。','写真を送ってください。別紙をご確認ください。','写真ありがとうございます。見積を添付します。',
+            '写真をご覧ください。','{差し込み1}をお送りします。','送付した写真と添付資料をご確認ください。']){
+            app.setCurrentOutlookAssistDraft({...app.getCurrentOutlookAssistDraft(),machineName:'写真',body});app.renderOutlookAssist();
+            checks.push(await app.copyOutlookAssistAll());
+        }
+        return [checks,prompts,outlookClipboard.length];
+    });
+    assert.deepEqual(r[0],[...Array(8).fill(true),...Array(6).fill(false)]);
+    assert.equal(r[1].length,6);assert.equal(r[2],8);
+    assert.ok(r[1].every(m=>m.includes('添付の確認')));
+    assert.doesNotMatch(r[1][2],/写真/);
+});
+
+test('Outlook 209: search expanded subject and unwrapped body together, including the date actually sent',async t=>{
+    const {run}=await openOutlookDraftFixture(t);
+    const r=await run(async()=>{
+        const d=app.getCurrentOutlookAssistDraft();
+        app.setCurrentOutlookAssistDraft({...d,subject:'【確認】{差し込み1}号ライン',machineName:'5',insert2:'MZ',
+            insert5:'交換',body:'案件{差し込み2}番の{差し込み5}　出荷予定{日付}',wrapAt:10,autoWrap:true});
+        app.renderOutlookAssist();
+        document.querySelector('#outlook-mail-status').value='sent';await app.changeOutlookMailProgress();
+        const day=app.getCurrentOutlookAssistDraft().sentDateText;
+        const read=()=>{
+            app.openOutlookReplyList('all');const browser=document.querySelector('#outlook-draft-browser'),s=browser.querySelector('[type=search]');
+            const counts=['【確認】５号ライン','案件ＭＺ番','5号ライン 案件mz番の交換','差し込み2','MZ','出荷予定'+day,'5号ライン 乙の本文']
+                .map(query=>{s.value=query;s.oninput();return browser.querySelectorAll('.outlook-draft-page-list-row:not([hidden])').length});
+            app.closeOutlookAssistDraftPageList();return counts;
+        };
+        const first=read(),raw=app.getCurrentOutlookAssistDraft().body;
+        app.selectOutlookAssistWorker('試験乙');return [first,read(),raw,day];
+    });
+    assert.deepEqual(r[0],[1,1,1,1,1,1,0]);assert.deepEqual(r[1],Array(7).fill(0));
+    assert.match(r[2],/差し込み2/);assert.ok(r[3]);
+});
+
+test('Outlook 209: declining a second check keeps the accepted recipient review and repeats only the attachment reminder',async t=>{
+    const {run}=await openOutlookDraftFixture(t);
+    const r=await run(async()=>{
+        app.newOutlookDraftPage();
+        app.setCurrentOutlookAssistDraft({...app.getCurrentOutlookAssistDraft(),subject:'確認',body:'資料を添付します。',
+            to:'sales@example.test; qa@example.test',cc:'agent@other.test'});
+        app.renderOutlookAssist();
+        const asks=[];window.confirm=m=>{asks.push(m);return !m.includes('添付')};
+        const ok=await app.copyOutlookAssistAll(),copy=asks.splice(0);
+        const change=async status=>{
+            document.querySelector('#outlook-mail-status').value=status;await app.changeOutlookMailProgress();
+            return [app.getCurrentOutlookAssistDraft().mailStatus,asks.splice(0)];
+        };
+        const canceled=await change('waiting');
+        window.confirm=m=>{asks.push(m);return true};
+        return [ok,copy,canceled,await change('sent'),await change('waiting'),outlookClipboard.length,
+            JSON.stringify(app.getOutlookAssistCopyStatus())];
+    });
+    assert.equal(r[0],false);assert.equal(r[1].length,2);assert.match(r[1][0],/宛先は2件.*異なるドメイン/);
+    assert.match(r[1][1],/添付/);assert.equal(r[2][0],'unsent');assert.equal(r[3][0],'sent');
+    for(const x of [r[2],r[3]]) {
+        assert.equal(x[1].length,1);assert.match(x[1][0],/添付/);assert.doesNotMatch(x[1][0],/宛先は|ドメイン|受信者同士|@/);
+    }
+    assert.deepEqual(r[4],['waiting',[]]);assert.equal(r[5],0);assert.doesNotMatch(r[6],/@|資料|sales|agent/);
+});
+
+test('Outlook 209: check recipients and attachment when skipping copy without disclosing any address in status dialogs',async t=>{
+    const {run}=await openOutlookDraftFixture(t);
+    const r=await run(async()=>{
+        const rows=[],asks=[];
+        for (const [status,fields] of [['sent',{to:'first@example.test; next@example.test'}],
+            ['waiting',{cc:'agency@other.test'}],['waiting',{subject:'添付のとおり',body:'写真をご覧ください。'}],
+            ['sent',{to:'first@example.test; next@example.test',cc:'agency@other.test',body:'別紙のとおりです。'}]]) {
+            app.newOutlookDraftPage();
+            app.setCurrentOutlookAssistDraft({...app.getCurrentOutlookAssistDraft(),subject:'確認',body:'ご確認ください。',
+                to:'first@example.test',...fields});app.renderOutlookAssist();
+            window.confirm=m=>{asks.push(m);return false};
+            document.querySelector('#outlook-mail-status').value=status;
+            await app.changeOutlookMailProgress();
+            rows.push([app.getCurrentOutlookAssistDraft().mailStatus,document.querySelector('#outlook-mail-status').value,asks.splice(0)]);
+            window.confirm=()=>true;
+        }
+        return [rows,outlookClipboard];
+    });
+    const [a,b,c,d]=r[0].map(([status,visible,asks])=>{
+        assert.equal(status,'unsent');assert.equal(visible,'unsent');assert.equal(asks.length,1);
+        assert.doesNotMatch(asks[0],/@|example|agency|first/);return asks[0];
+    });
+    assert.match(a,/宛先は2件/);assert.match(b,/異なるドメイン/);assert.match(c,/件名・本文.*添付/);
+    assert.match(d,/宛先は2件.*異なるドメイン[\s\S]*添付/);assert.deepEqual(r[1],[]);
+});
+
+test('Outlook 209: confirmed copy survives reopening, editing just the message or recipient resets its own check',async t=>{
+    const {run,page}=await openOutlookDraftFixture(t);
+    const initial=await run(async()=>{
+        app.newOutlookDraftPage();
+        app.setCurrentOutlookAssistDraft({...app.getCurrentOutlookAssistDraft(),subject:'確認',body:'資料を添付します。',
+            to:'team@example.test; qa@example.test',cc:'agent@other.test'});
+        app.renderOutlookAssist();
+        const asks=[];window.confirm=m=>{asks.push(m);return true};
+        const ok=await app.copyOutlookAssistAll();await store.waitForSaveQueueIdle();
+        return [ok,asks.length,app.outlookProgressWarnings(app.getCurrentOutlookAssistDraft(),'waiting')];
+    });
+    assert.deepEqual(initial,[true,2,[]]);
+    await reloadApp(page,'confirmed send checks');
+    const result=await run(async()=>{
+        await Promise.all([maintenanceLazyFeatures.loadNotebook(),maintenanceLazyFeatures.loadPhotos()]);
+        app.switchView('outlookAssist');app.renderOutlookAssist();
+        window.confirm=()=>true;app.copyOutlookAssistText=async()=>true;
+        const read=()=>app.outlookProgressWarnings(app.getCurrentOutlookAssistDraft(),'sent').join('\n');
+        const update=fields=>{app.setCurrentOutlookAssistDraft({...app.getCurrentOutlookAssistDraft(),...fields});app.renderOutlookAssist()};
+        const start=read();update({body:'図面を添付します。'});const body=read();
+        await app.copyOutlookAssistField('body');const accepted=read();
+        update({cc:'manager@third.test'});const cc=read();
+        await app.copyOutlookAssistField('cc');const after=read();
+        update({to:'team@example.test; sales@example.test'});const to=read();
+        return [start,body,accepted,cc,after,to,JSON.stringify(app.getOutlookAssistCopyStatus())];
+    });
+    assert.equal(result[0],'');assert.match(result[1],/本文.*添付/);assert.doesNotMatch(result[1],/宛先は|異なるドメイン/);
+    assert.equal(result[2],'');assert.match(result[3],/異なるドメイン/);assert.doesNotMatch(result[3],/添付|宛先は/);
+    assert.doesNotMatch(result[4],/異なるドメイン|添付/);assert.match(result[5],/宛先は2件.*異なるドメイン/);
+    assert.doesNotMatch(result.slice(1).join(),/@|資料|sales|agent|manager/);
+});
+
+test('Outlook 209: approvals never transfer across employees, drafts or pending edits during a copy',async t=>{
+    const {run}=await openOutlookDraftFixture(t);
+    const result=await run(async()=>{
+        const fields={subject:'確認',body:'資料を添付します。',to:'qa@example.test; boss@example.test'};
+        const write=()=>{app.newOutlookDraftPage();app.setCurrentOutlookAssistDraft({...app.getCurrentOutlookAssistDraft(),...fields});app.renderOutlookAssist()};
+        const read=()=>app.outlookProgressWarnings(app.getCurrentOutlookAssistDraft(),'sent').join('\n');
+        write();await app.copyOutlookAssistAll();const first=read();
+        const flags=app.buildOutlookAssistPersonalPayload('試験甲',{draft:true,scope:'current',copyStatus:true}).copyStatus;
+        write();const next=read();app.selectOutlookAssistWorker('試験乙');write();const other=read();
+        let finish;app.copyOutlookAssistText=()=>new Promise(resolve=>{finish=resolve});
+        const p=app.copyOutlookAssistAll();
+        app.setCurrentOutlookAssistDraft({...app.getCurrentOutlookAssistDraft(),body:'写真を添付します。'});app.renderOutlookAssist();
+        finish(true);await p;return [first,!!flags.reviewed,next,other,read()];
+    });
+    assert.deepEqual(result.slice(0,2),['',false]);
+    for(const warning of result.slice(2,4)) assert.match(warning,/宛先は2件[\s\S]*添付/);
+    assert.match(result[4],/添付/);assert.doesNotMatch(result[4],/宛先は2件/);
+});
+
+test('Outlook 209: compare edited unreceived amounts and current status even when moving straight to sent',async t=>{
+    const {run}=await openOutlookQuote195(t,true);
+    const r=await run(async()=>{
+        const original=app.getCurrentOutlookAssistDraft(),o=store.activeData.partOrders[0],asks=[];
+        window.confirm=m=>{asks.push(m);return false};
+        const set=body=>{app.setCurrentOutlookAssistDraft({...original,body});app.renderOutlookAssist()};
+        const tryStatus=async status=>{
+            document.querySelector('#outlook-mail-status').value=status;await app.changeOutlookMailProgress();
+            return [app.getCurrentOutlookAssistDraft().mailStatus,asks.splice(0)];
+        };
+        const clean=app.outlookProgressWarnings(original,'sent');
+        set(original.body.replace('未入荷 3 個','未入荷 30 個'));
+        const sent=await tryStatus('sent'),waiting=await tryStatus('waiting');
+        const unchanged=testSupplierUnchanged();
+        set(original.body);o.received=o.quantity;
+        const closed=await tryStatus('sent');
+        o.received=2;o.systemOrderNumber='0345';o.deliveryPlan[0].dueDate='2099-08-09';
+        const changed=await tryStatus('sent');
+        return [clean,sent,waiting,closed,changed,unchanged];
+    });
+    assert.deepEqual(r[0],[]);assert.equal(r[5],true);
+    for(const [status,asks] of r.slice(1,5)){
+        assert.equal(status,'unsent');assert.equal(asks.length,1);assert.doesNotMatch(asks[0],/@|機材商事|0345/);
+    }
+    for(const [,a] of r.slice(1,3))assert.match(a[0],/未入荷数.*3 個.*30 個/);
+    assert.match(r[3][1][0],/入荷済み/);assert.match(r[4][1][0],/システム発注番号/);
+    assert.match(r[4][1][0],/分納/);
+});
+
+test('Outlook 209: check item and gram quantities, missing and malformed lines without disclosing pasted private text',async t=>{
+    const {run}=await quotePair201(t,false);
+    const r=await run(async()=>{
+        const original=app.getCurrentOutlookAssistDraft(),questions=[];
+        window.confirm=m=>{questions.push(m);return false};
+        const results=[];
+        for (const body of [original.body.replace('7 個','70 個').replace('80 g','8 g'),
+            original.body.replace('7 個','7 個 private@example.test'),original.body.replace(/数量[^\n]+7 個/,'')]) {
+            app.setCurrentOutlookAssistDraft({...original,body});app.renderOutlookAssist();
+            document.querySelector('#outlook-mail-status').value='waiting';await app.changeOutlookMailProgress();
+            results.push([app.getCurrentOutlookAssistDraft().mailStatus,questions.splice(0)]);
+        }
+        app.setCurrentOutlookAssistDraft({...original,body:original.body+'\n連絡メモ　予備は30個'});app.renderOutlookAssist();
+        document.querySelector('#outlook-mail-status').value='waiting';await app.changeOutlookMailProgress();
+        return [results,app.getCurrentOutlookAssistDraft().mailStatus,questions,batchClean()];
+    });
+    const messages=r[0].map(([state,asks])=>{
+        assert.equal(state,'unsent');assert.equal(asks.length,1);assert.doesNotMatch(asks[0],/@|private/);return asks[0];
+    });
+    assert.match(messages[0],/見積数量.*7 個.*70 個/);assert.match(messages[0],/80 g.*8 g/);
+    assert.match(messages[1],/数量と単位/);assert.match(messages[2],/件数/);
+    assert.deepEqual(r.slice(1),['waiting',[],true]);
+});
+
+test('Outlook 209: conflicting document number and expiry cannot silently fill either half',async t=>{
+    const ctx=await quotePair201(t),{run,idx}=ctx;
+    assert.equal(await quoteReply199(ctx,{quotationNumber:'DOC-A'},idx,true),'');
+    assert.equal(await quoteReply199(ctx,{validUntil:'2099-03-15'},1-idx,true),'');
+    const r=await run(i=>{
+        app.openOutlookQuoteAnswers();
+        const f=document.querySelector('#outlook-quote-answers form'),panel=f.querySelector('.po-quote-common');
+        panel.open=true;
+        const n=f.elements.commonQuotationNumber,day=f.elements.commonValidUntil;
+        const fields=[...f.querySelectorAll('fieldset')],read=()=>[i,1-i].map(ix=>['quotationNumber','validUntil'].map(name=>fields[ix].querySelector('[name='+name+']').value));
+        const notes=()=>[i,1-i].map(ix=>panel.querySelectorAll('.po-quote-conflict')[ix].textContent);
+        n.value='DOC-B';day.value='2099-07-27';day.dispatchEvent(new Event('input',{bubbles:true}));
+        const preview=notes();
+        panel.querySelector('.primary-btn').click();
+        const blocked=[read(),n.value,day.value,panel.querySelector('[role=status]').textContent];
+        n.value=' DOC-A ';day.value='2099-03-15';
+        n.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+        return [preview,blocked,read(),notes(),n.value,day.value];
+    },idx);
+    const prior=[['DOC-A',''],['','2099-03-15']],saved=Array(2).fill(['DOC-A','2099-03-15']);
+    assert.match(r[0][0],/対象外.*見積番号/);assert.match(r[0][1],/対象外.*有効期限/);
+    assert.deepEqual(r[1].slice(0,3),[prior,'DOC-B','2099-07-27']);assert.match(r[1][3],/2品目は対象外/);
+    assert.deepEqual(r.slice(2),[saved,['',''],'','']);
+    assert.equal(await quoteReply199(ctx,{},idx,true),'');
+    assert.deepEqual(await run(()=>[app.getCurrentOutlookAssistDraft().quoteAnswers.map(a=>[a.quotationNumber,a.validUntil]),batchClean()]),[saved,true]);
+});
+
+test('Outlook 209: bulk document edits apply only to compatible items and one-sided pairing can be cancelled before any change',async t=>{
+    const ctx=await quotePair201(t),{run,idx}=ctx;
+    assert.equal(await quoteReply199(ctx,{quotationNumber:'A-032'},idx,true),'');
+    const r=await run(i=>{
+        app.openOutlookQuoteAnswers();
+        const f=document.querySelector('#outlook-quote-answers form'),panel=f.querySelector('details');panel.open=true;
+        const n=f.elements.commonQuotationNumber,day=f.elements.commonValidUntil,apply=panel.querySelector('.primary-btn');
+        const fields=f.querySelectorAll('fieldset'),read=()=>[i,1-i].map(ix=>['quotationNumber','validUntil'].map(k=>fields[ix].querySelector('[name='+k+']').value));
+        window.confirm=m=>{testQuestions.push(m);return false};testQuestions.length=0;
+        day.value='2099-06-07';apply.click();
+        const stopped=[testQuestions.splice(0),read(),day.value];
+        n.value='B-044';apply.click();
+        const mixed=[read(),panel.querySelector('[role=status]').textContent];
+        day.value='2099-06-08';window.confirm=m=>{testQuestions.push(m);return true};apply.click();
+        return [stopped,mixed,read(),testQuestions,batchClean()];
+    },idx);
+    assert.equal(r[0][0].length,1);assert.match(r[0][0][0],/A-032.*2099-06-07/);
+    assert.deepEqual(r[0].slice(1),[[['A-032',''],['','']],'2099-06-07']);
+    assert.deepEqual(r[1][0],[['A-032',''],['B-044','2099-06-07']]);
+    assert.match(r[1][1],/1品目に反映.*1品目は対象外/);
+    assert.deepEqual(r[2],[['A-032','2099-06-08'],['B-044','2099-06-07']]);
+    assert.equal(r[3].length,1);assert.equal(r[4],true);
+});
+
+test('Outlook 209: evaluate a requested delivery date during entry and on the saved lines, independent of reply deadlines',async t=>{
+    const ctx=await quotePair201(t),{run,idx}=ctx;
+    const before=await run(i=>{
+        app.openOutlookQuoteAnswers();
+        const field=document.querySelectorAll('#outlook-quote-answers [name=dueDate]')[i];
+        const gap=field.parentElement.querySelector('.po-quote-gap');
+        return ['','2099-04-13','2099-04-01','2099-03-30',''].map(day=>{
+            field.value=day;field.dispatchEvent(new Event('input',{bubbles:true}));
+            return gap.hidden?'':gap.textContent;
+        });
+    },idx);
+    assert.deepEqual(before,['','希望納期 2099/04/01　12日遅れ','希望納期 2099/04/01　希望どおり','希望納期 2099/04/01　2日早い','']);
+    assert.equal(await quoteReply199(ctx,{dueDate:'2099-04-13',unitPrice:'123',quotationNumber:'Q-A'},idx,true),'');
+    assert.equal(await quoteReply199(ctx,{dueDate:'2099-03-31',unitPrice:'12',quotationNumber:'Q-B'},1-idx,true),'');
+    const r=await run(()=>{
+        app.openOutlookQuoteStatus();const d=document.querySelector('#outlook-quote-status');
+        const late=d.querySelector('[name=lateDelivery]'),reply=d.querySelector('[name=lateReply]');
+        const rows=()=>[...d.querySelectorAll('.po-quote-line')].map(row=>{
+            const gap=row.querySelector('.po-quote-gap');return [gap.textContent,gap.dataset.late,getComputedStyle(gap).color];
+        });
+        const all=rows();
+        late.click();
+        const selected=[...d.querySelectorAll('.po-quote-match')].map(line=>line.querySelector('b').textContent);
+        reply.click();const empty=!d.querySelector('article');
+        d.querySelector('.po-quote-list button').click();
+        return [all,selected,empty,late.checked,reply.checked,!!d.querySelector('article'),batchClean()];
+    });
+    assert.deepEqual(r[0][idx].slice(0,2),['希望納期 2099/04/01　12日遅れ','true']);
+    assert.deepEqual(r[0][1-idx].slice(0,2),['希望納期 2099/04/01　1日早い','false']);
+    assert.notEqual(r[0][0][2],r[0][1][2]);assert.equal(r[1].length,1);assert.match(r[1][0],/軸受/);
+    assert.deepEqual(r.slice(2),[true,false,false,true,true]);
+});
+
+test('Outlook 209: item search cannot combine one part name with another part code, promised date, expiry or delay',async t=>{
+    const ctx=await quotePair201(t),{run,idx}=ctx;
+    assert.equal(await quoteReply199(ctx,{quotationNumber:'BEARING-11',unitPrice:'89',validUntil:'2099-04-14',dueDate:'2099-03-14'},idx,true),'');
+    assert.equal(await quoteReply199(ctx,{quotationNumber:'OIL-22',unitPrice:'14',validUntil:'2002-04-14',dueDate:'2099-06-07'},1-idx,true),'');
+    const results=await run(()=>{
+        app.openOutlookQuoteStatus();const d=document.querySelector('#outlook-quote-status');
+        const search=d.querySelector('[type=search]'),due=d.querySelector('[type=checkbox]'),delayed=d.querySelector('[name=lateDelivery]');
+        const hits=(s,urgent=false,delay=false)=>{
+            search.value=s;due.checked=urgent;delayed.checked=delay;search.oninput();
+            return [!!d.querySelector('article'),Array.from(d.querySelectorAll('.po-quote-match b:first-of-type'))
+                .map(el=>el.textContent).filter(text=>text.includes('['))];
+        };
+        return [hits('軸受 OIL-22'),hits('軸受 2099/06/07'),hits('BEARING-11',true),hits('軸受',false,true),
+            hits('ABC-01 2002-04-14'),hits('機材商事 軸受 ＢＥＡＲＩＮＧ－１１'),hits('ＯＩＬ－２２ 2099年6月7日',true,true),
+            hits('潤滑剤',true),hits('機材商事'),hits('',true),hits('軸受'),batchClean()];
+    });
+    for(const r of results.slice(0,5))assert.deepEqual(r,[false,[]]);
+    const bearing=[true,['軸受 [ABC-01/02-Z]']],oil=[true,['潤滑剤 [GR-07]']];
+    assert.deepEqual(results.slice(5),[bearing,oil,oil,[true,[]],oil,bearing,true]);
+});
+
+test('Outlook 209: no inferred date when the request has no date, is impossible, or contains alternatives',async t=>{
+    const ctx=await quotePair201(t,false),{run,idx}=ctx;
+    const r=await run(i=>{
+        const initial=app.getCurrentOutlookAssistDraft();
+        return ['','希望納期 未定','希望納期 2099/02/29','希望納期 2099/04/01 または 2099/03/28',
+            '希望納期 2096年2月28日','希望納期 2098/12/31'].map((line,k)=>{
+            app.setCurrentOutlookAssistDraft({...initial,body:initial.body.replace(/希望納期.*/,line)});app.renderOutlookAssist();
+            app.openOutlookQuoteAnswers();const d=document.querySelector('#outlook-quote-answers');
+            const input=d.querySelectorAll('[name=dueDate]')[i];
+            input.value=k===4?'2096-03-01':'2099-01-01';input.dispatchEvent(new Event('input',{bubbles:true}));
+            const gap=input.parentElement.querySelector('.po-quote-gap');
+            const shown=gap.hidden?'':gap.textContent;
+            d.close();d.remove();
+            return shown;
+        });
+    },idx);
+    assert.deepEqual(r,['','','','','希望納期 2096/02/28　2日遅れ','希望納期 2098/12/31　1日遅れ']);
+});
+
+test('Outlook 209: return from the selected answer keeps the delivery filter, item match, focus and search term',async t=>{
+    const ctx=await quotePair201(t),{run,idx,page}=ctx;
+    assert.equal(await quoteReply199(ctx,{quotationNumber:'BACK-209',dueDate:'2099-04-13'},idx,true),'');
+    await run(()=>{
+        app.openOutlookQuoteStatus();const d=document.querySelector('#outlook-quote-status');
+        const s=d.querySelector('[type=search]');s.value='軸受 BACK-209';s.oninput();
+        d.querySelector('[name=lateDelivery]').click();d.querySelector('[data-state=partial]').click();
+        d.querySelector('article .primary-btn').click();
+    });
+    assert.equal(await quoteReply199(ctx,{dueDate:'2099-04-09'},idx,true),'');
+    await page.waitFor("document.querySelector('#outlook-quote-status[open]')",'restore filtered list');
+    assert.deepEqual(await run(()=>{
+        const d=document.querySelector('#outlook-quote-status');
+        return [d.querySelector('[type=search]').value,d.querySelector('[name=lateDelivery]').checked,
+            d.querySelector('[aria-pressed=true]').dataset.state,d.querySelector('.po-quote-match .po-quote-gap strong').innerText,
+            document.activeElement===d.querySelector('article .primary-btn'),batchClean()];
+    }),['軸受 BACK-209',true,'partial','8日遅れ',true,true]);
+});
+
+test('Outlook 209: a partial order with another unanswered part is visible under both progress filters',async t=>{
+    const ctx=await quotePair201(t),{run,page,idx}=ctx;
+    assert.equal(await quoteReply199(ctx,{unitPrice:'12',quotationNumber:'POQ1'},idx),'');
+    await run(()=>{
+        const f=document.querySelector('#part-order-dialog form');
+        for(const el of f.querySelectorAll('input[type=checkbox][required]'))el.checked=true;
+        f.requestSubmit();
+    });
+    await page.waitFor("!document.querySelector('#part-order-dialog[open]')",'order saved',12000);
+    const r=await run(()=>{
+        app.openOutlookQuoteStatus();const d=document.querySelector('#outlook-quote-status');
+        const chip=key=>d.querySelector('.po-quote-filters [data-state='+key+']');
+        const view=()=>[...d.querySelectorAll('article .po-quote-state')].map(el=>el.textContent);
+        const counts=['all','partial','ordering','ordered'].map(key=>chip(key).querySelector('span').textContent);
+        chip('partial').click();const first=view();
+        chip('ordering').click();const second=view(),top=d.querySelector('.po-quote-card-header small').textContent;
+        d.querySelector('article .primary-btn').click();
+        return [counts,first,second,top];
+    });
+    assert.deepEqual(r,[['1件','1件','1件','0件'],['一部回答','一部発注'],['一部回答','一部発注'],'回答 1 / 2　発注 1 / 2']);
+    await run(()=>document.querySelector('#outlook-quote-answers footer button').click());
+    await page.waitFor("document.querySelector('#outlook-quote-status[open]')",'return from the answers');
+    const check=await run(()=>{
+        const d=document.querySelector('#outlook-quote-status');
+        const active=d.querySelector('.po-quote-filters [aria-pressed=true]').dataset.state;
+        d.querySelector('header button').click();
+        const order=store.activeData.partOrders.at(-1);order.cancelledOn='2099-01-01';order.received=0;
+        app.openOutlookQuoteStatus();
+        const q=document.querySelector('#outlook-quote-status');
+        return [active,q.querySelector('article').dataset.state,!!q.querySelector('.po-quote-filters [data-state=ordering]'),
+            q.querySelector('.po-quote-card-header small').textContent];
+    });
+    assert.deepEqual(check,['ordering','partial',false,'回答 1 / 2　発注 0 / 2']);
+});
+
+test('Outlook 209: completed requests without answers leave the unanswered list and can be reopened without fabricating an answer',async t=>{
+    const {run}=await quotePair201(t);
+    const r=await run(async()=>{
+        const change=async status=>{document.querySelector('#outlook-mail-status').value=status;await app.changeOutlookMailProgress()};
+        await change('complete');
+        app.openOutlookQuoteStatus();const d=document.querySelector('#outlook-quote-status');
+        const chip=key=>d.querySelector('.po-quote-filters [data-state='+key+']');
+        const closed=d.querySelector('article').innerText;
+        const counts=['all','none','closed'].map(key=>chip(key).querySelector('span').textContent);
+        chip('none').click();const empty=!d.querySelector('article');
+        chip('closed').click();const shown=!!d.querySelector('article');
+        d.querySelector('header button').click();
+        await change('waiting');app.openOutlookQuoteStatus();const q=document.querySelector('#outlook-quote-status');
+        const page=app.getCurrentOutlookAssistDraft();
+        return [closed,counts,empty,shown,q.querySelector('article').dataset.state,!!q.querySelector('.po-quote-filters [data-state=closed]'),
+            page.mailStatus,page.quoteAnswers?.length||0,batchClean()];
+    });
+    assert.match(r[0],/未回答で完了/);assert.match(r[0],/回答 0 \/ 2/);
+    assert.deepEqual(r.slice(1),[['1件','0件','1件'],true,true,'none',false,'waiting',0,true]);
+});
+
+test('Outlook 209: a completion on the reminder belongs to its original request; a newer waiting reminder takes priority',async t=>{
+    const {run}=await quotePair201(t);
+    const r=await run(async()=>{
+        await app.makeOutlookReminder();
+        const change=async status=>{document.querySelector('#outlook-mail-status').value=status;await app.changeOutlookMailProgress()};
+        const state=()=>{
+            app.openOutlookQuoteStatus();const d=document.querySelector('#outlook-quote-status');
+            const result=[d.querySelectorAll('article').length,d.querySelector('article').dataset.state,
+                !!d.querySelector('article .po-quote-reply'),!!d.querySelector('.po-quote-filters [data-state=closed]')];
+            d.querySelector('header button').click();return result;
+        };
+        await change('complete');const closed=state();await change('waiting');
+        return [closed,state(),app.getOutlookAssistDraftPages().filter(p=>p.partMail?.quote).length,batchClean()];
+    });
+    assert.deepEqual(r,[[1,'closed',false,true],[1,'none',true,false],2,true]);
+});
+
+test('Outlook 209: completed answers remain actionable and never count as a request closed without a response',async t=>{
+    const ctx=await quotePair201(t),{run,idx}=ctx;
+    for(const i of [idx,1-idx])assert.equal(await quoteReply199(ctx,{unitPrice:'0',quotationNumber:'Q-0'+i},i,true),'');
+    const r=await run(()=>{
+        app.openOutlookQuoteStatus();const d=document.querySelector('#outlook-quote-status');
+        return [app.getCurrentOutlookAssistDraft().mailStatus,d.querySelector('article').dataset.state,
+            !!d.querySelector('.po-quote-filters [data-state=closed]'),d.querySelector('.po-quote-card-header small').textContent,batchClean()];
+    });
+    assert.deepEqual(r,['complete','answered',false,'回答 2 / 2　発注 0 / 2',true]);
+});
+
+test('Outlook 209: batch preview counts only fields that can be filled, including on a narrow phone',async t=>{
+    const ctx=await quotePair201(t),{page,run,idx}=ctx;
+    assert.equal(await quoteReply199(ctx,{quotationNumber:'DOC-01',validUntil:'2099-09-30'},idx,true),'');
+    await page.send('Emulation.setDeviceMetricsOverride',{width:320,height:660,deviceScaleFactor:1,mobile:true});
+    const r=await run(i=>{
+        app.openOutlookQuoteAnswers();
+        const d=document.querySelector('#outlook-quote-answers'),panel=d.querySelector('.po-quote-common');
+        panel.open=true;
+        const n=panel.querySelector('[name=commonQuotationNumber]'),apply=panel.querySelector('.primary-btn');
+        const read=()=>[apply.textContent,panel.querySelectorAll('.po-quote-conflict:not(:empty)').length];
+        n.value='DOC-02';n.dispatchEvent(new Event('input',{bubbles:true}));
+        const other=read(),width=d.scrollWidth-d.clientWidth;
+        const second=panel.querySelectorAll('input[type=checkbox]')[1-i];second.click();
+        const noTarget=read();second.click();
+        n.value='DOC-01';n.dispatchEvent(new Event('input',{bubbles:true}));
+        const same=read();apply.click();
+        return [other,noTarget,same,width,[...d.querySelectorAll('[name=quotationNumber]')].map(v=>v.value),batchClean()];
+    },idx);
+    assert.deepEqual(r.slice(0,3),[['1品目の空欄に反映',1],['反映対象を確認',1],['1品目の空欄に反映',0]]);
+    assert.ok(r[3]<=1);assert.deepEqual(r.slice(4),[['DOC-01','DOC-01'],true]);
+});
+
+test('Outlook 209: multi-line company and name, ordinary headers, and ambiguous photo mentions',async t=>{
+    const {run}=await openOutlookDraftFixture(t);
+    const r=await run(async()=>{
+        const prompts=[],logs=[];
+        window.confirm=m=>{prompts.push(m);return false};
+        for (const body of ['> BCC：連絡会社\n> 担当者\n> <alias@example.test>',
+            'BCC:\n営業部\n【件名】visible@example.test','BCC：なし\n\n担当者\nvisible@example.test',
+            '写真を送ってもらえますか。','写真の送付のほどよろしくお願いします。','写真をお願いします。',
+            '写真の送付をお願いします。写真はこちらにも添付しています。','写真を添付しておきました。']) {
+            app.setCurrentOutlookAssistDraft({...app.getCurrentOutlookAssistDraft(),body});app.renderOutlookAssist();
+            const ok=await app.copyOutlookAssistAll();
+            logs.push([ok,prompts.splice(0)]);
+        }
+        return logs;
+    });
+    assert.deepEqual(r.map(row=>row[0]),[false,true,true,true,true,true,false,false]);
+    assert.match(r[0][1][0],/BCC/);assert.doesNotMatch(r[0][1][0],/@|alias/);
+    assert.ok(r.slice(-2).every(row=>row[1][0].includes('添付')));
+});
+
+test('Outlook 209: attachment approvals follow the actual substituted value and the separately checked subject',async t=>{
+    const {run}=await openOutlookDraftFixture(t);
+    const r=await run(async()=>{
+        app.setCurrentOutlookAssistDraft({...app.getCurrentOutlookAssistDraft(),subject:'別紙のお知らせ',
+            body:'{差し込み2}をご覧ください。',insert2:'写真'});app.renderOutlookAssist();
+        const read=()=>app.outlookProgressWarnings(app.getCurrentOutlookAssistDraft(),'sent').filter(m=>m.includes('添付'));
+        const start=read();await app.copyOutlookAssistField('subject');const subject=read();
+        await app.copyOutlookAssistField('body');const both=read();
+        app.setCurrentOutlookAssistDraft({...app.getCurrentOutlookAssistDraft(),insert2:'添付書類'});app.renderOutlookAssist();
+        const edited=read();
+        window.confirm=()=>false;const ok=await app.copyOutlookAssistAll();
+        return [start,subject,both,edited,ok,read()];
+    });
+    assert.match(r[0][0],/件名・本文/);assert.match(r[1][0],/^本文/);assert.deepEqual(r[2],[]);
+    assert.match(r[3][0],/^本文/);assert.equal(r[4],false);assert.match(r[5][0],/件名・本文/);
+});
+
+test('Outlook 209: narrow result highlights only the matching delayed item without hiding the other line',async t=>{
+    const ctx=await quotePair201(t),{page,run,idx}=ctx;
+    assert.equal(await quoteReply199(ctx,{quotationNumber:'Q'.repeat(64),unitPrice:'125',dueDate:'2099-04-13'},idx,true),'');
+    await page.send('Emulation.setDeviceMetricsOverride',{width:320,height:630,deviceScaleFactor:1,mobile:true});
+    const r=await run(()=>{
+        app.openOutlookQuoteStatus();const d=document.querySelector('#outlook-quote-status');
+        const s=d.querySelector('[type=search]');s.value='軸受';s.oninput();d.querySelector('[name=lateDelivery]').click();
+        const matches=d.querySelectorAll('.po-quote-match');
+        const bounds=[d,...d.querySelectorAll('article,.po-quote-filters,.po-quote-line,button,.po-quote-gap')];
+        return [d.querySelectorAll('.po-quote-line').length,matches.length,
+            matches[0].querySelector('.po-quote-hit').innerText,matches[0].querySelector('.po-quote-gap strong').innerText,
+            bounds.filter(el=>el.scrollWidth>el.clientWidth+2).map(el=>el.className),batchClean()];
+    });
+    assert.deepEqual(r,[2,1,'該当','12日遅れ',[],true]);
 });

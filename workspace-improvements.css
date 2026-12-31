@@ -5118,6 +5118,7 @@ dialog.outlook-address-review button { white-space:normal; font-size:.9rem; }
 #outlook-quote-status [data-state=answered] { --ink:#165398; --tint:#e2efff; }
 #outlook-quote-status [data-state=ordering] { --ink:#116679; --tint:#dff4fa; }
 #outlook-quote-status [data-state=ordered] { --ink:#0a6052; --tint:#dcf5ed; }
+#outlook-quote-status [data-state=closed] { --ink:#48505d; --tint:#e8ebef; }
 #outlook-quote-status .po-quote-filters button {
   background:var(--tint); color:var(--ink); border:1px solid var(--ink); font-size:.86rem;
 }
@@ -5145,6 +5146,24 @@ dialog.outlook-address-review button { white-space:normal; font-size:.9rem; }
 #outlook-quote-status .po-quote-line small { display:block; color:#365570; font-size:.86rem; margin-top:.12rem; }
 #outlook-quote-status .po-quote-line-status { display:grid; justify-items:end; gap:.2rem; font-size:.86rem; }
 #outlook-quote-status .po-quote-line-status:empty { display:none; }
+#outlook-quote-status .po-quote-match {
+  background:#e3f3ff; border-left:.28rem solid #1261a2; padding-inline:.6rem;
+}
+#outlook-quote-status .po-quote-hit {
+  display:inline-block; padding:.08rem .4rem; margin-right:.48rem; border-radius:.3rem;
+  background:#15578e; color:#fff; font-size:.8rem; font-weight:750;
+}
+:is(#outlook-quote-status,#outlook-quote-answers) .po-quote-gap:not([hidden]) {
+  display:block; width:fit-content; max-width:100%; box-sizing:border-box; margin:.28rem 0 .06rem;
+  padding:.15rem .42rem; border-radius:.35rem; font-size:.85rem; font-weight:650;
+  background:#dcf5ed; color:#0a6052; overflow-wrap:anywhere;
+}
+:is(#outlook-quote-status,#outlook-quote-answers) .po-quote-gap[data-late=true] {
+  background:#ffebea; color:#aa1824;
+}
+:is(#outlook-quote-status,#outlook-quote-answers) .po-quote-gap strong {
+  font-weight:850; white-space:nowrap; color:inherit;
+}
 #outlook-quote-status .po-quote-links { justify-content:flex-end; padding-top:.35rem; }
 @media(max-width:540px) {
   #outlook-quote-status .po-quote-filters { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.36rem; }
@@ -5194,6 +5213,9 @@ dialog.outlook-address-review button { white-space:normal; font-size:.9rem; }
 #outlook-quote-answers .po-quote-common summary:focus-visible { outline:3px solid #175cc6; }
 #outlook-quote-answers .po-quote-common p { margin:.5rem 0; font-size:.9rem; }
 #outlook-quote-answers .po-quote-common [role=status]:empty { display:none; }
+#outlook-quote-answers .po-quote-conflict:not(:empty) {
+  display:block; color:#a2202b; font-size:.84rem; font-weight:750;
+}
 #outlook-quote-answers .po-quote-targets {
   display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr)); gap:.24rem .7rem;
   margin:.68rem 0; padding:.42rem .6rem; border:1px solid #b0cadd; border-radius:.5rem; background:white;
