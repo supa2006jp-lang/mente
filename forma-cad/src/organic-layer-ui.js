@@ -1,15 +1,16 @@
 import {safe,button,group,note,textField,toggle,range,select,block,xy} from './organic-fields.js';
 import {organicProfile} from './organic-profile.js';
 import {attachLayer,followed,rebound} from './organic-follow.js';
+import {formLabel} from './organic-clay-forms.js';
 import {brushNames} from './organic-brush.js';
 import {inks,colorRegions} from './organic-regions.js';
 
 const label=(k,title,value,hint)=>'<label>'+title+'<input type="text" maxlength="50" data-opt="'+k+'" value="'+safe(value)+'" placeholder="'+safe(hint)+'"></label>';
 const movable=s=>s.points?.length||s.blobs?.length||s.outlines||s.branches?.length||s.equations;
 const links=(s,p,prefix)=>toggle(prefix+'Mirror','左右を連動',p.mirror)+
- (movable(s)?toggle(prefix+'Follow','表面に追従',p.follow!==false):'')+
+ (movable(s)&&p.brush!=='form'?toggle(prefix+'Follow','表面に追従',p.follow!==false):'')+
  (p.mirror?group(button('unpair-'+prefix,'両側を残して連動を解除')):'');
-const rows=s=>['cuts','surface'].flatMap(k=>(s[k]||[]).map((p,i)=>({key:k+i,k,i,p,title:(i+1)+'　'+brushNames[p.brush||'cut']})));
+const rows=s=>['cuts','surface'].flatMap(k=>(s[k]||[]).map((p,i)=>({key:k+i,k,i,p,title:(i+1)+'　'+(p.brush==='form'?formLabel(p):brushNames[p.brush||'cut'])})));
 function active(s,t){
  const all=rows(s);
  return all.find(e=>e.key===t.layer)||all.at(-1);
@@ -27,7 +28,10 @@ export function layerPanel(s,t){
    '<div class="og-layers">'+list+'</div>')+
   block(title+(p.hidden?'　非表示':''),label('layerName','名前',p.name,title)+
    (p.brush==='refine'||p.brush==='rebuild'?textField('layerEdge','目標の辺の長さ（mm）',p.edge,'min="0.08" max="100"'):'')+
-   (p.brush==='refine'?'':range('layerPower',p.brush?'強さ':'くぼみの大きさ',Math.round((p.strength??1)*100),1,100,1,' %'))+
+   (p.brush==='form'?((p.form==='pillow'?'':textField('layerRadius',p.form==='line'?'根元の半径（mm）':p.form==='box'?'一辺の半分（mm）':'半径（mm）',p.radius,'min="0.1" max="1000"'))+
+    (['line','cylinder','pillow'].includes(p.form)&&!p.through?textField('layerDepth',p.form==='line'?'先端の直径（mm）':'厚さ（mm）',p.depth,'min="0.2" max="2000"'):'')+
+    textField('layerBlend','丸み（mm）',p.blend,'min="0" max="200"')):
+   p.brush==='refine'?'':range('layerPower',p.brush?'強さ':'くぼみの大きさ',Math.round((p.strength??1)*100),1,100,1,' %'))+
    links(s,p,'layer')+group(button('layerRemove','この加工を削除'))+
    note('「左右を連動」のチェックだけを外すと、元の側だけに加工が残ります。削除は「元に戻す」で戻せます。'));
 }
@@ -108,7 +112,7 @@ export function editLayer(t,ui,k,v){
    if(property==='Power')p.strength=+v/100;
    else if(property.startsWith('At')){
     const info=organicProfile(o);rebound(info,p);p.center[+k.at(-1)]=+v;attachLayer(info,p);
-   }else if(['Depth','Height','Width','Edge'].includes(property))p[property.toLowerCase()]=+v;
+   }else if(['Depth','Height','Width','Edge','Blend','Radius'].includes(property))p[property.toLowerCase()]=+v;
   });
  }
  return true;

@@ -1,3 +1,4 @@
+import {checkForm} from './organic-clay-forms.js';
 import {checkDepth,depthWeight} from './organic-clay-influence.js';
 import {clayChange,checkClay} from './organic-clay.js';
 import {traceChange} from './organic-contour-line.js';
@@ -7,7 +8,7 @@ import {checkLayer,surfaceCopies} from './organic-follow.js';
 import {patterns,relief,regionalChange} from './organic-relief.js';
 // One gesture is one reversible feature entry. Samples store world positions
 // and hit normals, never transient triangle indices or camera coordinates.
-export const brushNames={trace:'輪郭を描き直す',grab:'伸ばす',inflate:'膨らませる',deflate:'へこませる',smooth:'滑らかにする',
+export const brushNames={clayAdd:'粘土を足す',clayRemove:'粘土をくり抜く',clayTube:'線で付け足す',clayPuff:'輪郭を膨らませる',form:'粘土の加工',restore:'部分を戻す',bend:'曲げる',trace:'輪郭を描き直す',grab:'伸ばす',inflate:'膨らませる',deflate:'へこませる',smooth:'滑らかにする',
  pinch:'つまむ',crease:'折り目',plane:'平らに削る',carve:'鋭く彫る',
  ridge:'盛り線',groove:'溝',refine:'部分を細かく',cut:'楕円で削る',guard:'保護',bridge:'両端をつなぐ',fur:'毛並み',feather:'羽',scales:'うろこ',scale:'部分サイズ',rebuild:'面を作り直す',mask:'保護を塗る',patch:'囲んで変形',region:'色別ボディ'};
 export const detailBrushes=['pinch','crease','plane','carve'];
@@ -44,7 +45,12 @@ export function readGestures(strokes=[]){
  let total=0;
  for(const s of strokes){
   checkLayer(s);
-  if(!s||!['grab','inflate','deflate','smooth','ridge','groove','refine','scale','rebuild','patch','trace',...detailBrushes,...patterns].includes(s.brush)||
+  if(s.brush==='form'){
+   checkForm(s);
+   if((total+=s.path.length)>6144)throw Error('線が多すぎます。いったん作成してから続けてください。');
+   continue;
+  }
+  if(!s||!['restore','bend','grab','inflate','deflate','smooth','ridge','groove','refine','scale','rebuild','patch','trace',...detailBrushes,...patterns].includes(s.brush)||
      !limit(s.radius,.2,1000)||!limit(s.strength,.01,1)||!Array.isArray(s.path)||!s.path.length||s.path.length>192||
      s.path.some(p=>!row(p,6)||!limit(Math.hypot(p[3],p[4],p[5]),.85,1.15)))
    throw Error('表面操作の範囲・強さ・軌跡を確認してください。');
@@ -57,12 +63,13 @@ export function readGestures(strokes=[]){
   if((total+=s.path.length)>6144)throw Error('表面の線が多いため、一度作成してから続きを描いてください。');
   if(s.flow!=null)checkFlow(s);
   if(s.brush==='patch')checkPatch(s);
-  if(s.brush==='grab'&&(!row(s.delta,3)||Math.hypot(...s.delta)>s.radius*2.001))throw Error('伸ばす長さは半径の2倍以内で指定してください。');
+  if((s.brush==='grab'||s.brush==='bend')&&(!row(s.delta,3)||Math.hypot(...s.delta)>s.radius*2.001))throw Error('伸ばす長さは半径の2倍以内で指定してください。');
   if(patterns.includes(s.brush)&&(!limit(s.spacing,.25,100)||!limit(s.depth,.01,50)||s.invert!=null&&typeof s.invert!=='boolean'))
    throw Error('模様の間隔は0.25〜100 mm、高さは0.01〜50 mmにしてください。');
   if(s.brush==='scale'&&(!row(s.pivot,3)||!limit(s.scale,.3,1.7)||!['X','Y','Z','all'].includes(s.axis??'all')))
    throw Error('部分サイズの中心・方向と倍率（30〜170%）を確認してください。');
   if((s.brush==='refine'||s.brush==='rebuild')&&!limit(s.edge,.08,100))throw Error('細分化する辺の長さは0.08〜100 mmです。');
+  if(s.adaptive!=null&&(typeof s.adaptive!=='boolean'||!['grab','bend'].includes(s.brush)))throw Error('伸ばした面の自動補正を確認してください。');
   if(s.detail!=null&&typeof s.detail!=='boolean')throw Error('表面の細分化を確認してください。');
  }
  return strokes;
@@ -96,6 +103,15 @@ export function paintSurface(mesh,stroke,guards=[],data=surfaceData(mesh),floor=
  if(stroke.brush==='scale')return regionalChange(mesh,stroke,guards,guardWeight,floor);
  const {vertices:v}=mesh,{normals:n,neighbors}=data;
  const {path,radius:r,brush,strength}=stroke,grab=brush==='grab',line=brush==='ridge'||brush==='groove';
+ // Rotate about a hinge just behind the touched skin. Work in the
+ // normal/drag plane, so reflection, rotated views and custom axes agree.
+ let bend;
+ if(brush==='bend'){
+  const n=path[0].slice(3),dot=n.reduce((a,b,k)=>a+b*stroke.delta[k],0);
+  const tangent=stroke.delta.map((v,k)=>v-dot*n[k]),len=Math.hypot(...tangent);
+  const u=tangent.map(x=>x/(len||1)),pivot=n.map((x,k)=>path[0][k]-.72*r*x);
+  bend={n,u,pivot,angle:Math.min(Math.PI*.52,len/(.72*r))};
+ }
  const weights=new Float64Array(v.length/3),seeds=new Set();
  const close=detailBrushes.includes(brush)?new Float64Array(v.length):null;
  const pattern=patterns.includes(brush),samples=pattern?new Map():null;
@@ -119,7 +135,7 @@ export function paintSurface(mesh,stroke,guards=[],data=surfaceData(mesh),floor=
    const d=x*x+y*y+z*z;
    if(d<best){near=i/3;best=d;}
    const u=1-Math.sqrt(d2)/r;
-   const weight=fade(u)*clamp((facing+.04)*4)*depthWeight(stroke,x-dx*k,y-dy*k,z-dz*k);
+   const weight=fade(brush==='restore'?Math.min(1,u*1.55):u)*clamp((facing+.04)*4)*depthWeight(stroke,x-dx*k,y-dy*k,z-dz*k);
    if(close&&weight>weights[i/3]){
     close[i]=x-dx*k;close[i+1]=y-dy*k;close[i+2]=z-dz*k;
    }
@@ -143,6 +159,13 @@ export function paintSurface(mesh,stroke,guards=[],data=surfaceData(mesh),floor=
   // The chisel has a V profile, while shaving uses one plane through the
   // entire stroke, recessed from first contact, and cannot fill hollows.
   let displacement,along=0,bite=0,press=0;
+  if(bend){
+   const {u,n,pivot,angle}=bend;
+   let a=0,b=0;
+   for(let k=0;k<3;k++){a+=(v[i+k]-pivot[k])*n[k];b+=(v[i+k]-pivot[k])*u[k];}
+   const c=Math.cos(w*angle)-1,sn=Math.sin(w*angle);
+   displacement=n.map((x,k)=>x*(a*c-b*sn)+u[k]*(b*c+a*sn));
+  }
   if(close){
    const q=path[0];
    const t=Math.hypot(close[i],close[i+1],close[i+2])/r;
@@ -174,6 +197,8 @@ export function paintSurface(mesh,stroke,guards=[],data=surfaceData(mesh),floor=
     d=brush==='plane'?bite*path[0][3+k]:n[i+k]*bite-press*(close[i+k]-along*n[i+k]);
    }else if(pattern)d=n[i+k]*displacement;
    else if(grab)d=stroke.delta[k];
+   else if(bend)d=displacement[k]/w;
+   else if(brush==='restore')d=(mesh.rest?.[i+k]??v[i+k])-v[i+k];
    else if(brush==='smooth'){
     let avg=0;for(const q of neighbors[id])avg+=v[3*q+k];
     d=(avg/neighbors[id].size-v[i+k])*.72;

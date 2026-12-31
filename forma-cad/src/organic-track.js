@@ -93,6 +93,16 @@ export function fineFeature(s,pitch){
  check(s.equations?pathSamples(s):s.points,s.equations?'数式':'中心線');
  s.branches?.forEach((b,i)=>check(b.points,'枝'+(i+1),!!b.anchor,false,'branch'+i));
  check(s.blobs,'楕円体',false,true);
+ for(const f of [...s.pillow?[s.pillow]:[],...s.surface||[]]){
+  if(f.hidden||f.brush!=='form')continue;
+  const width=f.form==='pillow'?f.depth:Math.min(f.radius*2,
+   f.form==='line'||f.form==='cylinder'&&!f.through?f.depth:Infinity);
+  if(width<2*pitch&&(!pick||width<pick.width)){
+   const target=f.through?'貫通穴':f.subtract?'くり抜き':
+    f.form==='line'?'付け足した線':f.form==='pillow'?'輪郭のふくらみ':'足した粘土';
+   pick={target,width:rounded(width)};
+  }
+ }
  return pick;
 }
 

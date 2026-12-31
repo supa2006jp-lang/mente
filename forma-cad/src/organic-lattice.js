@@ -28,20 +28,27 @@ export function fieldBounds(info,sources=[]){
  const {path,tracks=[],ellipsoids,blend}=info;
  const boxes=path.map(p=>spanBounds(p,info.profile));
  for(const m of info.motifs||[])boxes.push(m.bounds);
+ for(const f of info.forms||[])if(!f.remove)boxes.push(f.bounds);
  if(info.outlines)boxes.push(info.outlines.bounds);
  for(const track of tracks)for(const p of track.path)boxes.push(spanBounds(p,track.profile));
  for(const [i,p] of ellipsoids.entries())boxes.push(blobBox(info,p,i));
  const raw=unionBounds(boxes.concat(sources.map(s=>s.bounds)));
  const span=Math.max(...raw[1].map((n,j)=>n-raw[0][j]));
  if(info.floor!=null&&info.floor>=raw[1][2])throw Error('底面が形の上端以上です。Zを下げてください。');
- const extra=Math.max(ellipsoids.length+sources.length+Number(!!path.length)+Number(!!info.outlines)>1?blend:0,...tracks.map(t=>t.k),sources.length?info.sourceBlend||0:0);
+ const extra=Math.max(...(info.forms||[]).map(f=>f.blend),ellipsoids.length+sources.length+Number(!!path.length)+Number(!!info.outlines)>1?blend:0,...tracks.map(t=>t.k),sources.length?info.sourceBlend||0:0);
  if(extra>span*.6)throw Error('なじませ幅が部品に対して大きすぎます。');
  return {span,extra,bounds:raw.map((row,j)=>row.map(x=>x+(j?extra:-extra)))};
 }
 export function sample(info,bounds,sources,h,phase=0){
- const {path,ellipsoids,tracks=[],blend:k,floor}=info,band=2*h+Math.max(k,info.sourceBlend||0,...tracks.map(t=>t.k));
+ const {path,ellipsoids,tracks=[],blend:k,floor}=info,band=2*h+Math.max(k,...(info.forms||[]).map(f=>f.blend),info.sourceBlend||0,...tracks.map(t=>t.k));
  const origin=bounds[0].map((v,j)=>v-h*(2.415+phase*[.137,.273,.331][j]%1));
  if(floor!=null&&floor>bounds[0][2]-h)origin[2]=floor-(info.flatFeet?2.82:2.5)*h;
+ // Align sample pairs on opposite sides of an axis-aligned mirror plane.
+ // A shifted retry is still possible if the first grid contains a saddle.
+ if(info.mirrorPlane&&!phase){
+  const {n,offset}=info.mirrorPlane,j=n.findIndex(x=>Math.abs(x)>.99999999);
+  if(j>=0&&(j!==2||floor==null))origin[j]=offset/n[j]-h*Math.round((offset/n[j]-origin[j])/h);
+ }
  const size=bounds[1].map((v,i)=>Math.ceil((v-origin[i])/h)+4);
  const [nx,ny,nz]=size,n=nx*ny*nz,slab=nx*ny;
  if(!Number.isSafeInteger(n)||n>1_400_000)throw Error('形状に対して計算範囲が広すぎます。部品の距離を縮めてください。');
@@ -107,9 +114,11 @@ export function sample(info,bounds,sources,h,phase=0){
   for(let i=0;i<n;i++)if(field[i]<band)values[i]=smoothUnion(values[i],field[i],branch.k);
  }
  field=values;
- if(protection&&!reference&&(info.cuts?.length||info.motifs?.length))reference=values.slice();
+ if(protection&&!reference&&(info.cuts?.length||info.motifs?.length||info.forms?.length))reference=values.slice();
  for(const m of info.motifs||[])paint(m.bounds,m.distance,true,null,m.blend);
  for(const cut of info.cuts||[])paint(cut.bounds,cut.distance,false,cut);
+ const before=info.rounded?values.slice():null;
+ for(const form of info.forms||[])paint(form.through?bounds:form.bounds,form.distance,true,form.remove?form:null,form.blend);
  if(floor!=null)for(let z=0,i=0;z<nz;z++){
   const d=floor-(origin[2]+z*h);
   for(const end=i+slab;i<end;i++)values[i]=Math.max(values[i],d);
@@ -119,7 +128,7 @@ export function sample(info,bounds,sources,h,phase=0){
   const w=guardWeight(info.guards,origin[0]+x*h,origin[1]+y*h,origin[2]+z*h);
   if(w)values[i]=values[i]*(1-w)+reference[i]*w;
  }
- return {values,size,origin,h,floor,flatFeet:info.flatFeet};
+ return {values,size,origin,h,floor,flatFeet:info.flatFeet,before};
 }
 
 // Two isolated diagonally opposite corners have two disjoint surface fans.
@@ -129,7 +138,35 @@ const diagonal=new Int8Array(256).fill(-1);
 for(let i=0;i<4;i++){
  const mask=(1<<i)|(1<<(7-i));diagonal[mask]=diagonal[mask^255]=i;
 }
-export function contour({values:v,size:[nx,ny,nz],origin,h,floor,flatFeet,separateFans}){
+// Regularise only cells touched by rounded tools. Average the four sides
+// of each dual quad, never its arbitrary triangulation diagonal. Alternating
+// positive and negative passes suppress grid ripples without shrinking a nose
+// or closing a dimple. Limit movement to a fraction of the sampling interval.
+function smoothStamps(v,t,active,h){
+ const sum=new Float64Array(v.length),counts=new Uint16Array(active.length);
+ const add=(i,j)=>{
+  if(!active[i])return;
+  counts[i]++;
+  for(let k=0;k<3;k++)sum[3*i+k]+=v[3*j+k];
+ };
+ const edge=(a,b)=>{add(a,b);add(b,a);};
+ const base=v.slice();
+ for(const step of [.5,-.51,.5,-.51]){
+  sum.fill(0);counts.fill(0);
+  for(let i=0;i<t.length;i+=6){
+   const a=t[i],b=t[i+1],c=t[i+4],d=t[i+5];
+   edge(a,b);edge(b,c);edge(c,d);edge(d,a);
+  }
+  for(let i=0;i<counts.length;i++)if(counts[i]){
+   const j=3*i;
+   for(let k=j;k<j+3;k++)v[k]+=step*(sum[k]/counts[i]-v[k]);
+   const dist=Math.hypot(v[j]-base[j],v[j+1]-base[j+1],v[j+2]-base[j+2]);
+   if(dist>h*.24)for(let k=j;k<j+3;k++)v[k]=base[k]+(v[k]-base[k])*h*.24/dist;
+  }
+ }
+}
+export function contour({values:v,size:[nx,ny,nz],origin,h,floor,flatFeet,separateFans,before}){
+ const active=before?[]:null;
  const strides=[1,nx,nx*ny],corners=Array.from({length:8},(_,i)=>(i&1)+((i>>1)&1)*nx+(i>>2)*nx*ny);
  const ids=new Int32Array(v.length).fill(-1),vertices=[],triangles=[];
  const fans=separateFans?new Map():null;
@@ -159,6 +196,7 @@ export function contour({values:v,size:[nx,ny,nz],origin,h,floor,flatFeet,separa
   for(let n=0;n<(other?2:1);n++){
    const pt=n?other:q;
    for(let j=0;j<3;j++)vertices.push(origin[j]+h*([x,y,z][j]+Math.max(.012,Math.min(.988,pt[j]/(other?3:count)))));
+   if(active)active.push((floor==null||vertices.at(-1)>floor+h)&&corners.some(k=>before[idx+k]!==v[idx+k]));
    // Keep the first ring of cells planar on grounded feet.
    if(floor!=null&&(vertices.at(-1)<floor+1e-5||flatFeet&&origin[2]+z*h<floor))vertices[vertices.length-1]=floor;
   }
@@ -175,6 +213,7 @@ export function contour({values:v,size:[nx,ny,nz],origin,h,floor,flatFeet,separa
    else triangles.push(id,a,c,a,b,c);
   }
  }
+ if(active)smoothStamps(vertices,triangles,active,h);
  return {vertices,triangles};
 }
 

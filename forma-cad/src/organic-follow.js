@@ -1,3 +1,4 @@
+import {mirroredForm} from './organic-clay-forms.js';
 import {Vector3,Quaternion} from 'three';
 import {mirrorRow,mirrorVector,planeOf} from './organic-shapes.js';
 import {sculptTree} from './sculpt-surface.js';
@@ -153,6 +154,7 @@ export function projectGesture(mesh,stroke){
 }
 export function surfaceCopies(s,stroke){
  if(!stroke.mirror)return [stroke];
+ if(stroke.brush==='form')return [stroke,mirroredForm(s,stroke)];
  const reflected=p=>mirrorVector(s,vec(p)).toArray();
  const path=stroke.path.map(p=>[...mirrorRow(s,p.slice(0,3)),...reflected(p.slice(3))]);
  const twin={...stroke,path};

@@ -1,5 +1,6 @@
 import {knownWay} from './organic-start-menu.js';
 import {preparePanel,sculptPanel,routeSteps} from './organic-start-panels.js';
+import {forming} from './organic-clay-palette.js';
 import {hasShape,seedLabels,guidedOrigin} from './organic-start-shapes.js';
 import {finishedHeight} from './organic-balance.js';
 import {canScale,adjustSimple,brushTip,finishPanel,previewSize,rememberBeginner,samplePanel,setPreviewSize,tunePanel} from './organic-beginner.js';
@@ -53,7 +54,7 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   marker={id:fresh?0:++serial,sample:path==='samples'?'cub':path==='solid'?'source':'',fresh};
  }
  function isGuided(){return active()&&custom();}
- function pointEdit(){return active()&&way==='ink'&&page<=2;}
+ function pointEdit(){return active()&&way==='ink'&&!read().s.pillow&&page<=2;}
  function place(){return active()&&way==='basics'&&page===1&&!hasShape(read().s);}
  function labelSteps(){
   const name=way||'samples';
@@ -168,7 +169,7 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   grip.sync(page===2&&!tool.brush?part:'',which);
   const tools=page===2&&!tool.brush&&part?partPanel(s,part,which,grip.focused(),grip.auto(),!!targetRanges(before.s,part,which).length):'';
   html=guided&&page===1?preparePanel(way,seed,s,tool,ui.bodies,ui.drawing()):
-   guided&&page===2?sculptPanel(way,tool,marker.id!==before.lesson.id,s):
+   (guided||forming(tool.brush)||tool.brush==='bend'||tool.brush==='restore')&&page===2?sculptPanel(way,tool,marker.id!==before.lesson.id,s):
    page===1?samplePanel(picked,!!tool.source,ui.sourceName(),pending,editing,ui.sources()):
    page===2?tunePanel(s,tool,marker.id!==before.lesson.id,part,which,tools):finishPanel(s,dims,editing,contact,check,typed,mountPanel(s,read().info?.pedestal),finishedHeight(dims,read().info));
   }catch{

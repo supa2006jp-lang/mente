@@ -1,3 +1,4 @@
+import {fileImport} from './organic-mesh-import.js';
 import {hasShape,seedShape,seedLabels,centeredPlane} from './organic-start-shapes.js';
 import {startMenu} from './organic-start-menu.js';
 import {photoBuildPanel} from './organic-photo-build-panel.js';
@@ -27,12 +28,12 @@ export function startFlow(dialog,lesson,tool,ui){
  function shortcut(){
   if(pending||!preparing())return null;
   if(candidate)return ['採用して調整へ →','[data-trace-use]'];
-  if(unconfirmed())return lesson.way()==='ink'?['太さを反映','[data-origin=widths]']:['寸法を反映','[data-origin=resize]'];
+  if(unconfirmed())return lesson.way()==='ink'?read().s.pillow?['厚さを反映','[data-origin=puff-resize]']:['太さを反映','[data-origin=widths]']:['寸法を反映','[data-origin=resize]'];
   if(lesson.way()==='photo'&&!model()){
    if(!photoPrefs.views?.front?.scan)return ['正面写真を選ぶ','[data-camera=front]'];
    return ['立体をプレビュー','[data-trace-go]'];
   }
-  if(lesson.way()==='ink'&&!model()&&!ui.drawing())return ['線を描く','[data-origin=sketch]'];
+  if(lesson.way()==='ink'&&!model()&&!ui.drawing()&&tool.brush!=='clayPuff')return ['線を描く','[data-origin=sketch]'];
   return null;
  }
  function updateNext(){
@@ -84,8 +85,13 @@ export function startFlow(dialog,lesson,tool,ui){
   }
   setShape(k,'sphere',seedShape('sphere'),k==='clay'?2:1,first);
  }
+ const files=fileImport(dialog,{bodies:ui.allBodies,geometry:ui.geometry,accept(meshSource,first){
+  const spec={...seedShape('empty'),meshSource};
+  const plane=centeredPlane(meshSource.vertices);if(plane)spec.plane=plane;
+  menu.leave();setShape('solid','',spec,1,first);
+ }});
  const menu=startMenu(dialog,{
-  el,bodies,start,hasModel:model,shouldConfirm:mustAsk,
+  el,bodies,start,file:files.open,hasModel:model,shouldConfirm:mustAsk,
   continueClay(){
    ui.keepClay();
   },
@@ -104,7 +110,7 @@ export function startFlow(dialog,lesson,tool,ui){
  }
  function onStep(way,n,old){
   if(n===2&&old===1&&['basics','clay','solid'].includes(way))ui.grab();
-  if(n===2&&way==='ink')ui.points();
+  if(n===2&&way==='ink'){if(read().s.pillow)ui.grab();else ui.points();}
   if(n===1&&way==='ink'&&view.orientation()==='iso')view.frame('front');
  }
  function place(point){
@@ -148,7 +154,7 @@ export function startFlow(dialog,lesson,tool,ui){
   hint.hidden=!open;
   host.classList.toggle('og-blank',open);
   if(open){
-   const text=lesson.way()==='ink'?(ui.drawing()?'ここに線を描きます':'「線を描く」で開始'):lesson.way()==='photo'?'写真を選んで立体をプレビュー':'押した場所に球を置きます';
+   const text=tool.brush==='clayPuff'?'ここで輪郭を囲みます':lesson.way()==='ink'?(ui.drawing()?'ここに線を描きます':'「線を描く」で開始'):lesson.way()==='photo'?'写真を選んで立体をプレビュー':'押した場所に球を置きます';
    if(hint.textContent!==text)hint.textContent=text;
   }
  }
@@ -180,7 +186,7 @@ export function startFlow(dialog,lesson,tool,ui){
    else message('線の太さは 0.5〜200 mm で指定してください。',true);
   }else{
    t.toggleAttribute('data-typing',!t.validity.valid||t.valueAsNumber!==Number(t.defaultValue));
-   for(const b of dialog.querySelectorAll('.og-beginner [data-origin="resize"],.og-beginner [data-origin="widths"]'))b.classList.toggle('og-choose-primary',!!unconfirmed());
+   for(const b of dialog.querySelectorAll('.og-beginner [data-origin="resize"],.og-beginner [data-origin="widths"],.og-beginner [data-origin="puff-resize"]'))b.classList.toggle('og-choose-primary',!!unconfirmed());
    lesson.sync();
    if(unconfirmed())message('「反映」または Enter で入力した寸法を適用します。');
    else message('現在の寸法から変更はありません。');
@@ -206,8 +212,17 @@ export function startFlow(dialog,lesson,tool,ui){
    if(k==='confirm'){
     const run=pending;cancel();run?.();return;
    }
+   if(k==='file')return files.open();
    if(k==='off')return ui.off();
    if(!preparing())return;
+   if(k==='puff-resize'){
+    const depth=number('puff');
+    return ui.operation(s=>{s.pillow.depth=depth;s.pillow.radius=depth/2;tool.puffDepth=depth;},true);
+   }
+   if(k==='puff')return replace(()=>{
+    if(model())start('ink',false);
+    ui.puff();
+   });
    if(k==='sketch')return ui.draw();
    if(k==='middle')return place();
    if(k==='ink')return start('ink',false);
@@ -244,6 +259,13 @@ export function startFlow(dialog,lesson,tool,ui){
    }
   }catch(e){message(e.message,true);}
  }
- function dispose(){stopPhotos?.();photoPrefs={};}
- return {choose,menu,sync,onStep,input,change,click,place,cancel,dispose,blocked,runNext,updateNext,penInvalid:()=>!!el('.og-beginner [data-origin-mm=pen]:invalid'),waiting:()=>!!pending};
+ function dispose(){files.dispose();stopPhotos?.();photoPrefs={};}
+ function pillow(stamp){
+  if(!preparing()||model()||lesson.way()!=='ink')return false;
+  const spec={...seedShape('empty'),pillow:stamp};
+  const plane=centeredPlane(stamp.path[0].slice(0,3));if(plane)spec.plane=plane;
+  setShape('ink','',spec,1,false,true);
+  return true;
+ }
+ return {choose,menu,pillow,sync,onStep,input,change,click,place,cancel,dispose,blocked,runNext,updateNext,penInvalid:()=>!!el('.og-beginner [data-origin-mm=pen]:invalid'),waiting:()=>!!pending};
 }

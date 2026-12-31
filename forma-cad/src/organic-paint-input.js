@@ -1,3 +1,6 @@
+import {forming} from './organic-clay-palette.js';
+import {clayInput} from './organic-clay-input.js';
+import {mirrorRow} from './organic-shapes.js';
 import {advect,trackInks} from './organic-ink-motion.js';
 import {organicProfile} from './organic-profile.js';
 import {faceGuards,hasExpression} from './organic-expression-print.js';
@@ -15,26 +18,38 @@ const sample=h=>[...h.point,...h.normal].map(v=>Math.round(v*1e5)/1e5);
 const svgNS='http://www.w3.org/2000/svg';
 export function paintInput(view,api){
  const {canvas,camera,controls}=view;
+ const clay=clayInput(view,api);
  const signals=new AbortController(),on=(name,fn)=>canvas.addEventListener(name,fn,{capture:true,passive:false,signal:signals.signal});
  const layer=document.createElementNS(svgNS,'svg');
  layer.classList.add('og-paint');layer.setAttribute('aria-hidden','true');
  const outline=document.createElementNS(svgNS,'circle'),track=document.createElementNS(svgNS,'polyline');
- layer.append(track,outline);canvas.after(layer);
+ const twin=outline.cloneNode(false);
+ twin.dataset.mirrorCursor='';twin.style.display='none';outline.style.display='none';
+ layer.append(track,outline,twin);canvas.after(layer);
  let drag=null,frame=0;
  function scale(){return canvas.clientWidth*camera.zoom/(camera.right-camera.left);}
  function pos(e){const b=canvas.getBoundingClientRect();return [e.clientX-b.left,e.clientY-b.top];}
  function hide(){
-  outline.style.display='none';track.setAttribute('points','');
+  clay.hide();twin.style.display='none';outline.style.display='none';track.setAttribute('points','');
  }
  function ring(p,t){
   if(!t.brush)return hide();
+  twin.style.display='none';
   if(t.brush==='flowOutline'||t.brush==='patch'||t.brush==='region'&&t.regionMode==='lasso'){outline.style.display='none';return;}
   const r=['stamp','repin'].includes(t.brush)?(t.brush==='stamp'&&t.piece!=='mine'?t.pieceSize/2:1):t.brush==='region'?t.regionWidth/2:t.brush==='cut'?t.cut[0]/2:t.brush==='guard'?t.guardRadius:t.brush==='bridge'?t.diameter/2:t.radius;
   outline.style.display='';outline.setAttribute('cx',p[0]);outline.setAttribute('cy',p[1]);
   outline.setAttribute('r',Math.max(3,scale()*r));layer.dataset.mode=t.brush;
+  if(!t.brushMirror)return;
+  const {s,ready}=api.state(),hit=s&&ready&&(drag?.picker||view).hit(p);
+  if(!hit)return;
+  const q=new Vector3(...mirrorRow(s,hit.point)).project(camera);
+  const x=(1+q.x)*canvas.clientWidth/2,y=(1-q.y)*canvas.clientHeight/2;
+  if(Math.hypot(p[0]-x,p[1]-y)<2)return;
+  twin.setAttribute('cx',x);twin.setAttribute('cy',y);twin.setAttribute('r',Math.max(3,scale()*r));
+  twin.style.display='';
  }
  function live(base,stroke,vertices){
-  view.live(vertices);
+  view.live(vertices);api.thickness(vertices);
   if(stroke.dragInks?.length){
    const {s,motion}=api.state();
    if(s)view.painted(s,advect(s,base,{vertices},stroke,motion),true);
@@ -77,13 +92,13 @@ export function paintInput(view,api){
   if(drag.stroke.brush==='scale')return;
   const {start,stroke,picker,mode}=drag;
   const dx=p[0]-start[0],dy=p[1]-start[1];
-  if(stroke.brush==='grab'){
+  if(stroke.brush==='grab'||stroke.brush==='bend'){
    const delta=mode==='screen'?new Vector3(dx,-dy,0).applyQuaternion(camera.quaternion):
     mode==='normal'?new Vector3(...stroke.path[0].slice(3)).multiplyScalar(-dy):
     new Vector3().setComponent('XYZ'.indexOf(mode),Math.abs(dx)>Math.abs(dy)?dx:-dy);
    stroke.delta=delta.divideScalar(scale()).clampLength(0,stroke.radius*2).toArray().map(rounded);
    track.setAttribute('points',[start,p].join(' '));
-   api.note('伸ばす距離　'+(Math.hypot(...stroke.delta)*stroke.strength).toFixed(2)+' mm');
+   api.note(stroke.brush==='bend'?'曲げる ・ 先端を動かす方向へドラッグ':'伸ばす距離　'+(Math.hypot(...stroke.delta)*stroke.strength).toFixed(2)+' mm');
   }else{
    const last=drag.pixels.at(-1),length=Math.hypot(last[0]-p[0],last[1]-p[1]);
    if(length<1.5)return;
@@ -123,7 +138,7 @@ export function paintInput(view,api){
    return;
   }
   if(abort){live(base,stroke,base.vertices);api.note('表面の操作を中止しました。');return;}
-  if(stroke.brush==='grab'&&Math.hypot(...stroke.delta)<.001){
+  if((stroke.brush==='grab'||stroke.brush==='bend')&&Math.hypot(...stroke.delta)<.001){
    view.live(base.vertices);api.note('表面を押したまま、動かしたい方向にドラッグしてください。');return;
   }
   // Keep the visible dab until the worker returns its verified mesh.
@@ -137,7 +152,7 @@ export function paintInput(view,api){
  on('pointerdown',e=>{
   if(drag){consume(e);return;}
   const {s,tool:t,ready,base,busy}=api.state(),brush=t.brush;
-  if(!s||!brush||e.button!==0||!e.isPrimary||busy)return;
+  if(!s||!brush||forming(brush)||e.button!==0||!e.isPrimary||busy)return;
   if(!ready||!base){consume(e);api.note('プレビューができてから表面を選んでください。');return;}
   const p=pos(e);
   if(brush==='flowOutline'||brush==='patch'||brush==='region'&&t.regionMode==='lasso'){
@@ -159,9 +174,12 @@ export function paintInput(view,api){
    if(t.localScale===100){api.note('100% より大きくすると膨張、小さくすると収縮します。');return;}
    Object.assign(stroke,{strength:1,scale:t.localScale/100,axis:t.scaleAxis,pivot:hit.point.map((x,i)=>x-hit.normal[i]*t.scaleDepth)});
   }
-  if(brush==='grab')stroke.delta=[0,0,0];
+  if(brush==='grab'||brush==='bend'){
+   stroke.delta=[0,0,0];
+   if(t.adaptive)stroke.adaptive=true;
+  }
   if(brush==='refine'||brush==='rebuild')stroke.edge=t.edge;
-  else if(t.autoDetail&&brush!=='smooth'&&brush!=='scale')stroke.detail=true;
+  else if(t.autoDetail&&brush!=='restore'&&brush!=='smooth'&&brush!=='scale')stroke.detail=true;
   if(brush==='mask')stroke.erase=!!t.maskErase;
   try{if(brush!=='mask'&&brush!=='flowGuide')readGestures([stroke]);}catch(err){api.note(err.message,true);return;}
   const profile=s.maskStack?.length?organicProfile(s):null,mask=brushMask(s,profile);
@@ -172,15 +190,15 @@ export function paintInput(view,api){
  });
  on('pointermove',e=>{
   const {s,tool:t,busy}=api.state();
-  if(!s||!t.brush||busy)return;
+  if(!s||!t.brush||forming(t.brush)||busy)return;
   if(drag&&drag.id!==e.pointerId)return;
   const p=pos(e);ring(p,t);
   if(drag){consume(e);update(p);}
  });
- on('pointerleave',()=>{if(!drag)hide();});
+ on('pointerleave',()=>{if(!drag&&!clay.dragging())hide();});
  on('pointerup',e=>finish(e));on('pointercancel',e=>finish(e,true));on('lostpointercapture',e=>finish(e,true));
  on('wheel',e=>{if(drag)consume(e);});
- return {hide,cancel:()=>finish(null,true),dragging:()=>!!drag,dispose(){finish(null,true);signals.abort();layer.remove();}};
+ return {hide,cancel(){clay.cancel();finish(null,true);},dragging:()=>!!drag||clay.dragging(),dispose(){clay.dispose();finish(null,true);signals.abort();layer.remove();}};
 }
 
 export function bindOutlinePads(d,t,note){

@@ -10,7 +10,7 @@ import {articulationPlan,dimensions} from './organic-articulation-plan.js';
 import {button,expander,group,note,range,textField,toggle} from './organic-fields.js';
 
 const curves=s=>[s.points||[],s.blobs||[],...(s.branches||[]).map(b=>b.points)];
-const layers=s=>[...s.regions||[],...s.motifs||[],...s.cuts||[],...s.surface||[],...s.maskStack||[],...s.guards||[]];
+const layers=s=>[...s.pillow?[s.pillow]:[],...s.regions||[],...s.motifs||[],...s.cuts||[],...s.surface||[],...s.maskStack||[],...s.guards||[]];
 const xyz=(p,k)=>p?.map((v,i)=>i<3?v*k:v);
 const sizes=(obj,keys,k)=>{for(const key of keys.split(' '))if(Number.isFinite(obj?.[key]))obj[key]*=k;};
 function sizeLayer(r,k){
@@ -21,7 +21,7 @@ function sizeLayer(r,k){
  if(r.flow)r.flow=r.flow.map(path=>path.map(p=>xyz(p,k)));
 }
 function editable(s){
- return !s.equations&&!s.targets?.length&&s.mode==='shape'&&(s.outlines||curves(s).some(a=>a.length));
+ return !s.equations&&!s.targets?.length&&s.mode==='shape'&&(s.meshSource||s.pillow||s.outlines||curves(s).some(a=>a.length));
 }
 function usable(s){
  if(!editable(s))throw Error('点や楕円体、輪郭から作った形を選んでください。');
@@ -37,6 +37,7 @@ export function resizeOrganic(s,factor,keep=true){
  usable(s);
  const k=numberIn(factor,.25,4,'倍率'),rig=identity(s);
  if(k===1)return;
+ if(s.meshSource)s.meshSource.vertices=s.meshSource.vertices.map(v=>v*k);
  scaleNeutral(s.quickPose,k);scaleHome(s,k);
  for(const rows of curves(s))for(const p of rows)for(let j=0;j<p.length;j++)p[j]*=k;
  for(const b of s.branches||[])for(const a of [b.anchor,b.endAnchor])if(a?.offset)a.offset=xyz(a.offset,k);

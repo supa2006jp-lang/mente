@@ -5,6 +5,7 @@ import {maskOn} from './organic-mask.js';
 import {safe,button,group,note,textField,toggle,range,select,block,xy} from './organic-fields.js';
 import {keyOf} from './organic-edit.js';
 import {branchLinked,targetsFor} from './organic-rig.js';
+import {quickButtons,quickHints,forming,moldPanel,checks} from './organic-clay-palette.js';
 import {brushNames} from './organic-brush.js';
 import {followed} from './organic-follow.js';
 import {organicProfile} from './organic-profile.js';
@@ -13,15 +14,8 @@ import {outlineExample} from './organic-outlines.js';
 
 const directions=['X','Y','Z'].map(k=>[k,k+' 軸']);
 const guards={ball:'球で囲む',bore:'円柱で穴を守る',flat:'平面を守る'};
-const icons={
- grab:'M4 20C7 20 9 17 10 11C11 8 13 8 14 11C15 17 17 20 20 20 M12 10V2 M8 6L12 2L16 6',
- inflate:'M2 17C5 17 6 8 12 8S19 17 22 17 M12 12V20 M8 16H16 M5 5L8 2 M19 5L16 2',
- deflate:'M2 9C6 9 6 18 12 18S18 9 22 9 M8 6H16 M12 2V13 M9 10L12 13L15 10',
- smooth:'M2 7L6 4L10 8L14 4L18 7L22 4 M2 17Q7 13 12 16T22 16'
-};
 const brushButton=(name,t,art='')=>'<button type="button" data-brush="'+name+'" aria-pressed="'+(t?.brush===name)+'">'+art+brushNames[name]+'</button>';
-export const quickTools=()=>'<div class="og-quick" role="group" aria-label="表面を直接編集">'+Object.entries(icons).map(([name,path])=>
- brushButton(name,null,'<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24"><path d="'+path+'" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>')).join('')+'</div>';
+export const quickTools=quickButtons;
 
 export function pointPanel(s,h){
  const v=s.pointSections?.[keyOf(h)],type=v?.shape||'common';
@@ -74,6 +68,7 @@ const hints={
  bridge:'1か所目を選んだ後、別の面か同じ面の離れた所を押します。'
 };
 export function surfaceHint(t){
+ if(quickHints[t.brush])return quickHints[t.brush];
  if(t.brush==='flowOutline')return '模様を入れる範囲をひと筆で囲みます。';
  if(t.brush==='flowGuide')return '模様の向きを根元から先へなぞります。';
  if(t.brush==='gapPick')return 'すき間の中心を選びます。厚みがあるときは裏面までの中間に印を置きます。';
@@ -84,13 +79,14 @@ export function surfaceHint(t){
  if(t.brush==='repin')return '選んだ部位をつなぎ直す面をクリック ・ Esc で中止';
  if(t.brush==='stamp')return '表面をクリックしてパーツを配置 ・ Esc で中止';
  if(t.brush==='region')return t.regionMode==='lasso'?'色を付ける範囲をひと筆で囲みます。':'色を付ける場所の中心を押します。';
- return t.brush==='bridge'&&t.firstHit?'2か所目を選んでください。Esc で中止できます。':hints[t.brush]||'画面下の4つのボタンから操作を選んでください。';
+ return t.brush==='bridge'&&t.firstHit?'2か所目を選んでください。Esc で中止できます。':hints[t.brush]||'画面下のボタンから操作を選んでください。';
 }
 const field=(k,label,v)=>textField(k,label,v,'min="0.2" max="2000"');
 const shapeSize=(t)=>group(['幅 X','奥行き Y','高さ Z'].map((label,i)=>field('cut'+i,label,t.cut[i])).join(''))+
   textField('roundCut','ふちの丸み（mm）',t.roundCut,'min="0" max="100"');
 const switchIndex=(key,label,items,i)=>select(key,label,i,items.map((q,num)=>[num,(num+1)+'　'+(q.center||q).map(v=>Number(v.toFixed(2))).join(' / ')]));
 export function surfacePanel(s,t,bodies){
+ if(forming(t.brush))return moldPanel(t)+group(button('stopBrush','操作を終了（Esc）'));
  const b=t.brush,hasCut=s.cuts?.length,hasGuard=s.guards?.length;
  let tools='';
  if(b==='cut'){
@@ -128,14 +124,14 @@ export function surfacePanel(s,t,bodies){
     group(textField('scaleDepth','中心の深さ（mm）',t.scaleDepth,'min="0"')+select('scaleAxis','変える方向',t.scaleAxis,[['all','全方向'],...directions]))+
     note('100% で元の大きさです。頭全体を変えるには深さを頭の半径に合わせ、ブラシ半径を広げます。'):
     (b==='refine'||b==='rebuild')?textField('edge','目標の辺の長さ（mm）',t.edge,'min="0.08" max="100"')+(b==='rebuild'?range('power','滑らかさ',t.power,1,100,1,' %'):'')+note('面の増えすぎを防ぐため、設定値に届く前に止まることがあります。'):
-    range('power','強さ',t.power,1,100,1,' %')+toggle('autoDetail','なぞった所を自動で細かくする',t.autoDetail))+
+    range('power','強さ',t.power,1,100,1,' %')+(b==='restore'?'':toggle('autoDetail','なぞった所を自動で細かくする',t.autoDetail)))+
     (['fur','feather','scales'].includes(b)?group(textField('spacing','間隔（mm）',t.spacing,'min="0.25" max="100"')+
      textField('reliefDepth','高さ（mm）',t.reliefDepth,'min="0.01" max="50"'))+toggle('invert','模様を彫り込む',t.invert):'')+
     (b==='grab'?select('pullMode','動かす方向',t.pullMode,[['screen','ドラッグした方向'],['normal','表面に垂直（上下にドラッグ）'],...directions]):'');
  }
  if(b&&b!=='guard'&&b!=='bridge')tools+=toggle('brushMirror','左右同時に加工（変形の対称面）',t.brushMirror)+
   (s.targets?.length&&!s.points?.length&&!s.blobs?.length&&!s.outlines?'':toggle('follow','形を変えたときに表面に追従',t.follow));
- return (s.regions?.some(r=>!r.hidden)?toggle('sculptColors','色を保ってスカルプト',t.sculptColors!==false):'')+block(b?brushNames[b]:'表面を直接編集',note(surfaceHint(t))+tools+
+ return (s.regions?.some(r=>!r.hidden)?toggle('sculptColors','色を保ってスカルプト',t.sculptColors!==false):'')+block(b?brushNames[b]:'表面を直接編集',note(surfaceHint(t))+tools+(b?checks(t):'')+
    (b?group(button('stopBrush','操作を終了（Esc）')):''))+
    (maskOn(s)?block('塗った保護'+(s.maskInverse?' ・ 反転中':''),group(button('maskInvert','反転',!!s.maskInverse)+button('maskClear','塗った保護を解除'))):'')+
    block('彫刻ブラシ',group(brushButton('pinch',t)+brushButton('crease',t))+

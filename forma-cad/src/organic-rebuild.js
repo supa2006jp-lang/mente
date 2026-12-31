@@ -17,7 +17,7 @@ function patch(m,stroke,guards,floor){
  return {...m,mask};
 }
 const point=(v,i)=>new Vector3().fromArray(v,3*i);
-export function shorten(m,stroke,guards,floor){
+export function shorten(m,stroke,guards,floor,reference){
  const t=topology(patch(m,stroke,guards,floor)),v=m.vertices;
  const short=[];
  for(const {a,b} of t.edges.values()){
@@ -37,7 +37,8 @@ export function shorten(m,stroke,guards,floor){
   for(const k of [a,b]){claimed.add(k);for(const j of t.neighbors[k])claimed.add(j);}
  }
  if(!replace.size)return m;
- const compact=[],kept=new Map();
+ const compact=[],kept=new Map(),rest=reference&&[...reference];
+ if(rest)for(const [b,a] of replace)for(let k=0;k<3;k++)rest[3*a+k]=(rest[3*a+k]+rest[3*b+k])/2;
  for(let i=0;i<v.length/3;i++)if(!replace.has(i)){
   kept.set(i,compact.length/3);compact.push(...vertices.slice(3*i,3*i+3));
  }
@@ -52,6 +53,7 @@ export function shorten(m,stroke,guards,floor){
   triangles.push(...ids.map(i=>kept.get(i)));
  }
  const next={vertices:compact,triangles};
+ if(rest)next.rest=[...kept.keys()].flatMap(i=>rest.slice(3*i,3*i+3));
  return inspectSculptSurface(next).ok?next:m;
 }
 export function regularize(m,stroke,guards,floor,reference){

@@ -12,12 +12,14 @@ export function seedShape(kind,size=40,height=40){
  return s;
 }
 export function hasShape(s){
- return !!(s.points?.length||s.blobs?.length||s.outlines||s.equations||s.targets?.length);
+ return !!(s.pillow||s.meshSource||s.points?.length||s.blobs?.length||s.outlines||s.equations||s.targets?.length);
 }
 
 // Reopen a native feature from its geometry, without storing the dialog or
 // routing state in the design. A new stroke starts with empty branch/lock lists.
 export function guidedOrigin(s){
+ if(s.meshSource)return ['solid',''];
+ if(s.pillow)return ['ink','pillow'];
  if(s.photoRecipe&&s.outlines)return ['photo',''];
  if(s.outlines||s.equations||s.figureGuide||s.animal||s.branches?.length)return null;
  if(s.targets?.length)return s.targets.length===1&&!s.points?.length&&!s.blobs?.length?['solid','']:null;

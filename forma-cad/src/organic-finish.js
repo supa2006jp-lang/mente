@@ -1,3 +1,4 @@
+import {addClayForms} from './organic-remodel.js';
 import {embossExpression,faceGuards} from './organic-expression-print.js';
 import {advect} from './organic-ink-motion.js';
 import {flowMap} from './organic-flow.js';
@@ -42,7 +43,7 @@ function region(mesh,stroke,guards){
  return edges;
 }
 
-function refine(base,stroke,guards){
+function refine(base,stroke,guards,rest){
  const explicit=stroke.brush==='refine'||stroke.brush==='rebuild';
  const target=explicit?stroke.edge:patterns.includes(stroke.brush)?Math.min(stroke.spacing/3.2,stroke.radius/3):stroke.radius/(stroke.brush==='carve'?6:['ridge','groove','crease','pinch'].includes(stroke.brush)?4.5:3);
  let mesh=base,limited=false;
@@ -51,9 +52,9 @@ function refine(base,stroke,guards){
   const regionEdges=region(mesh,stroke,guards);
   if(!regionEdges.size)break;
   const result=refineSculptRegion(mesh,{center:stroke.path[0].slice(0,3),radius:stroke.radius},
-   {regionEdges,maxTriangles,edgeLength:target});
+   {regionEdges,maxTriangles,edgeLength:target,rest});
   if(!result.added){limited=result.limited;break;}
-  mesh=result.mesh;
+  mesh=result.mesh;rest=result.rest;
   if(result.limited||i===8){limited=true;break;}
  }
  // Interpolate a curved midpoint on smooth faces. Keep mechanical creases,
@@ -77,7 +78,32 @@ function refine(base,stroke,guards){
   const curved={vertices:next,triangles:mesh.triangles};
   if(inspectSculptSurface(curved).ok)mesh=curved;
  }
- return {mesh,limited,added:(mesh.triangles.length-base.triangles.length)/3};
+ return {mesh,rest,limited,added:(mesh.triangles.length-base.triangles.length)/3};
+}
+
+// Only edges elongated by the proposed stroke are candidates. Split the
+// original edge, then evaluate the brush again at the new points. Merely
+// dividing the stretched triangles would leave exactly the same silhouette.
+function stretch(mesh,rest,stroke,changes){
+ const {vertices:v,triangles:t}=mesh,next=changes.vertices,regionEdges=new Set();
+ const squared=(v,a,b)=>(v[a]-v[b])**2+(v[a+1]-v[b+1])**2+(v[a+2]-v[b+2])**2;
+ const limit=stroke.radius/5;
+ for(let i=0;i<t.length;i+=3)for(let j=0;j<3;j++){
+  const a=t[i+j],b=t[i+(j+1)%3];
+  if(a>b)continue;
+  const length=squared(next,a*3,b*3);
+  if(length>limit*limit&&length>1.28**2*squared(v,a*3,b*3))regionEdges.add(edgeKey(a,b));
+ }
+ if(!regionEdges.size)return;
+ if(t.length/3>=cap)return {limited:true};
+ try{
+  return refineSculptRegion(mesh,{center:stroke.path[0].slice(0,3),radius:stroke.radius},
+   {regionEdges,edgeLength:0,maxTriangles:Math.min(cap,t.length/3+880),rest});
+ }catch{
+  // Precision may prevent a midpoint on a microscopic edge. The normal
+  // stroke still goes through all fold and self-intersection checks.
+  return {limited:true};
+ }
 }
 
 // Prevent local folds as well as remote collisions. Clamp before storing a
@@ -119,23 +145,43 @@ function finishStrokes(base,s,mechanical,progress,info){
  if(!strokes.length)return base;
  const masks=(s.maskStack||[]).map(p=>p.pins&&info?followed(info,p):p);
  const masked={...s,maskStack:masks};
- const options=JSON.stringify([mechanical,s.floorZ,s.plane,masks,strokes.some(p=>p.dragInks||p.protectFace)?[s.regions,s.blobs,s.branches,s.points,s.outlines,s.motifs,s.ears]:null]),keys=strokes.map(stroke=>JSON.stringify(stroke));
+ const options=JSON.stringify([mechanical,s.detail,s.floorZ,s.flatFeet,s.plane,masks,strokes.some(p=>p.dragInks||p.protectFace)?[s.regions,s.blobs,s.branches,s.points,s.outlines,s.motifs,s.ears]:null]),keys=strokes.map(stroke=>JSON.stringify(stroke));
  const resume=last&&last.options===options&&last.keys.length<=keys.length&&last.keys.every((k,i)=>k===keys[i])&&
+  // Consecutive forms use the same grid. Never accidentally resample a
+  // cached prefix a second time when another impression joins the group.
+  !(strokes[last.keys.length]?.brush==='form'&&strokes[last.keys.length-1]?.brush==='form')&&
   equal(last.base.vertices,base.vertices)&&equal(last.base.triangles,base.triangles);
  const stats=resume?{...last.stats}:{refined:0,limited:false,scale:1,unchanged:0};
  let mesh=resume?last.mesh:base,motion=resume?last.motion:null;
+ // Rest coordinates live only in the worker cache and transient preview.
+ // Interpolate them through edge splits to preserve tangential pulls too.
+ let rest=resume?last.rest:base.vertices;
  for(let i=resume?last.keys.length:0;i<strokes.length;i++){
   const stroke=projectGesture(mesh,strokes[i]);
   if(!stroke||stroke.detached){stats.unchanged++;stats.detached=(stats.detached||0)+1;continue;}
   progress?.({stage:'表面の加工と保護を確認しています',current:i+1,total:strokes.length});
   const mask=brushMask(masked,null,stroke),guards=mask?[...mechanical,mask]:[...mechanical];
   if(stroke.protectFace)guards.push(...faceGuards(s,info,motion));
+  if(stroke.brush==='form'){
+   const run=[stroke];
+   while(strokes[i+1]?.brush==='form'&&strokes[i+1].maskEnd===stroke.maskEnd&&
+     strokes[i+1].maskInverse===stroke.maskInverse&&!strokes[i+1].detached&&!strokes[i+1].reproject){
+    run.push(strokes[++i]);
+   }
+   const next=addClayForms(mesh,rest,s,run,guards,progress);
+   mesh=next.mesh;rest=next.rest;
+   stats.forms=(stats.forms||0)+run.length;stats.pitch=mesh.pitch;
+   continue;
+  }
   const rebuild=stroke.brush==='rebuild',only=stroke.brush==='refine',copies=surfaceCopies(s,stroke);
   if(only||rebuild||stroke.detail){
    const reference=mesh;
-   if(rebuild)mesh=shorten(mesh,{...stroke,path:copies.flatMap(c=>c.path)},guards,s.floorZ);
+   if(rebuild){
+    mesh=shorten(mesh,{...stroke,path:copies.flatMap(c=>c.path)},guards,s.floorZ,rest);
+    if(mesh.rest){rest=mesh.rest;mesh={vertices:mesh.vertices,triangles:mesh.triangles};}
+   }
    const area=copies.length===1?stroke:{...stroke,copies,path:copies.flatMap(c=>c.path)};
-   const detail=refine(mesh,area,guards);
+   const detail=refine(mesh,area,guards,rest);rest=detail.rest;
    mesh=detail.mesh;stats.refined+=detail.added;stats.limited||=detail.limited;
    if(rebuild){
     mesh=regularize(mesh,area,guards,s.floorZ,reference);
@@ -147,7 +193,20 @@ function finishStrokes(base,s,mechanical,progress,info){
     continue;
    }
   }
-  const changed=paintPair(mesh,stroke,s,guards,undefined,s.floorZ);
+  const change=()=>paintPair(stroke.brush==='restore'?{...mesh,rest}:mesh,stroke,s,guards,undefined,s.floorZ);
+  let changed=change();
+  if(stroke.adaptive&&changed.moved){
+   for(let pass=0;pass<2;pass++){
+    const split=stretch(mesh,rest,stroke,changed);
+    if(!split)break;
+    if(split.limited)stats.limited=true;
+    if(!split.added)break;
+    mesh=split.mesh;rest=split.rest;
+    stats.refined+=split.added;stats.stretched=(stats.stretched||0)+split.added;
+    changed=change();
+    if(split.limited)break;
+   }
+  }
   if(!changed.moved){stats.unchanged++;continue;}
   const result=safe(mesh,changed.vertices,changed.resolve);
   if(stroke.clay||stroke.fold||stroke.brush==='trace')stats.clayScale=result.scale*(changed.factor||1);
@@ -155,6 +214,6 @@ function finishStrokes(base,s,mechanical,progress,info){
   motion=advect(s,mesh,result.mesh,stroke,motion);
   mesh=result.mesh;stats.scale=Math.min(stats.scale,result.scale*(changed.factor||1));
  }
- last={options,keys,base,mesh,stats,motion};
- return {vertices:[...mesh.vertices],triangles:[...mesh.triangles],pitch:base.pitch,finish:{...stats},...(motion?{inkMotion:motion}:{})};
+ last={options,keys,base,mesh,stats,motion,rest};
+ return {vertices:[...mesh.vertices],triangles:[...mesh.triangles],pitch:stats.pitch??base.pitch,...(s.type==='organicPreview'?{rest:[...rest]}:{}),finish:{...stats},...(motion?{inkMotion:motion}:{})};
 }

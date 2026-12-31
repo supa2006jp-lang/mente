@@ -1,3 +1,4 @@
+import {quickHints,checks} from './organic-clay-palette.js';
 import {animalNames,bird} from './organic-animals.js';
 import {poseAvailable,poseNames} from './organic-quick-pose.js';
 import {targetNames,targetRanges} from './organic-target-controls.js';
@@ -36,7 +37,7 @@ export function previewSize(outputs){
 }
 export function canScale(s){
  return s.mode==='shape'&&!s.targets?.length&&!s.equations&&!s.locks?.length&&
-  !!(s.outlines||s.points?.length||s.blobs?.length||s.branches?.length);
+  !!(s.pillow||s.meshSource||s.outlines||s.points?.length||s.blobs?.length||s.branches?.length);
 }
 function pathOnly(s){
  return canScale(s)&&!s.outlines&&!s.blobs?.length&&!s.branches?.length&&s.points?.length>2&&!s.pointSections;
@@ -122,7 +123,7 @@ export function samplePanel(picked,canUseSource,name,pending,editing,sources='')
 
 const presetBrush={grab:'つまみたいところから、動かしたい方向へドラッグします。',inflate:'ふくらませたいところを軽くなぞります。',deflate:'へこませたいところを軽くなぞります。',smooth:'角やでこぼこの上を短くなぞります。'};
 export function brushTip(brush){
- return presetBrush[brush]||'余白をドラッグで回転 ・ ホイールで拡大縮小';
+ return presetBrush[brush]||quickHints[brush]||'余白をドラッグで回転 ・ ホイールで拡大縮小';
 }
 function range([id,name,value,min,max,step,unit]){
  return '<label class="og-slider"><span>'+name+'<output>'+Number(Number(value).toFixed(2))+' '+unit+'</output></span>'+
@@ -154,7 +155,7 @@ export function tunePanel(s,t,changed,part='',which='both',partTools=''){
   posesPanel(s)+'<div class="og-adjust"><b>ブラシで自由に変える</b>'+
   (hasExpression(s)?toggle('protect','目・鼻・口をブラシから保護',s.protectFace!==false):'')+
   (brush?'<p>'+brushTip(brush)+'</p><div class="og-choices">'+[['small','小さめ',4],['medium','標準',8],['large','大きめ',16]]
-   .map(([id,name,n])=>button('brush-'+id,name,'aria-pressed="'+(n===t.radius)+'"')).join('')+'</div>'+button('stop','ブラシを終了','class="og-wide"'):
+   .map(([id,name,n])=>button('brush-'+id,name,'aria-pressed="'+(n===t.radius)+'"')).join('')+'</div>'+checks(t)+button('stop','ブラシを終了','class="og-wide"'):
    '<p>プレビュー下のブラシを選び、立体の上をドラッグします。もう一度同じボタンを押すと終了します。</p>')+
   '</div><p class="og-note">'+(changed?'直前の操作は「ひとつ戻す」で取り消せます。':'仕上げに進んでも、作成するまではここに戻れます。')+'</p>'+
   button('reset','調整前の形に戻す','class="og-wide" '+(changed?'':'disabled'));

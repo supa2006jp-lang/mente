@@ -40,7 +40,8 @@ export function organicView(host,{inspect=false}={}){
  const stroke=new T.Group();
  scene.add(stroke);
  const solids=new T.Group(),ghost=new T.Group(),overlay=new T.Group();
- scene.add(solids,overlay,ghost,new T.HemisphereLight(0xffffff,0xb0bcc9,1.8));
+ const guides=new T.Group();
+ scene.add(solids,overlay,ghost,guides,new T.HemisphereLight(0xffffff,0xb0bcc9,1.8));
  for(const [pos,power] of [[[4,-5,9],2.25],[[-5,2,1],1.1]]){
   const light=new T.DirectionalLight(0xfff8f1,power);light.position.set(...pos);scene.add(light);
  }
@@ -178,6 +179,9 @@ export function organicView(host,{inspect=false}={}){
    }
    const mesh=add(solids,geometry,o.materialColor?.color||colors[i%colors.length]);
    if(inspect){
+    // A sparse imported box has only corner normals. Smooth shading here
+    // would suggest a bevel or a dent that is not present in the file.
+    if(o.kind&&o.triangles?.length<=384)mesh.material.flatShading=true;
     mesh.material.polygonOffset=true;mesh.material.polygonOffsetFactor=1;mesh.material.polygonOffsetUnits=1;
     const ink=mesh.material.color.getHSL({}).l<.11?0xb6d5d9:0x233747;
     const outline=new T.LineSegments(new T.EdgesGeometry(geometry,49),new T.LineBasicMaterial({color:ink,transparent:true,opacity:.78}));
@@ -386,10 +390,10 @@ export function organicView(host,{inspect=false}={}){
   snap.right=r*canvas.width/size;snap.left=-snap.right;snap.top=r*canvas.height/size;snap.bottom=-snap.top;snap.updateProjectionMatrix();
   const showGhost=ghost.visible;
   try{
-   ghost.visible=false;renderer.render(scene,snap);
+   guides.visible=ghost.visible=false;renderer.render(scene,snap);
    target.getContext('2d').drawImage(canvas,(canvas.width-size)/2,(canvas.height-size)/2,size,size,0,0,448,448);
    return target.toDataURL('image/png');
-  }finally{ghost.visible=showGhost;draw();}
+  }finally{guides.visible=true;ghost.visible=showGhost;draw();}
  }
  function dispose(){
   clear(edges);clear(props);clear(platform);clear(stroke);clear(ghost);
@@ -397,7 +401,7 @@ export function organicView(host,{inspect=false}={}){
   renderer.dispose();renderer.forceContextLoss();canvas.remove();
  }
  function picture(...args){
-  try{return poster(renderer,scene,...args);}finally{draw();}
+  try{guides.visible=false;return poster(renderer,scene,...args);}finally{guides.visible=true;draw();}
  }
- return {attachGuide:object=>scene.add(object),payloadMarks,draw,picture,show,shade,moveParts,strokeSurface,saveCamera,restoreCamera,focusPoint,thumbnail,posed,contact,frame,orientation,indicate,boundary,previous,hit,captureSurface,live,tint,painted,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;},after:fn=>{afterDraw=fn;}};
+ return {attachGuide:object=>guides.add(object),payloadMarks,draw,picture,show,shade,moveParts,strokeSurface,saveCamera,restoreCamera,focusPoint,thumbnail,posed,contact,frame,orientation,indicate,boundary,previous,hit,captureSurface,live,tint,painted,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;},after:fn=>{afterDraw=fn;}};
 }

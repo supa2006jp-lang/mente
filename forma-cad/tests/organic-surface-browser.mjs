@@ -153,7 +153,7 @@ export async function organicSurfaceUI({page,assert,q,key,ready,preset,save,show
    for(const p of ['move','line','outlines','surface']){
     await panel(p);if(p==='surface')await brush('guard');
     assert(await q('.og-edit').evaluate(e=>e.scrollWidth<=e.clientWidth+1),p+' overflow '+width);
-    assert(await q('.og-quick button').evaluateAll(ls=>ls.length===4&&ls.every(e=>{
+    assert(await q('.og-quick button').evaluateAll(ls=>ls.length===8&&new Set(ls.map(b=>b.dataset.brush)).size===8&&ls.every(e=>{
      const b=e.getBoundingClientRect();
      return e.scrollWidth<=e.clientWidth+1&&b.x>=0&&b.right<=innerWidth&&e.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
     })),p+' buttons '+width);

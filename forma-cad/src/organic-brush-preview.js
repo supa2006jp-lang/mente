@@ -1,7 +1,7 @@
 import {brushNames,detailBrushes} from './organic-brush.js';
 import {patterns} from './organic-relief.js';
 
-const supported=new Set(['grab','inflate','deflate','smooth','scale',...detailBrushes,...patterns]);
+const supported=new Set(['bend','restore','grab','inflate','deflate','smooth','scale',...detailBrushes,...patterns]);
 // All preview calculations use the worker mesh from before the stroke.
 // There is no topology change until the stroke is accepted.
 export function brushDelta(mesh,positions){

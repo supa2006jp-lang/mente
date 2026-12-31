@@ -37,7 +37,7 @@ async function save(){const event=page.waitForEvent('download',{timeout:60000});
  const pet=process.argv.some(k=>/^--pet-(kit|coat|dress|photo|walk|mech|delta|flex|retouch|texture)$/.test(k));
  const studio=process.argv.includes('--studio-kit'),parts=process.argv.includes('--studio-parts')||process.argv.includes('--studio-hold');
  const design=process.argv.includes('--design'),workshop=process.argv.includes('--workshop'),challenges=process.argv.includes('--challenges');
- const practice=process.argv.includes('--tutorial'),atelier=process.argv.includes('--atelier'),beginner=process.argv.includes('--start')||pet||design||studio||parts||workshop||challenges||practice||atelier||process.argv.includes('--beginner');
+ const practice=process.argv.includes('--tutorial'),atelier=process.argv.includes('--atelier'),beginner=['--tools','--start','--surface-tools'].some(k=>process.argv.includes(k))||pet||design||studio||parts||workshop||challenges||practice||atelier||process.argv.includes('--beginner');
  // Other suites cover the existing workspace with a saved full-mode preference.
  if(!beginner)await page.evaluate(()=>localStorage.setItem('forma.organic.beginner.v1','full'));
  const launch=async()=>{await page.locator('#organic-tool').dispatchEvent('click');await d.waitFor();};
@@ -46,7 +46,10 @@ async function save(){const event=page.waitForEvent('download',{timeout:60000});
  const preset=k=>q('[data-preset="'+k+'"]').click();
  const commit=async()=>{await ready();await q('#organic-apply').click();await d.waitFor({state:'hidden',timeout:process.argv.includes('--pet-flex')?315000:115000});};
  try{
-  if(process.argv.includes('--start')){
+  if(process.argv.includes('--tools')){
+   await (await import('./organic-tools-browser.mjs')).clayTools({page,assert,q,ready,save,launch,commit,load});
+   assert.deepEqual(errors,[]);
+  }else if(process.argv.includes('--start')){
    await (await import('./organic-start-browser.mjs')).startUI({page,assert,q,ready,save,launch,commit,load,defaults});
    assert.deepEqual(errors,[]);
   }else if(process.argv.includes('--surface-tools')){

@@ -67,9 +67,11 @@ test('organic beginners can find each entrance, the first stroke and the advance
  assert.equal(article.choices.length,6);
  assert.match(article.first,/粘土のように作る/);
  assert.match(article.techniques.join(' '),/姿勢・毛並み/);
+ for(const text of ['線で付け足す','裏まで貫通','輪郭を膨らませる','部分戻し','右クリック','薄い部分を赤く表示','STL・3MF'])
+  assert.ok(JSON.stringify(article).includes(text),text);
  for(const [title,note] of article.choices){
   assert.equal(searchManuals(title)[0],'organic',title);
   assert.ok(note.length>10);
  }
- for(const label of ['粘土造形','球から作る','始点の太さ','採用して調整へ','自由造形'])assert.equal(searchManuals(label)[0],'organic',label);
+ for(const label of ['粘土造形','球から作る','始点の太さ','採用して調整へ','自由造形','線で付け足す','部分戻し','3MFから造形'])assert.equal(searchManuals(label)[0],'organic',label);
 });

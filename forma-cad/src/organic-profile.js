@@ -1,3 +1,5 @@
+import {checkMeshSource} from './organic-mesh-base.js';
+import {formField} from './organic-clay-forms.js';
 import {addSoles} from './organic-kit-stance.js';
 import {mobileLimbs} from './organic-kit-joints.js';
 import {growFur} from './organic-pelt.js';
@@ -120,6 +122,7 @@ export function pathSamples(spec){
 }
 import {graspPlan} from './organic-grasp.js';
 export function organicProfile(spec){
+ if(spec.meshSource!=null)checkMeshSource(spec.meshSource);
  if(spec.expressions!=null)expressions(spec);
  const blend=numberIn(spec.blend??4,0,200,'なじませ幅');
  const quality=spec.detail??'normal';
@@ -141,7 +144,7 @@ export function organicProfile(spec){
  }
  const path=pathSamples(spec),ellipsoids=blobs.map(row=>control(row,6));
  const blobShapes=readBlobShapes(spec.blobShapes,blobs.length);
- if(!path.length&&!blobs.length&&!spec.outlines&&!targets.length)throw Error('中心線か楕円体を追加してください。');
+ if(!path.length&&!blobs.length&&!spec.outlines&&!spec.pillow&&!spec.meshSource&&!targets.length)throw Error('中心線か楕円体を追加してください。');
  planeOf(spec);
  const profile=profileFrames(path,spec.section,spec,localSections(spec,'points',spec.points));
  const list=spec.branches??[],tracks=[];
@@ -178,6 +181,10 @@ export function organicProfile(spec){
  mobileLimbs(spec,info);
  supportTail(spec,info);
  info.motifs=motifFields(spec,info);
+ if(spec.pillow){
+  if(spec.pillow.form!=='pillow'||spec.pillow.mirror)throw Error('最初の輪郭を確認してください。');
+  info.motifs.unshift(formField(spec.pillow));
+ }
  addSoles(spec,info);
  neckLink(spec,info);
  accents(spec,info);
