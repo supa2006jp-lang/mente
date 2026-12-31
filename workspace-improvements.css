@@ -5015,6 +5015,12 @@ dialog.outlook-address-review button { white-space:normal; font-size:.9rem; }
     color:#823f06; background:#ffecbf; font-size:.85rem; padding:.28rem .45rem; border-radius:.4rem; font-weight:800;
 }
 #outlook-draft-browser [data-reply=week] .outlook-reply-date { color:#104981; background:#deedff; }
+#outlook-assist-main #outlook-make-field-reminder[hidden] { display:none; }
+#outlook-assist-main #outlook-make-field-reminder, #outlook-quote-status .po-quote-links button.po-quote-field-reminder {
+    color:#184b8c; background:#e8f1ff; border:1px solid #729cd1;
+    font-size:.88rem; font-weight:750; padding:.4rem .72rem; border-radius:.52rem; white-space:normal;
+}
+#outlook-assist-main #outlook-make-field-reminder:hover, #outlook-quote-status .po-quote-links button.po-quote-field-reminder:hover { background:#d9e9ff; }
 #outlook-assist-main #outlook-make-reminder, #outlook-assist-main #outlook-quote-answer {
     color:#fff; background:#08665c; border:1px solid #035149; padding:.4rem .72rem;
     border-radius:.52rem; font-size:.88rem; font-weight:750; white-space:normal;
@@ -5169,6 +5175,24 @@ dialog.outlook-address-review button { white-space:normal; font-size:.9rem; }
   background:#e9e6ff; color:#44307e; border-color:#9a8bd6;
 }
 #outlook-quote-answers .po-quote-waiting-field { margin-left:.35rem; }
+#outlook-quote-status button.po-quote-waiting-field:not([hidden]) {
+    min-height:2rem; padding:.2rem .58rem; cursor:pointer;
+}
+#outlook-quote-status button.po-quote-waiting-field::after { content:" ›"; font-weight:900; }
+#outlook-quote-status button.po-quote-waiting-field:is(:hover,:focus-visible) {
+    outline:2px solid currentColor; outline-offset:2px;
+}
+#outlook-quote-status .po-quote-filters :is([data-state=price],[data-state=date]):not([aria-pressed=true]) {
+    background:#ffedcf; color:#733404; border-color:#bb7738;
+}
+#outlook-quote-status .po-quote-filters [data-state=price]:not([aria-pressed=true]) {
+    background:#e9e6ff; color:#44307e; border-color:#9a8bd6;
+}
+:is(#outlook-quote-answers,#outlook-quote-status) .po-quote-validity-note:not([hidden]) {
+    display:block; margin:.35rem 0; padding:.36rem .58rem; border-left:4px solid #bd560a;
+    border-radius:.28rem; color:#7b3408; background:#fff0d6;
+    font-size:.85rem; line-height:1.55; font-weight:700; overflow-wrap:anywhere;
+}
 #outlook-quote-status .po-quote-line {
   display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:.4rem;
   border-top:1px solid #d2deeb; padding:.55rem 0; font-size:.95rem;
