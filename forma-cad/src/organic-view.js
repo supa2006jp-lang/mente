@@ -18,6 +18,24 @@ export function organicView(host,{inspect=false}={}){
  camera.up.set(0,0,1);
  const controls=new OrbitControls(camera,canvas);
  controls.zoomToCursor=true;
+ const props=new T.Group();scene.add(props);
+ function payloadMarks(items=[]){
+  if(props.children.length!==items.length*2){
+   clear(props);
+   for(const item of items){
+    const mark=add(props,new T.SphereGeometry(range*.012,16,12),0x9035cc);
+    mark.material.depthTest=false;mark.material.transparent=true;mark.renderOrder=9;
+    const geo=new T.BufferGeometry().setAttribute('position',new T.Float32BufferAttribute([0,0,0,0,0,0],3));
+    const line=new T.Line(geo,new T.LineBasicMaterial({color:0x8137ad,depthTest:false,transparent:true}));
+    line.frustumCulled=false;line.renderOrder=8;props.add(line);
+   }
+  }
+  items.forEach(({point,from},i)=>{
+   props.children[i*2].position.fromArray(point);
+   const pos=props.children[i*2+1].geometry.attributes.position;
+   pos.array.set(from);pos.array.set(point,3);pos.needsUpdate=true;
+  });
+ }
  const platform=new T.Group();scene.add(platform,edges);
  const stroke=new T.Group();
  scene.add(stroke);
@@ -374,12 +392,12 @@ export function organicView(host,{inspect=false}={}){
   }finally{ghost.visible=showGhost;draw();}
  }
  function dispose(){
-  clear(edges);clear(platform);clear(stroke);clear(ghost);
+  clear(edges);clear(props);clear(platform);clear(stroke);clear(ghost);
   observer.disconnect();controls.dispose();clear(solids);clear(overlay);
   renderer.dispose();renderer.forceContextLoss();canvas.remove();
  }
  function picture(...args){
   try{return poster(renderer,scene,...args);}finally{draw();}
  }
- return {picture,show,shade,moveParts,strokeSurface,saveCamera,restoreCamera,focusPoint,thumbnail,posed,contact,frame,orientation,indicate,boundary,previous,hit,captureSurface,live,tint,painted,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;},after:fn=>{afterDraw=fn;}};
+ return {attachGuide:object=>scene.add(object),payloadMarks,draw,picture,show,shade,moveParts,strokeSurface,saveCamera,restoreCamera,focusPoint,thumbnail,posed,contact,frame,orientation,indicate,boundary,previous,hit,captureSurface,live,tint,painted,showGuard,review,probe,highlight,dispose,canvas,camera,controls,watch:fn=>{onRedraw=fn;},after:fn=>{afterDraw=fn;}};
 }

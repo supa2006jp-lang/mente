@@ -1,3 +1,4 @@
+import {inspectRange} from './organic-pose-range.js';
 import {fixedFigure} from './organic-statue.js';
 import {binaryTriangles} from './stl-binary.js';
 import {Box3} from 'three';
@@ -17,14 +18,14 @@ self.onmessage=async({data})=>{
   }else if(kind==='cast'){
    const {makeFigure}=await import('./organic-figure-output.js');
    const result=await makeFigure(data.parts,data.pose,data.options,stage=>postMessage({stage}));
-   postMessage({figure:result},[result.data.buffer]);
+   postMessage({figure:result},result.data?[result.data.buffer]:[]);
   }else if(kind==='print'){
    const figure=await fixedFigure(data.parts,data.pose,stage=>postMessage({stage}));
    const output=binaryTriangles([figure]).buffer;
    postMessage({output},[output]);
-  }else if(kind==='stop'||kind==='travel'){
+  }else if(kind==='stop'||kind==='travel'||kind==='range'){
    let last=performance.now();
-   const sweep=kind==='travel'?inspectTravel(parts,data.poses,feet,data.weights):sweepPose(parts,data.from,data.to,feet);
+   const sweep=kind==='range'?inspectRange(parts,data.pose):kind==='travel'?inspectTravel(parts,data.poses,feet,data.weights,undefined,data.payload):sweepPose(parts,data.from,data.to,feet);
    while(task===id){
     const result=sweep.next();
     if(result.done){postMessage({id,result:result.value});return;}

@@ -1,3 +1,4 @@
+import {checkDepth,depthWeight} from './organic-clay-influence.js';
 import {clayChange,checkClay} from './organic-clay.js';
 import {traceChange} from './organic-contour-line.js';
 import {checkFlow,flowChange} from './organic-flow.js';
@@ -47,6 +48,9 @@ export function readGestures(strokes=[]){
      !limit(s.radius,.2,1000)||!limit(s.strength,.01,1)||!Array.isArray(s.path)||!s.path.length||s.path.length>192||
      s.path.some(p=>!row(p,6)||!limit(Math.hypot(p[3],p[4],p[5]),.85,1.15)))
    throw Error('表面操作の範囲・強さ・軌跡を確認してください。');
+  checkDepth(s);
+  if(s.fold!=null&&(s.brush!=='crease'||s.clay||s.flow||s.path.length<2||!['crease','wrinkle','ridge'].includes(s.fold)))
+   throw Error('折り目・しわの線を確認してください。');
   if(s.clay!=null)checkClay(s);
   if(s.brush==='trace'&&(!Array.isArray(s.offsets)||s.offsets.length!==s.path.length||s.offsets.some(x=>!limit(x,-.56,.56))))throw Error('輪郭線を描き直してください。');
   if(s.dragInks!=null&&(!Array.isArray(s.dragInks)||s.dragInks.length>12||s.dragInks.some(n=>!Number.isSafeInteger(n)||n<1)))throw Error('表面に追従させる色を選び直してください。');
@@ -115,7 +119,7 @@ export function paintSurface(mesh,stroke,guards=[],data=surfaceData(mesh),floor=
    const d=x*x+y*y+z*z;
    if(d<best){near=i/3;best=d;}
    const u=1-Math.sqrt(d2)/r;
-   const weight=fade(u)*clamp((facing+.04)*4);
+   const weight=fade(u)*clamp((facing+.04)*4)*depthWeight(stroke,x-dx*k,y-dy*k,z-dz*k);
    if(close&&weight>weights[i/3]){
     close[i]=x-dx*k;close[i+1]=y-dy*k;close[i+2]=z-dz*k;
    }
@@ -143,7 +147,14 @@ export function paintSurface(mesh,stroke,guards=[],data=surfaceData(mesh),floor=
    const q=path[0];
    const t=Math.hypot(close[i],close[i+1],close[i+2])/r;
    along=close[i]*n[i]+close[i+1]*n[i+1]+close[i+2]*n[i+2];
-   if(brush==='plane'){
+   if(stroke.fold){
+    // A soft valley with raised shoulders, or its inverse. The squared
+    // profile is continuous at the edge and independent of sample count.
+    const bell=(center,width)=>Math.exp(-(((t-center)/width)**2));
+    if(stroke.fold==='wrinkle')bite=r*(.17*bell(.47,.22)-.18*bell(0,.24));
+    else if(stroke.fold==='ridge')bite=r*(.21*bell(0,.38)-.065*bell(.6,.21));
+    else{bite=r*(.09*bell(.52,.23)-.22*clamp(1-t/.46));press=.36;}
+   }else if(brush==='plane'){
     const z=(v[i]-q[0])*q[3]+(v[i+1]-q[1])*q[4]+(v[i+2]-q[2])*q[5];
     bite=-Math.min(.38*r,Math.max(0,z+.17*r));
    }else if(brush==='carve')bite=-.36*r*Math.max(0,1-t/.56);

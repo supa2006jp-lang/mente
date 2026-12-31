@@ -199,6 +199,10 @@ export function createOrganicTool(api){
   const original=api.getFeatures(),index=editing?original.findIndex(f=>f.id===editing.id):original.length;
   if(index<0)return api.notify('編集する工程が見つかりません。');
   const before=editing?original.slice(0,index):original,bodies=api.bodies(before);
+  const ownOutputs=new Set([editing?.id,...(editing?.outputs||[]).map(p=>p.id)]);
+  const poseReferences=()=>api.bodies(original).filter(b=>!ownOutputs.has(b.id)).map(b=>({
+   id:b.id,name:b.name||b.id,geometry:api.meshes.get(b.id)?.geometry
+  })).filter(b=>b.geometry?.attributes?.position);
   const valid=bodies.filter(b=>!b.imported).map(b=>b.id),selected=valid.filter(id=>ids.includes(id));
   const target=selected[0]||valid[0]||'',lookup=id=>bodies.find(b=>b.id===id)?.name||id;
   const specs={
@@ -311,7 +315,7 @@ export function createOrganicTool(api){
    if(valid)kitCache.key=JSON.stringify({...s,id,type:'organic'});
   }
   const designer=designDock(d,{
-   id,poseMetadata,openSheet,printProfile:profile,
+   id,poseMetadata,poseReferences,openSheet,printProfile:profile,
    async assemble(s,signal,onProgress,{transient=false}={}){
     const spec=structuredClone({...s,id,type:'organic'}),key=JSON.stringify(spec);
     if(kitCache?.key===key)return kitCache.data;
@@ -897,7 +901,7 @@ export function createOrganicTool(api){
     trace.append(line);
    }
   };
-  const printTools=fabrication(tool,{...pieceApi,view,el,poseMetadata,openSheet,printProfile:profile,start:startBrush,prove:k=>run(true,false,k),
+  const printTools=fabrication(tool,{...pieceApi,view,el,poseMetadata,poseReferences,openSheet,printProfile:profile,start:startBrush,prove:k=>run(true,false,k),
    metadata(change){
     const prev=snapshot();change(specs.shape);remember(prev);sync();
    }

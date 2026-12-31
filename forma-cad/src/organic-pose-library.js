@@ -1,3 +1,4 @@
+import {checkLimits,lockedBends} from './organic-pose-bend.js';
 import {pinKeys} from './organic-pose-pins.js';
 import {requestPose} from './organic-kit-kinematics.js';
 import {weightControls} from './organic-part-mass.js';
@@ -19,13 +20,14 @@ export function poseEntry(name,parts,pose){
  const pinned=pinKeys(parts,pose.pinned);
  return {name:label,...(pinned.length?{pinned}:{}),signature:jointSignature(parts),angles,lower,lock:!!pose.lock,joint:pose.joint,axis};
 }
-export function restorePose(entry,parts,feet){
+export function restorePose(entry,parts,feet,limits){
  if(!entry||entry.signature!==jointSignature(parts))throw Error('関節の種類・向き・位置が異なります。');
  const p=poseEntry(entry.name,parts,entry);
  if(p.lock){
   if(!feet)throw Error('足裏を固定できる脚がありません。');
-  Object.assign(p,feet.solve(p.angles,p.lower));
+  Object.assign(p,feet.solve(p.angles,p.lower,lockedBends(parts,p.angles,limits)));
  }
+ if(limits)checkLimits(parts,p.angles,limits);
  return p;
 }
 
@@ -78,7 +80,7 @@ export function poseTools(layer,parts,{spec,metadata,feet,read,apply,preview,bod
  });
  name.onkeydown=e=>{if(!e.isComposing&&e.key==='Enter'){e.preventDefault();el('[data-store-pose]').click();}};
  list.onchange=update;
- take.onclick=safe(()=>{const row=restorePose(source()[+list.value],parts,feet);apply(row);open('');});
+ take.onclick=safe(()=>{const row=restorePose(source()[+list.value],parts,feet,read().limits);apply(row);open('');});
  drop.onclick=safe(()=>{
   const items=source();items.splice(+list.value,1);
   metadata(s=>{s.jointPoses=items;});populate();text.textContent='一覧から削除しました。';
@@ -91,5 +93,6 @@ export const toolDrawer='<aside data-pose-tools hidden><button type="button" dat
  '<button type="button" data-store-pose>この姿勢を保存</button><hr><label>保存したポーズ<select data-poses></select></label>'+
  '<small data-pose-summary></small><button type="button" data-recall-pose>呼び出す</button> <button type="button" data-delete-pose>削除</button>'+
  '<p>全関節の曲げ・横振り・ひねり、腰の高さ・足裏固定・部位固定を記録します。呼び出しは姿勢の切り替えです。</p></div>'+
+ '<div data-pose-page="range" hidden></div><div data-pose-page="snap" hidden></div>'+
  '<div data-pose-page="pins" hidden></div><div data-pose-page="load" hidden></div><div data-pose-page="movie" hidden></div>'+
  '<div data-pose-page="print" hidden></div><div data-pose-page="mass" hidden></div><p data-tools-note role="status"></p></aside>';

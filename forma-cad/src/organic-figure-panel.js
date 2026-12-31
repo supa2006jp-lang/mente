@@ -1,7 +1,8 @@
+import {costFields,costPanel} from './organic-figure-cost-panel.js';
 import {figurePalette,figureGroups} from './organic-figure-groups.js';
 import {canExportA1Mini} from './bambu-preview.js';
 
-export function figurePanel(node,parts,profile,viewer,save){
+export function figurePanel(node,parts,profile,viewer,save,read){
  const el=q=>node.querySelector(q);
  const original=figurePalette(parts),slots=[...original.swatches],assignment=original.colors.map(c=>slots.indexOf(c));
  for(const c of ['#f4efe1','#262930','#ec8e42','#177b78'])if(slots.length<4&&!slots.includes(c))slots.push(c);
@@ -13,16 +14,18 @@ export function figurePanel(node,parts,profile,viewer,save){
   '<div data-stock></div><small>原寸で別々に配置。1枚を超えるとプレート別のファイルを ZIP にまとめます。</small>'+
   '<details><summary data-ink-summary></summary><small>各部品の色を選び、必要に応じて上の4色を変更できます。組み立て表示に反映します。</small>'+
   '<div data-swatches></div><div data-ink-rows></div><button type="button" data-default-colors>自動配色に戻す</button></details>'+
-  '<div class="om-options om-save"><button type="button" data-output="stl">単色 STL</button><button type="button" data-output="3mf">色付き3MF</button></div>'+
+  costFields+'<div class="om-options om-save"><button type="button" data-output="stl">単色 STL</button><button type="button" data-output="3mf">色付き3MF</button></div>'+
   '<small>元の可動モデルは残ります。組み立て時の向きとスライサーのサポートを確認してください。</small>';
  el('[data-stock]').textContent='A1 mini ・ '+(current?current.material+' ・ '+current.nozzleDiameter+' mm ・ 積層 '+current.layerHeight+' mm':'PETG ・ 0.6 mm ・ 積層 0.24 mm（専用設定）');
  const list=[],presets=[];
+ let costs;
  const row=(text,key)=>{
   const label=document.createElement('label');label.className='om-option';
   label.textContent=text;el(key).append(label);return label;
  };
  const selected=()=>list.filter(e=>e.checked).map(e=>e.value);
  function update(){
+  costs?.update();
   const keys=selected(),n=keys.length;
   for(const [button,pattern] of presets)button.setAttribute('aria-pressed',String(n===pattern.length&&keys.every(k=>pattern.includes(k))));
   el('[data-group-summary]').textContent='動かす関節を選ぶ　'+n+' / '+list.length+'　・　'+(n+1)+' 部品';
@@ -46,6 +49,7 @@ export function figurePanel(node,parts,profile,viewer,save){
  const colors=()=>assignment.map(i=>slots[i]);
  const selectors=[],inputs=[];
  function preview(){
+  costs?.update();
   const shades=colors();
   viewer.shade(shades);
   el('[data-ink-summary]').textContent='印刷色　'+original.count+'色 → '+new Set(shades).size+'色を確認・変更';
@@ -71,10 +75,17 @@ export function figurePanel(node,parts,profile,viewer,save){
   original.colors.forEach((c,i)=>{assignment[i]=slots.indexOf(c);});
   preview();
  };
+ const options=()=>({separate:selected(),colors:colors(),filamentOrder:slots.slice(),profile:current||undefined});
+ costs=costPanel(node,parts,read,options,({from,to})=>{
+  const old=assignment.slice(),i=slots.indexOf(to);
+  for(const [k,c] of colors().entries())if(c===from)assignment[k]=i;
+  preview();
+  return ()=>{old.forEach((v,k)=>{assignment[k]=v;});preview();};
+ });
  for(const b of node.querySelectorAll('[data-output]'))b.onclick=()=>{
   const separate=selected();figureGroups(parts,separate);
-  save({separate,format:b.dataset.output,colors:colors(),filamentOrder:slots.slice(),support:el('[data-support]').checked,profile:current||undefined});
+  save({...options(),side:costs.side(),format:b.dataset.output,support:el('[data-support]').checked});
  };
  update();
- return {open:preview,close:()=>viewer.shade(original.source)};
+ return {open:preview,update:costs.update,dispose:costs.dispose,close:()=>{costs.close();viewer.shade(original.source);}};
 }

@@ -1,7 +1,7 @@
 import {Vector3} from 'three';
 import {reachTargets,reachPose} from './organic-kit-reach.js';
 
-export function bindReach(layer,viewer,parts,angles,{joint,axis,refresh,display,busy,change,planted,isLocked}){
+export function bindReach(layer,viewer,parts,angles,{joint,axis,refresh,display,busy,change,planted,isLocked,limits}){
  const host=viewer.canvas.parentElement,pick=layer.querySelector('[data-hands]'),targets=reachTargets(parts);
  if(!targets.length){pick.hidden=true;return;}
  const {camera,controls}=viewer,stop=new AbortController(),handles=[];
@@ -24,7 +24,7 @@ export function bindReach(layer,viewer,parts,angles,{joint,axis,refresh,display,
    pitch:(camera.top-camera.bottom)/camera.zoom/Math.max(1,host.clientHeight)};
  };
  const apply=(a,x,y,drag)=>{
-  const q=reachPose(a.t,a.angles,a.matrix,a.right,a.up,x,y);
+  const q=reachPose(a.t,a.angles,a.matrix,a.right,a.up,x,y,limits);
   if(change)change({...angles,...q.angles},drag);
   else{Object.assign(angles,q.angles);refresh();display(drag);}
  };

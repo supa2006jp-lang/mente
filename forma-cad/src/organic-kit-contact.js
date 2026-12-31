@@ -46,9 +46,10 @@ function overlap(p,q,a,b,same){
 }
 const group=p=>p.joint?p.key:p.owner||'main';
 const garment=p=>p.pin&&wearIds.includes(p.key);
-export function kitContacts(parts,matrices,onlyClothing=false,onHit){
+export function kitContacts(parts,matrices,onlyClothing=false,onHit,includePair){
  const wear=[],other=[],boxes=parts.map((p,i)=>new Box3().copy(p.box).applyMatrix4(matrices[i]));
  for(let i=0;i<parts.length;i++)for(let j=i+1;j<parts.length;j++){
+  if(includePair&&!includePair(i,j))continue;
   const p=parts[i],q=parts[j];
   if(group(p)===group(q)||!boxes[i].intersectsBox(boxes[j]))continue;
   const a=matrices[i],b=matrices[j],same=a.equals(b);

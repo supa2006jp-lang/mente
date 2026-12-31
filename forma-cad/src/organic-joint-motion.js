@@ -270,7 +270,7 @@ export function motionTools(t,ui){
   if(mode==='hands'&&angles){
    stop();results();closeReach?.();
    closeReach=moveFigure(ui.view,data,jointTransforms(data,[]),ui.shape().articulations,angles,index,{
-    spec:ui.shape(),printProfile:ui.printProfile,metadata:ui.poseMetadata,onClose:()=>{if(angles&&data)indicate?.(jointTransforms(data,angles));}
+    spec:ui.shape(),references:ui.poseReferences,printProfile:ui.printProfile,metadata:ui.poseMetadata,onClose:()=>{if(angles&&data)indicate?.(jointTransforms(data,angles));}
    });
    return true;
   }

@@ -3,9 +3,10 @@ import {packColor3mf} from './color-3mf.js';
 import {binaryTriangles} from './stl-binary.js';
 import {readPrintProfile} from './project-session.js';
 import {castFigure} from './organic-statue.js';
+import {reviewPrint,orientFigure} from './organic-figure-cost.js';
 import {figurePlates} from './organic-figure-layout.js';
 
-export function figureOutput(units,{format='3mf',profile,support=true,filamentOrder,colors}={},progress=()=>{}){
+export function figureOutput(units,{format='3mf',profile,support=true,filamentOrder,colors,side='base'}={},progress=()=>{}){
  if(!['stl','3mf'].includes(format))throw Error('出力形式を選び直してください。');
  const color=format==='3mf',files={},manifest=[];
  // Boolean operations may change triangle order, especially when the
@@ -15,7 +16,7 @@ export function figureOutput(units,{format='3mf',profile,support=true,filamentOr
  const printProfile=readPrintProfile(profile);
  if(color&&(!palette.length||palette.length>4||palette.some(c=>!/^#[0-9a-f]{6}$/i.test(c))))throw Error('フィギュアの色を1〜4色で指定してください。');
  const base='FORMA-'+(units.length===1?'固定':'部分可動')+'フィギュア';
- const plates=figurePlates(units,palette.length>1),numbers=new Map(units.map((u,i)=>[u.key,i+1]));
+ const plates=figurePlates(orientFigure(units,side),palette.length>1),numbers=new Map(units.map((u,i)=>[u.key,i+1]));
  let number=0;
  for(const sheet of plates){
   const id=String(++number).padStart(2,'0');
@@ -25,7 +26,7 @@ export function figureOutput(units,{format='3mf',profile,support=true,filamentOr
   const name=plates.length>1?'Plate-'+id:base;
   files[name+'.'+format]=color?packColor3mf(parts,{bambuA1Mini:true,filamentOrder:colors,
    printProfile,figureSupports:!!support}).data:new Uint8Array(binaryTriangles(parts).buffer);
-  manifest.push({plate:number,colors,units:parts.map(({key,name,parent,instances,rotation,translation})=>({key,name,parent,instances,rotation,translation}))});
+  manifest.push({plate:number,side,colors,units:parts.map(({key,name,parent,instances,rotation,translation})=>({key,name,parent,instances,rotation,translation}))});
  }
  if(plates.length>1){
   files['Assembly.json']=strToU8(JSON.stringify({units:'mm',plates:manifest},null,2));
@@ -38,6 +39,7 @@ export function figureOutput(units,{format='3mf',profile,support=true,filamentOr
 
 export async function makeFigure(parts,pose,options,progress){
  const {separate,format,colors}=options;
- const units=await castFigure(parts,pose,{separate,colors:format==='3mf'?colors:null},progress);
+ const units=await castFigure(parts,pose,{separate,colors:format==='3mf'||format==='review'?colors:null},progress);
+ if(format==='review')return reviewPrint(units,options,progress);
  return figureOutput(units,options,progress);
 }

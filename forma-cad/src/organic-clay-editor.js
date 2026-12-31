@@ -1,4 +1,6 @@
 import {Vector3,Box3} from 'three';
+import {guideFields,influenceFields,spanGuide,curveGuide} from './organic-clay-guides.js';
+import {foldLine} from './organic-clay-fold.js';
 import {drawOutline} from './organic-clay-outline.js';
 import {measureWindow} from './organic-clay-dimension.js';
 import {measureFields,measureControls,outlineOverlay,transformGrip,gripMotion} from './organic-clay-controls.js';
@@ -10,8 +12,8 @@ import {retainMask,brushMask} from './organic-mask.js';
 import {trackInks} from './organic-ink-motion.js';
 import {attachLayer} from './organic-follow.js';
 
-const names={pull:'輪郭をつかむ',outline:'輪郭を描き直す',grip:'変形つまみ',measure:'寸法を指定',press:'押し込む',puff:'ふくらます',smooth:'滑らかに',sharpen:'くっきり'};
-const tips={outline:'ふちに沿って、変えたい輪郭を一筆で描きます。線の両端は元の輪郭に寄せてください。',grip:'表面をクリックし、移動・回転・拡縮のつまみをドラッグ。半径で範囲を決めます。Shiftで微調整。',measure:'変えたい部分をドラッグで囲みます。奥まで選択するので別の方向も確認してください。半径は枠の外のなじませ幅です。',pull:'形のふちや表面をつかんで、動かしたい方向へドラッグします。',press:'頬などをクリックするとくぼみます。体積を保つと周囲がふくらみます。',puff:'お腹などをクリックすると、表面がふくらみます。',smooth:'丸めたい部分をクリックします。広い面には半径を大きくします。',sharpen:'耳の先などをクリックすると、近くの凹凸が際立ちます。半径は小さめがおすすめです。'};
+const names={pull:'輪郭をつかむ',outline:'輪郭を描き直す',grip:'変形つまみ',measure:'寸法を指定',span:'2点間の長さ',fold:'折り目・しわ',press:'押し込む',puff:'ふくらます',smooth:'滑らかに',sharpen:'くっきり'};
+const tips={span:'始点 A、終点 B の順に表面をクリックします。斜めでも指定できます。半径は周りになじませる幅です。',fold:'表面に沿って線を引きます。半径は線の広がり、強さは凹凸の深さです。',outline:'ふちに沿って、変えたい輪郭を一筆で描きます。線の両端は元の輪郭に寄せてください。',grip:'表面をクリックし、移動・回転・拡縮のつまみをドラッグ。半径で範囲を決めます。Shiftで微調整。',measure:'変えたい部分をドラッグで囲みます。奥まで選択するので別の方向も確認してください。半径は枠の外のなじませ幅です。',pull:'形のふちや表面をつかんで、動かしたい方向へドラッグします。',press:'頬などをクリックするとくぼみます。体積を保つと周囲がふくらみます。',puff:'お腹などをクリックすると、表面がふくらみます。',smooth:'丸めたい部分をクリックします。広い面には半径を大きくします。',sharpen:'耳の先などをクリックすると、近くの凹凸が際立ちます。半径は小さめがおすすめです。'};
 const buttons=Object.entries(names).map(([k,n])=>'<button type="button" data-clay="'+k+'">'+n+'</button>').join('');
 
 export function editClay(ui,signal){
@@ -28,9 +30,9 @@ export function editClay(ui,signal){
  panel.innerHTML='<header><strong>輪郭を4画面で編集</strong><label class="oc-link"><input type="checkbox" data-link checked>4画面の十字</label><button type="button" data-quit>取り消す</button></header>'+
   '<section aria-label="4つの角度から形を編集"></section><div class="od-side-controls">'+
   '<div class="oc-palette">'+buttons+'</div><p data-tip></p>'+
-  measureFields+'<label>半径<input type="range" min="'+min+'" step=".5" max="'+max+'" value="'+radius+'" data-radius><output></output></label>'+
+  guideFields+measureFields+'<label>半径<input type="range" min="'+min+'" step=".5" max="'+max+'" value="'+radius+'" data-radius><output></output></label>'+
   '<label>強さ<input type="range" min="5" step="5" max="100" value="75" data-power><output></output></label>'+
-  '<label class="oc-check"><input type="checkbox" data-volume checked>体積を保つ</label>'+
+  influenceFields+'<label class="oc-check"><input type="checkbox" data-volume checked>体積を保つ</label>'+
   '<label class="oc-check"><input type="checkbox" data-mirror>左右一緒に加工</label>'+
   '<div class="oc-gauge"><strong>本体の体積</strong><output data-size></output><small>開始時からの変化</small><span data-diff></span></div>'+
   '<p role="status"></p><div class="od-angles"><button type="button" data-fit>全体表示</button><button type="button" data-back>戻す</button><button type="button" data-ahead>やり直す</button></div>'+
@@ -40,8 +42,8 @@ export function editClay(ui,signal){
  const el=q=>panel.querySelector(q),r=el('[data-radius]'),power=el('[data-power]'),stage=el('section'),note=el('[role=status]'),side=el('.od-side-controls');
  const previous=el('[data-back]'),next=el('[data-ahead]'),apply=el('[data-detail-use]');
  const abort=new AbortController(),base=Math.abs(skinVolume(mesh));
- const states=[{mesh,info:source.info}],steps=[];
- let view,grip,measure,step=0,boxed=null,action='pull',pending=false,closed=false,drag=null,frame=0,hover=null;
+ const states=[{mesh,info:source.info,surface:s.surface||[]}];
+ let view,grip,measure,curve,segment,step=0,boxed=null,action='pull',pending=false,closed=false,drag=null,frame=0,hover=null;
  const active=()=>!closed&&panel.open&&!signal.aborted&&s===ui.read().s;
  function close(){
   if(closed)return;
@@ -49,7 +51,7 @@ export function editClay(ui,signal){
   view?.dispose();panel.close();panel.remove();
  }
  panel.oninput=panel.onchange=panel.onclick=e=>e.stopPropagation();
- panel.oncancel=e=>{e.preventDefault();if(drag)stop(null,true);else if(boxed||grip?.visible)clearTool();else close();};
+ panel.oncancel=e=>{e.preventDefault();if(drag)stop(null,true);else if(curve.cancel())return;else if(boxed||grip?.visible||segment.active)clearTool();else close();};
  el('[data-quit]').onclick=close;
  signal.addEventListener('abort',close,{once:true});
  panel.showModal();
@@ -58,44 +60,74 @@ export function editClay(ui,signal){
  el('[data-link]').onchange=e=>{stage.dataset.cross=String(e.target.checked);};
  stage.dataset.cross='true';
  const check=el('[data-volume]'),twin=el('[data-mirror]');
- const resetMesh=()=>{view.live(mesh.vertices);present(mesh);};
+ const heat=el('[data-heat]'),depth=el('[data-depth-on]'),mm=el('[data-depth-mm]'),legend=el('[data-legend]');
+ mm.value=Math.max(.1,Math.round(radius*4)/10);
+ let displayed=null;
+ function tint(before,after){
+  displayed=before&&after?[before,after]:null;
+  const peak=heat.checked&&displayed?view.highlight(before,after):view.highlight();
+  legend.hidden=!heat.checked;
+  el('[data-peak]').textContent=peak?'最大 '+Number(peak.toFixed(3))+' mm':'';
+ }
+ heat.onchange=()=>tint(...displayed||[]);
+ function limit(stroke,axis){
+  if(!depth.checked){delete stroke.depthAxis;delete stroke.reachDepth;return stroke;}
+  if(!mm.validity.valid||!mm.value)throw Error('奥行きは 0.05〜10000 mm で指定します。');
+  stroke.depthAxis=axis;stroke.reachDepth=mm.valueAsNumber;
+  return stroke;
+ }
+ depth.onchange=()=>{
+  el('[data-depth-row]').hidden=el('[data-depth-hint]').hidden=!depth.checked;
+  if(segment.pair)segment.update();
+ };
+ mm.oninput=()=>{if(segment.pair)segment.update();};
+ const resetMesh=()=>{view.live(mesh.vertices);present(mesh);tint();};
  function clearTool(){
   if(boxed){resetMesh();boxed=null;}
-  overlay.clear();grip.clear();measure.clear();view.cursor(null);hover=null;
+  overlay.clear();grip.clear();measure.clear();segment.clear();curve.clear();view.cursor(null);hover=null;tint();
   note.textContent='';sync();
  }
  function previewMeasure(stroke,span,ratio){
-  if(!boxed)return;
+  if(!boxed)return false;
   if(!stroke){
    boxed.preview=null;resetMesh();
    note.textContent=Number.isFinite(ratio)&&(ratio<.25-1e-7||ratio>3+1e-7)?'一度に指定できる寸法は元の25〜300%です。':
-    '枠の中の幅・奥行・高さを「方向」で選び、目標を入力します。';sync();return;
+    action==='span'?'長さを入力し、固定する点を選んでください。':'枠の中の幅・奥行・高さを「方向」で選び、目標を入力します。';sync();return false;
   }
   stroke.radius=+r.value;
   const g={stroke,data:boxed.data};
   try{
+   if(action==='span')limit(stroke,boxed.axis);
    readGestures([stroke]);
    g.result=paintPair(mesh,stroke,s,guards,g.data,shape.floor);
-   view.live(g.result.vertices);present(g.result);
+   view.live(g.result.vertices);present(g.result);tint(mesh.vertices,g.result.vertices);
    boxed.preview=g;
-   note.textContent=Number(span.toFixed(3))+' → '+stroke.clay.target+' mm　「この寸法に変更」で形を確認します。';
+   const real=g.result.measured(g.result.vertices);
+   note.textContent=Number(span.toFixed(3))+' → '+Number(real.toFixed(3))+' mm　'+(Math.abs(real-stroke.clay.target)>.001?'保護や床のため目標に届きません。':action==='span'?'「長さを変更」で形を確認します。':'「この寸法に変更」で形を確認します。');
   }catch(e){boxed.preview=null;resetMesh();note.textContent=e.message;}
-  sync();
+  sync();return !!boxed.preview;
  }
- measure=measureControls(el,previewMeasure,()=>{
+ function applyLength(){
   if(!boxed?.preview)return;
-  const g=boxed.preview;clearTool();finish(g);
- },clearTool);
+  const g=boxed.preview;
+  if(action==='span')prepared(g.stroke);
+  clearTool();finish(g);
+ }
+ measure=measureControls(el,previewMeasure,applyLength,clearTool);
+ segment=spanGuide(el,view,previewMeasure,applyLength,clearTool);
+ curve=curveGuide(el,view,shape,(index,stroke)=>finish({index,stroke}),msg=>note.textContent=msg);
  grip=transformGrip(view,()=>+r.value,(e,kind,{p,hit})=>{
   if(drag||pending)return;
   cancelAnimationFrame(frame);frame=0;hover=null;
   const {x,y}=view.locate(e,p);
-  const stroke=startStroke(hit,kind);
+  if(!validDepth())return;
+  const stroke=startStroke(hit,p,kind);
   drag={id:e.pointerId,kind,x,y,dx:0,dy:0,hit,p,stroke,data:surfaceData(mesh)};
   canvas.setPointerCapture(e.pointerId);view.lock(e.pointerId);sync();
  });
  view.watch(()=>{
-  if(boxed){
+  curve.draw();segment.draw();
+  if(boxed?.start){
    const {p,start,end}=boxed;
    const toScreen=q=>{const v=q.clone().project(p.camera);return [(v.x+1)*p.width/2,(1-v.y)*p.height/2];};
    overlay.draw(p,[toScreen(start),toScreen(end)],true);
@@ -108,25 +140,31 @@ export function editClay(ui,signal){
   el('[data-diff]').textContent=(diff>.0005?'+':'')+(Math.abs(diff)<.0005?0:diff).toFixed(3)+'%';
  };
  function sync(){
-  previous.disabled=!step;next.disabled=step>=steps.length;apply.disabled=!step||!!boxed?.preview;
+  previous.disabled=!step;next.disabled=step>=states.length-1;apply.disabled=!step||!!boxed?.preview;
   side.inert=pending||!!drag;stage.inert=pending;panel.setAttribute('aria-busy',String(pending));
  }
  function show(i){
   clearTool();step=i;mesh=states[step].mesh;
-  view.show(mesh,s,states[step].info?.inkMotion);view.cursor(null);present(mesh);sync();
+  view.show(mesh,s,states[step].info?.inkMotion);view.cursor(null);present(mesh);
+  if(action==='outline')curve.show(states[step].surface,states[step].index);
+  if(step)tint(states[step-1].mesh.vertices,mesh.vertices);
+  sync();
  }
  function choose(k){
   clearTool();action=k;
-  power.parentElement.hidden=k==='measure'||k==='grip';
-  check.parentElement.hidden=k==='measure'||k==='outline';
-  twin.parentElement.hidden=k==='measure';
+  power.parentElement.hidden=['measure','span','grip'].includes(k);
+  el('.oc-depth').hidden=k==='measure';
+  el('[data-fold-tools]').hidden=k!=='fold';
+  if(k==='outline')curve.show(states[step].surface,states[step].index);
+  check.parentElement.hidden=['measure','span','outline','fold'].includes(k);
+  twin.parentElement.hidden=k==='measure'||k==='span';
   el('[data-tip]').textContent=tips[k];
   for(const b of panel.querySelectorAll('[data-clay]'))b.setAttribute('aria-pressed',String(k===b.dataset.clay));
  }
  for(const b of panel.querySelectorAll('[data-clay]'))b.onclick=()=>choose(b.dataset.clay);
  for(const slider of [r,power]){
   slider.oninput=()=>{
-   if(slider===r){grip.draw();if(boxed)measure.update();}
+   if(slider===r){grip.draw();if(boxed)(action==='span'?segment:measure).update();}
    const label=slider.value+(slider===r?' mm':'%');
    slider.nextElementSibling.textContent=label;slider.setAttribute('aria-valuetext',label);
   };slider.oninput();
@@ -145,33 +183,42 @@ export function editClay(ui,signal){
  el('[data-fit]').onclick=()=>{view.cursor(null);view.fit();};
  apply.onclick=()=>{
   if(!active()||pending||drag||!step)return;
-  const list=steps.slice(0,step);
+  const list=states[step].surface;
   close();
-  ui.operation(o=>{(o.surface??=[]).push(...list);},true);
+  ui.operation(o=>{o.surface=list;},true);
  };
  function prepared(stroke){
   attachLayer(shape,stroke);trackInks(s,{},stroke);retainMask(s,stroke);return stroke;
  }
- function startStroke(hit,kind=action){
+ function validDepth(){
+  if(action==='measure'||!depth.checked||mm.validity.valid&&mm.value)return true;
+  note.textContent='奥行きは 0.05〜10000 mm で指定します。';mm.focus();return false;
+ }
+ function startStroke(hit,p,kind=action){
   const name=names[kind]||{turn:'回転',move:'移動',resize:'拡縮'}[kind];
   const stroke={brush:clayBrush(kind),name:'輪郭 ・ '+name,clay:{action:kind,keep:check.checked},
    strength:action==='grip'?1:+power.value/100,radius:+r.value,mirror:twin.checked,path:[[...hit.point.toArray(),...hit.normal.toArray()]],reproject:true};
   if(kind==='pull'||kind==='move')stroke.delta=[0,0,0];
-  return prepared(stroke);
+  return prepared(limit(stroke,p.direction.toArray()));
  }
  async function finish(g){
-  if(!g.result?.moved){view.live(mesh.vertices);present(mesh);note.textContent='変形できませんでした。半径を広げるか、保護範囲を確認してください。';return;}
+  if(g.index==null&&!g.result?.moved){resetMesh();note.textContent='変形できませんでした。半径を広げるか、保護範囲を確認してください。';return;}
   pending=true;sync();note.textContent='面の重なりと変形量を確認中…';
   try{
-   const surface=[...s.surface||[],...steps.slice(0,step),g.stroke];readGestures(surface);
+   const surface=[...states[step].surface],index=g.index??surface.length;
+   surface[index]=g.stroke;readGestures(surface);
    const result=await ui.preview({...s,surface},abort.signal);
    if(!active())return;
    const after=result.outputs[0],info=result.info,old=states[step].info;
    if(!after||info?.jointError||info?.keyError)throw Error(info?.jointError||info?.keyError||'表面を更新できません。');
    if((info?.finish?.unchanged||0)>(old?.finish?.unchanged||0))throw Error('範囲に加工できる面がありません。半径か位置を変えてください。');
-   steps.splice(step,steps.length,g.stroke);states.splice(step+1,states.length,{mesh:after,info});show(step+1);
+   states.splice(step+1,states.length,{mesh:after,info,surface,index});show(step+1);
    const scale=info?.finish?.clayScale,actual=info?.finish?.measuredMm;
-   if(g.stroke.clay?.action==='measure'&&Number.isFinite(actual)){
+   if(g.index!=null){
+    note.textContent='輪郭線 '+(index+1)+' を修正しました。'+(info?.finish?.scale<1?'面の折り返しを防いでいます。':'');
+    return;
+   }
+   if(['measure','span'].includes(g.stroke.clay?.action)&&Number.isFinite(actual)){
     const target=g.stroke.clay.target;
     note.textContent=step+' 回目 ・ '+Number(actual.toFixed(3))+' mm に変更しました。'+(Math.abs(actual-target)>.001?'目標は '+target+' mm です。保護範囲・床・面の折り返しを考慮して制限しました。':'');
     return;
@@ -188,7 +235,7 @@ export function editClay(ui,signal){
   const liveGrip=action==='grip'&&gripMotion(g,g.slow);
   if(action==='pull')stroke.delta=delta.clampLength(0,stroke.radius*1.25).toArray();
   const changed=paintPair(mesh,stroke,s,guards,g.data,shape.floor);
-  g.result=changed;view.live(changed.vertices);present(changed);
+  g.result=changed;view.live(changed.vertices);present(changed);tint(mesh.vertices,changed.vertices);
   const point=hit.point.clone();
   if(liveGrip){
    point.lerp(liveGrip.point,changed.factor||1);
@@ -203,10 +250,10 @@ export function editClay(ui,signal){
  function flush(){
   frame=0;
   if(drag)return preview();
-  if(hover&&!pending&&!grip.visible&&!boxed){
+  if(hover&&!pending&&!grip.visible&&!boxed&&!segment.active){
    const {p,x,y}=hover,at=clayHit(mesh,p.camera,x,y,p.width,p.height,['pull','outline','grip'].includes(action)?8:0);
    canvas.style.cursor=at||['measure','outline'].includes(action)?'crosshair':p.index===3?'grab':'move';
-   view.cursor(at?.point,action==='measure'?0:+r.value);
+   view.cursor(at?.point,['measure','span','outline'].includes(action)?0:+r.value);
   }
  }
  canvas.oncontextmenu=e=>e.preventDefault();
@@ -218,19 +265,32 @@ export function editClay(ui,signal){
   if(pending||drag||!e.isPrimary)return;
   e.preventDefault();cancelAnimationFrame(frame);frame=0;hover=null;
   const {p,x,y}=view.locate(e),left=e.button===0&&!e.shiftKey;
-  if(left&&['measure','outline'].includes(action)){
+  if(left&&!validDepth())return;
+  if(left&&action==='span'){
+   const hit=clayHit(mesh,p.camera,x,y,p.width,p.height,0);
+   if(hit){
+    try{
+     const axis=segment.pick(p,hit);view.cursor(null);tint();
+     if(segment.pair){boxed={axis,data:surfaceData(mesh)};segment.update();}
+     else note.textContent='始点 A を選択しました。次に終点 B をクリックします。';
+    }catch(err){note.textContent=err.message;}
+    return;
+   }
+   note.textContent='表面の上をクリックしてください。';
+  }
+  if(left&&['measure','outline','fold'].includes(action)){
    clearTool();drag={id:e.pointerId,x,y,dx:0,dy:0,p,kind:action,line:[[x,y]]};
    canvas.setPointerCapture(e.pointerId);view.lock(e.pointerId);sync();
-   note.textContent=action==='measure'?'範囲を選択中 ・ 離すと寸法を表示':'新しい輪郭を描画中 ・ 離すと形を確認';
+   note.textContent=action==='measure'?'範囲を選択中 ・ 離すと寸法を表示':action==='fold'?'しわの線を描画中 ・ 離すと形を確認':'新しい輪郭を描画中 ・ 離すと形を確認';
    return;
   }
   if(left&&action==='grip')clearTool();
   const hit=left&&clayHit(mesh,p.camera,x,y,p.width,p.height,['pull','grip'].includes(action)?10:0);
   if(action==='grip'&&hit){grip.show(p,hit);note.textContent='移動は上下左右、回転は円周、拡縮は左右にドラッグします。';return;}
-  if(boxed&&p.index===3&&left)clearTool();
+  if(boxed?.start&&p.index===3&&left)clearTool();
   drag={id:e.pointerId,x,y,p,hit,dx:0,dy:0,orbit:!hit&&p.index===3&&!e.shiftKey&&e.button===0};
   canvas.setPointerCapture(e.pointerId);view.lock(e.pointerId);sync();view.cursor(null);
-  if(hit){drag.stroke=startStroke(hit);drag.data=surfaceData(mesh);preview();}
+  if(hit){drag.stroke=startStroke(hit,p);drag.data=surfaceData(mesh);preview();}
  };
  function move(e){
   const g=drag;if(!g||e.pointerId!==g.id)return;
@@ -269,18 +329,20 @@ export function editClay(ui,signal){
      boxed={data:surfaceData(mesh),p,start:at(x,y),end:at(x+dx,y+dy)};
      overlay.draw(p,g.line,true);measure.show(range,p);
     }else{
-     const {stroke,clipped}=drawOutline(mesh,g.p,g.line,+r.value,+power.value,twin.checked);
-     prepared(stroke);
+     const {stroke,clipped}=g.kind==='fold'?
+      {stroke:foldLine(mesh,g.p,g.line,+r.value,+power.value/100,twin.checked,el('[data-fold-kind]').value)}:
+      drawOutline(mesh,g.p,g.line,+r.value,+power.value,twin.checked);
+     prepared(limit(stroke,g.p.direction.toArray()));
      const result=paintPair(mesh,stroke,s,guards,undefined,shape.floor);
-     view.live(result.vertices);present(result);finish({stroke,result,clipped});
+     view.live(result.vertices);present(result);tint(mesh.vertices,result.vertices);finish({stroke,result,clipped});
     }
-   }catch(e){clearTool();note.textContent=e.message;}
+   }catch(e){clearTool();if(action==='outline')curve.show(states[step].surface);note.textContent=e.message;}
    return;
   }
   if(!g.hit){grip.draw();return;}
   if(action==='grip')grip.clear();
   if(cancel||['pull','grip'].includes(action)&&Math.hypot(g.dx,g.dy)<1){
-   view.live(mesh.vertices);present(mesh);note.textContent=cancel?'操作を取り消しました。':tips[action];return;
+   resetMesh();note.textContent=cancel?'操作を取り消しました。':tips[action];return;
   }
   finish(g);
  }

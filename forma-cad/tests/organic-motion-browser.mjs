@@ -7,7 +7,9 @@ export async function motionUI({x,assert,page,capture,fetchFile}){
  const recall=async()=>{await open('store');await x('[data-recall-pose]').click();};
  const select=x('[data-pet-joint]'),value=x('[data-bend-value]');
  await open('load');
- const row=x('[data-load=neck]');
+ const row=x('[data-load=neck]'),knee=x('[data-load=kneeL]');
+ await row.click();assert.equal(await select.inputValue(),'neck');
+ assert.equal(await row.getAttribute('aria-pressed'),'true');
  assert.match(await row.innerText(),/未測定/);
  await x('.om-meter summary').click();
  await x('[data-test-mm]').fill('30');await x('[data-test-grams]').fill('10');await x('[data-convert]').click();
@@ -16,6 +18,7 @@ export async function motionUI({x,assert,page,capture,fetchFile}){
  for(const [ratio,msg] of [[.7,/保持を超過/],[1.2,/余裕小/],[2,/余裕あり/],[0,/未測定/]]){
   await x('[data-limit]').fill(ratio?String((+await row.locator('b').innerText())*ratio):'');
   await x('[data-load-set]').click();assert.match(await row.innerText(),msg);
+  assert.match(await knee.innerText(),/未測定/);
  }
  await close();
  await open('pins');

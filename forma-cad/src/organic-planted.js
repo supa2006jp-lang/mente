@@ -22,11 +22,14 @@ function leg(chain){
  const sign=[a,b,c].map(j=>j.facing[1]==='+'?1:-1);
  const dir=Math.abs(B.t-A.t)>.0001?Math.sign(B.t-A.t):sign[1];
  const keys=chain.map(p=>p.key);
- function angles(lower){
+ function angles(lower,required){
   if(lower===0)return [0,0,0];
   const h=rest.w-lower,d=Math.hypot(h,rest.u);
   if(h<=0||d<Math.abs(A.d-B.d)||d>A.d+B.d+1e-7)return;
-  const turn=dir*Math.acos(clamp((d*d-A.d*A.d-B.d*B.d)/(2*A.d*B.d)));
+  const desired=required?sign[1]*required:dir;
+  // For a pre-bent leg the opposite branch would jump at zero.
+  if(Math.abs(B.t-A.t)>.0001&&desired!==dir)return;
+  const turn=desired*Math.acos(clamp((d*d-A.d*A.d-B.d*B.d)/(2*A.d*B.d)));
   const upper=Math.atan2(rest.u,h)-Math.atan2(B.d*Math.sin(turn),A.d+B.d*Math.cos(turn));
   const x=wrap(upper-A.t),y=wrap(turn-B.t+A.t);
   const result=[x,y,-x-y].map((n,i)=>degrees*n*sign[i]);
@@ -67,12 +70,12 @@ export function footLock(parts){
  }
  const max=Math.floor(lo*10)/10;
  if(max<=0)return null;
- function solve(old,lower){
+ function solve(old,lower,limits={}){
   if(!Number.isFinite(lower)||lower<0||lower>max+1e-8)throw Error('足裏を固定できる高さにしてください。');
   const angles={...old};
   for(const l of legs){
-   const values=l.angles(lower);
-   if(!values)throw Error('足裏の位置を保てません。下げる量を小さくしてください。');
+   const values=l.angles(lower,limits[l.keys[1]]);
+   if(!values)throw Error('足裏の位置を保てません。下げる量か、肘・膝の曲げる向きを確認してください。');
    for(let i=0;i<3;i++)angles[l.keys[i]]=[values[i],0,0];
   }
   return {angles,lower,lock:true};

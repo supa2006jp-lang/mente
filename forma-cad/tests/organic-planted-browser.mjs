@@ -51,6 +51,7 @@ export async function plantUI({q,assert,page,capture,commit,save,load,fetchFile,
   const buffer=await fetchFile(x('[data-statue]'),'Fixed.stl');
   assert.ok(buffer.length>200000);
  }
+ if(process.argv.includes('--pose-tools'))await (await import('./organic-pose-tools-browser.mjs')).poseToolsUI({x,assert,page,capture});
  if(process.argv.includes('--motion'))await (await import('./organic-motion-browser.mjs')).motionUI({x,assert,page,capture,fetchFile});
  await x('[data-leave]').click();
  await q('[data-kit-balance]>summary').click();

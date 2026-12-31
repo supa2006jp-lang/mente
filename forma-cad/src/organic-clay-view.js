@@ -1,4 +1,5 @@
 import * as T from 'three';
+import {movementMap} from './organic-clay-influence.js';
 import {sculptTree} from './sculpt-surface.js';
 import {finishedRegions,inks} from './organic-regions.js';
 import {tintGeometry,followTint} from './organic-region-view.js';
@@ -78,6 +79,29 @@ export function clayView(host){
  const scene=new T.Scene(),geo=new T.BufferGeometry(),paint=new T.Group();
  const skin=new T.Mesh(geo,new T.MeshStandardMaterial({color:0xd19c63,roughness:.82,side:T.DoubleSide}));
  skin.frustumCulled=false;
+ // Separate, depth-tested pass. Never replace the model's material, even
+ // temporarily, and do not draw a hidden cheek over the visible one.
+ const tint=new T.Mesh(geo,new T.ShaderMaterial({
+  transparent:true,depthWrite:false,side:T.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2,
+  vertexShader:`attribute float amount;
+   varying float a;
+   void main(){a=amount;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+  fragmentShader:`varying float a;
+   void main(){
+    vec3 color=mix(vec3(1.,.86,.09),vec3(.99,.16,.06),smoothstep(.14,.84,a));
+    gl_FragColor=vec4(color,smoothstep(.0,.10,a)*.84);
+   }`
+ }));
+ tint.renderOrder=200;tint.frustumCulled=false;tint.visible=false;scene.add(tint);
+ function highlight(before,after){
+  let peak=0;
+  if(before&&after){
+   const field=geo.attributes.amount;
+   peak=movementMap(before,after,field.array);field.needsUpdate=true;
+  }
+  if(tint.visible||peak)draw();
+  tint.visible=peak>0;return peak;
+ }
  scene.add(skin,paint,new T.HemisphereLight(0xfffcf9,0xd0dce0,1.85));
  for(const [x,y,z,power] of [[2,-3,5,2],[-3,1,3,1.15],[1,3,2,.6]]){
   const key=new T.DirectionalLight(0xfffaf2,power);key.position.set(x,y,z);scene.add(key);
@@ -165,9 +189,10 @@ export function clayView(host){
   draw();
  }
  function show(next,s,motion){
-  clearInk();
+  clearInk();tint.visible=false;
   if(!mesh||mesh.vertices.length!==next.vertices.length){
    geo.dispose();geo.setAttribute('position',new T.Float32BufferAttribute(next.vertices,3));geo.deleteAttribute('normal');
+   geo.setAttribute('amount',new T.BufferAttribute(new Float32Array(next.vertices.length/3),1));
   }
   if(!mesh||!geo.index||geo.index.count!==next.triangles.length)geo.setIndex(Array.from(next.triangles));
   else{geo.index.array.set(next.triangles);geo.index.needsUpdate=true;}
@@ -204,8 +229,8 @@ export function clayView(host){
   p.zoom=clamp(p.zoom*k,.33,18);update(p);
   p.center.add(onScreen(p.camera,x-p.width/2,y-p.height/2,before-p.mm));update(p);changed();draw();
  }
- return {canvas,fit,show,live,pan,locate,zoom,orbit,cursor,watch:fn=>{watch=fn;},lock:id=>{pointer=id;},dispose(){
+ return {canvas,panes,highlight,fit,show,live,pan,locate,zoom,orbit,cursor,watch:fn=>{watch=fn;},lock:id=>{pointer=id;},dispose(){
   disposed=true;cancelAnimationFrame(frame);observer.disconnect();clearInk();
-  skin.material.dispose();geo.dispose();renderer.dispose();renderer.forceContextLoss();canvas.remove();
+  tint.material.dispose();skin.material.dispose();geo.dispose();renderer.dispose();renderer.forceContextLoss();canvas.remove();
  }};
 }

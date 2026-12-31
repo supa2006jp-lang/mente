@@ -25,6 +25,10 @@ function produce(parts,pose,signal,progress,options){
  });
 }
 
+export function inspectPrint(parts,pose,signal,progress,options){
+ return produce(parts,pose,signal,progress,{...options,format:'review'});
+}
+
 export async function printFigure(parts,pose,signal,progress,options){
  const result=await produce(parts,pose,signal,progress,options);
  if(signal.aborted)return;

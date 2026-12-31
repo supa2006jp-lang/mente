@@ -1,12 +1,15 @@
+import {depthAt} from './organic-clay-influence.js';
+import {spanChange,checkSpan} from './organic-clay-span.js';
 import {measureChange,checkMeasure} from './organic-clay-dimension.js';
 // A dab lives in model space. Multi-view dragging and feature replay share
 // this implementation. Do not save a camera, screen coordinates or mesh ids.
-const styles={pull:'grab',press:'deflate',puff:'inflate',smooth:'smooth',sharpen:'smooth',measure:'smooth',move:'grab',turn:'smooth',resize:'smooth'};
+const styles={pull:'grab',press:'deflate',puff:'inflate',smooth:'smooth',sharpen:'smooth',measure:'smooth',span:'smooth',move:'grab',turn:'smooth',resize:'smooth'};
 export function checkClay(s){
- if(!s.clay||styles[s.clay.action]!==s.brush||typeof s.clay.keep!=='boolean'||s.path.length!==1||s.flow!=null)
+ if(!s.clay||styles[s.clay.action]!==s.brush||typeof s.clay.keep!=='boolean'||s.path.length!==(s.clay.action==='span'?2:1)||s.flow!=null)
   throw Error('輪郭の操作を選び直してください。');
  const q=s.clay;
  if(q.action==='measure')checkMeasure(s);
+ if(q.action==='span')checkSpan(s);
  if(q.action==='turn'&&(!Array.isArray(q.normal)||q.normal.length!==3||!q.normal.every(Number.isFinite)||Math.abs(Math.hypot(...q.normal)-1)>1e-5||!Number.isFinite(q.angle)||Math.abs(q.angle)>Math.PI/2+1e-6))
   throw Error('回転つまみの軸と角度を確認してください。');
  if(q.action==='resize'&&(!Number.isFinite(q.ratio)||q.ratio<.3||q.ratio>1.7))throw Error('拡縮は30〜170%で指定してください。');
@@ -92,6 +95,7 @@ function transform(stroke,v,i){
 }
 export function clayChange(mesh,copies,guards,guardWeight,floor,{normals,neighbors}){
  const {vertices:v,triangles}=mesh,stroke=copies[0],{radius:r,strength,clay:{action,keep}}=stroke;
+ if(action==='span')return spanChange(mesh,stroke,guards,guardWeight,floor,{neighbors});
  if(action==='measure')return measureChange(mesh,stroke,guards,guardWeight,floor);
  const handle=['move','turn','resize'].includes(action);
  const handleWeight=u=>fall((u-.32)/.68);
@@ -99,23 +103,24 @@ export function clayChange(mesh,copies,guards,guardWeight,floor,{normals,neighbo
  const raw=[...v],direction=new Float64Array(v.length);
  let moved=0;
  for(let a=0;a<neighbors.length;a++){
-  const i=3*a,dist=Math.min(sources[0][a],sources[1]?.[a]??Infinity)/r;
+  const i=3*a,d0=sources[0][a]/r,d1=(sources[1]?.[a]??Infinity)/r,dist=Math.min(d0,d1);
   if(dist>=(keep?1.85:1)||floor!=null&&v[i+2]<=floor+1e-5)continue;
+  const z0=depthAt(stroke,v,i),z1=copies[1]?depthAt(copies[1],v,i):0;
   const free=1-guardWeight(guards,v[i],v[i+1],v[i+2]);
   if(free<1e-7)continue;
   if(keep){
-   const band=fall(Math.abs(dist-1.03)/.82)*free;
+   const band=fall(Math.abs(dist-1.03)/.82)*free*(dist===d0&&dist===d1?Math.max(z0,z1):dist===d0?z0:z1);
    for(let j=i;j<i+3;j++)direction[j]=normals[j]*band;
   }
   if(dist>=1)continue;
-  const w=fall(dist)*strength*free;
+  const w=Math.max(fall(d0)*z0,fall(d1)*z1)*strength*free;
   if(handle){
-   const left=handleWeight(sources[0][a]/r),right=sources[1]?handleWeight(sources[1][a]/r):0;
+   const left=handleWeight(d0)*z0,right=handleWeight(d1)*z1;
    const x=transform(stroke,v,i),y=right?transform(copies[1],v,i):[0,0,0];
-   const mix=handleWeight(dist)*strength*free/(left+right||1);
+   const mix=Math.max(left,right)*strength*free/(left+right||1);
    for(let k=0;k<3;k++)raw[i+k]+=(left*x[k]+right*y[k])*mix;
   }else if(action==='pull'){
-   const left=fall(sources[0][a]/r),right=sources[1]?fall(sources[1][a]/r):0;
+   const left=fall(d0)*z0,right=fall(d1)*z1;
    for(let k=0;k<3;k++)raw[i+k]+=w*(copies[0].delta[k]*left+(copies[1]?.delta[k]||0)*right)/(left+right||1);
   }else{
    let delta=(action==='press'?-1:1)*r*.32;

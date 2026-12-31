@@ -1,3 +1,4 @@
+import {clampBend} from './organic-pose-bend.js';
 import {Vector3} from 'three';
 import {dimensions} from './organic-articulation-plan.js';
 import {bentParts} from './organic-kit-kinematics.js';
@@ -34,7 +35,7 @@ export function reachTargets(parts){
 // A small damped least-squares solve in the plane parallel to the screen.
 // Every forward pass uses the same joint order as the collision checker.
 // Neither twist nor any joint outside this limb is consumed by dragging.
-export function reachPose(target,initial,matrix,right,up,dx,dy){
+export function reachPose(target,initial,matrix,right,up,dx,dy,limits={}){
  if(![dx,dy].every(Number.isFinite))throw Error('手足の移動量を確認してください。');
  const {chain,tip}=target,rows=chain.map(p=>({...p}));
  // A manually rigged limb can start at the waist. Use its parent's
@@ -43,6 +44,7 @@ export function reachPose(target,initial,matrix,right,up,dx,dy){
  const pose={},axes=[];
  for(const p of rows){
   pose[p.key]=initial[p.key]?.slice()||[0,0,0];
+  pose[p.key][0]=clampBend(pose[p.key][0],limits[p.key]);
   const hinge=['elbow','knee'].includes(p.joint.spec.kind);
   const foot=p.joint.spec.kind==='ankle';
   axes.push([p.key,0,hinge ? 2 : foot ? .32 : 1],[p.key,1,hinge ? .13 : foot ? .27 : 1]);
@@ -65,7 +67,7 @@ export function reachPose(target,initial,matrix,right,up,dx,dy){
   const dist=p=>Math.hypot(p[0]-root.dot(right),p[1]-root.dot(up));
   const len=dist(start),shorten=Math.max(0,len-dist(goal));
   if(len>1&&shorten>.02){
-   const k=pose[hinge.key],sign=k[0]<-3?-1:1;
+   const k=pose[hinge.key],sign=limits[hinge.key]||(k[0]<-3?-1:1);
    const bend=sign*Math.min(32,.72*Math.acos(Math.max(0,1-shorten/len))*180/Math.PI,shorten*6);
    k[0]=limit(k[0]+bend);
    if(hinge.key!==part.key){
@@ -83,14 +85,14 @@ export function reachPose(target,initial,matrix,right,up,dx,dy){
    const at=point();pose[key][j]=value;
    const a=(at[0]-p[0])/step,b=(at[1]-p[1])/step;
    aa+=a*a*gain;bb+=b*b*gain;ab+=a*b*gain;
-   return {row:pose[key],j,gain,a,b};
+   return {row:pose[key],j,gain,a,b,sign:j?0:limits[key]};
   });
   const u=goal[0]-p[0],v=goal[1]-p[1],det=aa*bb-ab*ab;
   const x=(bb*u-ab*v)/det,y=(aa*v-ab*u)/det;
   const delta=cols.map(({gain,a,b})=>gain*(a*x+b*y)),k=11/Math.max(11,...delta.map(Math.abs));
   let moved=0;
-  cols.forEach(({row,j},index)=>{
-   const value=limit(row[j]+k*delta[index]);moved+=Math.abs(row[j]-value);row[j]=value;
+  cols.forEach(({row,j,sign},index)=>{
+   const value=clampBend(limit(row[j]+k*delta[index]),sign);moved+=Math.abs(row[j]-value);row[j]=value;
   });
   p=point();const e=error(p);
   if(e<best){best=e;solution=structuredClone(pose);}

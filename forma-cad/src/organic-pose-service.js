@@ -1,3 +1,4 @@
+import {inspectRange} from './organic-pose-range.js';
 import {assetUrl} from './asset-url.js';
 import {sweepPose} from './organic-pose-sweep.js';
 import {inspectTravel} from './organic-pose-travel.js';
@@ -17,7 +18,7 @@ export function poseService(parts,feet,progress,apply,error){
   else latest.apply(data.result);
  }
  function local(id,request){
-  const work=request.kind==='travel'?inspectTravel(parts,request.poses,feet,request.weights):sweepPose(parts,request.from,request.to,feet);
+  const work=request.kind==='range'?inspectRange(parts,request.pose):request.kind==='travel'?inspectTravel(parts,request.poses,feet,request.weights,undefined,request.payload):sweepPose(parts,request.from,request.to,feet);
   function advance(){
    frame=0;const start=performance.now();
    try{
@@ -55,6 +56,7 @@ export function poseService(parts,feet,progress,apply,error){
   inFlight=false;if(frame)cancelAnimationFrame(frame);frame=0;
  }
  const run=(from,to)=>send({kind:'stop',from,to},{progress,apply,error});
- const travel=(poses,weights,callbacks)=>send({kind:'travel',poses,weights},callbacks);
- return {run,travel,pending:()=>inFlight,cancel,dispose(){cancel();worker?.terminate();worker=null;}};
+ const travel=(poses,weights,callbacks,payload)=>send({kind:'travel',poses,weights,payload},callbacks);
+ const range=(pose,callbacks)=>send({kind:'range',pose},callbacks);
+ return {run,travel,range,pending:()=>inFlight,cancel,dispose(){cancel();worker?.terminate();worker=null;}};
 }

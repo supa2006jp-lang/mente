@@ -1,3 +1,4 @@
+import {depthWeight} from './organic-clay-influence.js';
 // Screen coordinates are only for the drawing pad. Store the matched edge
 // locations and offsets on the model in mm, so a file reopens at any zoom.
 export function lineFrame(mesh,view){
@@ -73,7 +74,8 @@ export function traceChange(mesh,s,guards,guardWeight,floor){
    const p=points[j];
    const d=((v[i]-p[0])**2+(v[i+1]-p[1])**2+(v[i+2]-p[2])**2)/(r*r);
    if(d>=1)continue;
-   const w=(1-d)**3/(.05+d),q=s.offsets[j]*w;
+   const depth=depthWeight(s,v[i]-p[0],v[i+1]-p[1],v[i+2]-p[2]);
+   const w=(1-d)**3/(.05+d),q=s.offsets[j]*w*depth;
    total+=w;closest=Math.min(closest,d);
    wx+=q*p[3];wy+=q*p[4];wz+=q*p[5];
   }

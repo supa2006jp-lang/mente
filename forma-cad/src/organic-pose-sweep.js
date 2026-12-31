@@ -1,3 +1,4 @@
+import {lockedBends} from './organic-pose-bend.js';
 import {bentParts,requestPose} from './organic-kit-kinematics.js';
 import {pinPose} from './organic-pose-pins.js';
 import {kitContacts} from './organic-kit-contact.js';
@@ -15,10 +16,12 @@ const zeros=[0,0,0];
 export function* sweepPose(parts,from,to,feet,probe=p=>contacts(parts,p)){
  const a=requestPose(from.angles,parts),b=requestPose(to.angles,parts);
  const keys=[...new Set([...Object.keys(a),...Object.keys(b)])];
+ const fixed=from.lock&&to.lock;
+ const limits=fixed?lockedBends(parts,b,lockedBends(parts,a,from.limits)):from.limits;
  function at(t){
   const angles={},lower=(from.lower||0)*(1-t)+(to.lower||0)*t;
   for(const k of keys)angles[k]=(a[k]||zeros).map((v,i)=>v+((b[k]||zeros)[i]-v)*t);
-  const p=from.lock&&to.lock?feet.solve(angles,lower):{angles,lower,lock:false};
+  const p=fixed?feet.solve(angles,lower,limits):{angles,lower,lock:false};
   return from.pinned?.length?pinPose(parts,from,p):p;
  }
  const distance=(p,q)=>Math.max(Math.abs((p.lower||0)-(q.lower||0)),...keys.flatMap(k=>(p.angles[k]||zeros).map((v,i)=>Math.abs((q.angles[k]||zeros)[i]-v))));

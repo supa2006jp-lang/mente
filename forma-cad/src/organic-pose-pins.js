@@ -49,7 +49,7 @@ export function mirroredPose(parts,pose,feet){
  }
  const p={...pose,angles,joint:swap.get(pose.joint)||pose.joint,pinned:pinKeys(parts,pose.pinned).map(k=>swap.get(k))};
  if(pose.lock&&feet){
-  const next=feet.solve(angles,pose.lower);
+  const next=feet.solve(angles,pose.lower,pose.limits);
   if(!samePose(parts,p,next,parts.filter(q=>feet.keys.has(q.key)).map(q=>q.key)))throw Error('足裏固定を解除してから反転してください。');
   Object.assign(p,next);
  }
@@ -76,7 +76,7 @@ export function pinChain(parts,key){
 // two spheres swept by the upper and lower limb and choose the point on
 // the elbow/knee circle closest to the previous bend. Roll is transported
 // by a shortest rotation. The end joint cancels both rotations exactly.
-function anchoredLimb(chain,index,before,after,prior){
+function anchoredLimb(chain,index,before,after,prior,sign){
  const [a,b,c]=chain.map(origin),[top,mid,end]=chain;
  const [A,B,C]=chain.map(p=>before[index.get(p.key)]);
  const parent=after[index.get(top.joint.parent)];
@@ -101,11 +101,23 @@ function anchoredLimb(chain,index,before,after,prior){
   const bend=center.clone().addScaledVector(pole,h*flip);
   const u=rotate(A,a,b,s,bend),v=rotate(B,b,c,bend,t);
   const result=[localAngles(top,u,rotation(parent)),localAngles(mid,v,u),localAngles(end,rotation(C),v)];
-  if(result.some(q=>!q))continue;
+  if(result.some(q=>!q)||sign&&result[1][0]*sign<-.00001)continue;
   const score=result.reduce((sum,row,i)=>sum+row.reduce((s,y,j)=>s+(y-(prior[chain[i].key]||zero)[j])**2,0),0);
   if(!best||score<best.score)best={result,score};
  }
  return best?.result;
+}
+
+// Place the entire terminal piece on a reference plane, using the same
+// two-link geometry, axis order and pole rules as a fixed wrist or sole.
+export function targetLimb(parts,chain,pose,matrices,goal){
+ const idx=new Map(parts.map((p,i)=>[p.key,i])),before=matrices.slice();
+ before[idx.get(chain[2].key)]=goal;
+ const result=anchoredLimb(chain,idx,before,matrices,pose.angles,pose.limits?.[chain[1].key]);
+ if(!result)return;
+ const angles={...pose.angles};
+ chain.forEach((p,i)=>{angles[p.key]=result[i];});
+ return {...pose,angles};
 }
 
 export function pinPose(parts,from,to,keys=from.pinned){
@@ -119,7 +131,7 @@ export function pinPose(parts,from,to,keys=from.pinned){
   const i=index.get(key);if(sameFrame(before[i],after[i]))continue;
   const chain=pinChain(parts,key);
   if(chain.length!==3)continue;
-  const result=anchoredLimb(chain,index,before,after,from.angles);
+  const result=anchoredLimb(chain,index,before,after,from.angles,from.limits?.[chain[1].key]);
   if(!result)fail(key);
   chain.forEach((p,i)=>{angles[p.key]=result[i];});
   after=bentParts(parts,angles,to.lower);

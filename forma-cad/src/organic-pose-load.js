@@ -1,3 +1,4 @@
+import {payloadControls} from './organic-pose-payload.js';
 import {Vector3} from 'three';
 import {dimensions} from './organic-articulation-plan.js';
 
@@ -68,6 +69,7 @@ export function jointLoads(parts,matrices,bodies,r,limits={}){
   throw Error('関節の取り付け先を確認してください。');
  }
  for(const [i,b] of bodies.entries())add(i,b.center,r.summary[i].mass);
+ for(const q of r.payload||[])add(q.index,q.point,q.grams);
  const reactions=floorReactions(bodies,r);
  for(const {i,point,grams} of reactions)add(i,point,-grams);
  const palette=parts.map(()=>'#cbd5d8');
@@ -79,14 +81,14 @@ export function jointLoads(parts,matrices,bodies,r,limits={}){
 }
 
 const fmt=v=>Number(v.toPrecision(3)).toString();
-export function loadPanel(node,parts,bodies,spec,metadata,viewer,select,reset){
+export function loadPanel(node,parts,bodies,spec,metadata,viewer,select,reset,payload){
  const signature=loadSignature(parts),stored=spec.holdingTorques;
  const limits=Object.create(null);
  if(signature===stored?.signature)for(const p of parts){
   const v=stored.values?.[p.key];
   if(p.joint&&Number.isFinite(v)&&v>0&&v<=1e7)limits[p.key]=v;
  }
- node.innerHTML='<strong>関節の負荷</strong><p data-load-summary></p><small>回そうとする力（N·mm）を表示。緑は保持力の70%未満、黄は70〜100%、赤は超過、灰は未測定です。</small>'+
+ node.innerHTML='<strong>関節の負荷</strong><details data-props></details><p data-prop-compare hidden></p><p data-load-summary></p><small>回そうとする力（N·mm）を表示。緑は保持力の70%未満、黄は70〜100%、赤は超過、灰は未測定です。</small>'+
   '<div data-load-rows></div><div class="om-meter"><b data-load-for></b><small data-load-info></small>'+
   '<label>実測した保持トルク（N·mm）<input type="number" min="0" max="10000000" step="any" data-limit placeholder="空欄は未測定"></label>'+
   '<details><summary>重りと長さから換算</summary><small>試験片が滑り始めたときの重りと、関節の中心から重りまでの水平距離を入れます。棒の重さを除いた概算です。</small>'+
@@ -96,6 +98,8 @@ export function loadPanel(node,parts,bodies,spec,metadata,viewer,select,reset){
   '<small>静止時の目安です。重さは「重さ」で実測値に変更できます。動きの勢い・摩擦・外からの支え・材質の強度は含みません。形状や印刷条件を変えたら再測定してください。</small>';
  const el=s=>node.querySelector(s),input=el('[data-limit]'),note=el('[data-load-note]'),buttons=[];
  let active=false,current,shown,pose,report;
+ if(payload)payloadControls(el('[data-props]'),parts,payload.read,payload.write);
+ else el('[data-props]').hidden=true;
  for(const p of parts.filter(p=>p.joint)){
   const b=document.createElement('button');b.type='button';b.dataset.load=p.key;
   b.innerHTML='<span></span><b></b><small></small>';b.firstElementChild.textContent=p.name;
@@ -108,8 +112,17 @@ export function loadPanel(node,parts,bodies,spec,metadata,viewer,select,reset){
   viewer.shade(palette);
   const high=rows.filter(q=>q.level==='over').length;
   el('[data-load-summary]').textContent='合計 '+fmt(report.total)+' g'+(report.custom?' ・ 実測 '+report.measured+'部品':' ・ 密度 1.24 g/cm³ で概算')+
-   (reactions.length?'。接地面から床の反力を推定。':'。支えが不安定なため、自重のみ。')+(high?'　超過 '+high+'関節':'');
+   (reactions.length?'。接地面から床の反力を推定。':'。支えが不安定なため、重力分のみ。')+(high?'　超過 '+high+'関節':'');
   current=rows.find(r=>r.key===select.value)||rows[0];
+  const compare=el('[data-prop-compare]');compare.hidden=!report.load;
+  if(report.load){
+   const before=jointLoads(parts,pose,bodies,report.unloaded,limits).rows;
+   const pairs=rows.map((row,k)=>({name:row.name,a:before[k].torque,b:row.torque}));
+   const top=pairs.sort((a,b)=>Math.abs(b.b-b.a)-Math.abs(a.b-a.a))[0];
+   const stability=r=>r.margin==null?'点・線の接地':(r.stable?'余裕 ':'転倒の恐れ ')+Number(r.margin.toFixed(2))+' mm';
+   compare.textContent='持ち物 '+fmt(report.load)+' g を加えた変化　'+stability(report.unloaded)+' → '+stability(report)+
+    '。負荷の変化が最大　'+top.name+' '+fmt(top.a)+' → '+fmt(top.b)+' N·mm';
+  }
   for(const [i,b] of buttons.entries()){
    const r=rows[i],state=labels[r.level];
    b.setAttribute('aria-pressed',String(r===current));b.style.borderLeft='7px solid '+palette[r.i];

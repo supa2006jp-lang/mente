@@ -1,3 +1,4 @@
+import {checkLimits,readLimits,lockedBends} from './organic-pose-bend.js';
 import {bentParts,requestPose} from './organic-kit-kinematics.js';
 import {pinKeys,pinPose,samePose} from './organic-pose-pins.js';
 import {kitContacts} from './organic-kit-contact.js';
@@ -9,6 +10,7 @@ export function travelPath(parts,poses,feet){
  const rows=poses.map(p=>{
   const angles=requestPose(p.angles,parts),lower=p.lower??0;
   if(!Number.isFinite(lower)||lower<0||lower>10000)throw Error('腰を下げる量を確認してください。');
+  if(p.limits)checkLimits(parts,angles,readLimits(parts,p.limits));
   if(p.lock&&!feet)throw Error('足裏を固定できる脚がありません。');
   return {...p,angles,lower,pinned:pinKeys(parts,p.pinned)};
  });
@@ -16,13 +18,14 @@ export function travelPath(parts,poses,feet){
  const distance=(a,b)=>Math.max(Math.abs(a.lower-b.lower),...keys.flatMap(k=>(a.angles[k]||zero).map((v,j)=>Math.abs(v-(b.angles[k]||zero)[j]))));
  const segments=rows.slice(1).map((b,i)=>{
   const a=rows[i],lock=a.lock&&b.lock;
+  const limits=lock?lockedBends(parts,b.angles,lockedBends(parts,a.angles,a.limits)):a.limits;
   const pins=a.pinned.filter(k=>b.pinned.includes(k)&&samePose(parts,a,b,[k]));
   const released=!!a.lock!==!!b.lock||a.pinned.length!==pins.length||b.pinned.length!==pins.length;
   const at=time=>{
    if(time<=0)return a;if(time>=1)return b;
    const t=time*time*(3-2*time),angles={},lower=a.lower+(b.lower-a.lower)*t;
    for(const k of keys)angles[k]=(a.angles[k]||zero).map((v,j)=>v+((b.angles[k]||zero)[j]-v)*t);
-   const p={joint:a.joint,axis:a.axis,pinned:pins,...(lock?feet.solve(angles,lower):{angles,lower,lock:false})};
+   const p={joint:a.joint,axis:a.axis,pinned:pins,...(lock?feet.solve(angles,lower,limits):{angles,lower,lock:false})};
    return pins.length?pinPose(parts,a,p,pins):p;
   };
   return {a,b,at,pins,released,length:distance(a,b)};
@@ -38,9 +41,9 @@ export function travelPath(parts,poses,feet){
 // Sample the actual interpolation, including non-linear planted feet.
 // Every step is bounded in both angular and translation space. Retain only
 // short reports, not one copy of the mesh per sample.
-export function* inspectTravel(parts,poses,feet,weights,inspect){
+export function* inspectTravel(parts,poses,feet,weights,inspect,payload){
  const path=travelPath(parts,poses,feet);
- const calc=inspect?null:poseScale(parts,()=>weights);
+ const calc=inspect?null:poseScale(parts,()=>weights,()=>payload);
  const check=inspect||((p)=>{
   const m=bentParts(parts,p.angles,p.lower),r=calc(m),hits=[];
   kitContacts(parts,m,false,(i,j)=>{if(hits.length<4)hits.push(parts[i].name+' × '+parts[j].name);});

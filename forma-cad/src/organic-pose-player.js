@@ -1,7 +1,7 @@
 import {restorePose} from './organic-pose-library.js';
 import {travelPath,travelAlerts} from './organic-pose-travel.js';
 
-export function posePlayer(node,parts,feet,spec,service,{read,lock,frame,apply,close}){
+export function posePlayer(node,parts,feet,spec,service,{read,lock,frame,apply,close,payload}){
  node.innerHTML='<strong>ポーズをつなぐ</strong><small>保存した姿勢を順に再生します。閉じると元の姿勢に戻ります。</small>'+
   '<div data-show-player hidden>'+
    '<div class="om-options"><button type="button" data-play>再生</button><label>一区間<select data-speed><option value="1">1秒</option><option value="2" selected>2秒</option><option value="4">4秒</option></select></label>'+
@@ -120,21 +120,21 @@ export function posePlayer(node,parts,feet,spec,service,{read,lock,frame,apply,c
  check.onclick=()=>{
   reset();
   try{
-   const poses=sequence.map(k=>choices[k]);
+   const poses=sequence.map(k=>({...choices[k],limits:original.limits}));
    path=travelPath(parts,poses,feet);
    note.textContent='接触と重心を確認しています…';busy(true);
-   service.travel(poses,spec.partWeights,{progress:v=>note.textContent='接触と重心を確認中　'+v+'%',apply:complete,error:failed});
+   service.travel(poses,spec.partWeights,{progress:v=>note.textContent='接触と重心を確認中　'+v+'%',apply:complete,error:failed},payload?.());
   }catch(e){failed(e.message);}
  };
  cancel.onclick=()=>failed('検査を中止しました。');
  function open(){
   original=read();
-  const saved=[];
+  const saved=[],omitted=[];
   for(const p of Array.isArray(spec.jointPoses)?spec.jointPoses.slice(0,16):[]){
-   try{saved.push(restorePose(p,parts,feet));}catch{/* Different skeleton, never play a partial pose. */}
+   try{saved.push(restorePose(p,parts,feet,original.limits));}catch(e){omitted.push(e.message);}
   }
   if(!saved.length){
-   note.textContent='「ポーズ保存」で名前を付けて姿勢を記録してください。現在の関節と同じ構成のポーズが必要です。';
+   note.textContent=omitted[0]||'「ポーズ保存」で名前を付けて姿勢を記録してください。現在の関節と同じ構成のポーズが必要です。';
    q('[data-travel-options]').hidden=true;return;
   }
   q('[data-travel-options]').hidden=false;
@@ -142,6 +142,7 @@ export function posePlayer(node,parts,feet,spec,service,{read,lock,frame,apply,c
   source.replaceChildren(...choices.map((p,i)=>new Option(p.name,String(i))));
   sequence=choices.map((_,i)=>i).filter(i=>i||saved.length===1);
   order.open=false;drawOrder();
+  if(omitted.length)note.textContent+='　'+omitted.length+'件を除外しました。'+omitted[0];
  }
  return {open,close(){
   if(!active)return;

@@ -113,6 +113,10 @@ export function followed(info,layer){
  }
  const p={...layer,path:points,reproject:true};
  if(layer.pivot)p.pivot=vec(layer.pivot).add(vec(points[0]).sub(vec(layer.path[0]))).toArray();
+ if(layer.depthAxis){
+  const rotation=new Quaternion().setFromUnitVectors(vec(layer.path[0].slice(3)),vec(points[0].slice(3)));
+  p.depthAxis=vec(layer.depthAxis).applyQuaternion(rotation).normalize().toArray();
+ }
  if(layer.clay?.action==='turn'){
   const n=vec(layer.path[0].slice(3)),m=vec(points[0].slice(3));
   const rotation=new Quaternion().setFromUnitVectors(n,m);
@@ -132,6 +136,7 @@ export function rebound(info,layer){
  if(layer.normal){layer.normal=moved.normal;if(moved.right)layer.right=moved.right;}
  if(layer.delta)layer.delta=moved.delta;
  if(layer.clay)layer.clay=moved.clay;
+ if(layer.depthAxis)layer.depthAxis=moved.depthAxis;
  if(layer.pivot)layer.pivot=moved.pivot;
  delete layer.pins;
 }
@@ -151,6 +156,7 @@ export function surfaceCopies(s,stroke){
  const reflected=p=>mirrorVector(s,vec(p)).toArray();
  const path=stroke.path.map(p=>[...mirrorRow(s,p.slice(0,3)),...reflected(p.slice(3))]);
  const twin={...stroke,path};
+ if(stroke.depthAxis)twin.depthAxis=reflected(stroke.depthAxis);
  if(stroke.delta)twin.delta=reflected(stroke.delta);
  if(stroke.clay?.action==='turn')twin.clay={...stroke.clay,normal:reflected(stroke.clay.normal),angle:-stroke.clay.angle};
  if(stroke.frameRight){
