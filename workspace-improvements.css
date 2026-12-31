@@ -5157,6 +5157,18 @@ dialog.outlook-address-review button { white-space:normal; font-size:.9rem; }
 #outlook-quote-status .po-quote-state { padding:.22rem .52rem; border-radius:.35rem; background:var(--tint); color:var(--ink); font-size:.9rem; font-weight:800; }
 #outlook-quote-status .po-quote-card-header small { margin-left:auto; font-size:.85rem; font-weight:750; color:var(--ink); }
 #outlook-quote-status .po-quote-page-name { margin:.32rem 0 .5rem; color:#425e7b; font-size:.88rem; }
+#outlook-quote-status .po-quote-subject {
+  margin:-.2rem 0 .5rem; color:#254461; font-size:.88rem; overflow-wrap:anywhere;
+}
+:is(#outlook-quote-status,#outlook-quote-answers) .po-quote-waiting-field:not([hidden]) {
+  display:inline-block; box-sizing:border-box; max-width:100%; padding:.12rem .42rem;
+  color:#823a05; background:#ffedcf; border:1px solid #cb8744; border-radius:.4rem;
+  font-size:.82rem; font-weight:750; line-height:1.45; vertical-align:middle;
+}
+:is(#outlook-quote-status,#outlook-quote-answers) .po-quote-waiting-field[data-field=price] {
+  background:#e9e6ff; color:#44307e; border-color:#9a8bd6;
+}
+#outlook-quote-answers .po-quote-waiting-field { margin-left:.35rem; }
 #outlook-quote-status .po-quote-line {
   display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:.4rem;
   border-top:1px solid #d2deeb; padding:.55rem 0; font-size:.95rem;

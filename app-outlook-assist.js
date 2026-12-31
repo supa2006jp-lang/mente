@@ -439,18 +439,38 @@
         }
         return null;
     }
-    // Only remove the incoming/request phrase. Another sentence (or the same
-    // sentence after a comma) may still announce something the sender attaches.
-    const attachmentRequest = /(?:を|して|し)?(?:ください|下さい|願います|(?:のほど)?(?:よろしく)?お願い(?:いた)?します|お願いでき|(?:いただ|頂)(?:け|きた|きます)|もらえ|ほしい|欲しい|(?:くださり|下さり|いただき|頂き|いただいて|頂いて)?[、,]?ありがとう)/u;
+    // Only the new text describes today's attachments and requested dates. Do
+    // not apply this filter to BCC checks or to the content placed on the clipboard.
+    function currentMessageText(text) {
+        const lines = String(text || '').split(/\r\n?|\n|\u2028|\u2029/);
+        const current = [];
+        for (let i = 0; i < lines.length; i++) {
+            const line = lines[i].trim();
+            if (/^[>＞]/u.test(line)) continue;
+            if (/^[-─―_]{2,}\s*(?:original message|forwarded message|元のメッセージ|転送(?:された)?メッセージ)\s*[-─―_]{2,}$/iu.test(line) ||
+                /^On .+ wrote\s*[:：]$/iu.test(line)) break;
+            // A lone "From" in the user's text is not enough to discard the rest.
+            if (/^(?:From|差出人|送信者)\s*[:：]/iu.test(line) &&
+                lines.slice(i + 1,i + 4).some(next => /^\s*(?:Sent|Date|送信日時|送信日|日時)\s*[:：]/iu.test(next))) break;
+            current.push(lines[i]);
+        }
+        return current.join('\n');
+    }
+
+    // Remove just the received/requested document. Another clause in the same
+    // sentence may describe a separate attachment which needs checking.
+    const attachmentRequest = /(?:を|して|し)?(?:ください|下さい|願います|(?:のほど)?(?:よろしく)?お願い(?:いた)?します|お願いでき|(?:いただ|頂)(?:け|きた|きます)|もらえ|ほしい|欲しい|(?:くださり|下さり|いただき|頂き|いただいて|頂いて)?[、,]?(?:ありがとう|有難う))/u;
     const incomingAttachment = new RegExp(
         '(?:(?:写真[のをもは、]?)?ご?添付|写真[のをもは、]?(?:ご?(?:送付|提供|共有|送信)|お送り|送って)|' +
-        '(?:添付(?:ファイル|資料|書類|写真)|別添(?:の(?:資料|書類|図面))?)[のをもは、]?(?:ご?(?:送付|提供|共有|送信)|お送り|送って))' +
+        '(?:添付|別添|別紙)(?:の?(?:ファイル|資料|書類|写真|図面|見積書))?[のをもは、]?(?:ご?(?:送付|提供|共有|送信)|お送り|送って)?)' +
         attachmentRequest.source, 'gu');
     function attachmentNotice(text) {
         const rest = String(text || '').replace(/[ \t　]+/g, '').replace(
-            /(?:(?:写真|別紙)を)?(?:添付(?:ファイル|資料|書類|写真|物)?|別紙|別添(?:資料|書類)?|写真)(?:の添付)?[はがも：:]?(?:なし|無し|不要|無い|ないです|ありません|ございません|しません|していません|しない(?:で|予定)?|(?:する|の)?必要(?:は|も|が)?(?:ありません|ございません|ない))/gu, '');
+            /(?:(?:写真|別紙)を)?(?:(?:添付|別添)(?:の?(?:ファイル|資料|書類|図面|見積書|写真|物))?|別紙|写真)(?:の添付)?[はがも：:]?(?:なし|無し|不要|無い|ないです|ありません|ございません|しません|していません|しない(?:で|予定)?|(?:する|の)?必要(?:は|も|が)?(?:ありません|ございません|ない))/gu, '');
         const outgoing = rest
-            .replace(/写真[をもは、]?(?:ありがとう|お願い(?:いた)?します)/gu,'')
+            .replace(/(?:ご?添付(?:して)?|ご?送付|お送り|ご?共有|送って)(?:いただいた|頂いた|くださった|下さった)(?:添付)?(?:ファイル|資料|書類|図面|見積書|写真)?/gu,'')
+            .replace(/(?:添付|別添|別紙|写真)(?:の?(?:ファイル|資料|書類|図面|見積書|写真))?[をは、]?(?:拝受|受領|確認|拝見)(?:し|いたし|致し)ました/gu,'')
+            .replace(/写真[をもは、]?(?:ありがとう|有難う|お願い(?:いた)?します)/gu,'')
             .replace(incomingAttachment,'');
         return [...new Set(outgoing.match(/添付|別紙|別添|写真/gu) || [])];
     }
@@ -472,7 +492,7 @@
             const text = key(value);
             if (!text.includes('@')) return false;
             const rows = text.split(/\r\n?|\n|\u2028|\u2029/);
-            const header = /(?:^|[\s>,;、|])(?:bcc|非表示の宛先)(?:[ \t]*:|(?=\s|$))|[【\[(][ \t]*(?:bcc|非表示の宛先)[ \t]*:?[ \t]*[】\])][ \t]*:?/iu;
+            const header = bccHeading;
             const nextHeader = /^[【\[(]?[ \t]*(?:to|cc|from|sent|date|reply-to|subject|宛先|送信先|送信者|差出人|送信日時|日時|件名|本文)(?:[ \t]*[】\]):]|\t)/iu;
             // Outlook can wrap a display name and its <address> onto separate lines.
             // Follow that continuation through blank/quoted lines, never the next header.
@@ -514,9 +534,22 @@
         const locations = [containsAddress(subject) && '件名', containsAddress(body) && '本文'].filter(Boolean);
         return locations.length ? locations.join('・') + 'にBCCと同じメールアドレスが含まれています。ほかの受信者にも見えます。' : '';
     }
+    const bccHeading = /(?:^|[\s>,;、|])(?:bcc|非表示の宛先)(?:[ \t]*:|(?=\s|$))|[【\[(][ \t]*(?:bcc|非表示の宛先)[ \t]*:?[ \t]*[】\])][ \t]*:?/iu;
+    // An expanded value is never a paste action. Do not silently move it or strip
+    // a private header as a display name. Keep the editable source intact.
+    function privateRecipientHeader(draft, field, applied) {
+        if (field === 'bcc') return null;
+        const hidden = value => bccHeading.test(String(value || '').normalize('NFKC')
+            .replace(/"(?:\\.|[^"\\\r\n])*"/gu, ' '));
+        if (!hidden(applied)) return null;
+        const slot = INSERTS.find(s => insertUsed(draft,s,[field]) && hidden(draft[s.value]));
+        const where = recipientFieldName(field) + (slot ? 'の' + slot.fallback : '');
+        return {field,slot,message:where + 'にBCCの見出しがあります。非公開の宛先はBCC欄に分けてください。'};
+    }
     // Compare with the source BCC list before any operation that drops its header.
     function disclosureOnReuse(app, source, draft = source, title = '') {
-        const groups = app.getOutlookAssistRecipientPlan(source).groups;
+        const {groups,blocked} = app.getOutlookAssistRecipientPlan(source);
+        if (blocked.length) return blocked[0].message;
         const headings = [title, ...INSERTS.map(slot => draft[slot.label])].filter(Boolean).join('\n');
         const resolve = text => app.applyOutlookAssistVariables(text, draft);
         if (headings && (bccInMailText(groups, headings, '') || bccInMailText(groups, resolve(headings), ''))) {
@@ -528,8 +561,8 @@
 
     // Company names in the supplier directory take precedence over domain hints.
     // Never use a BCC address for a visible-recipient warning.
-    function ccSharingNotice(app, groups, draft) {
-        if (!groups.cc.length) return '';
+    function visibleSharingNotice(app, groups, draft) {
+        if (!groups.cc.length && groups.to.length < 2) return '';
         const visible = new Set([...groups.to,...groups.cc].filter(looksLikeOutlookEmail).map(outlookKey));
         if (visible.size < 2) return '';
         const directory = app.getPartSupplierIndex();
@@ -541,7 +574,7 @@
             matched.add(email);
         }
         // Part mail already asks for approval with the exact supplier name and address.
-        if (draft.partMail?.company && [...known].some(company => company !== directory.resolve(draft.partMail.company))) return '';
+        if (groups.cc.length && draft.partMail?.company && [...known].some(company => company !== directory.resolve(draft.partMail.company))) return '';
         if (known.size > 1) return 'company';
         const domains = new Set([...visible].map(address => address.split('@')[1]));
         return matched.size !== visible.size && domains.size > 1 ? 'domain' : '';
@@ -568,15 +601,15 @@
     function visibleNotices(app, draft, groups, field = 'all') {
         const result = {};
         if (field !== 'cc' && groups.to.length > 1) result.multiple = '宛先は' + groups.to.length + '件です。';
-        const cc = ccSharingNotice(app,groups,draft);
-        if (cc) result[cc] = cc === 'company' ? '宛先・CCに異なる仕入先のアドレスがあります。' :
-            '宛先・CCに異なるドメインのアドレスがあります。';
+        const issue = field === 'cc' && !groups.cc.length ? '' : visibleSharingNotice(app,groups,draft);
+        if (issue) result[issue] = (groups.cc.length ? '宛先・CC' : '宛先') +
+            (issue === 'company' ? 'に異なる仕入先のアドレスがあります。' : 'に異なるドメインのアドレスがあります。');
         return result;
     }
     function attachmentNotices(subject, body) {
         const result = {};
         for (const [key,text] of [['subject',subject],['body',body]]) {
-            const words = attachmentNotice(text);
+            const words = attachmentNotice(key === 'body' ? currentMessageText(text) : text);
             if (words.length) result[key] = (key === 'subject' ? '件名' : '本文') + '　「' + words.join('」「') + '」';
         }
         return result;
@@ -1661,6 +1694,9 @@
         outlookResolvedBody(draft) {
             return this.applyOutlookAssistVariables(originalLines(draft), draft);
         },
+        outlookCurrentBody(draft) {
+            return currentMessageText(this.outlookResolvedBody(draft));
+        },
         getOutlookAssistVariableMap(draft = this.getCurrentOutlookAssistDraft()) {
             const now = new Date();
             const date = draft.sentDateText || formatOutlookAssistDateSafe(now.getMonth() + 1, now.getDate());
@@ -1983,10 +2019,16 @@
         },
         getOutlookAssistRecipientPlan(draft = this.getCurrentOutlookAssistDraft()) {
             const groups = {};
-            const invalid = [], repeated = [];
+            const invalid = [], repeated = [], blocked = [];
             const counts = new Map();
             for (const field of RECIPIENT_FIELDS) {
                 const applied = this.applyOutlookAssistVariables(draft[field], draft);
+                const risk = privateRecipientHeader(draft,field,applied);
+                if (risk) {
+                    blocked.push(risk);
+                    groups[field] = [];
+                    continue;
+                }
                 const items = this.splitOutlookAssistRecipients(applied);
                 groups[field] = this.normalizeOutlookAssistRecipientItems(items);
                 if (items.length > groups[field].length) repeated.push(field);
@@ -1998,13 +2040,13 @@
             }
             const conflicts = groups.bcc.filter(item => counts.get(outlookKey(item)) > 1);
             const copies = groups.cc.filter(item => counts.get(outlookKey(item)) > 1 && !conflicts.some(x => outlookKey(x) === outlookKey(item)));
-            return { groups, invalid, conflicts, copies, repeated, duplicate: conflicts.length > 0 || copies.length > 0 };
+            return { groups, invalid, conflicts, copies, repeated, blocked, duplicate: conflicts.length > 0 || copies.length > 0 };
         },
 
         getOutlookAssistRecipientIssues(draft = this.getCurrentOutlookAssistDraft()) {
-            const { groups, invalid, conflicts, copies } = this.getOutlookAssistRecipientPlan(draft);
-            const issues = [];
-            if (!groups.to.length) issues.push(TXT.toMissing);
+            const { groups, invalid, conflicts, copies, blocked } = this.getOutlookAssistRecipientPlan(draft);
+            const issues = blocked.map(row => row.message);
+            if (!groups.to.length && !blocked.some(row => row.field === 'to')) issues.push(TXT.toMissing);
             if (groups.to.length > 1) issues.push(TXT.manyTo);
             if (copies.length) issues.push('宛先とCCが重複しています。移動先のボタンで1つにまとめてください。' + copies.join('、'));
             for (const row of this.outlookOldRecipients(groups)) {
@@ -3194,7 +3236,10 @@
 
         outlookDeliveryIssues(draft, plan) {
             const issues = [];
-            if (!plan.groups.to.length) issues.push(['宛先が未入力','to']);
+            for (const {field,slot} of plan.blocked) {
+                issues.push([recipientFieldName(field) + 'にBCCの見出し',slot ? slot.input.replace('outlook-assist-','') : field]);
+            }
+            if (!plan.groups.to.length && !plan.blocked.some(row => row.field === 'to')) issues.push(['宛先が未入力','to']);
             if (!String(draft.subject || '').trim()) issues.push(['件名が未入力','subject']);
             if (!String(draft.body || '').trim()) issues.push(['本文が未入力','body']);
             for (const key of plan.repeated || []) issues.push([recipientFieldName(key) + '欄内で重複',key]);
@@ -3208,7 +3253,11 @@
         outlookProgressWarnings(draft, status, review = []) {
             const warnings = [];
             if (status === 'sent' || status === 'waiting') {
-                warnings.push(...this.outlookInquiryProgressWarnings(draft), ...this.outlookQuantityWarnings(draft));
+                warnings.push(...this.outlookInquiryProgressWarnings(draft), ...this.outlookDetailProgressWarnings(draft));
+                if (draft.partMail && mailState(draft) === 'unsent') {
+                    const count = waitingDuplicates(draft,waitingInquiries(this));
+                    if (count) warnings.push(duplicateNotice(count));
+                }
                 // Include the same comparison as copy, without reproducing names or pasted addresses.
                 for (const issue of this.outlookGreetingWarnings(draft)) {
                     warnings.push(issue.startsWith('本文の会社名') ? '本文の会社名と宛先が一致しません。' :
@@ -3221,7 +3270,8 @@
             const plan = this.getOutlookAssistRecipientPlan(draft);
             for (const [reason,field] of this.outlookDeliveryIssues(draft,plan)) {
                 if (blank && (field === 'subject' || field === 'body')) continue;
-                warnings.push(reason === '宛先の形式' ? recipientFieldName(field) + 'の形式を確認してください。' :
+                warnings.push(reason.endsWith('にBCCの見出し') ? reason + 'があります。非公開の宛先はBCC欄に分けてください。' :
+                    reason === '宛先の形式' ? recipientFieldName(field) + 'の形式を確認してください。' :
                     reason + (reason.endsWith('重複') ? 'しています。' : 'です。'));
             }
             const oldFields = new Set(this.outlookOldRecipients(plan.groups).map(row => recipientFieldName(row.field)));
@@ -3284,6 +3334,10 @@
             if (status !== mailState(draft)) {
                 const confirmingSend = status === 'sent' || status === 'waiting';
                 const warnings = confirmingSend ? this.outlookProgressWarnings(draft,status,review) : [];
+                if (status === 'complete') {
+                    const notice = this.outlookQuoteCompletionNotice(draft);
+                    if (notice) warnings.push(notice);
+                }
                 if (mailState(draft) === 'waiting' && draft.replyDue) {
                     warnings.push('このメールの返信期限（' + draft.replyDue + '）が解除されます。キャンセルすると、返信待ちと期限をそのまま残します。');
                 }
@@ -3361,9 +3415,15 @@
                 const addressLink = (label,field) => {
                     if (![...reasons.values()].includes(field)) add(label,field);
                 };
-                if (addresses.includes('multiple')) addressLink('複数宛先が未確認','to');
-                if (addresses.includes('company')) addressLink('仕入先の混在が未確認','cc');
-                if (addresses.includes('domain')) addressLink('異なるドメインが未確認','cc');
+                const mixed = addresses.includes('company') ? '仕入先の混在' : addresses.includes('domain') ? '異なるドメイン' : '';
+                const combined = mixed && !plan.groups.cc.length;
+                // A newly added address may also introduce a second supplier.
+                // Keep the sharing check visible alongside the reminder to re-copy.
+                if (combined) add('複数宛先・' + mixed + 'が未確認','to');
+                else {
+                    if (addresses.includes('multiple')) addressLink('複数宛先が未確認','to');
+                    if (mixed) addressLink(mixed + 'が未確認','cc');
+                }
                 if (attachments.includes('subject')) add('件名の添付案内が未確認','subject');
                 if (attachments.includes('body')) add('本文の添付案内が未確認','body');
                 const exposure = bccInMailText(plan.groups, subject, body);
@@ -3495,14 +3555,24 @@
             return editor;
         },
 
+        outlookDraftHeading(page, plan = this.getOutlookAssistRecipientPlan(page)) {
+            if (plan.blocked.length) return {title:'BCCの指定を確認',subject:''};
+            // Use the same resolved, privacy-checked text in both draft and quote lists.
+            const safe = value => {
+                const text = this.applyOutlookAssistVariables(value,page);
+                return bccInMailText(plan.groups,text,'') ? '件名のBCC情報を確認' : text;
+            };
+            const subject = page.subject ? safe(page.subject) : '';
+            return {title:page.pageTitle ? safe(page.pageTitle) : subject || TXT.noDraft,subject};
+        },
         outlookDraftPreview(page) {
-            const title = this.applyOutlookAssistVariables(page.pageTitle || page.subject || TXT.noDraft, page);
+            const plan = this.getOutlookAssistRecipientPlan(page);
+            const {title} = this.outlookDraftHeading(page,plan);
+            if (plan.blocked.length) return {title,body:''};
             const body = normalizePlainText(this.outlookResolvedBody(page)).trim();
-            const bcc = this.splitOutlookAssistRecipients(this.applyOutlookAssistVariables(page.bcc, page));
-            // Substitutions can introduce a private address or even a pasted BCC line.
             return {
-                title: bccInMailText({bcc},title,'') ? '件名のBCC情報を確認' : title,
-                body: bccInMailText({bcc},'',body) ? '本文のBCC情報を確認' :
+                title,
+                body: bccInMailText(plan.groups,'',body) ? '本文のBCC情報を確認' :
                     [...body.slice(0,68)].slice(0,34).join('')
             };
         },
@@ -4496,7 +4566,7 @@
                 if (exposure.textContent !== notice) exposure.textContent = notice;
             }
             if (preview) {
-                const previewText = this.buildOutlookAssistCopyText(values);
+                const previewText = plan.blocked[0]?.message || this.buildOutlookAssistCopyText(values);
                 preview.textContent = previewText;
                 if (warningText) {
                     const nodes = [];
@@ -5339,6 +5409,7 @@
 
         getOutlookAssistCopyValues(draft = this.getCurrentOutlookAssistDraft(), plan = this.getOutlookAssistRecipientPlan(draft)) {
             const apply = text => this.applyOutlookAssistVariables(text, draft);
+            if (plan.blocked.length) return {to:'',cc:'',bcc:'',subject:'',body:''};
             const body = apply(draft.body);
             return {
                 to: plan.groups.to.join('; '),
@@ -5440,7 +5511,7 @@
                 this.showToast(stale,'warning');
                 return false;
             }
-            const unknown = unknownOutlookInsert(draft, requested);
+            const unknown = plan.blocked[0] || unknownOutlookInsert(draft, requested);
             if (unknown) {
                 this.showToast(unknown.message, 'warning');
                 if (state.bodyTopCollapsed && (unknown.slot || unknown.field !== 'body')) this.toggleOutlookAssistBodyTop();
@@ -5959,6 +6030,11 @@
             }
         },
 
+        outlookAddressPatchIssue(item, patch) {
+            const plan = this.getOutlookAssistRecipientPlan({...item,...patch});
+            if (plan.blocked.length) return 'BCCの指定を確認してください';
+            return plan.conflicts.length ? 'BCCと重複するため更新できません' : '';
+        },
         outlookEmailReferences(previous, next) {
             const state = this.getOutlookAssistState();
             const rows = [];
@@ -5978,18 +6054,16 @@
                 }
                 if (!Object.keys(patch).length) return;
                 const fields = Object.keys(patch).map(k => k === 'to' ? '宛先' : k.toUpperCase());
-                const nextKeys = RECIPIENT_FIELDS.filter(k =>
-                    this.splitOutlookAssistRecipients(patch[k] ?? item[k]).some(address => outlookKey(address) === outlookKey(next)));
                 const archived = kind === 'page' && mailState(item) !== 'unsent';
-                const disabled = archived || (nextKeys.length > 1 && nextKeys.includes('bcc'));
+                const note = archived ? MAIL_STATES[mailState(item)] + 'の控えは変更しません' :
+                    this.outlookAddressPatchIssue(item,patch);
                 rows.push({ kind, name, id: identifier, patch, original: Object.fromEntries(Object.keys(patch).map(k => [k, item[k]])),
-                    revision: item.mailRevision, disabled,
-                    detail: fields.join('・'), note: archived ? MAIL_STATES[mailState(item)] + 'の控えは変更しません' : disabled ? 'BCCと重複するため更新できません' : '' });
+                    revision: item.mailRevision, disabled:!!note, detail: fields.join('・'), note });
             };
             state.templates.forEach(x => inspect('templates', x, 'テンプレート　' + x.title, x.id));
             state.recipientSets.forEach(x => inspect('recipientSets', x, '宛先セット　' + x.name, x.id));
             this.getOutlookAssistDraftPages().forEach((x, i) => inspect('page', x,
-                state.selectedWorker + ' の下書き ' + (i + 1) + '　' + (x.pageTitle || x.subject || '無題'), x.pageId));
+                state.selectedWorker + ' の下書き ' + (i + 1) + '　' + this.outlookDraftPreview(x).title, x.pageId));
             return rows;
         },
         deleteOutlookAssistRecipientGroup(group) {
@@ -6056,6 +6130,8 @@
                         const page = row.kind === 'page';
                         const target = page ? pages.find(x => x.pageId === row.id) : state[row.kind].find(x => x.id === row.id);
                         if (!target || (page && (mailState(target) !== 'unsent' || row.revision !== target.mailRevision))) throw Error('更新先が変わりました');
+                        const issue = this.outlookAddressPatchIssue(target,row.patch);
+                        if (issue) throw Error(issue);
                         if (page) {
                             const flags = state.copyStatus[pageStatusKey(context.worker, target)];
                             if (flags) for (const field of Object.keys(row.patch)) {
@@ -6079,7 +6155,8 @@
                             const flags = page && state.copyStatus[pageStatusKey(name, page)];
                             if (!flags || mailState(page) !== 'unsent') continue;
                             for (const key of RECIPIENT_FIELDS) {
-                                if (this.splitOutlookAssistRecipients(page[key]).some(address =>
+                                const current = this.applyOutlookAssistVariables(page[key], page);
+                                if (this.splitOutlookAssistRecipients(current).some(address =>
                                     outlookKey(address) === outlookKey(existing.email))) {
                                     forgetNotices(flags,key);
                                     if (flags[key]) markRecipientField(flags,'editedRecipients',key,true);
@@ -6104,7 +6181,8 @@
                     for (const key of Object.keys(edited.patch)) {
                         if (draft[key] === edited.original[key]) patch[key] = edited.patch[key];
                     }
-                    this.setCurrentOutlookAssistDraft({ ...draft, ...patch });
+                    if (!this.outlookAddressPatchIssue(draft,patch))
+                        this.setCurrentOutlookAssistDraft({ ...draft, ...patch });
                 }
                 this._outlookAssistEditingRecipientContactId = '';
                 this.outlookEditorTools().contacts.delete(editingId);
