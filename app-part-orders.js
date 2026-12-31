@@ -1744,55 +1744,113 @@
             .test(String(draft?.subject || '').normalize('NFKC').trim());
     };
 
-    // Read the user-facing date after expansion. Never silently substitute the saved date for a malformed one.
+    // The expanded letter, not a saved order date, determines the requested window.
+    // A year may be omitted on the right. Alternatives are not a date range.
     function requestedDelivery(app, draft) {
         const body = app.outlookResolvedBody(draft).normalize('NFKC');
-        const warnings = new Set();
-        let day;
-        const dates = new Set();
-        // A repeated label or a list of alternatives can both leave the requested date ambiguous.
-        // Separate alternatives before normalizing spaces within a date (e.g. 2027 / 3 / 4 ／ 2027 / 3 / 5).
-        const labelled = body.replace(/希望納期(?:日)?(?:は|を)?[\s:]*[^\n]*/gu, line =>
-            line.replace(/(?:[、,・;〜~\/]|または|又は|もしくは|と)[ \t]*(?=\d{4}[ \t]*[./年-]|未定)/gu,' 希望納期 '))
-            .replace(/(\d)[ \t]*([.\/年月-])[ \t]*(?=\d)/g, '$1$2');
-        for (const match of labelled.matchAll(/希望納期(?:日)?(?:は|を)?[\s:]*([^\s、。,]+)/gu)) {
-            const text = match[1];
-            if (/^未定/.test(text)) { dates.add('未定'); day ??= ''; continue; }
-            if (!/^\d{4}(?:[./年-]|$)/.test(text)) {
-                const short = /^(\d{1,2})[./月-](\d{1,2})(?:日)?(?!\d|[./-]\d)/u.exec(text);
-                if (short) {
-                    // Do not infer a year (particularly around New Year or for February 29).
-                    const possible = MaintenanceStore.validOrderDay('2000-' + short[1].padStart(2,'0') + '-' + short[2].padStart(2,'0'));
-                    warnings.add('希望納期「' + text.slice(0,28) + (possible
-                        ? '」は年がありません。年・月・日を入力してください。'
-                        : '」は正しい日付ではありません。年・月・日を確認してください。'));
-                    day = '';
+        const warnings = new Set(), choices = new Map();
+        const date = /^(?:(\d{4})[./年-])?(\d{1,2})[./月-](\d{1,2})(?!\d)日?/u;
+        const dayOf = (y,m,d) => [y,m.padStart(2,'0'),d.padStart(2,'0')].join('-');
+        const invalid = text => warnings.add('希望納期「' + text.slice(0,28) + '」は正しい日付ではありません。年・月・日を確認してください。');
+        const empty = {day:'',through:''};
+        let ambiguous = false;
+        for (const segment of body.split(/希望納期(?:日)?(?:は|を)?[\s:]*/u).slice(1)) {
+            const text = segment.split('\n',1)[0]
+                .replace(/(\d)[ \t]*([./年月-])[ \t]*(?=\d)/gu,'$1$2')
+                .replace(/(\d)\s+日/gu,'$1日')
+                .replace(/\([月火水木金土日](?:曜日?)?\)/gu,'');
+            if (!text) continue;
+            const start = date.exec(text);
+            if (!start && !text.startsWith('未定')) {
+                if (/^\d{4}(?:[./年-]|$)/u.test(text)) invalid(text);
+                continue;
+            }
+            let rest = text.slice(start ? start[0].length : 2).trimStart();
+            const range = /^(?:[~〜–—]|から|-(?=\s*\d))\s*/u.exec(rest);
+            let end;
+            if (range && start) {
+                rest = rest.slice(range[0].length);
+                end = date.exec(rest);
+                if (!end) {
+                    const day = /^(\d{1,2})(?![\d./月-])日?/u.exec(rest);
+                    if (day) end = [day[0],'',start[2],day[1]];
                 }
+                if (!end) {
+                    warnings.add('希望納期の終了日を確認してください。');
+                    continue;
+                }
+                rest = rest.slice(end[0].length).trimStart().replace(/^まで\s*/u,'');
+            }
+            const other = /^(?:[、,・;~/〜]|または|又は|もしくは|あるいは|と|か)\s*(?=\d|未定)/u.exec(rest);
+            if (other) {
+                const extra = rest.slice(other[0].length);
+                const candidate = date.exec(extra);
+                const duplicate = !start ? /^未定\s*[。.]?$/u.test(extra) :
+                    !end && candidate?.[1] && dayOf(...candidate.slice(1)) === dayOf(...start.slice(1)) &&
+                    !/[、,・;~/〜]|または|又は|もしくは|あるいは|と\d/u.test(extra.slice(candidate[0].length));
+                if (!duplicate) ambiguous = true;
+            } else if (/^(?:以降|以後|頃|ごろ|前後|[~〜])/u.test(rest)) {
+                warnings.add('希望納期の範囲を特定できません。日付または開始日と終了日を入力してください。');
                 continue;
             }
-            const m = /^(\d{4})[./年-](\d{1,2})[./月-](\d{1,2})(?!\d|[./-]\d)/u.exec(text);
-            const iso = m ? [m[1], m[2].padStart(2, '0'), m[3].padStart(2, '0')].join('-') : '';
-            if (!MaintenanceStore.validOrderDay(iso)) {
-                warnings.add('希望納期「' + text.slice(0, 28) + '」は正しい日付ではありません。年・月・日を確認してください。');
-                day = '';
+            if (!start) { choices.set('未定',empty); continue; }
+            const day = dayOf(start[1] || '2000',start[2],start[3]);
+            const through = end ? dayOf(end[1] || start[1] || '2000',end[2],end[3]) : '';
+            if (!MaintenanceStore.validOrderDay(day) || (through && !MaintenanceStore.validOrderDay(through))) {
+                invalid(text);
                 continue;
             }
-            dates.add(iso);
-            day ??= iso;
-            if (pastQuoteWarning(iso)) warnings.add(pastQuoteWarning(iso));
+            if (through && through < day) {
+                warnings.add('希望納期の終了日が開始日より前です。年をまたぐ場合は終了日の年も入力してください。');
+                continue;
+            }
+            if (!start[1]) {
+                warnings.add('希望納期「' + text.slice(0,28) + '」は年がありません。年・月・日を入力してください。');
+                // Month/day alone can confirm inclusion, never lateness or an order date.
+                if (through && !end[1]) choices.set(text,{...empty,months:[day.slice(5),through.slice(5)]});
+                continue;
+            }
+            const period = {day,through:through === day ? '' : through};
+            choices.set(deliveryLabel(period),period);
         }
-        if (dates.size > 1) {
-            day = '';
-            const items = [...dates].slice(0,4).join('、') + (dates.size > 4 ? ' ほか' : '');
-            warnings.add('希望納期が複数あります（' + items + '）。正しい希望納期を1つにしてください。');
-        }
-        // The visible draft is authoritative. Deleting the line means no requested date.
-        return { day: day || '', warnings: [...warnings] };
+        let result = choices.values().next().value || empty;
+        if (ambiguous || choices.size > 1) {
+            const labels = [...choices.keys()].slice(0,4);
+            warnings.add('希望納期が複数あります。希望日を1つにするか、期間を「開始日～終了日」で入力してください。' +
+                (labels.length > 1 ? '（' + labels.join('、') + (choices.size > 4 ? ' ほか' : '') + '）' : ''));
+            result = empty;
+        } else if (warnings.size && !(result.months && warnings.size === 1)) result = empty;
+        const past = pastQuoteWarning(result.through || result.day);
+        if (past) warnings.add(past);
+        return {...result,warnings:[...warnings]};
     }
+    function deliveryLabel({day,through,months}) {
+        if (months) return months.map(m => m.replace('-','/')).join('～');
+        return displayDate(day) + (through && through !== day ? '～' + displayDate(through) : '');
+    }
+    function deliveryInputs(parent, label, initial) {
+        const dates = element(parent,'div',null,'po-delivery-window');
+        const from = element(element(dates,'label',label),'input');
+        const through = element(element(dates,'label','希望納期の終了日（期間指定のみ）'),'input');
+        Object.assign(from,{type:'date',name:'dueDate'});
+        Object.assign(through,{type:'date',name:'dueThrough'});
+        if (initial && !initial.warnings.length) {
+            from.value = initial.day;
+            through.value = initial.through;
+        }
+        return () => {
+            const day = from.value, end = through.value;
+            const error = !end ? '' : !day ? '希望納期の開始日を入力してください。' :
+                end < day ? '希望納期の終了日は開始日以降にしてください。' : '';
+            through.setCustomValidity(error);
+            return {day,through:end,notice:error || pastQuoteWarning(end || day)};
+        };
+    }
+
     function clearedQuoteDate(requested) {
         if (requested.warnings.some(w => w.startsWith('希望納期が複数')))
             return '希望納期を1つに決められないため空欄に戻しました。' + requested.warnings.join('　');
-        return (pastQuoteWarning(requested.day) ? '過去の希望納期を空欄に戻しました。' :
+        return (pastQuoteWarning(requested.through || requested.day) ? '過去の希望納期を空欄に戻しました。' :
             '希望納期の形式を確認できないため空欄に戻しました。') + requested.warnings.join('　');
     }
     function pastQuoteWarning(date) {
@@ -2147,9 +2205,9 @@
         }
         return problems;
     };
-    function partMailMessage(source, contact, worker, quantity, dueDate, notes = []) {
+    function partMailMessage(source, contact, worker, quantity, delivery, notes = []) {
         const quote = !!source.part;
-        const partMail = partMailReference(source, contact, quantity, dueDate);
+        const partMail = partMailReference(source, contact, quantity, delivery.day);
         const count = source.quotationLines?.length || 1;
         const subject = quote ? '【見積依頼】 ' + partLabel(source.part) +
             (count > 1 ? ' ほか' + (count - 1) + '件' : '') : inquiryTitle(partMail.orders);
@@ -2158,7 +2216,7 @@
         const lines = quote
             ? [...(source.quotationLines || [{...source.quote, quantity}]).flatMap(item => [
                 '・' + partLabel(item), '　数量　' + amount(item.quantity, item.unit)
-            ]), '　希望納期　' + displayDate(dueDate)]
+            ]), '　希望納期　' + deliveryLabel(delivery)]
             : source.deliveries.flatMap(row => inquiryDetail(saved.get(row.order.id),row));
         const body = [
             source.company, person + '様', '', 'いつもお世話になっております。',
@@ -2377,7 +2435,7 @@
         const shown = requestedDelivery(app,draft);
         // Partial reminders omit ambiguous dates and dates already past at generation time.
         if (draft.partMail.requestCardIds && requested.warnings.length && !shown.day && !shown.warnings.length) return false;
-        return requested.day !== shown.day;
+        return deliveryLabel(requested) !== deliveryLabel(shown);
     }
 
     P.outlookQuoteReminderIssue = function (draft, pages) {
@@ -2421,7 +2479,7 @@
             quote:{...lines[0],dueDate},quotes:lines};
         const subject = '【再確認】【見積依頼】 ' + partLabel(lines[0]) + (lines.length > 1 ? ' ほか' + (lines.length-1) + '件' : '');
         const text = ['未回答の品目', ...lines.flatMap(p => ['・' + partLabel(p),'　数量　' + amount(p.quantity,p.unit)]),
-            ...(dueDate ? ['　希望納期　' + displayDate(dueDate)] : []), ...(ref.signer ? ['',ref.signer] : [])].join('\n');
+            ...(dueDate ? ['　希望納期　' + deliveryLabel(originalDate)] : []), ...(ref.signer ? ['',ref.signer] : [])].join('\n');
         return {subject,text,ref};
     };
 
@@ -2508,30 +2566,58 @@
         return result;
     };
 
+    P.outlookRequestedDelivery = function (page) {
+        return this.isOutlookQuote(page) ? requestedDelivery(this,page) : null;
+    };
+
     // Deadlines are stored as ISO days. Keep literal matches for free text and codes,
     // and additionally recognize a complete Japanese or slash-delimited date.
+    function includesMonthDay(period, monthDay) {
+        if (period?.months) return period.months[0] <= monthDay && monthDay <= period.months[1];
+        if (!period?.day) return false;
+        const first = Number(period.day.slice(0,4)), last = period.through || period.day;
+        // Include a real occurrence of the month/day in the window, including leap days.
+        const stop = Math.min(first + 8, Number(last.slice(0,4)));
+        for (let year=first; year<=stop; year++) {
+            const iso = String(year).padStart(4,'0') + '-' + monthDay;
+            if (period.day <= iso && iso <= last && MaintenanceStore.validOrderDay(iso)) return true;
+        }
+        return false;
+    }
     P.outlookSearchTerms = function (query) {
         return query.normalize('NFKC').trim().toLowerCase().split(/\s+/).filter(Boolean).map(term => {
             const day = /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/.exec(term);
-            if (!day) return text => text.includes(term);
+            if (!day) {
+                const short = /^(\d{1,2})[月/](\d{1,2})日?$/u.exec(term);
+                if (!short) return text => text.includes(term);
+                const md = short[1].padStart(2,'0') + '-' + short[2].padStart(2,'0');
+                return (text,period) => text.includes(term) || includesMonthDay(period,md);
+            }
             const iso = day[1] + '-' + day[2].padStart(2,'0') + '-' + day[3].padStart(2,'0');
-            return text => text.includes(iso) || (!term.includes('-') && text.includes(term));
+            const valid = MaintenanceStore.validOrderDay(iso);
+            return (text,delivery) => text.includes(iso) || (!term.includes('-') && text.includes(term)) ||
+                (valid && !!delivery?.day && iso >= delivery.day && iso <= (delivery.through || delivery.day));
         });
     };
 
-    function deliveryGap(requested, answered) {
-        if (!requested || !answered || !MaintenanceStore.validOrderDay(requested) ||
-            !MaintenanceStore.validOrderDay(answered)) return null;
-        // Both are ISO calendar days. UTC subtraction also works across local DST changes.
-        return (Date.parse(answered) - Date.parse(requested)) / 86400000;
+    function deliveryGap({day,through,months}, answered) {
+        if ((!day && !months) || !answered || !MaintenanceStore.validOrderDay(answered)) return null;
+        if (months) {
+            const md = answered.slice(5);
+            return md >= months[0] && md <= months[1] ? 0 : null;
+        }
+        // Compare with the nearer boundary, including both days in the requested window.
+        const last = through || day;
+        if (answered >= day && answered <= last) return 0;
+        return (Date.parse(answered) - Date.parse(answered < day ? day : last)) / 86400000;
     }
     function showDeliveryGap(box, requested, gap) {
         box.hidden = gap == null;
         box.textContent = '';
         if (box.hidden) return;
-        const label = gap > 0 ? gap + '日遅れ' : gap < 0 ? -gap + '日早い' : '希望どおり';
+        const label = gap > 0 ? gap + '日遅れ' : gap < 0 ? -gap + '日早い' : requested.through || requested.months ? '希望期間内' : '希望どおり';
         box.dataset.late = String(gap > 0);
-        box.append('希望納期 ' + displayDate(requested) + '　');
+        box.append('希望納期 ' + deliveryLabel(requested) + '　');
         element(box,'strong',label);
     }
 
@@ -2541,7 +2627,7 @@
         const requests = quoteRequests(app,worker,departmentId);
         return requests.map(({page,waiting,completed}) => {
             const ref = page.partMail;
-            const delivery = requestedDelivery(app,page).day;
+            const delivery = requestedDelivery(app,page);
             const key = fields => fields.join(' ').normalize('NFKC').toLowerCase();
             const replies = new Map((page.quoteAnswers || []).map(a => [a.stockCardId,a]));
             const requested = quotedQuantities(app,page,quotedParts(ref));
@@ -2580,6 +2666,9 @@
         // must still match the same line as its quotation number, dates or PO.
         const local = [];
         for (const matches of terms) {
+            // The requested window is shared by the whole quote. One line's reply or
+            // expiry on the same day must not exclude the other requested parts.
+            if (matches('',row.delivery)) continue;
             if (row.items.some(item => matches(item.search))) local.push(matches);
             else if (!matches(row.search)) return null;
         }
@@ -2588,6 +2677,12 @@
             (!expiresBy || (!item.order && item.answer?.validUntil && item.answer.validUntil <= expiresBy)) &&
             (!lateDelivery || item.gap > 0));
         return lines.length ? {...row,matches:new Set(lines),expires:firstQuoteExpiry(lines)} : null;
+    }
+
+    // A quote can still be partially answered or partially ordered while some
+    // of its matching lines are ready to order. Keep other lines as context.
+    function unplacedReplies(row) {
+        return [...(row.matches || row.items)].filter(item => !item.order && hasQuoteResponse(item.answer));
     }
 
     // Only a trip from the list to a draft in this worker's session owns a return position.
@@ -2628,15 +2723,16 @@
         dialog.oncancel = event => { event.preventDefault(); close(); };
         dialog.onclose = () => dialog.remove();
         const labels = {all:'すべて',unsent:'未送信',none:'未回答',draft:'入力途中',partial:'一部回答',answered:'回答済み・未発注',ordering:'一部発注',ordered:'発注済み',closed:'対応終了'};
-        const inState = (row,key) => key === 'all' || row.state === key ||
+        const inState = (row,key) => key === 'answered' ? unplacedReplies(row).length > 0 :
+            key === 'all' || row.state === key ||
             (key === 'ordering' && row.ordering) || (key === 'closed' && row.closed);
         const filters = element(dialog,'div',null,'po-quote-filters');
         filters.setAttribute('role','group');
         filters.setAttribute('aria-label','見積状況で絞り込む');
         const tools = element(dialog,'div',null,'po-quote-tools');
         const search = element(tools,'input');
-        Object.assign(search,{type:'search',placeholder:'仕入先・部品・見積番号・発注番号・期限・回答納期',autocomplete:'off'});
-        search.setAttribute('aria-description','型番・返信期限・見積有効期限・回答納期でも検索できます。部品名と見積番号などは同じ品目で照合します。例 軸受 2027/3/15');
+        Object.assign(search,{type:'search',placeholder:'仕入先・部品・見積番号・発注番号・期限・希望納期・回答納期',autocomplete:'off'});
+        search.setAttribute('aria-description','型番・返信期限・見積有効期限・希望納期（期間内の日付も可）・回答納期でも検索できます。部品名と見積番号などは同じ品目で照合します。例 軸受 2027/3/15');
         search.setAttribute('aria-label','見積を検索');
         const only = element(tools,'label');
         const due = element(only,'input');
@@ -2646,10 +2742,10 @@
         const late = element(lateLabel,'input');
         Object.assign(late,{type:'checkbox',name:'lateReply'});
         lateLabel.append('返信期限超過');
-        const deliveryLabel = element(tools,'label');
-        const deliveryLate = element(deliveryLabel,'input');
+        const lateDeliveryLabel = element(tools,'label');
+        const deliveryLate = element(lateDeliveryLabel,'input');
         Object.assign(deliveryLate,{type:'checkbox',name:'lateDelivery'});
-        deliveryLabel.append('回答納期が希望より遅い');
+        lateDeliveryLabel.append('回答納期が希望より遅い');
         let unset = !!resume?.unset;
         const noDate = button(tools,'返信期限未設定',() => {
             unset = !unset;
@@ -2661,7 +2757,7 @@
         const notice = element(dialog,'output',null,'po-quote-result');
         const list = element(dialog,'div',null,'po-quote-list');
         const stale = () => { close(); this.showToast('下書きが変わりました。見積状況を開き直してください。','warning'); };
-        const open = (page,reply,trigger,reference,owner) => {
+        const open = (page,reply,trigger,reference,owner,stockCardId) => {
             if (!current() || !dialog.open || !trigger.isConnected) return stale();
             const pages = this.getOutlookAssistDraftPages(worker), index = pages.findIndex(p => p.pageId === page.pageId);
             const active = pages[index];
@@ -2677,6 +2773,7 @@
             }
             const position = {worker,departmentId,pageId:page.pageId,filter,query:search.value,unset,lateDelivery:deliveryLate.checked,
                 ...(owner ? {focusPageId:owner.pageId,waitingId:page.pageId} : {}),
+                ...(stockCardId ? {stockCardId,fromLine:trigger.classList.contains('po-quote-open-line')} : {}),
                 due:due.checked,late:late.checked,top:dialog.scrollTop,reply,offset:trigger.getBoundingClientRect().top - dialog.getBoundingClientRect().top};
             if (reference) {
                 const order = (store.activeData.partOrders || []).find(o => o.id === reference.id && o.quoteReplyId === reference.answerId);
@@ -2703,6 +2800,7 @@
         };
         const card = ({page,items,state,answered,placed,count,waiting,delivery,ordering,closed,matches}) => {
             const article = element(list,'article');
+            const openAnswer = (trigger,item) => open(page,true,trigger,null,null,item?.part.stockCardId);
             article.dataset.state = state;
             article.dataset.page = page.pageId;
             const top = element(article,'div',null,'po-quote-card-header');
@@ -2741,13 +2839,22 @@
                     });
                 }
             }
+            if ((delivery.day || delivery.months) && items.every(item => item.gap == null)) {
+                element(article,'div','希望納期 ' + deliveryLabel(delivery),'po-quote-requested');
+            }
             for (const item of items) {
                 const {part,answer,order,quantity,cancelled,gap} = item;
                 const line = element(article,'div',null,'po-quote-line');
                 const main = element(line,'div');
                 if (matches?.has(item)) {
                     line.classList.add('po-quote-match');
-                    element(main,'span','該当','po-quote-hit');
+                    if (matches.size === 1) element(main,'span','該当','po-quote-hit');
+                    else {
+                        const direct = button(main,'該当品目を開く',event => openAnswer(event.currentTarget,item),
+                            'po-quote-hit po-quote-open-line');
+                        direct.dataset.stockCardId = part.stockCardId;
+                        direct.setAttribute('aria-label',partLabel(part) + ' の見積回答を開く');
+                    }
                 }
                 element(main,'b',partLabel(part));
                 const cost = answer && MaintenanceStore.orderPricing(answer.unitPrice,answer.quantity);
@@ -2773,7 +2880,9 @@
             }
             const actions = element(article,'div',null,'po-quote-links');
             button(actions,'下書きを開く',event => open(page,false,event.currentTarget));
-            button(actions,placed === count ? '回答を確認' : '見積回答・発注',event => open(page,true,event.currentTarget),'primary-btn');
+            const target = matches && ([...matches].find(item => !item.order) || [...matches][0]);
+            button(actions,placed === count || target?.order ? '回答を確認' : '見積回答・発注',
+                event => openAnswer(event.currentTarget,target),'primary-btn');
         };
         let filter = resume?.filter || 'all';
         search.value = resume?.query || '';
@@ -2803,11 +2912,16 @@
                 chip.textContent = labels[key] + ' ';
                 element(chip,'span',count + '件');
             }
-            const selected = visible.filter(r => inState(r,filter));
+            const selected = visible.filter(r => inState(r,filter)).map(row => {
+                if (filter !== 'answered') return row;
+                const lines = unplacedReplies(row);
+                return {...row,matches:new Set(lines),expires:firstQuoteExpiry(lines)};
+            });
             if (late.checked) selected.sort((a,b) => a.waiting.replyDue.localeCompare(b.waiting.replyDue));
-            else if (terms.length || deliveryLate.checked || due.checked) selected.sort(byQuoteExpiry);
+            else if (terms.length || deliveryLate.checked || due.checked || filter === 'answered') selected.sort(byQuoteExpiry);
             list.replaceChildren();
             notice.textContent = selected.length + ' / ' + rows.length + '件　' +
+                (filter === 'answered' ? '回答済み・未発注 ' + selected.reduce((n,r) => n + r.matches.size,0) + '品目　' : '') +
                 (rows.length ? (late.checked ? '返信期限が古い順' : '未発注の見積有効期限が近い順') :
                     '部品管理や「まとめて見積依頼」で作成した見積がここに表示されます。');
             if (!selected.length && rows.length) {
@@ -2829,11 +2943,13 @@
         dialog.showModal();
         if (resume) {
             const article = [...list.children].find(el => el.dataset.page === (resume.focusPageId || resume.pageId));
+            const line = resume.fromLine && article && [...article.querySelectorAll('.po-quote-open-line')]
+                .find(el => el.dataset.stockCardId === resume.stockCardId);
             const trigger = resume.orderId && article
                 ? [...article.querySelectorAll('.po-quote-history')].find(el => el.dataset.order === String(resume.orderId))
                 : resume.waitingId && article
                     ? [...article.querySelectorAll('.po-quote-waiting')].find(el => el.dataset.waiting === resume.waitingId)
-                    : article?.querySelector(resume.reply ? '.po-quote-links .primary-btn' : '.po-quote-links .secondary-btn');
+                    : line || article?.querySelector(resume.reply ? '.po-quote-links .primary-btn' : '.po-quote-links .secondary-btn');
             dialog.scrollTop = resume.top;
             if (trigger) {
                 trigger.focus({preventScroll:true});
@@ -3017,7 +3133,7 @@
         const linkedOrder = id => (store.activeData.partOrders || []).find(o => o.quoteReplyId === id && orderFromQuote(o));
         const cancelled = cancelledQuoteOrders();
         const requestedQuantity = quotedQuantities(this,page,parts);
-        const requestedDay = requestedDelivery(this,page).day;
+        const requestedWindow = requestedDelivery(this,page);
         const rows = parts.map((saved,index) => {
             const box = element(form,'fieldset');
             const legend = element(box,'legend',partLabel(saved));
@@ -3055,7 +3171,7 @@
             const resetPending = () => box.dataset.reset === 'true';
             function show() {
                 quoteExpiry(expiry,until.value);
-                showDeliveryGap(gap,requestedDay,deliveryGap(requestedDay,due.value));
+                showDeliveryGap(gap,requestedWindow,deliveryGap(requestedWindow,due.value));
                 try {
                     const cost = MaintenanceStore.orderPricing(price.value,qty.valueAsNumber);
                     subtotal.textContent = cost ? '見積額 ' + yen(cost.orderAmount) : '単価未入力';
@@ -3247,11 +3363,15 @@
             }
         };
         dialog.showModal();
-        const next = rows.find(row => !row.box.disabled && !hasQuoteResponse(row.old)) ||
+        const match = back?.stockCardId && rows.find(row => row.saved.stockCardId === back.stockCardId);
+        const next = match || rows.find(row => !row.box.disabled && !hasQuoteResponse(row.old)) ||
             rows.find(row => !row.box.disabled);
-        const first = next?.box.querySelector('[name=unitPrice]') || close;
+        if (match) match.box.classList.add('po-quote-target');
+        // A recorded order is read-only. Focus its legend, never the next part's price.
+        const first = next?.box.querySelector(next.box.disabled ? 'legend' : '[name=unitPrice]') || close;
+        if (first.tagName === 'LEGEND') first.tabIndex = -1;
         first.focus();
-        if (next && rows.indexOf(next) > 0) {
+        if (next && (match || rows.indexOf(next) > 0)) {
             next.box.scrollIntoView({block:'start'});
             first.scrollIntoView({block:'nearest'});
         }
@@ -3473,18 +3593,14 @@
                 if (unchanged) address.value = String(source.contacts.indexOf(source.suggested));
                 else if (!previousContact) address.value = 'manual';
             } else if (source.suggested) address.value = String(source.contacts.indexOf(source.suggested));
-            let quantity, dueDate;
+            let quantity, readDates;
             if (quote) {
                 quantity = element(element(fields, 'label', '見積数量（' + (source.part.unit || '個') + '）'), 'input');
                 Object.assign(quantity, { name:'quantity', type:'number', min:'1', step:'1', required:true, value:String(source.quantity) });
-                dueDate = element(element(fields, 'label', '希望納期（任意）'), 'input');
-                Object.assign(dueDate, { type:'date', name:'dueDate' });
-                if (ref) {
-                    if (!(source.quote.required > 0)) quantity.value = '';
-                    const requested = requestedDelivery(this, original);
-                    if (requested.day && !requested.warnings.length) dueDate.value = requested.day;
-                    if (requested.warnings.length) element(form, 'p', clearedQuoteDate(requested), 'po-mail-rebuild-note');
-                }
+                const requested = ref && requestedDelivery(this, original);
+                readDates = deliveryInputs(fields, '希望納期（任意）', requested);
+                if (ref && !(source.quote.required > 0)) quantity.value = '';
+                if (requested?.warnings?.length) element(form, 'p', clearedQuoteDate(requested), 'po-mail-rebuild-note');
             }
             const dateNotice = element(form, 'p', '', 'po-mail-date-warning');
             dateNotice.setAttribute('role', 'alert');
@@ -3508,14 +3624,15 @@
                 }
                 const contact = currentSource.contacts[address.value];
                 const signer = this.getOutlookAssistCoreWorkers().includes(person.value) ? person.value : '';
-                const message = partMailMessage(currentSource, contact, signer, quantity?.valueAsNumber || 0, dueDate?.value || '', notes());
+                const delivery = readDates?.() || {};
+                const message = partMailMessage(currentSource, contact, signer, quantity?.valueAsNumber || 0, delivery, notes());
                 const emails = this.splitOutlookAssistRecipients(message.to);
                 const valid = !message.to || (emails.length === 1 && !this.getOutlookAssistRecipientPlan({to: message.to}).invalid.length);
                 address.setCustomValidity(valid ? '' : 'メールアドレスを確認し、宛先を空欄にして後で入力を選んでください。');
                 recipient.textContent = '宛先　' + (message.to || '未入力');
                 subject.textContent = '件名　' + message.subject;
                 preview.value = message.body;
-            dateNotice.textContent = pastQuoteWarning(dueDate?.value);
+            dateNotice.textContent = delivery.notice || '';
             dateNotice.hidden = !dateNotice.textContent;
                 status.classList.toggle('po-danger', !address.value || !message.to || !valid);
                 status.textContent = !address.value ? '発注時と現在の担当者が異なるか、担当者が未確定です。宛先を選んでください。'
@@ -3609,11 +3726,11 @@
         const preview = element(panel, 'textarea');
         preview.readOnly = true;
         preview.setAttribute('aria-label', company + 'のメール本文のプレビュー');
-        return {address, render(signer, due, notes) {
+        return {address, render(signer, delivery, notes) {
             const contact = contacts[address.value];
-            const quotationLines = group.map(row => ({...row.quote, quantity:row.qty.valueAsNumber || 0, dueDate:due}));
+            const quotationLines = group.map(row => ({...row.quote, quantity:row.qty.valueAsNumber || 0, dueDate:delivery.day}));
             const source = {company, part:group[0].part, quote:group[0].quote, quotationLines};
-            const message = partMailMessage(source, contact, signer, quotationLines[0].quantity, due, notes);
+            const message = partMailMessage(source, contact, signer, quotationLines[0].quantity, delivery, notes);
             const valid = !message.to || (app.splitOutlookAssistRecipients(message.to).length === 1 &&
                 !app.getOutlookAssistRecipientPlan({to:message.to}).invalid.length);
             address.setCustomValidity(valid ? '' : 'メールアドレスを確認するか、宛先を空欄にしてください。');
@@ -3666,11 +3783,9 @@
             for (const worker of workers) person.add(new Option(worker, worker));
             const previous = request.worker || this.getOutlookAssistState().selectedWorker;
             if (workers.includes(previous)) person.value = previous;
-            const due = element(element(fields, 'label', '希望納期（任意・全明細共通）'), 'input');
-            Object.assign(due, {type:'date', name:'dueDate'});
+            const requested = ref && requestedDelivery(this, original);
+            const readDates = deliveryInputs(fields,'希望納期（任意・全明細共通）',requested);
             if (ref) {
-                const requested = requestedDelivery(this, original);
-                due.value = requested.warnings.length ? '' : requested.day;
                 element(form, 'p', '現在の補充目安で別ページを作成します。元の下書きは残ります。CC・BCCは引き継ぎません。' +
                     (requested.warnings.length ? clearedQuoteDate(requested) : ''), 'po-mail-rebuild-note');
             } else {
@@ -3731,8 +3846,9 @@
             };
             const refresh = () => {
                 const signer = this.getOutlookAssistCoreWorkers().includes(person.value) ? person.value : '';
-                const messages = [...reviews.values()].map(section => section.render(signer, due.value, notes()));
-                dateWarning.textContent = pastQuoteWarning(due.value);
+                const delivery = readDates();
+                const messages = [...reviews.values()].map(section => section.render(signer, delivery, notes()));
+                dateWarning.textContent = delivery.notice;
                 dateWarning.hidden = !dateWarning.textContent;
                 status.classList.remove('po-danger');
                 status.textContent = selected.length + '部品 ／ ' + messages.length + '社　メール送信や発注・在庫の変更は行いません。';

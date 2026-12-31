@@ -4519,7 +4519,7 @@ dialog.outlook-review::backdrop, dialog#outlook-draft-browser::backdrop { backgr
     color: #13385b; background: #fff; border: 1px solid #90aac6; font: inherit; border-radius: .48rem;
 }
 .outlook-draft-page-count i { font-size: .74rem; margin: 0 .2rem; }
-dialog#outlook-draft-browser[open] { width: min(51rem,94vw); }
+dialog#outlook-draft-browser[open] { width: min(64rem,94vw); }
 #outlook-draft-browser header { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; }
 #outlook-draft-browser header h3 { margin-right: auto; }
 #outlook-draft-browser .outlook-page-search {
@@ -4528,8 +4528,23 @@ dialog#outlook-draft-browser[open] { width: min(51rem,94vw); }
 }
 #outlook-draft-browser output { font-size: .82rem; color: #245585; font-weight: bold; }
 #outlook-draft-browser .outlook-draft-page-list-main { white-space: normal; text-align: left; }
+#outlook-draft-browser .outlook-draft-page-list-main :is(b,small,.outlook-draft-page-copy-summary) {
+    white-space: normal; overflow-wrap: anywhere; line-height: 1.45;
+}
+#outlook-draft-browser .outlook-draft-page-list-main b {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+}
+#outlook-draft-browser .outlook-draft-page-list-main small { color: #3f5673; }
+@media (min-width: 881px) {
+    #outlook-draft-browser .outlook-draft-page-list-row { grid-template-columns: minmax(0,1fr) minmax(0,58%); }
+}
 #outlook-draft-browser .outlook-page-color-presets { border: 0; background: transparent; padding: 0; gap: .22rem; }
 #outlook-draft-browser .outlook-page-color-presets button { width: 1.4rem; min-width: 1.4rem; height: 1.4rem; min-height: 1.4rem; padding: 0; }
+@media (max-width: 360px) {
+    #outlook-draft-browser header button { padding-inline: .5rem; }
+    #outlook-draft-browser .outlook-page-color-presets { gap: .12rem; }
+    #outlook-draft-browser .outlook-draft-page-copy-summary { padding-inline: .28rem; }
+}
 #outlook-draft-browser .outlook-draft-page-list-actions { min-width: 0; display: flex; gap: .35rem; flex-wrap: wrap; }
 #outlook-draft-browser .outlook-draft-page-list-row.active { border-left: 4px solid #195bb0; }
 #outlook-draft-browser .outlook-draft-page-list-row { border-bottom: 1px solid #c1d3e6; }
@@ -4993,6 +5008,9 @@ dialog.outlook-address-review button { white-space:normal; font-size:.9rem; }
     min-height:2rem; padding:.22rem .6rem; font:inherit; font-size:.84rem; font-weight:700; cursor:pointer;
 }
 #outlook-draft-browser .outlook-issue-link:hover { background:#ffe5c2; }
+#outlook-draft-browser :is(.outlook-issue-link,.outlook-draft-page-list-main span) {
+    min-width:0; max-width:100%; overflow-wrap:anywhere;
+}
 #outlook-draft-browser [data-reply=today] .outlook-reply-date, #outlook-assist-main .outlook-reply-soon {
     color:#823f06; background:#ffecbf; font-size:.85rem; padding:.28rem .45rem; border-radius:.4rem; font-weight:800;
 }
@@ -5186,6 +5204,30 @@ dialog.outlook-address-review button { white-space:normal; font-size:.9rem; }
   #outlook-quote-status .po-quote-filters [data-state=answered] + [data-state=ordered] { grid-column:1 / -1; }
   #outlook-assist-main :is(#outlook-open-quote-status, .po-open-quote-batch) { min-height:2.5rem; }
   #part-order-dialog .po-compare-heading .po-quote-expiry { font-size:.8rem; }
+}
+
+/* A single day or a delivery window, shared by every requested item. */
+:is(#part-outlook-draft,#part-outlook-batch) .po-delivery-window {
+    display:grid; grid-template-columns:minmax(0,1fr); gap:.5rem; min-width:0;
+}
+:is(#part-outlook-draft,#part-outlook-batch) .po-delivery-window input {
+    display:block; box-sizing:border-box; width:100%; min-width:0; margin-top:.2rem;
+}
+#outlook-quote-status .po-quote-requested {
+    display:block; width:fit-content; max-width:100%; margin:.25rem 0 .45rem; padding:.2rem .46rem;
+    box-sizing:border-box; border-radius:.38rem; background:#e0edf9; color:#154776;
+    font-size:.86rem; font-weight:700; overflow-wrap:anywhere;
+}
+#outlook-quote-status button.po-quote-open-line {
+    min-height:2rem; padding:.25rem .55rem; border:1px solid #0c477a; cursor:pointer;
+}
+#outlook-quote-status button.po-quote-open-line:hover { background:#093b66; }
+#outlook-quote-answers fieldset.po-quote-target {
+    border-color:#1669ac; box-shadow:inset .25rem 0 #1669ac; scroll-margin-block-start:1rem;
+}
+#outlook-quote-answers .po-quote-target legend {
+    color:#123e6a; background:#dcedff; padding:.2rem .52rem; border-radius:.38rem;
+    max-width:100%; box-sizing:border-box; overflow-wrap:anywhere;
 }
 
 /* Quote progress, common fields and the recorded purchase amounts */
