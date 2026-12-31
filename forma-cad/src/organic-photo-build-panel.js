@@ -70,8 +70,9 @@ export function photoBuildPanel(root,prefs,ui){
  const current=()=>root.isConnected&&go.isConnected&&source===ui.read().s&&!ui.unavailable();
  function stop(){task?.abort();task=null;proposal=null;}
  function reset(){
-  stop();show.hidden=true;
-  go.disabled=!!pending.size||!bank.front?.scan||Object.values(bank).some(b=>!b.scan)||!ui.read().ready;
+  stop();show.hidden=true;ui.showCandidate?.(null);
+  go.disabled=!!pending.size||!bank.front?.scan||Object.values(bank).some(b=>!b.scan)||(!ui.read().ready&&!ui.fromBlank);
+  ui.updateNext?.();
   power.closest('label').hidden=mode.value==='loft';
   power.nextElementSibling.textContent=power.value+'%';
   q('note').textContent=mode.value==='loft'?'採用時に編集中の形を、輪郭に沿った丸い断面の立体に置き換えます。ひとつ戻すで復元できます。':'今の顔や衣装を保ち、写真に合わせて頭と胴の幅・奥行きを調整します。';
@@ -120,6 +121,7 @@ export function photoBuildPanel(root,prefs,ui){
  for(const c of [mode,power,height,colors])c.oninput=reset;
  function display(result){
    const {span,paint,model,mesh,simplified}=result;
+   ui.showCandidate?.(result);
    for(const [i,c] of [...show.querySelectorAll('canvas')].entries())ui.picture(c,mesh,model,i?'side':'front');
    proposal=result;show.hidden=false;
    status.textContent='幅・奥行き・高さ　'+span.map(v=>v.toFixed(1)).join(' × ')+' mm'+
@@ -143,7 +145,7 @@ export function photoBuildPanel(root,prefs,ui){
  go.onclick=async()=>{
   if(!current()||go.disabled)return;
   const request=task=new AbortController(),alive=()=>current()&&task===request;
-  show.hidden=true;go.disabled=true;status.textContent='輪郭と色を立体に合わせています…';
+  show.hidden=true;go.disabled=true;ui.showCandidate?.(null);ui.updateNext?.();status.textContent='輪郭と色を立体に合わせています…';
   try{
    const opts=prefs.photoOpts={height:height.valueAsNumber,mode:mode.value,colors:+colors.value,strength:+power.value};
    const views=Object.fromEntries(Object.entries(bank).map(([k,v])=>[k,v.scan]));
@@ -152,7 +154,7 @@ export function photoBuildPanel(root,prefs,ui){
    if(!alive())return;
    display(result);
   }catch(e){if(alive())status.textContent=e.message;}
-  finally{if(alive())go.disabled=false;}
+  finally{if(alive()){go.disabled=false;ui.updateNext?.();}}
  };
  q('use').onclick=()=>{
   if(!proposal||!current())return;

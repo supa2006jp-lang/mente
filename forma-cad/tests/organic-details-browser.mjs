@@ -23,7 +23,7 @@ export async function organicDetails({page,assert,q,key,ready,preset,save,show,l
  await direct('undo');await ready();assert.equal(await key('detail').inputValue(),'draft');
  await direct('undo');await ready();
  await frame('front');await direct('sketch');
- const b=await q('.og-view canvas').boundingBox();
+ const b=await q('.og-view > canvas[data-engine]').boundingBox();
  const path=async(start,dx,dy,curve=0)=>{
   await page.mouse.move(...start);await page.mouse.down();
   for(let i=1;i<=18;i++){

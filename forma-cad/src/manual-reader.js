@@ -70,13 +70,14 @@ function makeReader(){
   return b;
  }
  function article(key){
-  const {summary,first,steps,example,fix,links,notice,noticeTitle,topics}=manuals[key];
+  const {summary,first,steps,example,fix,links,notice,noticeTitle,topics,choices,techniques}=manuals[key];
   const intro=element('div',null,'manual-intro');
   intro.append(element('p',summary));
+  let note;
   if(notice){
-   const note=element('div',null,'manual-notice');
+   note=element('div',null,'manual-notice');
    note.append(element('strong',noticeTitle||'操作のポイント'),element('p',notice));
-   intro.append(note);
+   if(!techniques)intro.append(note);
   }
   const figure=manualVisual(key);
   if(figure)intro.append(figure);
@@ -108,7 +109,23 @@ function makeReader(){
   help.append(element('h3','うまくいかないとき'),element('p',fix));
   if(key==='start')page.append(lessonsLink());
   if(topics)page.append(element('p','「見ながら作業」で手順を小窓にできます。下の各手順から使う機能の説明も読めます。','manual-howto'));
-  page.append(intro,start,element('h3','操作手順'),instructions,sample,help);
+  page.append(intro,start,element('h3','操作手順'),instructions);
+  if(choices){
+   page.append(element('h3','目的に合う作り方を選ぶ'));
+   for(const [title,body] of choices){
+    const row=element('p');
+    row.append(element('strong',title),document.createTextNode('　'+body));
+    page.append(row);
+   }
+  }
+  page.append(sample,help);
+  if(techniques){
+   const details=element('details',null,'manual-techniques');
+   details.append(element('summary','もっと詳しく　輪郭・写真・ポーズ・組み立て'));
+   for(const t of techniques)details.append(element('p',t));
+   page.append(details);
+   if(note)page.append(note);
+  }
   markTerms(page);
   if(page.querySelector('.manual-term')){
    page.querySelector('.manual-category').append(element('span','点線の用語を押すと図で解説','manual-terms-hint'));

@@ -7,7 +7,7 @@ export async function organicSurfaceUI({page,assert,q,key,ready,preset,save,show
  const shot=k=>page.screenshot({path:'tmp/organic-'+k+'.png'});
  const slider=(k,v)=>opt(k).evaluate((e,n)=>{e.value=String(n);e.dispatchEvent(new Event('input',{bubbles:true}));},v);
  const at=async(selector,x=.5,y=.5)=>{const r=await q(selector).boundingBox();assert.ok(r,selector);return [r.x+x*r.width,r.y+y*r.height];};
- const canvas=(x,y)=>at('.og-view canvas',x,y);
+ const canvas=(x,y)=>at('.og-view > canvas[data-engine]',x,y);
  const path=async coords=>{
   await page.mouse.move(...coords[0]);await page.mouse.down();
   for(const p of coords.slice(1))await page.mouse.move(...p,{steps:4});

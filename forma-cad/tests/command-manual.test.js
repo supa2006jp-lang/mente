@@ -61,3 +61,15 @@ test('organic help names the print panel, keeps thread notices separate and is r
  for(const word of ['奥行きを制限','変形量を色で確認','輪郭の制御点','２点間の長さ','折り目・しわ','可動域・曲げ方向','膝の向き','面に吸着','持ち物の重さ','色替えを調べる'])
   assert.equal(searchManuals(word)[0],'organic',word);
 });
+
+test('organic beginners can find each entrance, the first stroke and the advanced instructions',()=>{
+ const article=manuals.organic;
+ assert.equal(article.choices.length,6);
+ assert.match(article.first,/粘土のように作る/);
+ assert.match(article.techniques.join(' '),/姿勢・毛並み/);
+ for(const [title,note] of article.choices){
+  assert.equal(searchManuals(title)[0],'organic',title);
+  assert.ok(note.length>10);
+ }
+ for(const label of ['粘土造形','球から作る','始点の太さ','採用して調整へ','自由造形'])assert.equal(searchManuals(label)[0],'organic',label);
+});

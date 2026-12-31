@@ -13,7 +13,7 @@ export async function workshopUI({page,assert,q,ready,show,commit,load,save}){
   assert.ok(different/pixels<.001,'Changed pixels after restoring '+different+' / '+pixels);
  }
  const tap=k=>q('[data-beginner="'+k+'"]').click();
- const part=q('[data-beginner-part]'),stage=q('.og-view canvas'),grip=q('[data-part-grip]');
+ const part=q('[data-beginner-part]'),stage=q('.og-view > canvas[data-engine]'),grip=q('[data-part-grip]');
  const range=k=>q('[data-beginner-range="'+k+'"]');
  const shot=async k=>{await fs.mkdir('tmp',{recursive:true});await page.locator('#organic-dialog').screenshot({path:'tmp/ws-'+k+'.png'});};
  const drag=async(el,dx,dy,abort=false)=>{

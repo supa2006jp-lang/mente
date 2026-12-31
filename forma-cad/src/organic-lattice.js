@@ -1,3 +1,4 @@
+import {solidDistance,seedMesh} from './organic-start-shapes.js';
 import {guardWeight} from './organic-brush.js';
 import {spanField} from './organic-shapes.js';
 // Negative inside. Compact smooth minimum: outside the chosen blend band the
@@ -13,13 +14,23 @@ export function unionBounds(boxes){
 }
 const spanBounds=(p,pr)=>measures(pr?.local?[p[0],p[1],p[2],p[3]*1.19]:p);
 const headBounds=p=>[...p.slice(0,3),p[3]*1.35,p[4]*1.34,p[5]*1.32];
+// A reflected cube can span more than one side length on a world axis.
+function blobBox(info,p,i){
+ if(i===1&&info.faceContour)return measures(headBounds(p));
+ const axes=info.blobFrames?.[i];
+ if(!axes)return measures(p);
+ const kind=info.blobShapes?.[i];
+ if(!kind||kind==='sphere')return measures([...p.slice(0,3),Math.max(...p.slice(3))]);
+ const spans=[0,1,2].map(j=>axes.reduce((sum,axis,k)=>sum+Math.abs(axis[j])*p[k+3],0));
+ return measures([...p.slice(0,3),...spans]);
+}
 export function fieldBounds(info,sources=[]){
- const {path,tracks=[],ellipsoids,blobFrames,blend}=info;
+ const {path,tracks=[],ellipsoids,blend}=info;
  const boxes=path.map(p=>spanBounds(p,info.profile));
  for(const m of info.motifs||[])boxes.push(m.bounds);
  if(info.outlines)boxes.push(info.outlines.bounds);
  for(const track of tracks)for(const p of track.path)boxes.push(spanBounds(p,track.profile));
- for(const [i,p] of ellipsoids.entries())boxes.push(measures(i===1&&info.faceContour?headBounds(p):blobFrames?.[i]?[...p.slice(0,3),Math.max(...p.slice(3))]:p));
+ for(const [i,p] of ellipsoids.entries())boxes.push(blobBox(info,p,i));
  const raw=unionBounds(boxes.concat(sources.map(s=>s.bounds)));
  const span=Math.max(...raw[1].map((n,j)=>n-raw[0][j]));
  if(info.floor!=null&&info.floor>=raw[1][2])throw Error('底面が形の上端以上です。Zを下げてください。');
@@ -61,9 +72,11 @@ export function sample(info,bounds,sources,h,phase=0){
   const dot=(v,x,y,z)=>v[0]*x+v[1]*y+v[2]*z;
   const [cx,cy,cz,dx,dy,dz]=blob,a=dx/2,b=dy/2,c=dz/2;
   const face=index===1&&info.faceContour;
-  paint(measures(face?headBounds(blob):axes?[cx,cy,cz,Math.max(dx,dy,dz)]:blob),(x,y,z)=>{
+  const distance=solidDistance(info.blobShapes?.[index],a,b,c);
+  paint(blobBox(info,blob,index),(x,y,z)=>{
    x-=cx;y-=cy;z-=cz;
    if(axes)[x,y,z]=axes.map(v=>dot(v,x,y,z));
+   if(distance)return distance(x,y,z);
    if(face){
     const [cheek,brow,chin]=face,t=z/c;
     const base=Math.max(0,Math.min(1,(-t-.18)/.7));
@@ -169,6 +182,7 @@ export function contour({values:v,size:[nx,ny,nz],origin,h,floor,flatFeet,separa
 // During a gesture use the same field as the final shape with a small, bounded grid.
 // Existing BREP operands are evaluated by the worker when the gesture ends.
 export function draftMesh(info){
+ const seed=seedMesh(info);if(seed)return seed;
  if(!info.path.length&&!info.ellipsoids.length&&!info.outlines)return null;
  const {bounds,span,extra}=fieldBounds(info);
  const reduce=t=>{

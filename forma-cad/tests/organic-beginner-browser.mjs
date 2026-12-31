@@ -45,7 +45,7 @@ export async function beginnerUI({page,assert,q,ready,save,show,commit,load,defa
  await tap('step-1');await tap('sample-grip');await tap('confirm');await ready();
  await tap('next');await slide('width',26);await q('[data-brush=inflate]').first().click();await tap('brush-medium');
  await shot('brush');
- const box=await q('.og-view canvas').boundingBox();
+ const box=await q('.og-view > canvas[data-engine]').boundingBox();
  const x=box.x+box.width/2,y=box.y+box.height/2;
  await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+18,y,{steps:5});await page.mouse.up();await ready();
  await page.keyboard.press('Escape');assert.ok(await btn('stop').isHidden());

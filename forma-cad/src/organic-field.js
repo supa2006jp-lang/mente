@@ -1,3 +1,4 @@
+import {seedMesh} from './organic-start-shapes.js';
 import {BufferGeometry,BufferAttribute,Vector3,Ray,DoubleSide} from 'three';
 import {MeshBVH} from 'three-mesh-bvh';
 import {organicProfile} from './organic-profile.js';
@@ -37,11 +38,13 @@ function distanceSource(mesh){
 // an edit to a CAD source or a transferred preview cannot reuse stale geometry.
 let sampled;
 function baseKey(s){
- return JSON.stringify([s.points,s.equations,s.blobs,s.branches,s.section,s.pointSections,s.roundness,
+ return JSON.stringify([s.points,s.equations,s.blobs,s.blobShapes,s.branches,s.section,s.pointSections,s.roundness,
   s.blend,s.autoBlend,s.detail,s.plane,s.symmetric,s.floorZ,s.tailStand,s.flatFeet,s.outlines,s.cuts,s.guards,s.motifs,s.ears,s.quad?.name,s.autoPose,s.fur,s.kitCore,s.outfit,s.own,s.kit?.parts,s.kit?.moving,s.kit?.stance,s.grasp,s.animal,s.figureGuide,s.limbRatios,s.proportions]);
 }
 export function organicSurface(spec,bodyMesh,progress){
  const info=organicProfile(spec),sources=[];
+ const single=seedMesh(info);
+ if(single)return finishOrganic(single,spec,info.guards,progress,info);
  const key=!info.targets.length?baseKey(spec):null;
  if(spec.limbRatios?.legs&&info.floor!=null)spec={...spec,floorZ:info.floor};
  if(key&&sampled?.key===key&&spec.surface?.length){

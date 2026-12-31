@@ -19,7 +19,9 @@ import {evaluateDimensionExpression,normalizeDimensionExpression} from './dimens
 import {poseDoll} from './organic-doll.js';
 import {animal,animalNames} from './organic-animals.js';
 import {cub} from './organic-cub.js';
+import {seedShape,readBlobShapes} from './organic-start-shapes.js';
 export function organicPreset(name){
+ if(name==='sphere'||name==='box'||name==='cylinder')return seedShape(name);
  const common={type:'organic',mode:'shape',targets:[],blend:4,detail:'normal',points:[],blobs:[],keep:false};
  if(Object.hasOwn(animalNames,name))return {...common,...animal(name)};
  switch(name){
@@ -138,6 +140,7 @@ export function organicProfile(spec){
   }
  }
  const path=pathSamples(spec),ellipsoids=blobs.map(row=>control(row,6));
+ const blobShapes=readBlobShapes(spec.blobShapes,blobs.length);
  if(!path.length&&!blobs.length&&!spec.outlines&&!targets.length)throw Error('中心線か楕円体を追加してください。');
  planeOf(spec);
  const profile=profileFrames(path,spec.section,spec,localSections(spec,'points',spec.points));
@@ -168,7 +171,7 @@ export function organicProfile(spec){
  const lower=applySideLengths(spec,tracks,ellipsoids);
  const floor=spec.floorZ==null?null:numberIn(spec.floorZ,-10000,10000,'底面の高さ')+lower;
  const sourceBlend=spec.autoBlend&&path.length?Math.min(12,path[0][3]*.45):blend;
- const info={path,ellipsoids,blend,quality,targets,profile,tracks,floor,flatFeet:spec.flatFeet===true,sourceBlend,outlines,cuts:[],guards,blobFrames:mirroredBlobFrames(spec,ellipsoids)};
+ const info={path,ellipsoids,blobShapes,blend,quality,targets,profile,tracks,floor,flatFeet:spec.flatFeet===true,sourceBlend,outlines,cuts:[],guards,blobFrames:mirroredBlobFrames(spec,ellipsoids)};
  poseFrame(spec,info);
  shapeOutfit(spec,info);
  correctPosture(spec,info);

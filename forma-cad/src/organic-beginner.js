@@ -107,7 +107,7 @@ export const sampleArt={
 const samples={cub:['こぐま','表情をつける'],rabbit:['うさぎ','長い耳'],cat:['ねこ','三角の耳'],dog:['いぬ','垂れ耳'],kakapo:['カカポ','丸い翼'],penguin:['ペンギン','くちばし'],doll:['人形','体型を変える'],tail:['しっぽ','カーブをつくる'],grip:['グリップ','太さを変える']};
 export const beginnerSwitch=button('switch','かんたん','hidden');
 export const beginnerSteps='<div class="og-steps" role="group" aria-label="かんたん造形の手順" hidden>'+
- ['形を選ぶ','調整する','仕上げ'].map((label,i)=>button('step-'+(i+1),'<span>'+(i+1)+'</span>'+label)).join('')+'</div>';
+ ['形を選ぶ','形を整える','確認して作成'].map((label,i)=>button('step-'+(i+1),'<span>'+(i+1)+'</span>'+label)).join('')+'</div>';
 export const beginnerFooter=button('back','前へ','hidden')+button('next','次へ','class="og-primary" hidden');
 export function samplePanel(picked,canUseSource,name,pending,editing,sources=''){
  const choices=Object.entries(samples).map(([id,[label,info]])=>button('sample-'+id,sampleArt[id]+'<strong>'+label+'</strong><small>'+info+'</small>','aria-pressed="'+(id===picked)+'"')).join('');
@@ -116,8 +116,8 @@ export function samplePanel(picked,canUseSource,name,pending,editing,sources='')
   (sources?'<label class="og-source">使いたい部品<select data-beginner-source>'+sources+'</select></label>':'')+
   (canUseSource?button('sample-source','今の部品を使う <span>'+name+'</span>','class="og-use" aria-pressed="'+(picked==='source')+'"'):'')+
   (pending?'<div class="og-question" role="alert">「'+(samples[pending]?.[0]||name)+'」に替えると、今の調整がリセットされます。<div>'+button('cancel','今の形を残す')+button('confirm','形を替える')+'</div></div>':
-  '<p class="og-note">'+(picked==='source'?'元の部品を残して、別の立体として加工します。':editing?'履歴の形で続けられます。作例を選ぶと作り直せます。':picked?'「調整へ」で次に進みます。ブラシは使わずに仕上げても大丈夫です。':'今の形で続けるには「調整へ」を押します。')+'</p>')+
-  '<div class="og-links">'+button('photo','写真から作る ↗')+button('more','他の作例を見る ↗')+'</div>';
+  '<p class="og-note">'+(picked==='source'?'元の部品を残して、別の立体として加工します。':editing?'履歴の形で続けられます。作例を選ぶと作り直せます。':picked?'「形を整える」で次に進みます。ブラシは使わずに仕上げても大丈夫です。':'今の形で続けるには「形を整える」を押します。')+'</p>')+
+  '<div class="og-links">'+button('photo','写真を下絵にする ↗')+button('more','他の作例を見る ↗')+'</div>';
 }
 
 const presetBrush={grab:'つまみたいところから、動かしたい方向へドラッグします。',inflate:'ふくらませたいところを軽くなぞります。',deflate:'へこませたいところを軽くなぞります。',smooth:'角やでこぼこの上を短くなぞります。'};

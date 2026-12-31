@@ -3,7 +3,7 @@ export async function atelierUI({page,assert,q,ready,save,show,commit,load}){
  const easy=k=>q('[data-beginner="'+k+'"]'),tap=k=>easy(k).click(),copy=k=>q('[data-copy="'+k+'"]').click();
  const slider=k=>q('[data-beginner-range="'+k+'"]'),setting=k=>q('[data-beginner-setting="'+k+'"]');
  const shot=k=>page.screenshot({path:'tmp/atelier-'+k+'.png'});
- const canvas=q('.og-view canvas'),edit=q('[data-beginner-part]'),size=q('[data-beginner-size]');
+ const canvas=q('.og-view > canvas[data-engine]'),edit=q('[data-beginner-part]'),size=q('[data-beginner-size]');
  const close=()=>q('[data-action=close]').first().click();
  const waitSize=async mm=>{await size.waitFor();assert.equal(await size.inputValue(),String(mm));};
  const change=async(k,v)=>{await slider(k).fill(String(v));await ready();};

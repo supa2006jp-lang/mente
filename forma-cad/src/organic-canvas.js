@@ -58,9 +58,9 @@ export function editCanvas(view,api){
  }
  function world(p,base){const a=screen(base);return offset(base,p[0]-a[0],p[1]-a[1]);}
  function sync(){
-  const {s,sel,draw,guides,tool,grow}=api.state();
+  const {s,sel,draw,guides,tool,grow,place}=api.state();
   handles=[];ring=null;spans=[];arrows=[];
-  if(grow){svg.replaceChildren();canvas.style.cursor='crosshair';return;}
+  if(grow||place){svg.replaceChildren();canvas.style.cursor='crosshair';return;}
   if(!s||(!draw&&!guides)){svg.replaceChildren();canvas.style.cursor='';return;}
   const w=canvas.clientWidth,h=canvas.clientHeight,px=scale();
   if(!w||!h||!Number.isFinite(px))return;
@@ -188,9 +188,10 @@ export function editCanvas(view,api){
  }
  on('pointerdown',e=>{
   if(drag){consume(e);return;}
-  const {s,sel,draw,guides,busy,grow}=api.state();
-  if(!s||busy||(!draw&&!guides&&!grow)||e.button!==0||!e.isPrimary)return;
+  const {s,sel,draw,guides,busy,grow,place,width}=api.state();
+  if(!s||busy||(!draw&&!guides&&!grow&&!place)||e.button!==0||!e.isPrimary)return;
   const p=pos(e),h=hit(p,e.pointerType==='touch');
+  if(place){consume(e);api.place(world(p,controls.target.toArray()));return;}
   if(grow){consume(e);api.sprout(view.hit(p));return;}
   if(!draw&&!h)return;
   consume(e);controls.enabled=false;canvas.setPointerCapture(e.pointerId);
@@ -198,7 +199,7 @@ export function editCanvas(view,api){
    const base=currentRow(s,sel),origin=base?.slice(0,3)??controls.target.toArray();
    if(!base)origin[2]=8;
    const anchor=api.state().tool.ink==='drawBranch'&&base?origin:world(p,origin);
-   drag={pointer:e.pointerId,ink:[anchor],base:anchor,diameter:base?.[3]||12,tolerance:Math.max(.04,3.5/scale())};
+   drag={pointer:e.pointerId,ink:[anchor],base:anchor,diameter:width||base?.[3]||12,tolerance:Math.max(.04,3.5/scale())};
    api.begin(null);sync();return;
   }
   const v=currentRow(s,h.sel);

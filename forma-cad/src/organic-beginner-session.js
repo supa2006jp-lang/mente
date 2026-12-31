@@ -1,3 +1,6 @@
+import {knownWay} from './organic-start-menu.js';
+import {preparePanel,sculptPanel,routeSteps} from './organic-start-panels.js';
+import {hasShape,seedLabels,guidedOrigin} from './organic-start-shapes.js';
 import {finishedHeight} from './organic-balance.js';
 import {canScale,adjustSimple,brushTip,finishPanel,previewSize,rememberBeginner,samplePanel,setPreviewSize,tunePanel} from './organic-beginner.js';
 import {quickPose} from './organic-quick-pose.js';
@@ -36,7 +39,29 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   reminder.firstElementChild.textContent=text;
  }
  const active=()=>easy&&read().mode==='shape';
- const mark=()=>({...marker,typed,part,which});
+ let way='',seed='',lastWay;
+ const custom=()=>!!way&&way!=='samples';
+ const mark=()=>({...marker,typed,part,which,way,seed,page,easy});
+ function route(saved){
+  way=knownWay(saved?.way)?saved.way:'';
+  seed=Object.hasOwn(seedLabels,saved?.seed)?saved.seed:'';
+ }
+ function begin(path,initialSeed,n=1,fresh=true){
+  route({way:path,seed:initialSeed});
+  page=n;easy=true;before=null;abortTest();normalState='';pending='';
+  part='';typed=null;which='both';
+  marker={id:fresh?0:++serial,sample:path==='samples'?'cub':path==='solid'?'source':'',fresh};
+ }
+ function isGuided(){return active()&&custom();}
+ function pointEdit(){return active()&&way==='ink'&&page<=2;}
+ function place(){return active()&&way==='basics'&&page===1&&!hasShape(read().s);}
+ function labelSteps(){
+  const name=way||'samples';
+  if(lastWay===name)return;
+  lastWay=name;
+  const labels=routeSteps(name);
+  for(const [i,b] of all('.og-steps button').entries())b.lastChild.textContent=labels[i];
+ }
  function setPart(id){
   part=id;which='both';sync();el('.og-edit').scrollTop=0;
  }
@@ -45,6 +70,7 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   const stop=record.step||{};
   page=[1,2,3].includes(stop.page)?stop.page:2;easy=stop.easy!==false;
   const data=record.copy.lesson||{};
+  route(data);
   part=typeof data.part==='string'?data.part:'';
   which=data.which||'both';
   typed=record.size&&[0,1,2].includes(record.size.axis)?record.size:null;
@@ -57,7 +83,7 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   const c=ui.view.canvas;
   let down;
   c.addEventListener('pointerdown',e=>{
-   down=e.isPrimary&&e.button===0&&active()&&page===2&&!tool.brush&&read().ready?
+   down=e.isPrimary&&e.button===0&&active()&&!custom()&&page===2&&!tool.brush&&read().ready?
     {id:e.pointerId,x:e.clientX,y:e.clientY}:null;
   },true);
   c.addEventListener('pointermove',e=>{
@@ -78,12 +104,17 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
  };
  onCanvas();
  function changed(){
-  marker={id:++serial,sample:easy?marker.sample:'',fresh:false};pending='';if(!easy)before=null;
+  marker={id:++serial,sample:easy?marker.sample:'',fresh:false};pending='';if(!easy||page===1&&custom())before=null;
  }
  function restore(saved){
+  if((way||saved?.way)&&(way!==(saved?.way||'')||seed!==(saved?.seed||'')||!hasShape(read().s))){
+   route(saved);
+   easy=saved?.easy!==false;page=[1,2,3].includes(saved?.page)?saved.page:2;
+   before=null;normalState='';
+  }
   which=saved?.which||'both';
   part=saved?.part||'';typed=saved?.typed||null;
-  marker=saved||{id:++serial,sample:'',fresh:false};pending='';if(!easy)before=null;
+  marker=saved?{id:saved.id,sample:saved.sample,fresh:saved.fresh}:{id:++serial,sample:'',fresh:false};pending='';if(!easy)before=null;
   if(marker.sample==='source')tool.source=read().s.targets?.[0]||tool.source;
  }
  function sync(){
@@ -92,7 +123,9 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   const normal=on?'':mode+'-'+busy;
   if(normal&&normal===normalState)return;
   normalState=normal;
-  switcher.hidden=mode!=='shape';switcher.disabled=busy;
+  switcher.hidden=mode!=='shape'||on&&!hasShape(s);switcher.disabled=busy;
+  dialog.dataset.path=on?way:'';
+  if(on)labelSteps();
   switcher.textContent=on?'通常編集':'かんたん';
   switcher.title=on?'今の形を保ったまま、すべての機能を使う':'今の形を保ったまま、3つの手順で進める';
   dialog.classList.toggle('og-easy',on);
@@ -108,6 +141,7 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   undo.setAttribute('aria-label',on?'ひとつ戻す':'元に戻す');
   if(!on){grip.sync('');coach.close();return;}
   if(page===2&&!before)before=ui.snapshot();
+  const guided=custom();
   if(lastOutputs!==outputs){
    lastOutputs=outputs;dims=null;contact='';abortTest();
   }
@@ -115,11 +149,14 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   panel.inert=busy;steps.inert=busy||closing();switcher.disabled=busy||closing();
   el('.og-instruction').textContent=!tool.brush&&page===2?
    part?'選んだ部分や丸いつまみをドラッグ ・ 余白で回転':'クリックで部位を選択 ・ ドラッグで回転':brushTip(tool.brush);
-  const canAdvance=ready&&!pending&&!busy;
-  next.textContent=page===1?'調整へ →':'仕上げへ →';
+  const canAdvance=ready&&!pending&&!busy&&hasShape(s)&&!ui.startBlocked();
+  if(guided&&page===1)el('.og-instruction').textContent=ui.drawing()?'押したまま線を描く ・ Esc で取り消す':pointEdit()?'緑の点で移動 ・ オレンジの輪で太さを変更':place()?'押した位置に球を置く':'余白で回転 ・ ホイールで拡大縮小';
+  if(guided&&page===2&&!tool.brush)el('.og-instruction').textContent=pointEdit()?'緑の点で移動 ・ オレンジの輪で太さを変更':'下のブラシを選択 ・ 余白で回転';
+  next.textContent=page===1?'形を整える →':'仕上げへ →';
   next.disabled=!canAdvance;back.disabled=busy;
   for(const [i,b] of all('.og-steps button').entries()){
    const n=i+1;
+   b.classList.toggle('og-done',n<page);
    if(n===page)b.setAttribute('aria-current','step');else b.removeAttribute('aria-current');
    b.disabled=busy||n>page&&!canAdvance||n>page+1;
   }
@@ -130,7 +167,9 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   if(!part||!hasPair(s,part))which='both';
   grip.sync(page===2&&!tool.brush?part:'',which);
   const tools=page===2&&!tool.brush&&part?partPanel(s,part,which,grip.focused(),grip.auto(),!!targetRanges(before.s,part,which).length):'';
-  html=page===1?samplePanel(picked,!!tool.source,ui.sourceName(),pending,editing,ui.sources()):
+  html=guided&&page===1?preparePanel(way,seed,s,tool,ui.bodies,ui.drawing()):
+   guided&&page===2?sculptPanel(way,tool,marker.id!==before.lesson.id,s):
+   page===1?samplePanel(picked,!!tool.source,ui.sourceName(),pending,editing,ui.sources()):
    page===2?tunePanel(s,tool,marker.id!==before.lesson.id,part,which,tools):finishPanel(s,dims,editing,contact,check,typed,mountPanel(s,read().info?.pedestal),finishedHeight(dims,read().info));
   }catch{
    html='<p class="og-alert">調整項目を読み込めません。前の操作に戻すか、形を選び直してください。</p>';
@@ -144,27 +183,42 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   }
   for(const b of all('[data-preview-required]'))b.disabled=!ready||busy;
   el('[data-extra=compare]').disabled=!hasUndo||!ready||busy;
-  sizing();guide();
+  sizing();guide();if(guided)ui.updateNext();
  }
  function guide(){
   const {s,ready,busy,outputs}=read();
+  if(isGuided()&&page<3){coach.close();return;}
   if(active())coach.sync({s,part,which,brush:tool.brush,page,pending,typed,check,marker:marker.id,sample:marker.sample,busy,ready,
    get size(){return dims||(outputs&&previewSize(outputs));}});
  }
  function jump(n){
-  if(n===page||n<1||n>3||n>page+1||n>page&&(pending||!read().ready))return;
+  if(n===page||n<1||n>3||n>page+1||n>page&&(pending||!read().ready||ui.startBlocked()))return;
   stop();pending='';
-  if(n===2&&page===1&&!before)before=ui.snapshot();
-  page=n;ui.update();if(marker.id||typed)ui.dirty();el('.og-edit').scrollTop=0;
+  const old=page;page=n;
+  if(n===2&&old===1&&!before)before=ui.snapshot();
+  ui.update();
+  if(custom())ui.onStep(way,n,old);
+  if(marker.id||typed)ui.dirty();el('.og-edit').scrollTop=0;
   if(read().ready&&el('.og-status').dataset.error!=='true')ui.message(
-   n===1?'今の形で続けることもできます。':n===2?'調整を試してみましょう。':'作成すると立体を検査します。');
+   n===1?'今の形で続けることもできます。':n===2?(custom()?'形を整えたら「仕上げへ」で寸法を確認します。':'調整を試してみましょう。'):'作成すると立体を検査します。');
  }
  function toggle(on,destination=''){
   if(tool.patch){ui.message('先に「変形を反映」するか、Esc で範囲の編集を終了してください。',true);return;}
   stop();pending='';
   if(!on&&page===1)page=2;
-  if(on&&!before)before=ui.snapshot();
+  if(on&&custom()){
+   // The full editor can replace a primitive with a preset or a different
+   // source. Only show size fields that describe the current shape.
+   const [path,kind]=guidedOrigin(read().s)||['samples',''];
+   const next=way==='clay'?'clay':path;
+   const base=path==='basics'?kind:'';
+   if(way!==next||seed!==base){
+    route({way:next,seed:base});
+    page=2;before=null;part='';marker={...marker,sample:''};
+   }
+  }
   easy=on;
+  if(on&&!before)before=ui.snapshot();
   if(!destination)rememberBeginner(easy);
   el('[data-extra=compare]').disabled=false;
   ui.switchMode(on,destination);
@@ -196,6 +250,7 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   }
   if(k==='stay')return exitPrompt(false);
   if(k==='switch')return toggle(!easy);
+  if(k==='next'&&ui.runNext())return;
   if(!active())return;
   if(k.startsWith('coach-'))return coach.click(k.slice(6));
   if(k==='next'||k==='back'||k.startsWith('step-'))return jump(k==='next'?page+1:k==='back'?page-1:+k.slice(5));
@@ -351,5 +406,5 @@ export function beginnerSession(dialog,initial,editing,tool,ui){
   return pending;
  }
  const dispose=()=>{grip.dispose();coach.close();stopSlide(false);abortTest();};
- return {grip,active,mark,restore,changed,sync,click,change,sizing,confirmExit,closing,slide,stop,dispose,recover,step:()=>({easy,page}),size:()=>typed};
+ return {grip,active,mark,restore,changed,begin,isGuided,pointEdit,place,way:()=>way,fresh:()=>marker.fresh,sync,click,change,sizing,confirmExit,closing,slide,stop,dispose,recover,step:()=>({easy,page}),size:()=>typed};
 }

@@ -58,7 +58,7 @@ export async function gestures({page,assert,q,key,ready,preset,save,commit,show}
  await button('erase').click();assert.equal(await len(),7);await ready();
  await page.screenshot({path:'tmp/organic-symmetry.png'});
  console.log('PASS new presets, paired drag, end extension, paired deletion and sliders');
- const canvas=q('.og-view canvas'),b=await canvas.boundingBox();
+ const canvas=q('.og-view > canvas[data-engine]'),b=await canvas.boundingBox();
  const stroke=async mirrored=>{
   await button('sketch').click();
   const xy=(x,y)=>[b.x+x*b.width,b.y+y*b.height];

@@ -57,6 +57,10 @@ export function structural(s,fn){
  }
  const arms=[...s.branches||[]],blobs=[...s.blobs||[]];
  const result=fn();
+ if(s.blobShapes){
+  const kinds=s.blobs.map(p=>s.blobShapes[blobs.indexOf(p)]||'sphere');
+  if(kinds.length)s.blobShapes=kinds;else delete s.blobShapes;
+ }
  // A branch number may be reused. Rebind the slot to the two original
  // branches, or drop it when one of those parts was explicitly removed.
  if(s.separations?.length){
@@ -117,9 +121,13 @@ export function symmetry(s,selected,enabled){
    }
   }
  }
- for(let i=0;i<s.blobs.length;i++)if(matching(s,blobs,i)<0)blobs.push(mirrorRow(s,blobs[i]));
+ const shapes=s.blobShapes&&blobs.map((_,i)=>s.blobShapes[i]||'sphere');
+ for(let i=0;i<s.blobs.length;i++)if(matching(s,blobs,i)<0){
+  blobs.push(mirrorRow(s,blobs[i]));if(shapes)shapes.push(shapes[i]);
+ }
  if(blobs.length>20)throw Error('左右の楕円体が合計20個を超えます。数を減らしてください。');
  if(pts.some((p,i)=>s.locks?.includes('points.'+i)&&p.some((v,j)=>Math.abs(v-s.points[i][j])>1e-5)))throw Error('対称移動する点の固定を解除してください。');
+ if(shapes)s.blobShapes=shapes;
  s.points=pts;s.blobs=blobs;s.symmetric=true;bindRoots(s);
 }
 export function changeRow(s,h,next){

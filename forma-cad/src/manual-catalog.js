@@ -43,6 +43,7 @@ export {manualBindings,manualKey} from './manual-links.js';
 // A new user may know the result they want but not its CAD name.
 // Exact everyday phrases take priority over a partial title such as 保存した視点.
 const intentions={
+ organic:'ゼロから作る 粘土のように作る 線を描いて作る 写真から作る 作例から作る 既存のソリッドから作る 球から作る 空の状態 作り方を選ぶ ブラシ半径 始点の太さ 終点の太さ 形を整える 採用して調整へ 粘土造形 自由造形 一から作る 写真を立体化 立方体から作る 円柱から作る',
  designTabs:'新規タブ 新しいタブで開く 複数ファイル タブを切り替える',
  smartConstraint:'自動拘束 同心 等長 水平 垂直 拘束不足',
  sizeGoal:'内寸を合わせる 外寸 肉厚を逆算',
@@ -103,7 +104,7 @@ export function searchManuals(query){
  // over a cross-reference in a troubleshooting note.
  index??=Object.entries(manuals).map(([key,p])=>{
   const phrases=intentions[key]?.split(' ').map(normalize)||[];
-  const fields=[p.title,commandSearchText(p.title)+' '+phrases.join(' '),p.summary+' '+p.first+' '+(p.notice||''),p.steps.join(' '),p.example+' '+p.fix].map(normalize);
+  const fields=[p.title,commandSearchText(p.title)+' '+phrases.join(' '),p.summary+' '+p.first+' '+(p.notice||''),p.steps.join(' '),p.example+' '+p.fix,...(p.choices||[]).map(row=>row.join(' ')),...(p.techniques||[])].map(normalize);
   return {key,fields,phrases};
  });
  const results=[];
