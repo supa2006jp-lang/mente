@@ -48,6 +48,7 @@ export async function motionUI({x,assert,page,capture,fetchFile}){
  await x('[data-retain=neck]').click();assert.equal(await x('[data-keep-joint]:checked').count(),1);
  await x('[data-ink-summary]').click();await x('[data-unit-color=main]').selectOption('2');
  await x('[data-default-colors]').click();
+ assert.ok(await x('[data-ink-rows] select').first().evaluate(s=>s.offsetWidth<=s.parentElement.offsetWidth/2));
  const expected=await x('[data-swatches] input').evaluateAll(ns=>ns.map(n=>n.value.toUpperCase()));
  await x('[data-ink-summary]').click();
  const files=unzipSync(await fetchFile(x('[data-output="3mf"]'),'Neck.3mf'));

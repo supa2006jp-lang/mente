@@ -403,7 +403,9 @@ export const designStyle=String.raw`
 #organic-dialog .od-joint-test [data-swatches]{display:flex;gap:5px}
 #organic-dialog .od-joint-test [data-swatches] label{flex:1;display:block;font-size:11px}
 #organic-dialog .od-joint-test [data-swatches] input[type=color]{height:30px;padding:1px}
-#organic-dialog .od-joint-test [data-ink-rows] select{width:86px;margin-left:auto;flex:none}
+#organic-dialog .od-joint-test [data-pose-tools] [data-ink-rows] select{width:min(96px,46%);margin-left:auto;flex:none}
+#organic-dialog .od-joint-test [data-pose-tools] [data-swatches] label{min-width:0}
+#organic-dialog .od-joint-test [data-pose-tools] [data-swatches] input[type=color]{padding:1px;cursor:pointer}
 #organic-dialog .od-joint-test [data-pose-page=movie] [hidden]{display:none!important}
 #organic-dialog .od-joint-test [data-pose-page=movie] [data-which],#organic-dialog .od-joint-test [data-track-list] span{flex:1;min-width:0;overflow-wrap:anywhere}
 #organic-dialog .od-joint-test [data-play],#organic-dialog .od-joint-test [data-check-travel],#organic-dialog .od-joint-test [data-load-set]{background:#096b65;color:#fff}
