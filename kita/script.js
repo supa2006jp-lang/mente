@@ -43,6 +43,7 @@ function dateKey(d) {
 function showLabel(el, text) {
   el.textContent = text || '';
   el.hidden = !text;
+  requestFit();
 }
 
 function updateClock() {
@@ -138,6 +139,7 @@ function showStatus(failed) {
   const el = $('update-status');
   el.classList.toggle('is-error', failed);
   $('retry-button').hidden = !failed;
+  requestFit();
   if (!failed) {
     el.textContent = `最終更新 ${time}`;
   } else if (time) {
@@ -184,6 +186,7 @@ function renderWeather(data) {
   renderHourly(upcoming.slice(0, HOURS_TO_SHOW), currentHour);
   renderRain(upcoming, now);
   renderChart(upcoming.slice(0, 12));
+  requestFit();
 }
 
 function renderHourly(items, currentHour) {
@@ -233,12 +236,16 @@ function renderChart(items) {
   const labels = hours.map(x => `${x}時`);
   const temps = items.map(x => x.temp);
   const probs = items.map(x => x.prob);
+  const tempMin = Math.floor(Math.min(...temps) / 5) * 5;
+  const tempMax = Math.max(tempMin + 5, Math.ceil(Math.max(...temps) / 5) * 5);
 
   if (weatherChart) {
     weatherChart.data.labels = labels;
     weatherChart.data.datasets[0].data = temps;
     weatherChart.data.datasets[1].data = probs;
     weatherChart.options.scales.x.ticks.color = hours.map(hourColor);
+    weatherChart.options.scales.yTemp.min = tempMin;
+    weatherChart.options.scales.yTemp.max = tempMax;
     weatherChart.update('none');
     return;
   }
@@ -260,7 +267,7 @@ function renderChart(items) {
       plugins: { legend: { labels: { color: '#064e3b', boxWidth: 14, boxHeight: 3, font: { size: 13, weight: 'bold' } } } },
       scales: {
         x: { ticks: { color: hours.map(hourColor), font: { size: 13, weight: 'bold' }, maxRotation: 0 }, grid: { display: false } },
-        yTemp: { position: 'left', ticks: { color: '#b91c1c', font: { size: 13 }, maxTicksLimit: 4 } },
+        yTemp: { position: 'left', min: tempMin, max: tempMax, ticks: { color: '#b91c1c', font: { size: 13 }, maxTicksLimit: 4 } },
         yPrecip: { position: 'right', min: 0, max: 100, ticks: { color: '#1d4ed8', font: { size: 13 }, stepSize: 50 }, grid: { display: false } }
       }
     }
@@ -342,6 +349,30 @@ function setupSpeedSlider() {
   });
   apply();
 }
+
+// ===== 画面の高さに合わせる =====
+// アドレスバーなどで表示領域が低いときは、1画面に収まるまで全体を少しずつ縮める
+const MIN_FONT_SIZE = 11;
+
+function fitToScreen() {
+  const root = document.documentElement;
+  root.style.fontSize = '';
+  if (window.innerWidth < 600) return; // スマホは縦スクロール
+  const app = $('app-container');
+  let size = parseFloat(getComputedStyle(root).fontSize);
+  while (app.offsetHeight > window.innerHeight && size > MIN_FONT_SIZE) {
+    size -= 0.5;
+    root.style.fontSize = `${size}px`;
+  }
+}
+
+let fitTimer = 0;
+function requestFit() {
+  clearTimeout(fitTimer);
+  fitTimer = setTimeout(fitToScreen, 100);
+}
+window.addEventListener('resize', requestFit);
+document.fonts?.ready.then(requestFit);
 
 // ===== 起動 =====
 setupSpeedSlider();

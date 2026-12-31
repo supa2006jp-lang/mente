@@ -319,6 +319,21 @@ body {
   .hourly-item { line-height: 1.2; }
 }
 
+/* アドレスバーなどが出て、かなり低くなった横画面 */
+@media (orientation: landscape) and (max-height: 640px) and (min-width: 900px) {
+  :root { --gap: 0.45rem; }
+  .news-ticker { height: 40px; }
+  .trending-bar { height: 40px; }
+  .glass-card { padding: 0.4rem 0.9rem; }
+  #clock { font-size: 6.5rem; }
+  .clock-card { gap: 0.3rem; }
+  .summary-header { margin-bottom: 0.2rem; }
+  .summary-item { padding: 0.3rem; }
+  .summary-item .label { margin-bottom: 0.1rem; }
+  .chart-container { height: 5.4rem; }
+  .rain-info-card { padding: 0.2rem 1rem; }
+}
+
 /* 縦向き：時計の下に天気 */
 @media (max-width: 899px) {
   .dashboard-header { grid-template-columns: 1fr; }
