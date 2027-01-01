@@ -655,7 +655,7 @@
             btn.style.boxShadow = '0 4px 10px rgba(16, 185, 129, 0.25)';
             btn.style.transition = 'all 0.2s ease';
             btn.style.marginLeft = '12px';
-            btn.innerHTML = '<i class="fa-solid fa-plus-circle" style="font-size:1.1rem;"></i> 強制登録';
+            btn.innerHTML = '<i class="fa-solid fa-plus-circle" style="font-size:1.1rem;"></i> 新規登録';
             btn.onclick = () => this.openManualGuideRegistration();
             
             // Mouse hover effects
@@ -707,7 +707,7 @@
                 <div style="grid-column:1/-1; text-align:center; padding:80px 20px; color:var(--text-light); background:rgba(0,0,0,0.02); border-radius:12px; border:2px dashed var(--border); margin:20px 0;">
                     <i class="fa-solid fa-book-open" style="font-size:3rem; opacity:0.2; margin-bottom:15px; display:block;"></i>
                     <div style="font-size:1.1rem; font-weight:800; margin-bottom:8px;">表示できる手順書がありません</div>
-                    <div style="font-size:0.85rem; opacity:0.8;">検索条件を変えるか、右上の「強制登録」から新規作成してください。</div>
+                    <div style="font-size:0.85rem; opacity:0.8;">検索条件を変えるか、右上の「新規登録」から新規作成してください。</div>
                 </div>
             `;
             this.updateContextualHelp?.('guides');

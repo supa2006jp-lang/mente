@@ -122,10 +122,10 @@
 #part-supplier-directory .po-open-suppliers { width: 100%; margin: .2rem 0 .45rem; }
 #part-orderers {
     box-sizing: border-box; padding: 0 clamp(.72rem, 2.1vw, 1.45rem) 1.3rem; width: min(67rem, 96vw); max-width: 96vw;
-    max-height: 92vh; max-height: 92dvh; scroll-padding-block-start: 4.8rem; background: #fff; overscroll-behavior: contain;
+    max-height: 92vh; max-height: 92dvh; scroll-padding-block-start: 4.8rem; overscroll-behavior: contain;
 }
 #part-orderers > header {
-    position: sticky; top: 0; z-index: 2; padding: .85rem 0; margin-bottom: .8rem;
+    position: sticky; top: 0; z-index: 2; margin-bottom: .8rem;
     background: #fff; border-bottom: 1px solid var(--border);
 }
 #part-orderers > header h2 { font-size: 1.15rem; line-height: 1.5; }
@@ -202,7 +202,7 @@
     #part-orderers .po-due-line { grid-template-columns: minmax(9.5rem,auto) minmax(0,1fr) minmax(3rem, auto); gap: .55rem; }
     #part-orderers .po-due-line > :last-child { grid-column: 2 / -1; max-width: none; }
 }
-@media (max-width: 740px) {
+@media (max-width: 720px) {
     #part-orderers .po-buyer-controls.po-due-range { grid-template-columns: repeat(2,minmax(0,1fr)); }
     #part-orderers .po-due-range label { min-width: 0; }
     #part-orderers .po-due-range :is(label,input) { font-size: .79rem; }
@@ -253,7 +253,7 @@
     #part-orderers .po-buyer-controls { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     #part-orderers .po-buyer-controls label:has(input[type="search"]) { grid-column: span 2; }
 }
-@media (max-width: 700px) {
+@media (max-width: 720px) {
     #part-orderers .po-buyer-controls { grid-template-columns: repeat(2, minmax(0,1fr)); gap: .5rem; }
     #part-orderers .po-buyer-controls label:has(input[type="search"]) { order: 2; }
     #part-orderers .po-buyer-controls :is(select,input) { padding-inline: .4rem; font-size: .82rem; }
@@ -344,7 +344,7 @@
 .po-orderer-history summary { font-size: .8rem; color: #1d4ed8; cursor: pointer; }
 .po-orderer-history div { font-size: .8rem; margin-block: .3rem; }
 .po-order-day time { color: #b42318; font-weight: 700; }
-@media (max-width: 530px) {
+@media (max-width: 540px) {
     .po-plan.is-split .po-plan-row { grid-template-columns: minmax(0, 1fr) auto; gap: .4rem .7rem; }
     .po-plan.is-split .po-plan-row > label:first-child { grid-column: 1 / -1; }
     .po-plan-row + .po-plan-row { border-top: 1px dashed #cbd5e1; padding-top: .7rem; }
@@ -375,7 +375,7 @@
 }
 .po-totals { gap: .5rem 1.1rem; margin-bottom: .8rem; }
 .po-totals strong { font-size: .9rem; }
-@media (max-width: 600px) {
+@media (max-width: 720px) {
     .po-totals { gap: .45rem .85rem; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
     .po-totals strong { font-size: .82rem; }
     #modal-content .po-totals .po-gap { margin: 0; padding: .33rem; }
@@ -592,7 +592,7 @@ button.po-gap { cursor: pointer; }
 #pm-supplier-hint { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; color: var(--text-light); font-size: .85rem; }
 #pm-supplier-hint:not(:empty) { margin-top: .5rem; }
 #pm-supplier-hint button { border-color: #75b5af; background: #edf9f6; color: #115e59; }
-@media (max-width: 520px) {
+@media (max-width: 540px) {
     #part-supplier-directory .part-supplier-actions button { flex: 1 1 8rem; }
     #part-supplier-directory .supplier-tools button { font-size: .8rem; }
     #part-supplier-directory .po-row-actions button { flex: 1 1 5.5rem; min-width: 0; text-align: center; }
@@ -652,7 +652,7 @@ button.po-gap { cursor: pointer; }
     background: #e6efff; color: #154991; border: 1px solid #b5caea; border-radius: .5rem; font-size: .85rem;
     min-height: 2.55rem; font-weight: 700; padding-inline: .68rem; cursor: pointer;
 }
-@media (max-width: 550px) {
+@media (max-width: 540px) {
     #part-catalog-import .po-import-steps li { flex-direction: column; font-size: .78rem; }
     #part-catalog-import > .primary-btn { width: 100%; }
 }
@@ -688,7 +688,7 @@ button.po-gap { cursor: pointer; }
     font-weight: 750;
 }
 .pm-transactions button { min-height: 2.55rem; padding: .45rem .85rem; white-space: nowrap; font-size: .86rem; }
-@media (max-width: 600px) {
+@media (max-width: 720px) {
     .pm-balance { flex: 1 0 100%; }
     .pm-transactions button { flex: 1; padding-inline: .35rem; }
 }
@@ -1081,7 +1081,7 @@ button.calendar-delivery:focus-visible { outline: 2px solid var(--delivery-accen
 .po-cal-guide { display: flex; gap: .4rem; align-items: center; font-size: .8rem; color: #405b74; padding: .45rem .7rem; }
 .po-cal-late { margin-inline-start: auto; white-space: nowrap; color: #a63718; font-weight: 700; }
 .po-cal-late::before { content: "■ "; }
-@media (max-width: 740px) {
+@media (max-width: 720px) {
     #part-orderers .po-view-tabs { display: grid; grid-template-columns: .9fr 1fr 1fr; width: 100%; }
     #part-orderers .po-cal-filters { width: 100%; min-height: 2.1rem; padding: .25rem; }
     #part-orderers .po-view-tabs button { font-size: .81rem; padding-inline: .1rem; }
@@ -1136,7 +1136,7 @@ button.calendar-delivery:focus-visible { outline: 2px solid var(--delivery-accen
 .po-spend-balance span + span { background:#ffedcb; color:#7b3a04; }
 .po-amount-report .po-receipt-export { margin:0 .75rem .7rem; font-size:.83rem; padding:.5rem .7rem; }
 .po-amount-report .po-receipt-export[hidden] { display:none; }
-@media (max-width:560px) {
+@media (max-width: 540px) {
     .po-amount-scroll .po-receipt-months :is(th,td) { padding:.5rem .35rem; font-size:.8rem; }
     .po-amount-scroll .po-receipt-months th:first-child { min-width:5.2rem; }
     .po-amount-scroll .po-receipt-months thead th { white-space:normal; }
@@ -1212,7 +1212,7 @@ button.calendar-delivery:focus-visible { outline: 2px solid var(--delivery-accen
 }
 .part-supplier-disclosure button.po-mail-action, #part-supplier-directory li button.po-mail-action { margin: .3rem 0 .1rem .3rem; }
 #part-outlook-draft :focus-visible, button.po-mail-action:focus-visible { outline: 3px solid #2673d1; outline-offset: 2px; }
-@media(max-width: 580px) {
+@media(max-width: 540px) {
     #part-outlook-draft { padding-inline: .8rem; }
     #part-outlook-draft .po-mail-fields { grid-template-columns: minmax(0, 1fr); gap: .55rem; padding:.65rem; }
     #part-outlook-draft .primary-btn { width: 100%; }

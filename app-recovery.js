@@ -950,7 +950,7 @@
         let folder;
         try { folder = localStorage.getItem(WORKING_FOLDER); } catch (_) {}
         if (folder && !manual) node(dlg, 'p', `前回は別フォルダーで復旧しました。最新の編集を引き継ぐには「${folder}」内の latest.json を選択してください。`, 'recovery-note');
-        node(dlg, 'p', initial ? 'このブラウザーには管理帳が見つかりません。以前に使用していた場合は、開いたアドレスとブラウザーのプロファイルを確認するか、保存済みのJSONを選んでください。'
+        node(dlg, 'p', initial ? '初めて使う場合は「新しく始める」を押してください。以前のデータや、ほかのパソコンで出力したファイルがある場合は「以前のデータを復元」を選びます。'
             : reason === 'working' ? 'ブラウザーの保存先に復元するか、別フォルダーで作業を続けられます。'
             : manual ? '元の管理帳と選んだファイルを残し、別の保存領域に復元します。復元に成功すると画面を再読み込みします。'
             : '元のデータが残っている可能性があります。自動保存・編集・上書き・画像の整理を停止しました。');
@@ -991,14 +991,17 @@
         input.hidden = true;
         input.accept = '.json,application/json';
         input.id = 'recovery-json-input';
-        button(buttons, 'latest.json / previous.json / protected.json を選んで復元', () => input.click(), true).id = 'recovery-choose';
-        node(dlg, 'p', '最新は latest.json、ひとつ前は previous.json です。両方が使えないときは、手動保管した protected.json や日付付きの保管版を選べます。日時と件数を確認してください。', 'recovery-note');
+        const choose = button(buttons, initial ? '以前のデータを復元' : 'latest.json / previous.json / protected.json を選んで復元', () => input.click(), !initial);
+        choose.id = 'recovery-choose';
+        const fileNote = node(dlg, 'p', '最新は latest.json、ひとつ前は previous.json です。両方が使えないときは、手動保管した protected.json や日付付きの保管版を選べます。日時と件数を確認してください。', 'recovery-note');
         if (initial) {
-            button(buttons, '新規に開始', () => run(async () => {
+            const start = button(buttons, '新しく始める', () => run(async () => {
                 await store.startEmptyLedger();
                 dismiss(dlg);
                 startApp();
-            })).id = 'recovery-start-new';
+            }), true);
+            start.id = 'recovery-start-new';
+            buttons.prepend(start);
         }
         if (manual) button(buttons, '閉じる', () => dismiss(dlg));
         if (reason === 'working') button(buttons, '元の管理帳に戻る', () => {
@@ -1138,6 +1141,19 @@
             button(dlg, '再読み込み', reload);
         }
         diagnostics(dlg, app);
+        if (initial) {
+            // 初めての人が迷わないよう、復旧用の操作はひとつの折りたたみにまとめる。
+            const help = document.createElement('details');
+            help.className = 'recovery-help';
+            node(help, 'summary', '以前のデータが見つからないとき');
+            node(help, 'p', '開いたアドレスとブラウザーのプロファイルが、前回と同じか確認してください。');
+            const tools = node(help, 'div', null, 'recovery-actions');
+            [...buttons.querySelectorAll('button')].filter(el => el.id !== 'recovery-start-new' && el.id !== 'recovery-choose').forEach(el => tools.append(el));
+            const rest = [];
+            for (let el = candidates; el; el = el.nextElementSibling) rest.push(el);
+            help.append(fileNote, ...rest);
+            dlg.append(help);
+        }
     }
 
     async function reconnect() {
