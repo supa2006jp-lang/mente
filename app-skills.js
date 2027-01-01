@@ -706,7 +706,7 @@
     }
 
     openAddManualSkillModal() {
-        this.openModal('add-skill', 'スキルの強制追加', () => {
+        this.openModal('add-skill', 'スキルを追加', () => {
             const content = document.getElementById('modal-content');
             content.innerHTML = `
                 <div class="form-group">
@@ -758,7 +758,7 @@
             if (footer) {
                 footer.innerHTML = `
                     <button class="secondary-btn" onclick="app.closeModal()">キャンセル</button>
-                    <button class="primary-btn" onclick="app.saveManualSkill()">強制登録する</button>
+                    <button class="primary-btn" onclick="app.saveManualSkill()">登録する</button>
                 `;
             }
         });

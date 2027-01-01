@@ -2472,12 +2472,14 @@
         const firstZero = firstZeroIndex >= 0 ? filterSteps[firstZeroIndex] : null;
         const previous = firstZeroIndex > 0 ? filterSteps[firstZeroIndex - 1] : null;
         const remaining = filterSteps.filter(step => step.count > 0).slice(-3).reverse();
-        const reason = firstZero
+        const reason = firstZeroIndex === 0
+            ? 'メンテナンス履歴はまだ登録されていません'
+            : firstZero
             ? `${firstZero.label} で一致する履歴が0件になりました`
             : '現在の条件に一致する履歴がありません';
         const hint = previous
             ? `${previous.label} までは ${previous.count}件 あります`
-            : '登録済みのメンテナンス履歴がありません';
+            : 'カレンダーの「+登録」から記録すると、ここに一覧で表示されます';
         return `
             <tr>
                 <td colspan="10" class="history-empty-cell">
@@ -2569,7 +2571,7 @@
         const troubleHistories = filtered.filter(h => this.isTroubleHistoryForDetail(h));
         const causeFilled = troubleHistories.filter(h => String(h.cause || '').trim()).length;
         const notesFilled = troubleHistories.filter(h => String(h.notes || '').trim()).length;
-        const rate = (value) => troubleHistories.length ? Math.round((value / troubleHistories.length) * 100) : 100;
+        const rate = (value) => troubleHistories.length ? Math.round((value / troubleHistories.length) * 100) : null;
         const causeRate = rate(causeFilled);
         const notesRate = rate(notesFilled);
         area.innerHTML = `
@@ -2587,15 +2589,15 @@
                     <span class="history-guide-legend ref-guide"><i class="fa-solid fa-file-invoice"></i> 関連手順</span>
                 </div>
                 <div class="history-quality-rate-strip">
-                    <button type="button" class="history-quality-rate-card ${causeRate < 100 ? 'has-gap' : 'complete'}" onclick="app.setHistoryMissingDetailFilter('cause', event)" title="原因未入力だけ表示">
+                    <button type="button" class="history-quality-rate-card ${causeRate === null ? 'empty' : causeRate < 100 ? 'has-gap' : 'complete'}" onclick="app.setHistoryMissingDetailFilter('cause', event)" title="原因未入力だけ表示">
                         <span><i class="fa-solid fa-magnifying-glass-chart"></i> 原因入力率</span>
-                        <b>${causeRate}%</b>
-                        <small>${causeFilled}/${troubleHistories.length}件</small>
+                        <b>${causeRate === null ? '—' : causeRate + '%'}</b>
+                        <small>${troubleHistories.length ? `${causeFilled}/${troubleHistories.length}件` : '対象なし'}</small>
                     </button>
-                    <button type="button" class="history-quality-rate-card ${notesRate < 100 ? 'has-gap' : 'complete'}" onclick="app.setHistoryMissingDetailFilter('notes', event)" title="処置未入力だけ表示">
+                    <button type="button" class="history-quality-rate-card ${notesRate === null ? 'empty' : notesRate < 100 ? 'has-gap' : 'complete'}" onclick="app.setHistoryMissingDetailFilter('notes', event)" title="処置未入力だけ表示">
                         <span><i class="fa-solid fa-screwdriver-wrench"></i> 処置入力率</span>
-                        <b>${notesRate}%</b>
-                        <small>${notesFilled}/${troubleHistories.length}件</small>
+                        <b>${notesRate === null ? '—' : notesRate + '%'}</b>
+                        <small>${troubleHistories.length ? `${notesFilled}/${troubleHistories.length}件` : '対象なし'}</small>
                     </button>
                 </div>
                 <div class="history-worktime-summary">

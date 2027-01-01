@@ -5639,7 +5639,7 @@ test('maintenance fixes for part corrections, shift copies, categories and 5S ev
             await maintenanceLazyFeatures.loadNotebook();
             const date = app.getLocalDateString();
             const row = (id, captions) => ({ id, fiveS: true, text: id, group: '4号L',
-                photos: captions.map(caption => ({ src:'assets/maintenance-book-title.png', caption })) });
+                photos: captions.map(caption => ({ src:'assets/maintenance-book-title.webp', caption })) });
             await store.runAtomicSaveBatch(() => {
                 store.activeData.shiftNotebooks = { [date]: { early: { rows:[
                     row('incomplete', ['改善前 入口','改善前 棚']),

@@ -3,7 +3,7 @@
 <head>
     <meta name="referrer" content="strict-origin-when-cross-origin">
     <meta charset="UTF-8">
-    <meta name="maintenance-build" content="20261231-maintenance213">
+    <meta name="maintenance-build" content="20270101-maintenance214">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
@@ -13,11 +13,11 @@
     <link rel="stylesheet" href="assets/vendor/fontsource/inter/5.2.6/index.css">
     <link rel="stylesheet" href="assets/vendor/fontsource/noto-sans-jp/5.2.6/index.css">
     <!-- FontAwesome -->
-    <link rel="stylesheet" href="all.min.css?v=6.5.1-embedded3">
-    <link rel="stylesheet" href="style.css?v=20261226-maintenance167">
-    <link rel="stylesheet" href="workspace-improvements.css?v=20261231-maintenance213">
-    <link rel="stylesheet" href="part-orders.css?v=20261230-maintenance190">
-    <link rel="stylesheet" href="part-inventory.css?v=20261217-maintenance142">
+    <link rel="stylesheet" href="all.min.css?v=20270101-maintenance214">
+    <link rel="stylesheet" href="style.css?v=20270101-maintenance214">
+    <link rel="stylesheet" href="workspace-improvements.css?v=20270101-maintenance214">
+    <link rel="stylesheet" href="part-orders.css?v=20270101-maintenance214">
+    <link rel="stylesheet" href="part-inventory.css?v=20270101-maintenance214">
     <!-- Chart.js -->
     <script src="assets/vendor/chart.js/4.6.1/chart.umd.min.js"></script>
     <script src="assets/vendor/chartjs-plugin-datalabels/2.2.0/chartjs-plugin-datalabels.min.js"></script>
@@ -74,7 +74,7 @@
         <!-- Sidebar Navigation -->
         <aside class="sidebar" id="sidebar">
             <div class="sidebar-header" id="sidebar-home" style="cursor: pointer;">
-                <img class="sidebar-maintenance-logo" src="assets/maintenance-book-title.png?v=20260823" alt="メンテ管理帳">
+                <img class="sidebar-maintenance-logo" src="assets/maintenance-book-title.webp" alt="メンテ管理帳">
             </div>
             <!-- Stats in Sidebar (Toggleable Status Summary) -->
             <div class="nav-divider" onclick="app.toggleSidebarStats()" style="cursor:pointer; display:flex; justify-content:space-between; align-items:center; transition: var(--transition); user-select: none;">
@@ -167,20 +167,19 @@
                 <button class="nav-btn" data-nav-bg="workers" onclick="app.openWorkerMaintenance()" style="color:var(--secondary);">
                     <i class="fa-solid fa-user-lock"></i> <span>管理画面</span>
                 </button>
-                <div class="nav-divider" onclick="app.toggleSidebarBottom()" style="cursor:pointer; display:flex; justify-content:space-between; align-items:center; transition: var(--transition); user-select: none;">
-                    <span>部署設定・管理</span>
-                    <i id="sidebar-bottom-chevron" class="fa-solid fa-chevron-down" style="transition: transform 0.3s ease;"></i>
-                </div>
             </nav>
 
-            <div id="sidebar-bottom-container">
-                <div style="padding: 0 12px; margin-top: 4px;">
-                    <button class="nav-btn" id="btn-switch-dept" style="background:var(--primary-light); color:var(--primary); border:1px solid var(--primary); margin-bottom: 8px;">
-                        <i class="fa-solid fa-building"></i> <span id="current-dept-display">初期部署</span>
-                    </button>
-                </div>
+            <div class="sidebar-dept">
+                <button class="nav-btn" id="btn-switch-dept" title="部署を切り替え">
+                    <i class="fa-solid fa-building"></i> <span id="current-dept-display">初期部署</span>
+                </button>
+                <button type="button" class="sidebar-data-toggle" id="sidebar-data-toggle" aria-expanded="false" aria-controls="sidebar-bottom-container" onclick="app.toggleSidebarBottom()">
+                    <i class="fa-solid fa-database"></i> <span>データ管理（出力・取込）</span>
+                    <i id="sidebar-bottom-chevron" class="fa-solid fa-chevron-down"></i>
+                </button>
+            </div>
 
-
+            <div id="sidebar-bottom-container" class="collapsed">
             <div class="sidebar-footer">
                 <div class="file-status">
                     <span class="label">FILE:</span>
@@ -215,7 +214,7 @@
             <header class="top-header" data-view-bg="calendar">
                 <div class="header-left">
                     <button id="sidebar-toggle" class="icon-btn" type="button" aria-label="サイドバーを開閉"><i class="fa-solid fa-bars" aria-hidden="true"></i></button>
-                    <h2 id="view-title"><img class="calendar-title-logo" src="assets/calendar-title.png?v=20260823" alt="カレンダー"></h2>
+                    <h2 id="view-title"><img class="calendar-title-logo" src="assets/calendar-title.webp" alt="カレンダー"></h2>
                     <div id="view-guide-slot" class="view-guide-slot"></div>
                     <div id="contextual-help-slot" class="contextual-help-slot" aria-live="polite"></div>
                     <button type="button" id="app-settings-btn" class="header-settings-btn" onclick="app.openAppSettingsPanel()" title="設定">
@@ -658,7 +657,7 @@
                         <section class="tips-compose-panel" id="tips-compose-panel" ondragover="app.onTipsFileDragOver(event)" ondragleave="app.onTipsFileDragLeave(event)" ondrop="app.dropTipsFilesToForm(event)">
                             <div class="tips-compose-head">
                                 <div>
-                                    <h3 class="tips-compose-logo"><img src="assets/tips-register-title.png" alt="TIPS登録"></h3>
+                                    <h3 class="tips-compose-logo"><img src="assets/tips-register-title.webp" alt="TIPS登録"></h3>
                                     <p>ちょっとした記憶を、グループ名と一緒に残します</p>
                                 </div>
                                 <div class="tips-compose-head-actions">
@@ -1125,7 +1124,7 @@
                                 <option value="model">型式順</option>
                             </select>
                             <button class="primary-btn" style="padding: 8px 16px; font-size:0.8rem;" onclick="app.openAddManualSkillModal()">
-                                <i class="fa-solid fa-plus"></i> 強制登録
+                                <i class="fa-solid fa-plus"></i> スキルを追加
                             </button>
                             <button class="secondary-btn" style="padding: 8px 16px; font-size:0.8rem;" onclick="app.exportSkillMapAsCSV()">
                                 <i class="fa-solid fa-file-csv"></i> CSV出力
@@ -1168,12 +1167,12 @@
                 </section>
 
                 <section id="view-worktime" class="view">
-                    <div class="view-header" style="justify-content: flex-start; align-items: center; gap: 16px;">
+                    <div class="view-header" >
                         <div class="title-group">
                             <p class="subtitle">担当者ごとの作業負荷と習熟度の集計分析</p>
                             <div id="worktime-common-filter-badge" class="common-filter-badge-slot"></div>
                         </div>
-                        <div class="filter-bar" style="margin-top:0; display:flex; gap:8px; align-items:center;">
+                        <div class="filter-bar worktime-filter-bar">
                             <div class="btn-group" style="margin-right:12px; display: flex; flex-shrink: 0;">
                                 <button class="secondary-btn active" id="btn-worktime-worker" onclick="app.setWorkTimeGroup('worker')" style="border-radius:99px 0 0 99px; padding:6px 16px; font-size:0.75rem; white-space:nowrap;">作業者別</button>
                                 <button class="secondary-btn" id="btn-worktime-category" onclick="app.setWorkTimeGroup('category')" style="border-radius:0 99px 99px 0; padding:6px 16px; font-size:0.75rem; white-space:nowrap;">装置区分別</button>
@@ -1189,30 +1188,29 @@
                                 <option value="all">全ライン</option>
                             </select>
                             <input type="text" id="worktime-search" placeholder="作業員を検索..." style="font-size:0.8rem; padding:6px 14px; border-radius:99px; width:180px;" oninput="app.onWorkTimeSearch(this.value)">
-                            <div style="display: flex; flex-direction: column; align-items: center;">
-                                <button class="primary-btn" style="padding: 0; width: 90px; height: 80px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; font-size: 0.75rem; line-height: 1.2;" onclick="app.openWorkTimeGraph()">
-                                    <i class="fa-solid fa-chart-pie" style="font-size: 1.2rem; margin-bottom: 2px;"></i>
+                            <div class="worktime-graph-action" title="人名フィルタ時はその人のみ集計">
+                                <button class="primary-btn worktime-action-btn" onclick="app.openWorkTimeGraph()">
+                                    <i class="fa-solid fa-chart-pie" ></i>
                                     <span>グラフ化</span>
                                 </button>
-                                <p style="font-size:0.55rem; color:var(--text-light); margin-top:4px; max-width: 100px; text-align: center; line-height: 1.2;">人名フィルタ時はその人のみ集計</p>
                             </div>
-                            <button class="secondary-btn" style="padding: 0; width: 110px; height: 80px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; font-size: 0.75rem; line-height: 1.2; border-color:var(--primary); color:var(--primary); background:white;" onclick="app.openTroubleComparisonModal()">
-                                <i class="fa-solid fa-scale-unbalanced" style="font-size: 1.2rem; margin-bottom: 2px;"></i>
-                                <span style="text-align:center;">トラブル<br>増減比較</span>
+                            <button class="secondary-btn worktime-action-btn" onclick="app.openTroubleComparisonModal()">
+                                <i class="fa-solid fa-scale-unbalanced" ></i>
+                                <span>トラブル増減比較</span>
                             </button>
-                            <button class="secondary-btn" style="padding: 0; width: 80px; height: 80px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; font-size: 0.75rem; line-height: 1.2;" onclick="app.exportWorkTimeAsCSV()">
-                                <i class="fa-solid fa-file-csv" style="font-size: 1.2rem; margin-bottom: 2px;"></i>
+                            <button class="secondary-btn worktime-action-btn" onclick="app.exportWorkTimeAsCSV()">
+                                <i class="fa-solid fa-file-csv" ></i>
                                 <span>CSV出力</span>
                             </button>
 
-                            <div class="memo-area-group" style="display:flex; align-items:flex-start; gap:8px;">
-                                <label style="font-size:0.7rem; color:var(--text-light); font-weight:800; white-space:nowrap; margin-top:6px;">メモ:</label>
-                                <textarea id="worktime-memo" placeholder="例: 前回会議 2024/03/25" style="border:1.5px solid var(--border); border-radius:8px; padding:6px 10px; font-size:0.75rem; width:440px; height:80px; resize:vertical; overflow-y:auto; outline:none; transition:var(--transition); background:white;" onfocus="this.style.borderColor='var(--primary)'; this.style.boxShadow='0 0 0 3px var(--primary-light)';" onblur="this.style.borderColor='var(--border)'; this.style.boxShadow='none';"></textarea>
-                            </div>
-                        </div>
                         <button class="secondary-btn" style="padding: 6px 12px; font-size:0.75rem; margin-left:auto;" onclick="app.openWorkerMaintenance()">
                             <i class="fa-solid fa-user-lock"></i> 作業員管理
                         </button>
+                            <div class="memo-area-group" style="display:flex; align-items:flex-start; gap:8px;">
+                                <label style="font-size:0.7rem; color:var(--text-light); font-weight:800; white-space:nowrap; margin-top:6px;">メモ:</label>
+                                <textarea id="worktime-memo" placeholder="例: 前回会議 2024/03/25" style="border:1.5px solid var(--border); border-radius:8px; padding:6px 10px; font-size:0.75rem; width:min(440px, 100%); height:38px; resize:vertical; overflow-y:auto; outline:none; transition:var(--transition); background:white;" onfocus="this.style.borderColor='var(--primary)'; this.style.boxShadow='0 0 0 3px var(--primary-light)';" onblur="this.style.borderColor='var(--border)'; this.style.boxShadow='none';"></textarea>
+                            </div>
+                        </div>
                     </div>
 
                     <div id="worktime-trend-card" class="card" style="margin-bottom:24px; padding:20px; min-height:300px; display:none;">
@@ -1286,7 +1284,7 @@
     <script src="assets/vendor/kuroshiro/1.2.0/kuroshiro.min.js"></script>
     <script src="assets/vendor/kuroshiro-analyzer-kuromoji/1.1.0/kuroshiro-analyzer-kuromoji.min.js"></script>
     <script src="store.js?v=20261230-maintenance202"></script>
-    <script src="app.js?v=20261229-maintenance186"></script>
+    <script src="app.js?v=20270101-maintenance214"></script>
     <script src="app-storage-protection.js?v=20261214-maintenance104"></script>
     <script src="app-settings.js?v=20261213-maintenance89"></script>
     <script src="app-todos.js?v=20261229-maintenance186"></script>
@@ -1296,28 +1294,28 @@
     <script src="app-shift-notebook-editor.js?v=20261129-ledger6"></script>
     <script src="app-calendar-support.js?v=20261229-maintenance189"></script>
     <script src="app-departments.js?v=20261227-maintenance174"></script>
-    <script src="app-machines.js?v=20261227-maintenance177"></script>
+    <script src="app-machines.js?v=20270101-maintenance214"></script>
     <script src="app-maintenance-forms.js?v=20261229-maintenance188"></script>
-    <script src="app-history.js?v=20261229-maintenance187"></script>
+    <script src="app-history.js?v=20270101-maintenance214"></script>
     <script src="app-analysis-dashboard.js?v=20261230-maintenance190"></script>
-    <script src="app-ranking-guides.js?v=20261229-maintenance184"></script>
+    <script src="app-ranking-guides.js?v=20270101-maintenance214"></script>
     <script src="app-tips.js?v=20261229-maintenance189"></script>
-    <script src="app-skills.js?v=20261229-maintenance189"></script>
-    <script src="app-outlook-assist.js?v=20261231-maintenance213"></script>
+    <script src="app-skills.js?v=20270101-maintenance214"></script>
+    <script src="app-outlook-assist.js?v=20270101-maintenance214"></script>
     <script src="app-worktime.js?v=20261229-maintenance187"></script>
     <script src="app-archives.js?v=20261213-maintenance95"></script>
     <script src="app-hard-delete.js?v=20261229-maintenance186"></script>
     <script src="app-persistence.js?v=20261229-maintenance189"></script>
-    <script src="app-recovery.js?v=20261229-maintenance186"></script>
+    <script src="app-recovery.js?v=20270101-maintenance214"></script>
     <script src="app-recovery-diagnostics.js?v=20261214-maintenance104"></script>
     <script src="app-csv.js?v=20261229-maintenance184"></script>
     <script src="app-parts-catalog.js?v=20261230-maintenance190"></script>
-    <script src="app-part-orders.js?v=20261231-maintenance213"></script>
+    <script src="app-part-orders.js?v=20270101-maintenance214"></script>
     <script src="app-part-inventory.js?v=20261229-maintenance189"></script>
     <script src="app-import-input.js?v=20261205-maintenance61"></script>
     <script src="app-import-undo.js?v=20261213-maintenance89"></script>
     <script src="app-import-review.js?v=20261228-maintenance181"></script>
-    <script src="app-misc-analysis.js?v=20261229-maintenance186"></script>
+    <script src="app-misc-analysis.js?v=20270101-maintenance214"></script>
     <script src="assets/vendor/ffmpeg/0.11.6/ffmpeg.min.js"></script>
     <script src="app-dom-actions.js"></script>
     <script src="app-edit-safety.js?v=20261229-maintenance186"></script>

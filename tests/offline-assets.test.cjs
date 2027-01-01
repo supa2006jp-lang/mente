@@ -239,3 +239,11 @@ test('service worker serves a cached script offline and ignores user JSON', asyn
     listeners.fetch({ request: json, respondWith() { intercepted = true; }, waitUntil() {} });
     assert.equal(intercepted, false);
 });
+
+test('every brand icon in use is included in the trimmed icon font', () => {
+    // all.min.css のブランド用フォントは使用中のアイコンだけに絞っている。追加時はフォントも作り直す。
+    const included = ['fa-youtube'];
+    for (const name of fs.readdirSync(root).filter(file => /^(?:app.*|store)\.js$|^index\.html$/.test(file))) {
+        for (const [, icon] of read(name).matchAll(/fa-brands (fa-[\w-]+)/g)) assert.ok(included.includes(icon), `${name}: ${icon}`);
+    }
+});

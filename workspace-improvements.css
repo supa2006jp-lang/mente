@@ -187,7 +187,6 @@ dialog.draft-manager button { height:auto; margin:0; font-size:.85rem; padding:.
     .organized-maintenance-form div[style*="display:flex"], .organized-maintenance-form div[style*="display: flex"] { flex-wrap: wrap; }
     .organized-maintenance-form .form-group { min-width: 0; max-width: 100%; }
     .organized-maintenance-form input, .organized-maintenance-form select, .organized-maintenance-form textarea { min-width: 0; max-width: 100%; }
-    .header-actions, .header-search-group { min-width: 0; max-width: 100%; flex-wrap: wrap; }
     .search-bar, .notebook-search-bar { min-width: 0 !important; max-width: 100%; flex-wrap: wrap; }
     .search-bar input, .notebook-search-bar input { min-width: 80px !important; }
 }
@@ -247,8 +246,7 @@ dialog.draft-manager button { height:auto; margin:0; font-size:.85rem; padding:.
 .image-edit-categorized .shift-photo-compare-close { width: 32px; min-width: 32px; box-sizing: border-box; }
 .image-edit-toolbar-tabs { grid-area: tabs; display: flex; min-width: 0; border-bottom: 1px solid #64748b; }
 .image-edit-categorized .image-edit-toolbar-tabs button {
-    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-    flex: 0 1 100px; min-width: 0; height: 32px; padding: 0 10px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; height: 32px;
     border: 0; border-bottom: 3px solid transparent; border-radius: 0;
     background: transparent; color: #cbd5e1; font-size: 12px; white-space: nowrap;
 }
@@ -264,7 +262,7 @@ dialog.draft-manager button { height:auto; margin:0; font-size:.85rem; padding:.
 .image-edit-categorized .shift-photo-compare-sample-inline { margin-left: auto; height: 44px; overflow: hidden; }
 .image-edit-categorized .shift-photo-compare-sample-box { zoom: .6; }
 .image-edit-categorized .image-edit-workspace-tools { grid-area: status; gap: 4px 8px; }
-.image-edit-categorized .image-edit-workspace-tools button { min-height: 26px; padding: 3px 7px; border-radius: 4px; font-size: 11px; }
+.image-edit-categorized .image-edit-workspace-tools button { padding: 3px 7px; border-radius: 4px; font-size: 11px; }
 .image-edit-categorized #image-edit-save-status { color: #cbd5e1; }
 .image-edit-categorized #image-edit-save-status[data-state="saved"] { color: #86efac; }
 .image-edit-categorized #image-edit-save-status[data-state="failed"] { color: #fca5a5; }
@@ -354,7 +352,6 @@ dialog.draft-manager button { height:auto; margin:0; font-size:.85rem; padding:.
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 4px;
     padding: 5px 6px;
     color: #134e4a;
     font-size: 12px;
@@ -604,7 +601,6 @@ dialog.draft-manager button { height:auto; margin:0; font-size:.85rem; padding:.
 .photo-direct-active .shift-photo-compare-picker-palette:is(.is-compact, :has(.photo-direct-tools[data-mode], .photo-direct-panel:not([hidden]))) .shift-photo-compare-picker-size-row {
     position: absolute;
     top: var(--photo-palette-switch-top, 8px);
-    right: 45px;
     display: block;
     margin: 0;
 }
@@ -855,7 +851,6 @@ dialog.draft-manager button { height:auto; margin:0; font-size:.85rem; padding:.
     gap: 7px;
     padding: 8px 4px;
     border-bottom: 1px solid #e2e8f0;
-    cursor: pointer;
     border-radius: 4px;
 }
 .photo-target-row:has(input:disabled) { background: #f8fafc; cursor: default; color: #475569; }
@@ -2569,7 +2564,7 @@ dialog.draft-manager button { height:auto; margin:0; font-size:.85rem; padding:.
 .photo-annotations button.pa-primary:hover:not(:disabled) { color: #042f2e; background: #99f6e4; }
 .photo-annotations :focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
 .photo-annotations button.pa-close { font-size: 23px; line-height: 1; margin-left: auto; min-height: 34px; width: 34px; padding: 0; }
-.photo-annotations .pa-tabs { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 6px; padding: 0 18px 14px; }
+.photo-annotations .pa-tabs { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); padding: 0 18px 14px; }
 .photo-annotations .pa-tabs button { padding: 6px 3px; }
 .photo-annotations .pa-body {
     display: flex; flex-direction: column; align-items: stretch; gap: 15px;
@@ -2594,7 +2589,7 @@ dialog.draft-manager button { height:auto; margin:0; font-size:.85rem; padding:.
 .pa-compare canvas, .photo-annotations .pa-pad canvas { display: block; width: auto; max-width: 100%; height: auto; touch-action: none; }
 .pa-compare canvas { max-height: min(41dvh, 440px); cursor: crosshair; }
 .photo-annotations .pa-pad {
-    display: grid; place-items: center; padding: 10px; background: #070e1b; min-width: 0; border-radius: 10px;
+    display: grid; place-items: center; padding: 10px; background: #070e1b; border-radius: 10px;
 }
 .photo-annotations .pa-pad canvas { width: min(100%, 46dvh * var(--pad-ratio)); max-height: 46dvh; box-shadow: 0 0 0 2px #5eead4; cursor: crosshair; }
 .photo-annotations .pa-pad canvas.round { border-radius: 50%; }
@@ -2607,7 +2602,7 @@ dialog.draft-manager button { height:auto; margin:0; font-size:.85rem; padding:.
 .photo-annotations small { display: block; }
 .photo-annotations .pa-note > input { flex: 1; }
 .photo-annotations .pa-note > button { min-width: 38px; height: 38px; padding: 0 6px; border-radius: 50%; background: var(--sample); color: #fff; text-shadow: 0 1px 3px black; }
-.photo-annotations .pa-map { margin: auto; position: relative; height: 100px; max-width: 95%; background: #0b1425; border: 1px solid #526985; border-radius: 6px; }
+.photo-annotations .pa-map { margin: auto; position: relative; max-width: 95%; background: #0b1425; border: 1px solid #526985; border-radius: 6px; }
 .photo-annotations .pa-map span { position: absolute; transform: translate(-50%, -50%); font-size: 12px; border-radius: 50%; padding: 4px 7px; }
 .photo-annotations .pa-look { align-items: center; }
 .photo-annotations .pa-look canvas {
@@ -2978,8 +2973,6 @@ dialog.draft-manager button { height:auto; margin:0; font-size:.85rem; padding:.
 .ptf-list button small { display:block; }
 .photo-annotations .pa-flat-preview { width:100%; min-width:0; border-radius:10px; background:#081120; padding:4px; }
 .photo-annotations .pa-flat-preview canvas { display:block; height:auto; width:auto; max-width:100%; max-height:44dvh; margin:auto; }
-.photo-annotations .pa-muted { color:#99acbb; font-size:12px; }
-.photo-annotations .pa-option-box { padding:8px; border:1px solid #385069; border-radius:9px; background:#101e33; }
 .photo-annotations .pa-check input { flex:none; }
 .photo-annotations .pa-pick-list { display:flex; gap:7px; flex-wrap:wrap; min-width:0; max-height:130px; overflow:auto; }
 .photo-annotations .pa-pick-list label { border:1px solid #38516b; border-radius:8px; padding:7px; }
@@ -4436,7 +4429,7 @@ button.rate-open, #cost-labor-rate-box button.rate-open {
 }
 /* Outlook recipient review, shared entries and personal pages */
 #outlook-assist-main .outlook-recipient-chip {
-    max-width: min(24rem, 100%); border-radius: .8rem; padding: .32rem .5rem;
+    max-width: min(24rem, 100%);
 }
 #outlook-assist-main .outlook-recipient-chip b {
     white-space: normal; overflow-wrap: anywhere; line-height: 1.4; overflow: visible; font-size: .79rem;
@@ -4833,7 +4826,7 @@ dialog#outlook-draft-browser[open] { width: min(64rem,94vw); }
     border-radius: .53rem; font: inherit; font-size: .78rem; font-weight: 750; line-height: 1.3;
 }
 #outlook-assist-main .outlook-rebuild-part {
-    display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; justify-content: space-between;
+    display: flex; align-items: center; flex-wrap: wrap; gap: .45rem;
     padding: .42rem .7rem; font-size: .87rem; font-weight: 700; line-height: 1.55;
     border: 1px solid #a2bfdf; border-left: .25rem solid #235e96; border-radius:.6rem;
     background:#eef6ff; color:#103e6c;
@@ -5476,3 +5469,53 @@ dialog.outlook-address-review button { white-space:normal; font-size:.9rem; }
 #outlook-draft-browser .outlook-draft-page-list-row:has(> .outlook-inline-deadline:not([hidden]), .outlook-days-late) .outlook-draft-page-list-actions {
     justify-content:flex-start;
 }
+
+/* PC layout: keep the whole menu visible on a 1366x768 display. */
+#sidebar .sidebar-header { padding: 8px 16px 4px; justify-content: center; }
+#sidebar .sidebar-maintenance-logo { width: auto; max-width: 100%; height: clamp(44px, 9vh, 92px); }
+#sidebar > .nav-divider { padding: 4px 13px; }
+#sidebar .sidebar-stats-container { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+#sidebar .sidebar-stats-container .stat-divider, #sidebar .stat-widget:not(.dokatei-main) .stat-icon { display: none; }
+#sidebar .stat-widget { padding: 3px 6px; }
+#sidebar .stat-widget:not(.dokatei-main) .stat-info { flex-direction: column; align-items: flex-start; gap: 0; }
+#sidebar .stat-widget.dokatei-main { grid-column: 1 / -1; }
+#sidebar .stat-info .label { font-size: .68rem; }
+#sidebar .sidebar-nav { display: flex; flex-direction: column; min-height: 0; }
+#sidebar .sidebar-nav .nav-btn { flex: 1 0 28px; max-height: 44px; margin-bottom: 1px; padding-block: 2px; font-size: .82rem; }
+#sidebar .sidebar-nav .nav-divider { padding: 5px 13px 1px; font-size: .68rem; line-height: 1.2; }
+.sidebar-dept { display: grid; gap: 4px; padding: 6px 12px; border-top: 1px solid var(--border); }
+#sidebar #btn-switch-dept { margin: 0; padding-block: 6px; font-size: .82rem; color: var(--primary); background: var(--primary-light); border: 1px solid var(--primary); }
+.sidebar-data-toggle { display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 4px 13px; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-light); font: inherit; font-size: .76rem; font-weight: 700; cursor: pointer; }
+.sidebar-data-toggle:hover { color: var(--primary); background: var(--background); }
+.sidebar-data-toggle #sidebar-bottom-chevron { margin-left: auto; transition: transform .2s ease; }
+.sidebar-data-toggle[aria-expanded="true"] #sidebar-bottom-chevron { transform: rotate(180deg); }
+#sidebar .file-status { padding: 6px 10px; margin-bottom: 8px; }
+
+/* PC layout: toolbars wrap instead of running past the right edge. */
+#view-fiveS > .five-s-filter-bar, #view-worktime .worktime-filter-bar, #view-machines > .view-header, #view-machines > .view-header > div:first-child { flex-wrap: wrap; }
+#view-fiveS > .five-s-filter-bar .secondary-btn { flex: none; white-space: nowrap; }
+#view-worktime > .view-header { flex-direction: column; align-items: stretch; gap: 10px; }
+#view-worktime .worktime-filter-bar { display: flex; align-items: center; gap: 8px; margin: 0; }
+#view-worktime .worktime-action-btn { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 6px; width: auto; min-height: 38px; padding: 6px 14px; font-size: .8rem; white-space: nowrap; }
+#view-worktime .memo-area-group { flex: 1 1 300px; min-width: 0; }
+#view-machines > .view-header .title-group { flex: 1 0 100%; }
+#view-machines > .view-header .maintenance-list-toggle-btn { max-width: none; white-space: nowrap; }
+
+/* Larger targets for the calendar buttons used most often. */
+.day-cell .add-sudden-btn { min-height: 30px; padding: 4px 8px; font-size: .78rem; border-radius: 6px; }
+.day-cell .shift-note-stamp, .day-cell .shift-note-stamp.has-note { width: 30px; height: 30px; font-size: .82rem; }
+.day-cell .day-top-row { padding-right: 62px; }
+@container (max-width: 1320px) {
+    .day-cell .day-top-row { padding-right: 0; }
+    .day-cell .day-number { min-height: 32px; }
+}
+#content-viewport > .view > :is(.view-header, .filter-bar) :is(.primary-btn, .secondary-btn) { min-height: 36px; }
+
+.history-quality-rate-card.empty { border-color: #e2e8f0; background: #f8fafc; }
+.history-quality-rate-card.empty b { color: #64748b; }
+.machine-empty-state { grid-column: 1 / -1; display: grid; justify-items: center; gap: 10px; padding: 48px 20px; border: 1px dashed var(--border); border-radius: 14px; background: #fff; text-align: center; }
+.machine-empty-state > i { font-size: 2rem; color: var(--primary); }
+.machine-empty-state h4, .machine-empty-state p { margin: 0; }
+.machine-empty-state p { color: var(--text-light); }
+.recovery-help { margin-top: 18px; padding-top: 12px; border-top: 1px solid #d3e0ea; }
+.recovery-help > summary { cursor: pointer; font-weight: 700; color: #225d94; }

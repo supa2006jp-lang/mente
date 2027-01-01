@@ -118,9 +118,11 @@
         
         if (machines.length === 0) {
             container.innerHTML = `
-                <div class="empty-state">
-                    <i class="fa-solid fa-ghost"></i>
-                    <p>機械が登録されていません。</p>
+                <div class="empty-state machine-empty-state">
+                    <i class="fa-solid fa-gears" aria-hidden="true"></i>
+                    <h4>まだ機械が登録されていません</h4>
+                    <p>機械と点検周期を登録すると、カレンダーに点検予定が自動で表示されます。</p>
+                    <button type="button" class="primary-btn" onclick="document.getElementById('btn-add-machine')?.click()"><i class="fa-solid fa-plus" aria-hidden="true"></i> 最初の機械を登録</button>
                 </div>
             `;
             return;

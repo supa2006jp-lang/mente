@@ -329,12 +329,18 @@
 
     toggleSidebarBottom() {
         const container = document.getElementById('sidebar-bottom-container');
-        const chevron = document.getElementById('sidebar-bottom-chevron');
-        if (container && chevron) {
-            const isCollapsed = container.classList.toggle('collapsed');
-            chevron.style.transform = isCollapsed ? 'rotate(-90deg)' : 'rotate(0deg)';
-            localStorage.setItem('sidebar_bottom_collapsed', isCollapsed);
-        }
+        if (!container) return;
+        const collapse = !container.classList.contains('collapsed');
+        this.setSidebarBottomCollapsed(collapse);
+        localStorage.setItem('sidebar_data_open', String(!collapse));
+    }
+
+    setSidebarBottomCollapsed(collapsed) {
+        const container = document.getElementById('sidebar-bottom-container');
+        if (!container) return;
+        container.classList.toggle('collapsed', collapsed);
+        container.inert = collapsed;
+        document.getElementById('sidebar-data-toggle')?.setAttribute('aria-expanded', String(!collapsed));
     }
 
     toggleSidebarStats() {

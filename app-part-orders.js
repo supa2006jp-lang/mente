@@ -4380,7 +4380,7 @@
         const status = field('注文の状態', 'status');
         const desk = bySupplier && scheduleContactFilter(filters);
         const period = element(filters, 'details', null, 'po-period');
-        period.open = !window.matchMedia('(max-width: 740px)').matches;
+        period.open = !window.matchMedia('(max-width: 720px)').matches;
         const caption = element(period, 'summary');
         const range = element(period, 'div', null, 'po-buyer-controls po-due-range');
         const from = field('入荷予定日（開始）', 'from', 'date', range);
@@ -4414,7 +4414,7 @@
         const actualSummary = element(body,'div',null,'po-actual-summary');
         actualSummary.setAttribute('role','status');
         const report = element(body, 'details', null, 'po-buyer-report');
-        report.open = !window.matchMedia('(max-width: 740px)').matches;
+        report.open = !window.matchMedia('(max-width: 720px)').matches;
         const toggle = element(report, 'summary');
         const guide = element(report, 'small');
         const table = element(report, 'div', null, 'po-buyer-table');

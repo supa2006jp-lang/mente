@@ -1187,13 +1187,8 @@ class MaintenanceApp {
     }
 
     restoreSidebarState() {
-        const isCollapsed = localStorage.getItem('sidebar_bottom_collapsed') === 'true';
-        if (isCollapsed) {
-            const container = document.getElementById('sidebar-bottom-container');
-            const chevron = document.getElementById('sidebar-bottom-chevron');
-            if (container) container.classList.add('collapsed');
-            if (chevron) chevron.style.transform = 'rotate(-90deg)';
-        }
+        // 出力・取込は普段は畳み、メニューの表示領域を優先する。
+        this.setSidebarBottomCollapsed(localStorage.getItem('sidebar_data_open') !== 'true');
     }
 
     // --- Navigation ---
@@ -1516,33 +1511,33 @@ class MaintenanceApp {
         const titleEl = document.getElementById('view-title');
         if (titleEl) {
             if (viewName === 'calendar') {
-                titleEl.innerHTML = '<img class="calendar-title-logo" src="assets/calendar-title.png?v=20260823" alt="カレンダー">';
+                titleEl.innerHTML = '<img class="calendar-title-logo" src="assets/calendar-title.webp" alt="カレンダー">';
             } else if (viewName === 'todos') {
-                titleEl.innerHTML = '<img class="todo-list-title-logo" src="assets/todo-list-title.png?v=20260823" alt="ToDoリスト">';
+                titleEl.innerHTML = '<img class="todo-list-title-logo" src="assets/todo-list-title.webp" alt="ToDoリスト">';
             } else if (viewName === 'machines') {
-                titleEl.innerHTML = '<img class="maintenance-cycle-title-logo" src="assets/maintenance-cycle-title.png?v=20260823" alt="メンテ・周期設定">';
+                titleEl.innerHTML = '<img class="maintenance-cycle-title-logo" src="assets/maintenance-cycle-title.webp" alt="メンテ・周期設定">';
             } else if (viewName === 'history') {
-                titleEl.innerHTML = '<img class="maintenance-history-title-logo" src="assets/maintenance-history-title.png?v=20260823" alt="メンテナンス履歴">';
+                titleEl.innerHTML = '<img class="maintenance-history-title-logo" src="assets/maintenance-history-title.webp" alt="メンテナンス履歴">';
             } else if (viewName === 'fiveS') {
-                titleEl.innerHTML = '<img class="five-s-title-logo" src="assets/five-s-title.png?v=20260823-2" alt="5S管理">';
+                titleEl.innerHTML = '<img class="five-s-title-logo" src="assets/five-s-title.webp" alt="5S管理">';
             } else if (viewName === 'guides') {
-                titleEl.innerHTML = '<img class="guides-header-title-logo" src="assets/guides-header-title.png?v=20260823-2" alt="手順書">';
+                titleEl.innerHTML = '<img class="guides-header-title-logo" src="assets/guides-header-title.webp" alt="手順書">';
             } else if (viewName === 'tips') {
-                titleEl.innerHTML = '<img class="tips-header-title-logo" src="assets/tips-header-title.png?v=20260823" alt="TIPS">';
+                titleEl.innerHTML = '<img class="tips-header-title-logo" src="assets/tips-header-title.webp" alt="TIPS">';
             } else if (viewName === 'photos') {
-                titleEl.innerHTML = '<img class="media-header-title-logo" src="assets/media-header-title.png?v=20260823" alt="メディア管理">';
+                titleEl.innerHTML = '<img class="media-header-title-logo" src="assets/media-header-title.webp" alt="メディア管理">';
             } else if (viewName === 'analysis') {
-                titleEl.innerHTML = '<img class="parts-header-title-logo" src="assets/parts-header-title.png?v=20260823" alt="部品管理">';
+                titleEl.innerHTML = '<img class="parts-header-title-logo" src="assets/parts-header-title.webp" alt="部品管理">';
             } else if (viewName === 'dashboard') {
-                titleEl.innerHTML = '<img class="dashboard-header-title-logo" src="assets/dashboard-title.png?v=20260823-2" alt="ダッシュボード">';
+                titleEl.innerHTML = '<img class="dashboard-header-title-logo" src="assets/dashboard-title.webp" alt="ダッシュボード">';
             } else if (viewName === 'worktime') {
-                titleEl.innerHTML = '<img class="worktime-header-title-logo" src="assets/worktime-header-title.png?v=20260823" alt="作業時間集計">';
+                titleEl.innerHTML = '<img class="worktime-header-title-logo" src="assets/worktime-header-title.webp" alt="作業時間集計">';
             } else if (viewName === 'ranking') {
-                titleEl.innerHTML = '<img class="ranking-header-title-logo" src="assets/ranking-header-title.png?v=20260823-2" alt="不具合頻度ランキング">';
+                titleEl.innerHTML = '<img class="ranking-header-title-logo" src="assets/ranking-header-title.webp" alt="不具合頻度ランキング">';
             } else if (viewName === 'workers') {
-                titleEl.innerHTML = '<img class="skill-map-header-title-logo" src="assets/skill-map-header-title.png?v=20260824" alt="スキルマップ">';
+                titleEl.innerHTML = '<img class="skill-map-header-title-logo" src="assets/skill-map-header-title.webp" alt="スキルマップ">';
             } else if (viewName === 'outlookAssist') {
-                titleEl.innerHTML = '<img class="outlook-assist-title-logo" src="assets/outlook-assist-title.png?v=20260823" alt="Outlook入力補助">';
+                titleEl.innerHTML = '<img class="outlook-assist-title-logo" src="assets/outlook-assist-title.webp" alt="Outlook入力補助">';
             } else {
                 titleEl.textContent = titles[viewName] || 'メンテナンス';
             }
