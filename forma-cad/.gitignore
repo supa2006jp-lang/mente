@@ -1,7 +1,0 @@
-node_modules/
-.sites-runtime/
-*.zip
-
-.env
-.env.*
-!.env.example
