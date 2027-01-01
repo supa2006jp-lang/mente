@@ -1372,7 +1372,7 @@ test('data refinements: measurement, validation, periodic imports, unknown time,
         const result=await page.evaluate(`(async()=>{
             await dataImport('日付,機械名,作業内容,対応種別,ライン,作業時間,作業者\\n2026-11-02,データポンプ,未確認点検,定期,1,,田中\\n2026-11-03,データポンプ,ゼロ点検,定期,1,0,田中\\n2026-11-04,データポンプ,定期点検,定期,1,12.5,田中\\n2026-11-05,データポンプ,突発点検,突発,1,10,田中');
             const records=store.activeData.history.filter(r=>r.taskContent?.includes('点検')||r.errorContent==='突発点検');
-            app.switchView('worktime');document.getElementById('worktime-filter-period').value='all';app.workTimeGroupBy='worker';app.renderWorkTime('');
+            app.switchView('worktime');document.getElementById('worktime-filter-period').value='all'; app.saveWorkTimePeriodSelection();app.workTimeGroupBy='worker';app.renderWorkTime('');
             const row=app._workTimeEvidenceContext.results.find(r=>r.name==='田中');const evidence=app.getWorkTimeEvidence(app._workTimeEvidenceContext.history,app._workTimeEvidenceContext.results,'worker',store.getMachines(true));
             app.switchView('history');app.clearCurrentViewSearchAndFilters();document.getElementById('hist-filter-period').value='all';document.getElementById('hist-filter-type').value='periodic';app.renderHistory();
             const table=document.getElementById('view-history').textContent;let csv;const download=app.downloadCSV;try{app.downloadCSV=(name,text)=>csv=text;app.exportHistoryAsCSV();}finally{app.downloadCSV=download;}
@@ -2606,7 +2606,7 @@ test('duplicate part registration, daily consumption, deleted workers and CSV bu
             });
             localStorage.setItem('skillEvaluations', JSON.stringify({ '中村': { 'm__調整': '△' } }));
             app.switchView('worktime'); app.workTimeGroupBy = 'worker';
-            document.getElementById('worktime-filter-period').value = 'all';
+            document.getElementById('worktime-filter-period').value = 'all'; app.saveWorkTimePeriodSelection();
             await app.renderWorkTime();
             document.querySelector('button[onclick*="archiveWorkerFromWorktime"]').click();
             await store.waitForSaveQueueIdle();
@@ -2621,7 +2621,7 @@ test('duplicate part registration, daily consumption, deleted workers and CSV bu
             const singleRestored = await store.importToCurrentDeptFromJSON(single);
             await app.saveSkillEval('中村', 'm__調整', '○');
             app.switchView('worktime'); app.workTimeGroupBy = 'worker';
-            document.getElementById('worktime-filter-period').value = 'all';
+            document.getElementById('worktime-filter-period').value = 'all'; app.saveWorkTimePeriodSelection();
             await app.renderWorkTime(); app.updateDataLists();
             app.openWorkerMaintenance(); app.setAdminManagementTab('archive');
             const skill = app.getSkillMapData();
@@ -5604,7 +5604,7 @@ test('maintenance fixes for part corrections, shift copies, categories and 5S ev
             await app.saveModalData('machine');
             app.switchView('worktime');
             app.setWorkTimeGroup('category');
-            document.getElementById('worktime-filter-period').value = 'all';
+            document.getElementById('worktime-filter-period').value = 'all'; app.saveWorkTimePeriodSelection();
             app.renderWorkTime();
             const context = app._workTimeEvidenceContext;
             const table = Object.fromEntries(context.results.map(row => [row.name, row.totalTime]));
@@ -7309,7 +7309,7 @@ test('maintenance ledger: local photo edits, original error numbers, schedule ow
             app.setMachineMaintenanceListFilter('line', '2');
             const rows = [...document.querySelectorAll('#machines-list [data-history-id]')].map(button =>
                 [button.dataset.historyId, button.closest('tr').cells[2].textContent]);
-            app.switchView('worktime'); document.getElementById('worktime-filter-period').value = 'all';
+            app.switchView('worktime'); document.getElementById('worktime-filter-period').value = 'all'; app.saveWorkTimePeriodSelection();
             app.setWorkTimeGroup('category'); app.workTimeDrillDownCategory = '搬送'; app.renderWorkTime('');
             const c = app._workTimeEvidenceContext, group = c.results[0];
             const evidence = app.getWorkTimeEvidence(c.history, c.results, c.groupBy, c.machines, { name: group.key });
@@ -12873,7 +12873,7 @@ test('maintenance ledger: portable department media, machine card IDs, complete 
         await seed({ machines: [machine('m')], machineCategories: categories, history });
         const result = await run(() => {
             app.switchView('worktime'); app.resetWorkTimeFilters();
-            document.getElementById('worktime-filter-period').value = 'all'; app.setWorkTimeGroup('category'); app.renderWorkTime('');
+            document.getElementById('worktime-filter-period').value = 'all'; app.saveWorkTimePeriodSelection(); app.setWorkTimeGroup('category'); app.renderWorkTime('');
             app.openWorkTimeGraph();
             const charts = {};
             for (const key of ['pt','st','np','dt']) {
@@ -13612,7 +13612,7 @@ test('maintenance ledger: chart record links, usage prices, partial history cost
             const ids = () => app.getFilteredHistoryContext().filtered.map(h => String(h.id)).sort();
             app.switchView('worktime');
             app.setWorkTimeGroup('worker');
-            document.getElementById('worktime-filter-period').value = 'all';
+            document.getElementById('worktime-filter-period').value = 'all'; app.saveWorkTimePeriodSelection();
             document.getElementById('worktime-search').value = '佐藤';
             app.workTimeDrillDownCategory = mode === 'month' ? app.getWorkTimeHistoryTypeLabel('sudden') : null;
             app.renderWorkTime('佐藤');
