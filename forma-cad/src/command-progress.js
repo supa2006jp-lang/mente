@@ -84,6 +84,9 @@ function readInputs(root,command,v,issue,fields,b){
   (['radius','distance','diameter','thickness','pitch','turns','wire','bodyWall','lidWall','clearance','ridge','insertion','floor'].includes(f.key)||/正しい数値|入力してください/.test(error)));
  const invalid=blank?{key:blank.key,message:blank.name+'に有効な数値を入力してください。'}:null;
  const manual=manualPreviews[command];
+ const depth=root.id==='extrude-distance'?'viewport-depth':'depth';
+ const awaiting=workflowIds[root.id]==='extrusion-workflow'&&flow?.step===1&&v[depth]===0?
+  {key:depth,message:'距離を入力するか、矢印をドラッグしてください。'}:null;
  const button=manual&&root.querySelector(manual[0]);
  const precise=root.querySelector('.precision-preview-confirm:enabled');
  const precision=precise&&(!manual||/精密確認|手動/.test(error))&&
@@ -92,7 +95,7 @@ function readInputs(root,command,v,issue,fields,b){
  const failed=!!error&&!disabled&&phase!=='precise'&&/できません|失敗|エラー|不足|未選択|指定してください|入力してください|を選択してください|選び直して/.test(error);
  const editing=inputs.some(f=>f.el===document.activeElement);
  const verified=flow?.step===3||phase==='precise'||!disabled&&!!apply&&!directCommands.has(command);
- const state=commandState({command,disabled,missing,issue,invalid,error,status,workflow:flow,phase,
+ const state=commandState({command,disabled,missing,issue,invalid,awaiting,error,status,workflow:flow,phase,
   submitting,failed,editing,verified,precision,manual:button&&!button.disabled?{message:manual[1]}:null});
  if(state.kind==='error'&&!state.target)state.target=advisedField(state.message,inputs.filter(f=>!f.el.closest('[hidden]')));
  return {state,button,precise,ready:!disabled&&!state.kind,phase,error,status,flow};

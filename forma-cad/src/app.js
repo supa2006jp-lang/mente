@@ -810,11 +810,19 @@ if(measurementNavigation){
  }
  // On smaller sketch canvases the multi-row toolbar can completely cover
  // drawing settings. Respect manual toggles and restore the previous layout.
- let compactSketch=false,normalCollapsed=false,compactCollapsed=true;
- setNavigationCollapsed(false);
- navigationToggle.onclick=()=>{
+ // Start folded so the drawing stays visible, and keep the user's own choice.
+ const navigationSetting='forma.view-tools.open.v1';
+ let compactSketch=false,normalCollapsed=true,compactCollapsed=true;
+ try{normalCollapsed=localStorage.getItem(navigationSetting)!=='on';}catch{}
+ setNavigationCollapsed(normalCollapsed);
+ navigationToggle.onclick=event=>{
   const next=!measurementNavigation.hasAttribute('data-collapsed');
-  if(compactSketch)compactCollapsed=next;else normalCollapsed=next;
+  if(compactSketch)compactCollapsed=next;
+  else{
+   normalCollapsed=next;
+   // Commands also fold the toolbar temporarily by calling click().
+   if(event.isTrusted)try{localStorage.setItem(navigationSetting,next?'off':'on');}catch{}
+  }
   setNavigationCollapsed(next);
  };
  measurementNavigation.prepend(navigationToggle);
@@ -7581,7 +7589,9 @@ function syncCadWorkflows(){
  else if(stage==='extrusion'){
   const target=gapFillControls.region?'2領域の間を埋めて押し出し':selectedRegions.length>1?selectedRegions.length+' 領域':regionPayload?.cadFace?.bodyId?
    bodyDisplayName(regionPayload.cadFace.bodyId):$('name').value.trim()||'選択した輪郭';
-  const step=extrusionBusy||extrusionAssessment==='valid'?3:
+  // Nothing is being calculated until a new extrusion has a distance.
+  const awaiting=!extrusionBusy&&!selected&&depthValue()===0;
+  const step=awaiting?1:extrusionBusy||extrusionAssessment==='valid'?3:
    extrusionAssessment==='pending'||extrusionAssessment==='draft'?2:1;
   extrusion={step,detail:target+' · '+(extrusionBusy?'押し出しを確定中…':step===3?'プレビューを確認して確定':step===2?
    $('extrusion-target-status').textContent||'加工後の形状を確認':'距離・方向・結合方法を設定')};

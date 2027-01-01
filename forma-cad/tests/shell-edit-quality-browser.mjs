@@ -36,7 +36,7 @@ try{
  const thickness=Number(process.env.FORMA_SHELL_THICKNESS||2);
  const before=R.deserializeShape(project.features.at(-1).outputs[0].brep).asShape3D(),beforeVolume=R.measureVolume(before);before.delete();
  await page.addInitScript(()=>{window.cadJobs=[];const post=Worker.prototype.postMessage;Worker.prototype.postMessage=function(payload,...args){if(payload.spec)window.cadJobs.push({type:payload.spec.type,operation:payload.spec.operation?.type,start:payload.spec.start});return post.call(this,payload,...args);};});
- await page.goto(process.env.FORMA_TEST_URL||'http://127.0.0.1:'+server.address().port+prefix);await page.locator('canvas').waitFor();await load(project);
+ await page.addInitScript(()=>{if(!localStorage.getItem('forma.view-tools.open.v1'))localStorage.setItem('forma.view-tools.open.v1','on');});await page.goto(process.env.FORMA_TEST_URL||'http://127.0.0.1:'+server.address().port+prefix);await page.locator('canvas').waitFor();await load(project);
  await page.locator('#selection-mode').selectOption('face');const bounds=await page.locator('canvas').boundingBox();await page.mouse.click(bounds.x+bounds.width/2+30,bounds.y+bounds.height/2+20);
  await page.locator('#shell-tool').click();await page.locator('#cad-thickness').fill(String(thickness));await page.locator('#cad-direction').selectOption('内側');
  await page.waitForFunction(()=>document.getElementById('canvas-host').dataset.machiningPreview==='shell',null,{timeout:45000});

@@ -68,7 +68,7 @@ async function restoreShell(document,thickness){
  assert.equal(await page.locator('#cad-thickness').inputValue(),String(thickness));
 }
 try{
- await page.goto('http://127.0.0.1:'+server.address().port+'/');
+ await page.addInitScript(()=>{if(!localStorage.getItem('forma.view-tools.open.v1'))localStorage.setItem('forma.view-tools.open.v1','on');});await page.goto('http://127.0.0.1:'+server.address().port+'/');
  await load(doc);
  await page.waitForTimeout(1000);
  await page.reload();

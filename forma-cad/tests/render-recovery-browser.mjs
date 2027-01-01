@@ -21,7 +21,7 @@ await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 const browser=await chromium.launch({channel:'msedge',headless:true});
 try{
  const context=await browser.newContext({viewport:{width:1600,height:1000}}),page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept(d.defaultValue()));
- await page.goto(process.env.FORMA_TEST_URL||'http://127.0.0.1:'+server.address().port+prefix);await page.locator('#canvas-host > canvas').waitFor();
+ await page.addInitScript(()=>{if(!localStorage.getItem('forma.view-tools.open.v1'))localStorage.setItem('forma.view-tools.open.v1','on');});await page.goto(process.env.FORMA_TEST_URL||'http://127.0.0.1:'+server.address().port+prefix);await page.locator('#canvas-host > canvas').waitFor();
  const host=page.locator('#canvas-host'),canvas=page.locator('#canvas-host > canvas');
  const features=[{...defaults,id:'box',name:'本体',kind:'extrusion',width:60,height:40,depth:20},{...defaults,id:'line',name:'線分',kind:'sketch',mode:'thin',profile:'line',width:55,angle:40,x:-70,y:0,groupId:'g',groupNumber:1}];
  await page.locator('#file').setInputFiles({name:'recovery.forma.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({format:'forma-cad',version:1,features}))});await page.locator('#project-preview-open').click();await page.waitForFunction(()=>!document.getElementById('project-load-preview').open);await page.locator('#fit').click();await page.locator('[data-view=top]').dispatchEvent('keydown',{key:'Enter'});await page.mouse.move(20,20);await page.waitForTimeout(120);
