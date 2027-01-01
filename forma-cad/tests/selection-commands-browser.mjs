@@ -27,7 +27,7 @@ try{
  const page=await browser.newPage({viewport:{width:1800,height:1100}});
  const errors=[];
  page.on('pageerror',error=>errors.push(error.message));
- await page.goto('http://127.0.0.1:'+server.address().port+'/');
+ await page.addInitScript(()=>{if(!localStorage.getItem('forma.view-tools.open.v1'))localStorage.setItem('forma.view-tools.open.v1','on');});await page.goto('http://127.0.0.1:'+server.address().port+'/');
  const host=page.locator('#canvas-host'),canvas=host.locator('canvas');
  const commands=page.locator('#solid-actions');
  const action=id=>commands.locator('[data-command="'+id+'"]:visible').first();
@@ -72,7 +72,7 @@ try{
  await navigationToggle.click();
  assert.equal(await navigationToggle.getAttribute('aria-expanded'),'false');
  assert.equal(await gridToggle.isVisible(),false);
- assert.equal(await page.locator('#fit').isVisible(),false);
+ assert.ok(await page.locator('#fit').isVisible());
  assert.equal(await viewHelp.isVisible(),false);
  assert.ok((await navigation.boundingBox()).width<navigationBounds.width/2);
  await navigationToggle.click();

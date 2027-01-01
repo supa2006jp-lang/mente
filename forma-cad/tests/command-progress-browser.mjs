@@ -35,7 +35,7 @@ async function load(model){
 try{
  await page.addInitScript(()=>window.showSaveFilePicker=undefined);
  if(remote)await page.route('https://**',route=>['GET','HEAD'].includes(route.request().method())&&new URL(route.request().url()).origin===new URL(remote).origin?route.continue():route.abort());
- await page.goto(remote||'http://127.0.0.1:'+server.address().port+'/');
+ await page.addInitScript(()=>{if(!localStorage.getItem('forma.view-tools.open.v1'))localStorage.setItem('forma.view-tools.open.v1','on');});await page.goto(remote||'http://127.0.0.1:'+server.address().port+'/');
  // The Pages entry redirects to dist/. The static file input exists before
  // the module attaches its change listener on a cold start.
  await q('#forma-command-guide-style').waitFor({state:'attached',timeout:65000});

@@ -20,7 +20,7 @@ const near=(a,b,tol=1e-4)=>assert(Math.abs(a-b)<tol,a+' != '+b),feature=(id,poin
 
 
 try{
- await page.addInitScript(()=>window.showSaveFilePicker=undefined);await page.goto('http://127.0.0.1:'+server.address().port+'/');await page.locator('#canvas-host canvas').waitFor();const host=page.locator('#canvas-host'),panel=page.locator('#dimension-measure-panel'),open=page.locator('#dimension-measure-open'),labels=page.locator('#dimension-measure-labels'),overlay=page.locator('#dimension-measure-overlay'),mode=panel.locator('[data-mode]');
+ await page.addInitScript(()=>window.showSaveFilePicker=undefined);await page.addInitScript(()=>{if(!localStorage.getItem('forma.view-tools.open.v1'))localStorage.setItem('forma.view-tools.open.v1','on');});await page.goto('http://127.0.0.1:'+server.address().port+'/');await page.locator('#canvas-host canvas').waitFor();const host=page.locator('#canvas-host'),panel=page.locator('#dimension-measure-panel'),open=page.locator('#dimension-measure-open'),labels=page.locator('#dimension-measure-labels'),overlay=page.locator('#dimension-measure-overlay'),mode=panel.locator('[data-mode]');
  const result=async()=>JSON.parse(await host.getAttribute('data-dimension-measurements')||'[]'),label=i=>labels.locator('[data-dimension-label="'+i+'"]'),move=i=>label(i).locator('[data-dimension-drag]');
  async function point(p){await page.mouse.click(...await worldScreen(p));await frames();}
  async function dragLabel(i,dx,dy,{cancel=false}={}){const box=await move(i).boundingBox();await page.mouse.move(box.x+box.width/2,box.y+box.height/2);await page.mouse.down();await page.mouse.move(box.x+box.width/2+dx,box.y+box.height/2+dy,{steps:6});if(cancel)await page.keyboard.press('Escape');await page.mouse.up();await frames();}

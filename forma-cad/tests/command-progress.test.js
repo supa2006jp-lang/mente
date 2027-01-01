@@ -105,3 +105,9 @@ test('Real selection, blocking fields, calculation and creation stay in sync',()
  assert.equal(commandState({...sample,manual:{message:'精密プレビュー'},error:'干渉しています'}).kind,'error');
  assert.equal(commandState({...sample,submitting:'確定中…'}).step,3);
 });
+test('A new extrusion without a distance asks for one instead of reporting a calculation',()=>{
+ const awaiting={key:'depth',message:'距離を入力するか、矢印をドラッグしてください。'};
+ const input={command:'editor',disabled:true,workflow:{step:1,detail:''}};
+ assert.deepEqual(commandState({...input,awaiting}),{step:1,kind:'select',message:awaiting.message,target:'depth'});
+ assert.equal(commandState({...input,workflow:{step:2,detail:''}}).kind,'busy');
+});

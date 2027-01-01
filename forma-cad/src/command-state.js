@@ -57,6 +57,7 @@ export function commandState(s){
  if(workflow?.step===0)return state(0,'select',workflow.detail);
  if(issue)return state(1,'fix',issue.why,issue.info.key);
  if(invalid)return state(1,'error',invalid.message,invalid.key);
+ if(s.awaiting)return state(1,'select',s.awaiting.message,s.awaiting.key);
  if(s.submitting)return state(3,'busy',s.submitting);
  if(s.precision)return state(2,'preview','精密確認を押して、加工後の形状を確認してください。','precision');
  if(phase==='error'||phase==='paused'||s.failed){

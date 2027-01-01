@@ -900,7 +900,7 @@ button.form-control-point.invalid { background:#bc2634; }
  border:1px solid #9ab6c5; background:#e5eff5;
 }
 .navigation[data-collapsed] { bottom:10px; }
-.navigation[data-collapsed] > :not(#viewport-navigation-toggle),
+.navigation[data-collapsed] > :not(#viewport-navigation-toggle,#fit,#section-toggle),
 .navigation[data-collapsed] ~ .view-help { display:none !important; }
 #interior-edge-adjustment #fillet-interior-candidates { background:#e1f3df !important; border-color:#78a987 !important; color:#185438 !important; }
 
