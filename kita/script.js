@@ -4,6 +4,7 @@ const STRONG_WIND = 5;             // 強風マークを出す風速 (m/s)
 const UMBRELLA_MM = 0.5;           // 「次に傘が必要」と判定する1時間の降水量 (mm)
 const WEATHER_INTERVAL = 10 * 60 * 1000;
 const NEWS_INTERVAL = 30 * 60 * 1000;
+const ALERT_INTERVAL = 5 * 60 * 1000;
 const NEWS_MAX_AGE = 24 * 60 * 60 * 1000; // これより古い記事は表示しない
 
 // 上から順に試し、新しい記事が取れたものを使う
@@ -186,6 +187,8 @@ function renderWeather(data) {
   renderHourly(upcoming.slice(0, HOURS_TO_SHOW), currentHour);
   renderRain(upcoming, now);
   renderChart(upcoming.slice(0, 12));
+  hitokoto = makeHitokoto(upcoming, data.daily, now);
+  renderHitokoto();
   requestFit();
 }
 
@@ -272,6 +275,134 @@ function renderChart(items) {
       }
     }
   });
+}
+
+// ===== 今日のひとこと =====
+let hitokoto = '';
+let hitokotoIsCalm = false; // 「崩れはなさそう」など、注意点がないときの文
+
+// 予報から、知っておくとよいことを重要な順に2つまで選ぶ（18時以降は明日の分）
+function makeHitokoto(upcoming, daily, now) {
+  const isTomorrow = now.getHours() >= 18;
+  const target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + (isTomorrow ? 1 : 0));
+  const key = dateKey(target);
+  const day = daily.time.indexOf(key);
+  const hours = upcoming.filter(x => dateKey(x.date) === key);
+  if (day < 0 || hours.length === 0) return '';
+
+  const max = daily.temperature_2m_max[day];
+  const min = daily.temperature_2m_min[day];
+  const first = (test) => hours.find(test);
+  // 「今」すでに起きていれば「今」、これからなら「○時ごろ」
+  const at = (x) => !isTomorrow && x.date <= now ? '今' : `${x.date.getHours()}時ごろ`;
+  const tips = [];
+
+  const thunder = first(x => x.code >= 95);
+  if (thunder) tips.push(`${at(thunder)}雷雨のおそれ`);
+
+  const freezing = first(x => [56, 57, 66, 67].includes(x.code));
+  const snow = first(x => (x.code >= 71 && x.code <= 77) || x.code === 85 || x.code === 86);
+  if (freezing) tips.push(`${at(freezing)}凍る雨、足元に注意`);
+  else if (snow) tips.push(`${at(snow)}雪、足元に注意`);
+
+  if (max >= 35) tips.push('猛暑日、外出は控えめに');
+  else if (max >= 30) tips.push('真夏日、こまめに水分を');
+
+  const windy = first(x => x.wind >= STRONG_WIND);
+  if (windy) tips.push(at(windy) === '今' ? '今は風が強め' : `${windy.date.getHours()}時ごろから風が強め`);
+
+  // 冷え込みは、これから迎える時間に氷点下があるときだけ
+  const coldest = Math.min(...hours.map(x => x.temp));
+  if (coldest < 0) tips.push(`${Math.round(coldest)}℃まで冷え込み、凍結に注意`);
+
+  const diff = Math.round(max - min);
+  if (diff >= 10 && max >= 12 && min < 20 && (isTomorrow || now.getHours() < 15)) {
+    tips.push(`昼夜の差${diff}℃、上着があると安心`);
+  }
+
+  hitokotoIsCalm = tips.length === 0;
+  if (hitokotoIsCalm) {
+    const rainy = hours.some(x => x.precip > 0 || x.prob >= 40);
+    tips.push(rainy ? '雨の時間に気をつけて' : max >= 15 ? '洗濯物がよく乾きそう' : '天気の崩れはなさそう');
+  }
+  return `${isTomorrow ? '明日は ' : ''}${tips.slice(0, 2).join('。')}`;
+}
+
+function renderHitokoto() {
+  // 警報以上のときは出さない。注意報のときは「崩れはなさそう」のような安心させる文を出さない
+  const show = hitokoto && alertLevel < (hitokotoIsCalm ? 1 : 2);
+  showLabel($('hitokoto'), show ? `💡 ${hitokoto}` : '');
+}
+
+// ===== 警報・注意報（気象庁ホームページのデータ） =====
+const ALERT_URL = 'https://www.jma.go.jp/bosai/warning/data/r8/110000.json'; // 埼玉県
+const ALERT_AREA = '1123300'; // 北本市
+const ALERT_STALE = 30 * 24 * 60 * 60 * 1000; // 県全体で30日以上発表がなければ、配信停止を疑う
+const ALERT_CLASSES = ['', '', 'is-warning', 'is-danger', 'is-emergency'];
+
+// コード: [名前, 段階]  1=注意報 2=警報 3=危険警報 4=特別警報
+const ALERT_CODES = {
+  33: ['レベル5大雨特別警報', 4], 39: ['レベル5土砂災害特別警報', 4], 38: ['レベル5高潮特別警報', 4],
+  35: ['暴風特別警報', 4], 32: ['暴風雪特別警報', 4], 36: ['大雪特別警報', 4], 37: ['波浪特別警報', 4],
+  43: ['レベル4大雨危険警報', 3], 49: ['レベル4土砂災害危険警報', 3], 48: ['レベル4高潮危険警報', 3],
+  '03': ['レベル3大雨警報', 2], '09': ['レベル3土砂災害警報', 2], '08': ['レベル3高潮警報', 2],
+  '05': ['暴風警報', 2], '02': ['暴風雪警報', 2], '06': ['大雪警報', 2], '07': ['波浪警報', 2],
+  10: ['レベル2大雨注意報', 1], 29: ['レベル2土砂災害注意報', 1], 19: ['レベル2高潮注意報', 1],
+  15: ['強風注意報', 1], 13: ['風雪注意報', 1], 12: ['大雪注意報', 1], 16: ['波浪注意報', 1],
+  14: ['雷注意報', 1], 17: ['融雪注意報', 1], 20: ['濃霧注意報', 1], 21: ['乾燥注意報', 1],
+  22: ['なだれ注意報', 1], 23: ['低温注意報', 1], 24: ['霜注意報', 1], 25: ['着氷注意報', 1], 26: ['着雪注意報', 1]
+};
+
+let alertLevel = 0;
+let alertUpdated = 0; // 最後に確認できた時刻
+
+// 種類ごとに別々の報で届くので、すべての報を合わせて「いま出ているもの」を求める
+function parseAlerts(reports) {
+  const newest = Math.max(...reports.map(r => new Date(r.reportDatetime).getTime()));
+  if (!(Date.now() - newest < ALERT_STALE)) throw new Error('警報データが古いままです');
+
+  const active = new Map();
+  let areaFound = false;
+  let issued = 0;
+  reports.forEach(report => {
+    const area = report.warning?.class20Items?.find(a => a.areaCode === ALERT_AREA);
+    if (!area) return;
+    areaFound = true;
+    area.kinds.forEach(kind => {
+      if (!kind.code || kind.status === '解除') return;
+      const [name, level] = ALERT_CODES[kind.code] || ['その他の警報・注意報', 1];
+      active.set(name, level);
+      issued = Math.max(issued, new Date(report.reportDatetime).getTime());
+    });
+  });
+  if (!areaFound) throw new Error('北本市の警報データがありません');
+  return { issued, list: [...active].sort((a, b) => b[1] - a[1]) };
+}
+
+async function fetchAlerts() {
+  const bar = $('alert-bar');
+  try {
+    const { list, issued } = parseAlerts(await fetchJson(ALERT_URL));
+    alertUpdated = Date.now();
+    alertLevel = list.length ? list[0][1] : 0;
+    bar.className = `alert-bar ${ALERT_CLASSES[alertLevel]}`;
+    bar.hidden = list.length === 0;
+    $('alert-text').textContent = `⚠️ 北本市に ${list.map(([name]) => name).join('・')}`;
+    const t = new Date(issued);
+    $('alert-time').textContent = `気象庁 ${t.getMonth() + 1}/${t.getDate()} ${t.getHours()}:${String(t.getMinutes()).padStart(2, '0')} 発表 ›`;
+  } catch (e) {
+    console.error('警報・注意報を取得できませんでした:', e);
+    // 一時的な失敗（30分以内）は前回の表示のまま。続くときは「なし」と誤解させないよう明示する
+    if (Date.now() - alertUpdated > 30 * 60 * 1000) {
+      alertLevel = 0;
+      bar.className = 'alert-bar is-unknown';
+      bar.hidden = false;
+      $('alert-text').textContent = '警報・注意報を確認できません。押すと気象庁のページを開きます';
+      $('alert-time').textContent = '';
+    }
+  }
+  renderHitokoto();
+  requestFit();
 }
 
 // ===== ニュース・話題のタグ =====
@@ -379,12 +510,14 @@ setupSpeedSlider();
 updateBackground();
 updateClock();
 fetchWeather();
+fetchAlerts();
 fetchNews();
 $('retry-button').addEventListener('click', fetchWeather);
 
 setInterval(updateClock, 1000);
 setInterval(updateBackground, 60 * 60 * 1000);
 setInterval(fetchWeather, WEATHER_INTERVAL);
+setInterval(fetchAlerts, ALERT_INTERVAL);
 setInterval(fetchNews, NEWS_INTERVAL);
 
 // タブレットのスリープから戻ったら、古くなった情報をすぐ取り直す
@@ -392,5 +525,6 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;
   updateClock();
   if (!lastUpdated || Date.now() - lastUpdated > WEATHER_INTERVAL) fetchWeather();
+  if (Date.now() - alertUpdated > ALERT_INTERVAL) fetchAlerts();
   if (Date.now() - newsUpdated > NEWS_INTERVAL) fetchNews();
 });

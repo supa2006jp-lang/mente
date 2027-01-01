@@ -130,6 +130,28 @@ body {
   text-decoration: none;
 }
 
+/* ===== 警報・注意報 ===== */
+.alert-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 1rem;
+  min-height: 44px;
+  padding: 0.3rem 1rem;
+  color: #1f2937;
+  background: #fde047; /* 注意報 */
+  text-decoration: none;
+  font-weight: 700;
+}
+.alert-text { font-size: 1.2rem; }
+.alert-time { margin-left: auto; font-size: 0.85rem; }
+.alert-bar.is-warning { background: #b91c1c; color: #fff; }   /* 警報 */
+.alert-bar.is-danger { background: #6b21a8; color: #fff; }    /* 危険警報 */
+.alert-bar.is-emergency { background: #000; color: #fff; }    /* 特別警報 */
+.alert-bar.is-unknown { background: #e2e8f0; }                /* 確認できない */
+.alert-bar.is-unknown .alert-text { font-size: 1rem; }
+
 /* ===== 本体 ===== */
 .dashboard {
   flex: 1;
@@ -208,7 +230,7 @@ body {
 .temp-cold { color: var(--cold); }
 .temp-hot { color: var(--hot); }
 
-.chart-container { display: block; position: relative; height: 9.5rem; margin-top: 0.8rem; }
+.chart-container { display: block; min-height: 100px; position: relative; height: 9.5rem; margin-top: 0.8rem; }
 
 /* ===== 1時間ごと（8列×2段） ===== */
 .hourly-container { display: grid; grid-template-columns: repeat(8, 1fr); gap: 0.8rem 0.5rem; }
@@ -279,6 +301,7 @@ body {
   font-weight: 700;
 }
 .rain-info-card strong { color: #b91c1c; font-size: 1.3rem; }
+#hitokoto { color: #064e3b; }
 .update-status { display: flex; align-items: center; gap: 0.7rem; margin-left: auto; font-size: 0.9rem; color: #475569; }
 .is-error { color: #b91c1c; }
 
